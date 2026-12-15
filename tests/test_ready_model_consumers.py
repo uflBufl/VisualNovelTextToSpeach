@@ -391,7 +391,7 @@ class ReadyModelConsumersTest(unittest.TestCase):
             dialog._start_generation()
             setup.open_catalog.assert_called_once_with()
             dialog.voices.show.assert_called_once_with(dialog.voices.plan)
-            self.assertFalse(dialog.generation_runner.active)
+            self.assertFalse(dialog.audio_run.runner.active)
             dialog.reject()
 
     def test_stories_only_prompts_for_cloning_after_a_reference_is_selected(self):

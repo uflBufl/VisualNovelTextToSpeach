@@ -63,12 +63,15 @@ from vntts.current_voice import CurrentVoiceSnapshot  # noqa: E402
 from vntts.dashboard_ui import ControlDashboard  # noqa: E402
 from vntts.game_content_importer import GameContentImportError  # noqa: E402
 from vntts.game_narrator_ui import GameNarratorDialog  # noqa: E402
+from vntts.pregeneration.contract import OfflineGenerationCancelled  # noqa: E402
 from vntts.pregeneration.jobs.generation import OfflineGenerationProgress  # noqa: E402
+from vntts.pregeneration.jobs.pipeline import GenerationRequest  # noqa: E402
 from vntts.pregeneration.jobs.queue import PregenerationInputStore  # noqa: E402
 from vntts.pregeneration.jobs.recovery import OfflineRecoveryWorker  # noqa: E402
 from vntts.pregeneration.jobs.setup import (  # noqa: E402
     ContentDiscovery,
     PregenerationJobStore,
+    PregenerationSetupError,
     inspect_story_index,
 )
 from vntts.pregeneration.jobs.voices import (  # noqa: E402
@@ -342,24 +345,32 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             dialog._job = job
             dialog._generation_input = inputs
             plan = inputs.directory / "live-sequence.json"
+            dialog.job_store.catalog.save_job(job.to_document())
+            with patch.object(dialog.generation, "generate", return_value=generated):
+                dialog.audio_run.start(
+                    GenerationRequest(
+                        job,
+                        dialog.current_content(),
+                        inputs,
+                        Mock(),
+                        dialog.voice_cancel_event,
+                    )
+                )
             dialog.sequence_runner.start(lambda: PreparedSequenceResult(plan=plan))
-            self.assertFalse(dialog.has_pending_work())
-            with patch.object(dialog.publication_runner, "start") as start:
-                dialog._generation_finished(generated, None)
-            publish, *args = start.call_args.args
+            self._run_tasks(pool, 1)
+            self.assertIs(dialog.workflow.stage, PreparationStage.PUBLISHING_PACK)
             self._run_tasks(pool, 1)
             self.assertIsNone(dialog.runtime_sequence_unavailable_reason())
             self.assertEqual(dialog._sequence_handoff_result().plan, plan)
 
-            pack = publish(*args)
+            self._run_tasks(pool, len(pool.tasks))
+            pack = dialog.pack_result()
             self.assertIs(
                 reason_from_extension(
                     pack.imported.pack.extensions["vntts.self-service"]
                 ),
                 SequenceUnavailableReason.NOT_READY,
             )
-            dialog.workflow.finish()
-            dialog.results.show(pack)
             self.assertFalse(dialog.progress_panel.resume_status.text())
             dialog.reject()
 
@@ -475,6 +486,48 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertFalse(dialog.isVisible())
             dialog.deleteLater()
 
+    def test_sequence_completion_keeps_reading_connected_to_active_generation(self):
+        with (
+            TemporaryDirectory() as directory,
+            self._open_stories_for_quit(Path(directory)) as context,
+        ):
+            tray, dialog, _store, _content, pool, _quit = context
+            self._run_tasks(pool, len(pool.tasks))
+            job, inputs, _generated, _items = fixture(Path(directory))
+            dialog._job = job
+            dialog._generation_input = inputs
+            dialog.workflow.stage = PreparationStage.GENERATING
+            dialog.audio_run.runner.start(
+                Mock(side_effect=OfflineGenerationCancelled("stopped"))
+            )
+            dialog.sequence_runner.start(
+                lambda: PreparedSequenceResult(
+                    reason=SequenceUnavailableReason.PREPARATION_FAILED
+                )
+            )
+            settings = dialog.runtime_playback_settings()
+            tray._retain_preparation_reading(settings)
+            identity = tray._reading_pack_identity(settings)
+            self.application.processEvents()
+            self.assertIsNone(tray._preparation_wait_description(identity))
+            changed = Mock()
+            dialog.activityChanged.connect(changed)
+
+            pool.tasks.pop().run()
+            self.application.processEvents()
+
+            changed.assert_called_once_with()
+            self.assertFalse(dialog.sequence_runner.active)
+            self.assertTrue(dialog.audio_run.runner.active)
+            self.assertIsNone(tray._preparation_wait_description(identity))
+
+            self._run_tasks(pool, 1)
+            self.assertFalse(dialog.has_pending_work())
+            self.assertIs(tray.pregeneration_dialog, dialog)
+            self.assertIn(
+                "Preparation is stopped", tray._preparation_wait_description(identity)
+            )
+
     def test_sequence_terminal_does_not_finish_foreground_cancellation(self):
         with TemporaryDirectory() as directory:
             pool = ManualThreadPool()
@@ -498,7 +551,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertFalse(
                 dialog.selection_panel.import_game_folder_action.isEnabled()
             )
-            dialog._generation_finished(None, RuntimeError("cancelled"))
+            dialog.audio_run.runner.finished.emit(None, RuntimeError("cancelled"))
             self.assertFalse(dialog.isVisible())
             dialog.deleteLater()
 
@@ -533,7 +586,9 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                         return_value=QMessageBox.StandardButton.Cancel,
                     ) as question,
                 ):
-                    dialog._generation_finished(None, RuntimeError("cancelled"))
+                    dialog.audio_run.runner.finished.emit(
+                        None, RuntimeError("cancelled")
+                    )
                     self.assertIsNone(dialog.workflow.stop_destination)
                     self._run_tasks(pool, 1)
                     if save_selection:
@@ -588,7 +643,8 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 + "mlx-model-segment-" * 20
             )
 
-            dialog._generation_finished(None, error)
+            dialog.workflow.stage = PreparationStage.GENERATING
+            dialog.audio_run.runner.finished.emit(None, error)
 
             details = f"Unable to generate offline audio: {error}"
             self.assertEqual(dialog.progress_panel.resume_status.text(), details)
@@ -627,18 +683,21 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.addCleanup(dialog.deleteLater)
             dialog._job = job
             dialog._generation_input = generation_input
-            dialog.workflow.stage = PreparationStage.GENERATING
-            dialog.progress.timer.start()
+            with patch.object(dialog.generation, "generate", return_value=failed):
+                dialog.audio_run.start(
+                    GenerationRequest(
+                        job, Mock(), generation_input, Mock(), dialog.voice_cancel_event
+                    )
+                )
             failure = RuntimeError("recovery pool unavailable")
 
             with patch.object(pool, "start", side_effect=failure):
-                dialog._generation_finished(failed, None)
-            self.application.processEvents()
+                self._run_tasks(pool, 1)
 
             recovery.recover.assert_not_called()
             self.assertIsNot(dialog.workflow.stage, PreparationStage.GENERATING)
             self.assertIsNot(dialog.workflow.stage, PreparationStage.RECOVERING)
-            self.assertFalse(dialog.recovery_runner.active)
+            self.assertFalse(dialog.audio_run.runner.active)
             self.assertFalse(dialog.progress.timer.isActive())
             self.assertEqual(
                 dialog.progress_panel.resume_status.text(),
@@ -1673,7 +1732,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
         )
         self.assertFalse(dialog.audition_service._closed)
         self.assertEqual(dialog.continue_button.text(), "Generate audio")
-        self.assertFalse(dialog.generation_runner.active)
+        self.assertFalse(dialog.audio_run.runner.active)
 
     def test_game_narrator_and_routes_are_confirmed_before_generation(self):
         readiness = self.enterContext(pocket_model_readiness(False))
@@ -3164,45 +3223,116 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             first.deleteLater()
             second.deleteLater()
 
+    def _start_embedded_generation(self, root, *, interrupt=False):
+        settings = AppSettings(speech_backend="pocket-tts", tts_profile="default")
+        content = inspect_story_index(write_story_index(root / "content"))
+        jobs = PregenerationJobStore(root / "jobs")
+        pool = ManualThreadPool()
+        generator = InterruptingPocketGenerator(interrupt=interrupt)
+        dashboard = ControlDashboard(settings, window_provider=lambda: ())
+        self.addCleanup(dashboard.deleteLater)
+        dialog = OfflineAudioPreparationDialog(
+            settings,
+            discovery=lambda: ContentDiscovery((content,)),
+            job_store=jobs,
+            voice_decisions=VoiceDecisionStore(root / "voices.json"),
+            generator=generator,
+            thread_pool=pool,
+            parent=dashboard,
+        )
+        dashboard.embed_preparation(dialog)
+        dashboard.show()
+        self.application.processEvents()
+        finished = Mock()
+        dialog.finished.connect(finished)
+        self.assertTrue(dialog.cancel_button.isHidden())
+        dialog.selection_panel.header.checkbox.click()
+        selected = dialog.selected_story_ids()
+        dialog.selection_panel.search.setText("Storm")
+        dialog.continue_button.click()
+        for _ in range(8):
+            if dialog.workflow.awaiting_confirmation:
+                dialog.continue_button.click()
+            if dialog.workflow.stage is PreparationStage.GENERATING:
+                break
+            self._run_tasks(pool, 1)
+        self.assertIs(dialog.workflow.stage, PreparationStage.GENERATING)
+        self.assertIn("return to stories", dialog.cancel_button.toolTip())
+        return dashboard, dialog, pool, finished, selected
+
+    def test_late_cancel_keeps_published_job_ready_and_returns_to_stories(self):
+        with TemporaryDirectory() as directory:
+            dashboard, dialog, pool, finished, selected = (
+                self._start_embedded_generation(Path(directory))
+            )
+            for _ in range(8):
+                if dialog.workflow.stage is PreparationStage.PUBLISHING_PACK:
+                    break
+                self._run_tasks(pool, 1)
+            self.assertIs(dialog.workflow.stage, PreparationStage.PUBLISHING_PACK)
+            publish = dialog.publisher.publish
+
+            def cancel_after_commit(*args, **kwargs):
+                pack = publish(*args, **kwargs)
+                dialog.cancel_button.click()
+                return pack
+
+            with patch.object(
+                dialog.publisher, "publish", side_effect=cancel_after_commit
+            ):
+                self._run_tasks(pool, 1)
+
+            self.assertFalse(dialog.has_pending_work())
+            self.assertTrue(dialog.selection_panel.isVisible())
+            self.assertEqual(dialog.selected_story_ids(), selected)
+            self.assertEqual(dialog.job().status, "prepared")
+            self.assertEqual(
+                dialog.job_store.load(dialog.job().job_id).status, "prepared"
+            )
+            self.assertEqual(dialog.continue_button.text(), "View results")
+            finished.assert_not_called()
+            dialog.reject()
+            dashboard.hide()
+
+    def test_status_write_failure_keeps_published_results_available_in_library(self):
+        with TemporaryDirectory() as directory:
+            dashboard, dialog, pool, _finished, selected = (
+                self._start_embedded_generation(Path(directory))
+            )
+            with patch.object(
+                dialog.job_store,
+                "mark_prepared",
+                side_effect=PregenerationSetupError("status unavailable"),
+            ):
+                for _ in range(8):
+                    if dialog.pack_result() is not None:
+                        break
+                    self._run_tasks(pool, 1)
+            pack = dialog.pack_result()
+            self.assertTrue(pack.manifest.is_file())
+            self.assertIn("Audio saved", dialog.progress_panel.resume_status.text())
+            dialog.cancel_button.click()
+            self.assertEqual(dialog.continue_button.text(), "View results")
+            manifest = dialog.story_selection.audio_index.manifest_for_selection(
+                selected
+            )
+            self.assertTrue(pack.manifest.samefile(manifest))
+            dialog.continue_button.click()
+            self.assertIs(dialog.workflow.stage, PreparationStage.LOADING_RESULTS)
+            self._run_tasks(pool, len(pool.tasks))
+            self.assertTrue(pack.manifest.samefile(dialog.pack_result().manifest))
+            dialog.reject()
+            dashboard.hide()
+
     def test_embedded_cancel_returns_to_same_selection_and_resumes_unfinished_audio(
         self,
     ):
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            settings = AppSettings(speech_backend="pocket-tts", tts_profile="default")
-            content = inspect_story_index(write_story_index(root / "content"))
-            jobs = PregenerationJobStore(root / "jobs")
-            pool = ManualThreadPool()
-            generator = InterruptingPocketGenerator(interrupt=True)
-            dashboard = ControlDashboard(settings, window_provider=lambda: ())
-            self.addCleanup(dashboard.deleteLater)
-            dialog = OfflineAudioPreparationDialog(
-                settings,
-                discovery=lambda: ContentDiscovery((content,)),
-                job_store=jobs,
-                voice_decisions=VoiceDecisionStore(root / "voices.json"),
-                generator=generator,
-                thread_pool=pool,
-                parent=dashboard,
+            dashboard, dialog, pool, finished, selected = (
+                self._start_embedded_generation(root, interrupt=True)
             )
-            dashboard.embed_preparation(dialog)
-            dashboard.show()
-            self.application.processEvents()
-            finished = Mock()
-            dialog.finished.connect(finished)
-            self.assertTrue(dialog.cancel_button.isHidden())
-            dialog.selection_panel.header.checkbox.click()
-            selected = dialog.selected_story_ids()
-            dialog.selection_panel.search.setText("Storm")
-            dialog.continue_button.click()
-            for _ in range(8):
-                if dialog.workflow.awaiting_confirmation:
-                    dialog.continue_button.click()
-                if dialog.workflow.stage is PreparationStage.GENERATING:
-                    break
-                self._run_tasks(pool, 1)
-            self.assertIs(dialog.workflow.stage, PreparationStage.GENERATING)
-            self.assertIn("return to stories", dialog.cancel_button.toolTip())
+            generator = dialog.generator
             old_cancel = dialog.voice_cancel_event
             render = generator.generate
 

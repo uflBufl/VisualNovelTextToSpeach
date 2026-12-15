@@ -4959,7 +4959,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             candidate, progress_status=None, success_status=None
         )
 
-    def _preparation_activity_changed(self, active: bool) -> None:
+    def _preparation_activity_changed(self) -> None:
         if self.lifecycle.shutting_down:
             return
         sender = self.sender()
@@ -4973,7 +4973,13 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             and self._reading_pack_identity(candidate)
             == self._reading_pack_identity(selected)
         )
-        self._progress_preparation_active = bool(active and same_source)
+        # Signals are queued per worker. The optional sequence can finish while
+        # the same story is still generating, recovering or being published.
+        self._progress_preparation_active = bool(
+            same_source
+            and self.pregeneration_dialog is not None
+            and self.pregeneration_dialog.has_pending_work()
+        )
         if not same_source:
             self._clear_preparation_reading_position()
         if not self._voice_audition_background_available():

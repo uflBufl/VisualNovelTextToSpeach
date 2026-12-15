@@ -626,7 +626,7 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
         panel.current_job = SimpleNamespace(
             identity=panel.current_settings.generated_audio_manifest
         )
-        tray._preparation_activity_changed(True)
+        tray._preparation_activity_changed()
         self.assertIn(
             "Preparation is stopped",
             controller.speech_backend.progress_wait_description(),
@@ -650,7 +650,7 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
         observed = controller.speech_backend.progress_line_observed
         self._close(tray, panel)
         reopened = self._panel(tray, selected)
-        tray._preparation_activity_changed(True)
+        tray._preparation_activity_changed()
         controller.apply_settings.reset_mock()
         wait("resumed", "hash")
         observed("resumed", "hash")
@@ -897,7 +897,7 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
         self._read(tray, controller)
         selected = controller.settings
         panel.workflow.stage = PreparationStage.IDLE
-        tray._preparation_activity_changed(False)
+        tray._preparation_activity_changed()
         self.assertIn(
             "Preparation is stopped",
             controller.speech_backend.progress_wait_description(),

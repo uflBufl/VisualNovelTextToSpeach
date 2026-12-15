@@ -57,6 +57,7 @@ from vntts.pregeneration.jobs.pack import (  # noqa: E402
     OfflinePreparationChanges,
     StoryAudioCoverage,
 )
+from vntts.pregeneration.jobs.pipeline import GenerationRequest  # noqa: E402
 from vntts.pregeneration.jobs.planning import PreparedCandidates  # noqa: E402
 from vntts.pregeneration.jobs.queue import (  # noqa: E402
     PregenerationInput,
@@ -329,17 +330,17 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         self.assertIn("invalid voice plan", dialog.progress_panel.resume_status.text())
 
         dialog.workflow.stage = PreparationStage.GENERATING
-        dialog._generation_finished(object(), None)
+        dialog.audio_run.runner.finished.emit(object(), None)
         self.assertIsNot(dialog.workflow.stage, PreparationStage.GENERATING)
         self.assertIn("invalid result", dialog.progress_panel.resume_status.text())
 
         dialog.workflow.stage = PreparationStage.RECOVERING
-        dialog._recovery_finished(object(), None)
+        dialog.audio_run.runner.finished.emit(object(), None)
         self.assertIsNot(dialog.workflow.stage, PreparationStage.RECOVERING)
         self.assertIn("invalid result", dialog.progress_panel.resume_status.text())
 
         dialog.workflow.stage = PreparationStage.PUBLISHING_PACK
-        dialog._publication_finished(object(), None)
+        dialog.audio_run.runner.finished.emit(object(), None)
         self.assertIsNot(dialog.workflow.stage, PreparationStage.PUBLISHING_PACK)
         self.assertIn("invalid result", dialog.progress_panel.resume_status.text())
 
@@ -3648,7 +3649,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                         game_pack=str(root / "external.json")
                     )
                 )
-                dialog._generation_finished(None, OSError("Disk is full"))
+                dialog.audio_run.runner.finished.emit(None, OSError("Disk is full"))
             self.application.processEvents()
             self.assertFalse(dialog.selection_panel.isVisibleTo(dialog))
             self.assertTrue(dialog.progress_panel.isVisibleTo(dialog))
@@ -5066,11 +5067,20 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
             self.addCleanup(dialog.deleteLater)
             dialog._generation_input = Mock(progress_items=3)
-            dialog.workflow.stage = PreparationStage.GENERATING
             result = OfflineGenerationResult(
                 root / "output", root / "state.json", 2, 1, 0
             )
-            dialog._generation_finished(result, None)
+            with patch.object(dialog.generation, "generate", return_value=result):
+                dialog.audio_run.start(
+                    GenerationRequest(
+                        Mock(),
+                        Mock(),
+                        dialog.generation_input(),
+                        Mock(),
+                        dialog.voice_cancel_event,
+                    )
+                )
+                self.run_next_task(pool)
             self.assertEqual(
                 dialog.progress_panel.phase.text(), "Recovering failed lines"
             )
@@ -5135,6 +5145,19 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 ready_items=3,
             )
             dialog._generation_configuration = dialog.narrator.configuration()
+            result = OfflineGenerationResult(
+                root / "output", root / "state.json", 3, 0, 0
+            )
+            with patch.object(dialog.generation, "generate", return_value=result):
+                dialog.audio_run.start(
+                    GenerationRequest(
+                        dialog.job(),
+                        content,
+                        dialog.generation_input(),
+                        Mock(),
+                        dialog.voice_cancel_event,
+                    )
+                )
             dialog.progress.snapshot = OfflineGenerationProgress(
                 generated=3, ready_line_ids=("reverse1999:1",)
             )
@@ -5142,12 +5165,9 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog.progress_panel.set_timing(
                 "Generation processed; final checks may still be needed."
             )
-            result = OfflineGenerationResult(
-                root / "output", root / "state.json", 3, 0, 0
-            )
             dialog.show()
 
-            dialog._generation_finished(result, None)
+            self.run_next_task(pool)
 
             self.assertEqual(
                 dialog.progress_panel.phase.text(), "Saving generated audio"
@@ -5180,7 +5200,16 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
             self.assertTrue(dialog.continue_button.isEnabled())
             self.assertTrue(dialog.play_ready_button.isEnabled())
-            dialog.close()
+
+            dialog.sequence_runner.start(lambda: None)
+            self.assertFalse(dialog.close())
+            self.assertFalse(dialog.continue_button.isEnabled())
+            self.assertFalse(dialog.progress_panel.change_selection.isEnabled())
+            dialog.continue_button.click()
+            self.assertTrue(dialog.voice_cancel_event.is_set())
+            self.assertFalse(dialog.has_pending_work())
+            self.run_next_task(pool)
+            self.assertFalse(dialog.isVisible())
 
     def test_generation_results_summarize_routes_and_allow_review_without_activation(
         self,
@@ -5758,7 +5787,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 remaining_action_counts=(("safe_resume", 1),),
             )
 
-            dialog._recovery_finished(result, None)
+            dialog.audio_run.runner.finished.emit(result, None)
 
             self.assertEqual(
                 dialog.progress_panel.phase.text(), "Automatic recovery paused"
@@ -6185,7 +6214,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog.job().job_id,
         )
         self.assertTrue(dialog.workflow.awaiting_confirmation)
-        self.assertFalse(dialog.generation_runner.active)
+        self.assertFalse(dialog.audio_run.runner.active)
 
     def _embedded_voice_review(self):
         root = Path(self.enterContext(TemporaryDirectory()))
@@ -6249,7 +6278,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         self.assertFalse(dialog.workflow.rematch)
         self.assertTrue(dialog.workflow.awaiting_confirmation)
         self.assertTrue(dialog.continue_button.isEnabled())
-        self.assertFalse(dialog.generation_runner.active)
+        self.assertFalse(dialog.audio_run.runner.active)
 
     @pocket_model_readiness(True)
     def test_cancel_after_story_refresh_keeps_the_applied_narrator(self):

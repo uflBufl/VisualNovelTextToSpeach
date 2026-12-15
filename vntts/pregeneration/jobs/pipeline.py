@@ -27,10 +27,29 @@ from vntts.pregeneration.jobs.setup import (
     GameContent,
     PregenerationJob,
     PregenerationJobStore,
+    PregenerationSetupError,
 )
 from vntts.pregeneration.jobs.voices import VoicePlan
 from vntts.reading.sequence.status import PreparedSequenceResult
 from vntts.support import record_background_operation
+
+
+@dataclass(frozen=True)
+class GenerationRequest:
+    """The confirmed inputs shared by all workers for one run."""
+
+    job: PregenerationJob
+    content: GameContent
+    source: PregenerationInput
+    plan: VoicePlan
+    cancel: Event
+
+
+@dataclass(frozen=True)
+class PublishedGeneration:
+    pack: OfflinePackResult
+    job: PregenerationJob
+    status_error: OSError | PregenerationSetupError | None = None
 
 
 @dataclass
@@ -70,46 +89,66 @@ class GenerationPipeline:
         self.input_store.confirm(source)
         self.job_store.catalog.invalidate_job_progress(job.job_id)
 
-    def generate(
-        self,
-        job: PregenerationJob,
-        content: GameContent,
-        source: PregenerationInput,
-        plan: VoicePlan,
-        cancel: Event,
-    ) -> OfflineRecoveryResult:
+    def generate(self, request: GenerationRequest) -> OfflineRecoveryResult:
         try:
             try:
-                self.input_store.prepare_output(source, cancellation=cancel)
+                self.input_store.prepare_output(
+                    request.source, cancellation=request.cancel
+                )
             except PregenerationQueueCancelled as error:
                 raise OfflineGenerationCancelled(str(error)) from error
             # Progress and live playback must not read the previous output.
             self.preparing_output.clear()
-            result = self.recovery.generate_and_recover(source, plan, cancel)
+            result = self.recovery.generate_and_recover(
+                request.source, request.plan, request.cancel
+            )
         except Exception:
-            record_interruption(self.job_store, content, job)
+            record_interruption(self.job_store, request.content, request.job)
             raise
         if isinstance(result, OfflineRecoveryResult) and result.remaining_failed:
-            record_interruption(self.job_store, content, job)
+            record_interruption(self.job_store, request.content, request.job)
+        return result
+
+    def recover(
+        self, request: GenerationRequest, generation: OfflineGenerationResult
+    ) -> OfflineRecoveryResult:
+        try:
+            result = self.recovery.recover(
+                request.source, request.plan, generation, request.cancel
+            )
+        except Exception:
+            record_interruption(self.job_store, request.content, request.job)
+            raise
+        if result.remaining_failed:
+            record_interruption(self.job_store, request.content, request.job)
         return result
 
     def publish(
         self,
-        job: PregenerationJob,
-        content: GameContent,
-        source: PregenerationInput,
+        request: GenerationRequest,
         generation_result: OfflineGenerationResult,
-        cancel: Event,
         sequence: PreparedSequenceResult,
-    ) -> OfflinePackResult:
+    ) -> PublishedGeneration:
         """Publish with the sequence status captured when the save was scheduled."""
+        job = request.job
         try:
-            result = self.publisher.publish(
-                job, source, generation_result, cancel, sequence.plan, sequence.reason
+            pack = self.publisher.publish(
+                job,
+                request.source,
+                generation_result,
+                request.cancel,
+                sequence.plan,
+                sequence.reason,
             )
+            if not isinstance(pack, OfflinePackResult):
+                raise TypeError("Offline pack save returned an invalid result")
         except Exception:
-            record_interruption(self.job_store, content, job)
+            record_interruption(self.job_store, request.content, job)
             raise
-        if isinstance(result, OfflinePackResult):
-            record_publication(self.job_store, content, job.job_id, result)
-        return result
+        # The pack is committed. A late cancellation can change navigation only.
+        record_publication(self.job_store, request.content, job.job_id, pack)
+        try:
+            prepared = self.job_store.mark_prepared(job)
+        except (OSError, PregenerationSetupError) as error:
+            return PublishedGeneration(pack, job, error)
+        return PublishedGeneration(pack, prepared)

@@ -47,7 +47,11 @@ from vntts.pregeneration.jobs.pack import (
     OfflinePackResult,
     OfflinePreparationChanges,
 )
-from vntts.pregeneration.jobs.pipeline import GenerationPipeline
+from vntts.pregeneration.jobs.pipeline import (
+    GenerationPipeline,
+    GenerationRequest,
+    PublishedGeneration,
+)
 from vntts.pregeneration.jobs.planning import PlannedVoices, VoicePlanner
 from vntts.pregeneration.jobs.queue import (
     PregenerationInput,
@@ -96,6 +100,7 @@ from vntts.pregeneration.ui.confirmation_preview import ConfirmationPreview
 from vntts.pregeneration.ui.game_sources import GameSourceController
 from vntts.pregeneration.ui.generation_progress import GenerationProgressController
 from vntts.pregeneration.ui.generation_results import GenerationResultsController
+from vntts.pregeneration.ui.generation_run import GenerationRunController
 from vntts.pregeneration.ui.library import StorySelectionPanel
 from vntts.pregeneration.ui.narrator import NarratorController
 from vntts.pregeneration.ui.progress import GenerationProgressPanel, StoryReadiness
@@ -130,7 +135,7 @@ class OfflineAudioPreparationDialog(QDialog):
     decoderProgress = Signal(str)
     sourceAudioProgress = Signal(object)
     phaseChanged = Signal(str)
-    activityChanged = Signal(bool)
+    activityChanged = Signal()
     preparationRequested = Signal()
     offlinePreferencesChanged = Signal(object)
     readingRequested = Signal(bool)
@@ -201,7 +206,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.readingLineObserved.connect(self._reading_line_observed)
         self._configure_window()
         self.selection_panel = StorySelectionPanel(self.model_setup)
-        pool = self.generation_runner.thread_pool
+        pool = self.input_runner.thread_pool
         self.progress_panel = GenerationProgressPanel(
             pool, self._full_generation_details
         )
@@ -213,6 +218,19 @@ class OfflineAudioPreparationDialog(QDialog):
             current_input=self.generation_input,
             thread_pool=pool,
         )
+        self.audio_run = GenerationRunController(
+            self.progress,
+            self.workflow,
+            pipeline=self.generation,
+            sequence=self._sequence_handoff_result,
+            thread_pool=pool,
+        )
+        self.audio_run.runner.activeChanged.connect(self.activityChanged)
+        self.audio_run.started.connect(self._generation_started)
+        self.audio_run.waiting.connect(self._generation_waiting)
+        self.audio_run.paused.connect(self._generation_paused)
+        self.audio_run.cancelled.connect(self._finish_cancellation)
+        self.audio_run.published.connect(self._generation_published)
         self.results = GenerationResultsController(
             self.progress_panel,
             self.workflow,
@@ -223,7 +241,7 @@ class OfflineAudioPreparationDialog(QDialog):
             current_content=self.current_content,
             thread_pool=pool,
         )
-        self.results.activityChanged.connect(self.activityChanged.emit)
+        self.results.activityChanged.connect(self.activityChanged)
         self.results.loadingStarted.connect(self._opening_saved_results)
         self.results.loadingFinished.connect(self._saved_results_loaded)
         self.results.presenting.connect(self._show_result_view)
@@ -296,7 +314,7 @@ class OfflineAudioPreparationDialog(QDialog):
             protected_manifests=self._protected_voice_manifests,
             thread_pool=pool,
         )
-        self.sources.activityChanged.connect(self.activityChanged.emit)
+        self.sources.activityChanged.connect(self.activityChanged)
         self.sources.loadingChanged.connect(self._source_loading_changed)
         self.sources.sourceSelected.connect(self._show_source_library)
         self.sources.catalogInvalidated.connect(self._clear_voice_candidates)
@@ -351,20 +369,8 @@ class OfflineAudioPreparationDialog(QDialog):
         self.input_runner.finished.connect(self._generation_input_finished)
         self.sequence_runner = LatestTaskRunner(self, thread_pool=thread_pool)
         self.sequence_runner.finished.connect(self._prepared_sequence_finished)
-        self.generation_runner = LatestTaskRunner(self, thread_pool=thread_pool)
-        self.generation_runner.finished.connect(self._generation_finished)
-        self.recovery_runner = LatestTaskRunner(self, thread_pool=thread_pool)
-        self.recovery_runner.finished.connect(self._recovery_finished)
-        self.publication_runner = LatestTaskRunner(self, thread_pool=thread_pool)
-        self.publication_runner.finished.connect(self._publication_finished)
-        for runner in (
-            self.input_runner,
-            self.sequence_runner,
-            self.generation_runner,
-            self.recovery_runner,
-            self.publication_runner,
-        ):
-            runner.activeChanged.connect(self.activityChanged.emit)
+        for runner in (self.input_runner, self.sequence_runner):
+            runner.activeChanged.connect(self.activityChanged)
 
     def _initialize_state(self) -> None:
         self._reading_line_id: str | None = None
@@ -373,8 +379,6 @@ class OfflineAudioPreparationDialog(QDialog):
         self._job: PregenerationJob | None = None
         self._generation_input: PregenerationInput | None = None
         self._prepared_sequence_result: PreparedSequenceResult | None = None
-        self._generation_result: OfflineGenerationResult | None = None
-        self._recovery_result: OfflineRecoveryResult | None = None
         self._generation_configuration: tuple[AppSettings, str | None] | None = None
         self._resume_error_details = ""
 
@@ -392,7 +396,7 @@ class OfflineAudioPreparationDialog(QDialog):
             playback=self.playback_settings,
             editor_open=self._voice_editor_open,
             discovering=self.sources.discovering,
-            busy=self.has_pending_work(),
+            busy=self.has_pending_work() or self.workflow.ready_to_finish_stop,
             awaiting_confirmation=self.workflow.awaiting_confirmation,
             has_results=self.results.pack is not None,
         )
@@ -508,7 +512,7 @@ class OfflineAudioPreparationDialog(QDialog):
         panel = self.voice_confirmation
         self.narrator.bindingChanged.connect(self._update_pocket_setup_visibility)
         panel.edit_confirmed_narrator.clicked.connect(self._choose_game_narrator)
-        self.voices.runner.activeChanged.connect(self.activityChanged.emit)
+        self.voices.runner.activeChanged.connect(self.activityChanged)
         self.voices.runner.finished.connect(self._voice_plan_finished)
         self.voices.presenting.connect(self._show_voice_review)
         self.voices.unavailable.connect(self._voice_review_unavailable)
@@ -1048,10 +1052,10 @@ class OfflineAudioPreparationDialog(QDialog):
             self._refresh_story_statuses()
 
     def generation_result(self) -> OfflineGenerationResult | None:
-        return self._generation_result
+        return self.audio_run.generation
 
     def recovery_result(self) -> OfflineRecoveryResult | None:
-        return self._recovery_result
+        return self.audio_run.recovery
 
     def pack_result(self) -> OfflinePackResult | None:
         return self.results.pack
@@ -1170,8 +1174,7 @@ class OfflineAudioPreparationDialog(QDialog):
     def _reset_job_progress(self) -> None:
         self.progress.reset()
         self.results.reset()
-        self._generation_result = None
-        self._recovery_result = None
+        self.audio_run.reset()
         self.play_ready_button.setEnabled(False)
         self.play_ready_button.hide()
 
@@ -1264,8 +1267,8 @@ class OfflineAudioPreparationDialog(QDialog):
     def _show_result_view(self) -> None:
         self.progress.stop()
         self.step.setText("Generation results")
-        if self._generation_result is not None:
-            self.progress.render_result(self._generation_result)
+        if self.audio_run.generation is not None:
+            self.progress.render_result(self.audio_run.generation)
         self.progress_panel.clear_counts()
         self._show_phase("Audio saved", "", "")
         self.continue_button.hide()
@@ -1356,6 +1359,8 @@ class OfflineAudioPreparationDialog(QDialog):
         self._save_selection()
 
     def _continue_requested(self) -> None:
+        if self.workflow.stop_destination:
+            return
         self.timing.action("continue")
         if self.workflow.awaiting_confirmation:
             if (
@@ -1630,24 +1635,25 @@ class OfflineAudioPreparationDialog(QDialog):
                 f"Unable to save voice confirmation: {error}", error=True
             )
             return
+        content = self.current_content()
+        assert content is not None and self.voices.plan is not None
+        self.audio_run.start(
+            GenerationRequest(
+                self._job,
+                content,
+                self._generation_input,
+                self.voices.plan,
+                self.voice_cancel_event,
+            )
+        )
+
+    def _generation_started(self) -> None:
         self.step.setText("Generate audio")
         self.previews.close()
-        self.workflow.stage = PreparationStage.GENERATING
         self._set_import_controls(False)
         self._set_cancel_action("Cancel generation")
         self.cancel_button.setEnabled(True)
-        self.generation.preparing_output.set()
         self._start_generation_progress()
-        content = self.current_content()
-        assert content is not None and self.voices.plan is not None
-        self.generation_runner.start(
-            self.generation.generate,
-            self._job,
-            content,
-            self._generation_input,
-            self.voices.plan,
-            self.voice_cancel_event,
-        )
 
     def _start_prepared_sequence(self, generation_input: PregenerationInput) -> None:
         """Best-effort plan preparation never delays audio generation."""
@@ -1664,6 +1670,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self, result: object, error: Exception | None
     ) -> None:
         if self.workflow.ready_to_finish_stop:
+            self.setEnabled(True)
             self._finish_preparation_ui()
             return
         generation_input = self._generation_input
@@ -1684,94 +1691,30 @@ class OfflineAudioPreparationDialog(QDialog):
             return
         self._prepared_sequence_result = result
 
-    def _generation_finished(self, result: object, error: Exception | None) -> None:
-        self.progress.stop()
-        self.generation.preparing_output.clear()
-        self.workflow.finish()
-        if self._finish_preparation_ui():
-            return
-        if error is None and not isinstance(
-            result, (OfflineRecoveryResult, OfflineGenerationResult)
-        ):
-            error = TypeError("Offline generation returned an invalid result")
-        if error is not None:
-            self.progress_panel.failures.set_input(self._generation_input)
-            self.progress_panel.failures.refresh()
-            self.selection_panel.setVisible(True)
-            self._preparation_paused("Generation paused", error)
-            self.progress_panel.set_timing(
-                "Stopped. Counts show the last available progress report."
-            )
-            self.progress_cancel_consequence.setText(
-                "Finished lines remain saved. Choose Resume generation to generate only "
-                "unfinished lines."
-            )
-            if isinstance(error, OfflineGenerationCancelled):
-                self.progress_panel.set_detail(
-                    "Generation cancelled. Continue later to resume saved lines."
-                )
-                return
-            self._set_resume_error("Unable to generate offline audio", error)
-            return
-        if isinstance(result, OfflineRecoveryResult):
-            self._recovery_finished(result, None)
-            return
-        assert isinstance(result, OfflineGenerationResult)
-        self._generation_result = result
-        stage = self.workflow.audio_finished(result.failed, recovered=False)
-        if stage is PreparationStage.PUBLISHING_PACK:
-            self.progress.render_result(result)
-            self._start_publication(result)
-            return
-        self._set_import_controls(False)
-        self._set_cancel_action("Cancel automatic recovery")
+    def _generation_waiting(self) -> None:
+        self._set_cancel_action(f"Cancel {self.workflow.stage.value}")
         self.cancel_button.setEnabled(True)
-        self._show_waiting_phase(
-            "Recovering failed lines",
-            "",
-            "Finished lines stay saved. Resume generation to retry unfinished lines.",
-        )
-        self.progress.render_result(result)
-        self.progress.start_recovery()
-        self.recovery_runner.start(
-            self.generation.recovery.recover,
-            self._generation_input,
-            self.voices.plan,
-            result,
-            self.voice_cancel_event,
-        )
-
-    def _recovery_finished(self, result: object, error: Exception | None) -> None:
-        self.progress.stop()
-        self.workflow.finish()
-        if self._finish_preparation_ui():
-            return
-        if error is None and not isinstance(result, OfflineRecoveryResult):
-            error = TypeError("Automatic recovery returned an invalid result")
-        if error is not None:
-            self.progress_panel.failures.set_input(self._generation_input)
-            self.progress_panel.failures.refresh()
-            self.selection_panel.setVisible(True)
-            self._preparation_paused("Automatic recovery paused", error)
-            self.progress_cancel_consequence.setText(
-                "Finished lines remain saved. Choose Resume generation to retry unfinished "
-                "lines."
+        if self.workflow.stage is PreparationStage.RECOVERING:
+            self._show_waiting_phase(
+                "Recovering failed lines",
+                "",
+                "Finished lines stay saved. Resume generation to retry unfinished lines.",
             )
-            if isinstance(error, OfflineGenerationCancelled):
-                self.progress_panel.set_detail(
-                    "Automatic recovery cancelled. Continue later to resume saved lines."
-                )
-                return
-            self._set_resume_error("Unable to recover offline audio", error)
-            return
-        assert isinstance(result, OfflineRecoveryResult)
-        assert self._generation_input is not None
-        self._recovery_result = result
-        self._generation_result = result.generation
-        self.progress.render_result(result.generation)
-        stage = self.workflow.audio_finished(result.remaining_failed, recovered=True)
-        if stage is PreparationStage.IDLE:
-            self.selection_panel.setVisible(True)
+        else:
+            self._show_waiting_phase(
+                "Saving generated audio",
+                "Checking and saving generated audio...",
+                "Prepared lines stay saved. Resume generation to retry the final save.",
+            )
+
+    def _generation_paused(
+        self, stage: PreparationStage, error: Exception | None
+    ) -> None:
+        self._finish_preparation_ui()
+        self.selection_panel.show()
+        if error is None:
+            result = self.audio_run.recovery
+            assert result is not None
             self._preparation_paused(
                 "Automatic recovery paused",
                 "Some lines still need safe automatic repair. Choose Resume generation to retry.",
@@ -1786,65 +1729,61 @@ class OfflineAudioPreparationDialog(QDialog):
                 "automatic repair."
             )
             return
-        self._start_publication(result.generation)
-
-    def _start_publication(self, generation_result: OfflineGenerationResult) -> None:
-        sequence = self._sequence_handoff_result()
-        self._set_import_controls(False)
-        self._set_cancel_action("Cancel final save")
-        self.cancel_button.setEnabled(True)
-        self._show_waiting_phase(
-            "Saving generated audio",
-            "Checking and saving generated audio...",
-            "Prepared lines stay saved. Resume generation to retry the final save.",
-        )
-        job, source, content = self._job, self._generation_input, self.current_content()
-        assert job is not None and source is not None and content is not None
-        self.publication_runner.start(
-            self.generation.publish,
-            job,
-            content,
-            source,
-            generation_result,
-            self.voice_cancel_event,
-            sequence,
-        )
-
-    def _publication_finished(self, result: object, error: Exception | None) -> None:
-        self.workflow.finish()
-        if self._finish_preparation_ui():
-            return
-        if error is None and not isinstance(result, OfflinePackResult):
-            error = TypeError("Offline pack save returned an invalid result")
-        if error is not None:
-            self.selection_panel.setVisible(True)
+        if stage is not PreparationStage.PUBLISHING_PACK:
+            self.progress_panel.failures.set_input(self._generation_input)
+            self.progress_panel.failures.refresh()
+        if stage is PreparationStage.GENERATING:
+            self._preparation_paused("Generation paused", error)
+            self.progress_panel.set_timing(
+                "Stopped. Counts show the last available progress report."
+            )
+            self.progress_cancel_consequence.setText(
+                "Finished lines remain saved. Choose Resume generation to generate only "
+                "unfinished lines."
+            )
+            cancelled = "Generation cancelled. Continue later to resume saved lines."
+            prefix = "Unable to generate offline audio"
+        elif stage is PreparationStage.RECOVERING:
+            self._preparation_paused("Automatic recovery paused", error)
+            self.progress_cancel_consequence.setText(
+                "Finished lines remain saved. Choose Resume generation to retry unfinished "
+                "lines."
+            )
+            cancelled = (
+                "Automatic recovery cancelled. Continue later to resume saved lines."
+            )
+            prefix = "Unable to recover offline audio"
+        else:
             self._preparation_paused("Final save paused", error)
             self.progress_cancel_consequence.setText(
                 "Generated audio remains saved. Choose Resume generation to retry "
                 "the final save."
             )
-            if isinstance(error, OfflineGenerationCancelled):
-                self.progress_panel.set_detail(
-                    "Final save cancelled. Continue later to reuse prepared lines."
-                )
-                return
-            self._set_resume_error("Unable to save generated audio", error)
-            return
-        assert isinstance(result, OfflinePackResult)
-        status_error = None
-        try:
-            assert self._job is not None
-            self._job = self.job_store.mark_prepared(self._job)
-            self.story_selection.populate(self.current_content())
-        except (OSError, PregenerationSetupError) as error:
-            status_error = error
-        self.results.show(
-            result, selected_lines=self._job.estimate.selected_lines if self._job else 0
-        )
+            cancelled = "Final save cancelled. Continue later to reuse prepared lines."
+            prefix = "Unable to save generated audio"
+        if isinstance(error, OfflineGenerationCancelled):
+            self.progress_panel.set_detail(cancelled)
+        else:
+            self._set_resume_error(prefix, error)
+
+    def _generation_published(self, result: PublishedGeneration) -> None:
+        self._job = result.job
+        status_error = result.status_error
         if status_error is not None:
             logging.getLogger(__name__).error(
                 "Saved audio status update failed: %s", status_error
             )
+        if self._finish_preparation_ui():
+            return
+        try:
+            self.story_selection.populate(self.current_content())
+        except (OSError, PregenerationSetupError) as error:
+            logging.getLogger(__name__).exception("Unable to refresh saved audio")
+            status_error = error
+        self.results.show(
+            result.pack, selected_lines=result.job.estimate.selected_lines
+        )
+        if status_error is not None:
             self.progress_panel.set_detail(
                 "Audio saved. Unable to update the story status."
             )
@@ -1926,6 +1865,10 @@ class OfflineAudioPreparationDialog(QDialog):
         if action is StopAction.CANCEL_IMPORT:
             self.sources.cancel_import()
             return
+        if action is StopAction.CANCEL_SEQUENCE:
+            # There is no foreground stage to lock the library or review actions.
+            # Keep the cancelled event owned by the sequence until it exits.
+            self.setEnabled(False)
         self.voice_cancel_event.set()
         self.play_ready_button.setEnabled(False)
         stage = (
@@ -1958,9 +1901,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.voices.runner.cancel()
         self.input_runner.cancel()
         self.sequence_runner.cancel()
-        self.generation_runner.cancel()
-        self.recovery_runner.cancel()
-        self.publication_runner.cancel()
+        self.audio_run.runner.cancel()
         self.audition_service.close()
         if self._owns_importer:
             self.importer.close()
@@ -1999,6 +1940,8 @@ class OfflineAudioPreparationDialog(QDialog):
                 if cancelled_work:
                     self.cancel_button.setEnabled(True)
                     if self.results.pack is None and self.selection_panel.isHidden():
+                        if self._generation_input is not None:
+                            self.story_selection.reload_audio()
                         self._return_to_story_selection()
                 self.closeCancelled.emit()
                 return False

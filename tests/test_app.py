@@ -3292,14 +3292,14 @@ class TrayApplicationTest(unittest.TestCase):
         preparation.has_pending_work.return_value = True
         tray.pregeneration_dialog = preparation
         tray.dashboard.show()
-        tray._preparation_activity_changed(True)
+        tray._preparation_activity_changed()
         with patch.object(tray, "_save_settings_candidate"):
             tray.dashboard.show_voices()
             tray.dashboard.show_reading()
         preparation._cancel_or_reject.assert_not_called()
         preparation.reject.assert_not_called()
         preparation.has_pending_work.return_value = False
-        tray._preparation_activity_changed(False)
+        tray._preparation_activity_changed()
         preparation._cancel_or_reject.assert_not_called()
         tray.pregeneration_dialog = None
         tray.shutdown()
@@ -3453,7 +3453,7 @@ class TrayApplicationTest(unittest.TestCase):
         preparation.has_pending_work.return_value = True
         tray.pregeneration_dialog = preparation
         tray.set_ready(True)
-        tray._preparation_activity_changed(True)
+        tray._preparation_activity_changed()
 
         for control in (
             tray.calibrate_action,
