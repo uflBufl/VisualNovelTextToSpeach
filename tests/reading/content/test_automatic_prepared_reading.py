@@ -105,7 +105,10 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
             patch.object(LiveGameVoiceReferences, "resolve", autospec=True)
         )
         cloning = self.enterContext(
-            patch("vntts.controller.pocket_model_ready", return_value=True)
+            patch(
+                "vntts.speech.backends.pocket.model.pocket_model_ready",
+                return_value=True,
+            )
         )
         registry = CharacterVoiceRegistry()
         runtime = RetainedWorkerRuntime("pocket-tts")

@@ -158,7 +158,7 @@ class ReferenceTrialPlanningTest(unittest.TestCase):
             with (
                 self.subTest(backend=backend, cloning=cloning),
                 patch(
-                    "vntts.pregeneration.jobs.voices.pocket_model_ready",
+                    "vntts.speech.backends.pocket.model.pocket_model_ready",
                     return_value=cloning,
                 ),
                 patch("vntts.reference_selection.make_reference_selector") as factory,

@@ -824,7 +824,7 @@ class SettingsTest(unittest.TestCase):
         )
         self.assertEqual(warnings, [])
 
-    @patch("vntts.pregeneration.jobs.voices.pocket_model_ready", lambda: True)
+    @patch("vntts.speech.backends.pocket.model.pocket_model_ready", lambda: True)
     def test_settings_round_trip_as_json(self):
         with TemporaryDirectory() as temporary_directory:
             path = Path(temporary_directory) / "settings.json"

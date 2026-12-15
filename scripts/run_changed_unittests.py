@@ -212,6 +212,20 @@ def _child_imports(
             and not node.level
         ):
             yield from _import_edges(node, "", module, known)
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "walk_packages"
+            and len(node.args) >= 2
+            and isinstance(node.args[1], ast.Constant)
+        ):
+            # Import-boundary probes enumerate modules in a fresh interpreter.
+            prefix = node.args[1].value
+            if isinstance(prefix, str) and prefix.endswith("."):
+                for child in known:
+                    if child.startswith(prefix):
+                        yield child, module
+                        yield f"{child}:*", module
 
 
 def _imports(
@@ -257,6 +271,14 @@ def _imports(
             yield from _literal_edges(commands[literal], known, target, True)
             continue
         value = cast(str, literal.value)
+        # Shard labels describe the test inventory. Editing a test body
+        # cannot change a runner that only compares its dotted name.
+        if (
+            not runtime
+            and is_test_module(value.removesuffix("."))
+            and not value.endswith(".py")
+        ):
+            continue
         if inline_python:
             yield from _child_imports(value, module, known)
         if value.startswith(".github/workflows/"):

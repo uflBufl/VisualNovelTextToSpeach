@@ -150,6 +150,59 @@ class ChangedUnittestsTest(unittest.TestCase):
             select_test_modules({"vntts/backend.py"}, modules), (consumers, None)
         )
 
+    def test_child_package_walk_follows_descendants_but_not_sibling_packages(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        sources = {
+            "vntts.jobs.nested.worker": "def run(): pass",
+            "vntts.jobs_ui.window": "",
+            "tests.test_worker": "import vntts.jobs.nested.worker",
+            "tests.test_window": "import vntts.jobs_ui.window",
+            "tests.test_boundary": (
+                "probe = 'import pkgutil; pkgutil.walk_packages(jobs.__path__, \"vntts.jobs.\")'\n"
+                "command = ['python', '-c', probe]"
+            ),
+            "scripts.runner": "labels = ('tests.test_worker', 'tests.test_window.')",
+            "tests.test_runner": "import scripts.runner",
+            "tests.test_direct": "import tests.test_worker",
+            "tests.test_patch": "target = 'tests.test_worker.helper'",
+        }
+        modules = {}
+        for module, source in sources.items():
+            path = root / f"{module}.py"
+            path.write_text(source, encoding="utf-8")
+            modules[module] = path
+
+        self.assertEqual(
+            select_test_modules({"vntts/jobs/nested/worker.py"}, modules),
+            (
+                [
+                    "tests.test_boundary",
+                    "tests.test_direct",
+                    "tests.test_patch",
+                    "tests.test_worker",
+                ],
+                None,
+            ),
+        )
+        self.assertEqual(
+            select_test_modules({"vntts/jobs_ui/window.py"}, modules),
+            (["tests.test_window"], None),
+        )
+        self.assertEqual(
+            select_test_modules(
+                {"tests/test_worker.py", "tests/test_window.py"}, modules
+            ),
+            (
+                [
+                    "tests.test_direct",
+                    "tests.test_patch",
+                    "tests.test_window",
+                    "tests.test_worker",
+                ],
+                None,
+            ),
+        )
+
     def test_typing_guard_preserves_runtime_branches_and_uncovered_fallback(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch("scripts.run_changed_unittests.ROOT", root))

@@ -81,7 +81,7 @@ from vntts.settings import AppSettings, preserve_loaded_runtime_settings
 from vntts.speaker_announcements import announcement_label
 from vntts.speech.backends.coqui.backend import XTTSVoiceRouterBackend
 from vntts.speech.backends.moss.cpp_installation import MossCppInstallRequired
-from vntts.speech.backends.pocket.model import pocket_model_ready
+from vntts.speech.backends.pocket import model as pocket_model
 from vntts.speech.contracts import SpeechBackendCapabilities
 from vntts.speech.errors import SpeechRuntimeError
 from vntts.speech.lifecycle import clear_voice_memory_caches
@@ -424,7 +424,7 @@ class RuntimeLifecycleComponent:
             ):
                 self._filter_pocket_voices(
                     registry,
-                    voice_cloning_ready=pocket_model_ready(
+                    voice_cloning_ready=pocket_model.pocket_model_ready(
                         controller.settings.effective_tts_model
                     ),
                 )
@@ -451,7 +451,9 @@ class RuntimeLifecycleComponent:
                 backend_options["allow_download"] = False
             if controller.settings.speech_backend == "pocket-tts":
                 if (
-                    not pocket_model_ready(controller.settings.effective_tts_model)
+                    not pocket_model.pocket_model_ready(
+                        controller.settings.effective_tts_model
+                    )
                     and narrator_reference is not None
                     and str(narrator_reference) not in pocket_tts_preset_voices
                 ):

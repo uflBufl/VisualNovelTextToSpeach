@@ -711,7 +711,7 @@ class ModelDownloadUITest(unittest.TestCase):
         status = PocketPublicAssetsStatus(False, "Missing files")
         with (
             patch(
-                "vntts.model_download_ui.pocket_public_assets_status",
+                "vntts.speech.backends.pocket.model.pocket_public_assets_status",
                 side_effect=lambda _model: status,
             ),
             patch(
@@ -748,7 +748,7 @@ class ModelDownloadUITest(unittest.TestCase):
         ready = Mock()
         with (
             patch(
-                "vntts.model_download_ui.pocket_public_assets_status",
+                "vntts.speech.backends.pocket.model.pocket_public_assets_status",
                 return_value=PocketPublicAssetsStatus(True, "Ready"),
             ),
             patch(
@@ -924,7 +924,7 @@ class ModelDownloadUITest(unittest.TestCase):
             ),
             patch("vntts.model_download_ui.ensure_moss_cpp") as install,
             patch(
-                "vntts.model_download_ui.pocket_public_assets_status",
+                "vntts.speech.backends.pocket.model.pocket_public_assets_status",
                 return_value=PocketPublicAssetsStatus(True, "Ready"),
             ),
         ):
@@ -2069,12 +2069,15 @@ class ModelDownloadUITest(unittest.TestCase):
         installed = {None}
         with (
             patch(
-                "vntts.model_download_ui.pocket_public_assets_status",
+                "vntts.speech.backends.pocket.model.pocket_public_assets_status",
                 side_effect=lambda model: PocketPublicAssetsStatus(
                     model in installed, ""
                 ),
             ),
-            patch("vntts.model_download_ui.pocket_model_ready", return_value=False),
+            patch(
+                "vntts.speech.backends.pocket.model.pocket_model_ready",
+                return_value=False,
+            ),
             patch(
                 "vntts.model_download_ui.estimate_pocket_public_assets_download_size",
                 return_value=SnapshotSize("public", 16, 0, 16, 2, 0),
@@ -2118,7 +2121,7 @@ class ModelDownloadUITest(unittest.TestCase):
         setup = self.make_setup()
         with (
             patch(
-                "vntts.model_download_ui.pocket_public_assets_status",
+                "vntts.speech.backends.pocket.model.pocket_public_assets_status",
                 return_value=PocketPublicAssetsStatus(True, "Ready"),
             ),
             patch("vntts.model_download_ui.repair_pocket_runtime") as repair,
@@ -2140,7 +2143,7 @@ class ModelDownloadUITest(unittest.TestCase):
                 setup, "_inspect", return_value=SnapshotSize("public", 1, 0, 1, 1, 0)
             ),
             patch(
-                "vntts.model_download_ui.pocket_public_assets_status",
+                "vntts.speech.backends.pocket.model.pocket_public_assets_status",
                 return_value=PocketPublicAssetsStatus(False, "Model files are missing"),
             ),
         ):
@@ -2155,7 +2158,7 @@ class ModelDownloadUITest(unittest.TestCase):
     def test_closing_configured_prompt_restores_normal_model_downloads(self):
         setup = self.make_setup()
         with patch(
-            "vntts.model_download_ui.pocket_public_assets_status",
+            "vntts.speech.backends.pocket.model.pocket_public_assets_status",
             return_value=PocketPublicAssetsStatus(True, "Ready"),
         ):
             setup.request_ready(
@@ -2214,7 +2217,7 @@ class ModelDownloadUITest(unittest.TestCase):
         ready = Mock()
         with (
             patch(
-                "vntts.model_download_ui.pocket_public_assets_status",
+                "vntts.speech.backends.pocket.model.pocket_public_assets_status",
                 return_value=PocketPublicAssetsStatus(True, "Ready"),
             ),
             patch("vntts.model_download_ui.repair_pocket_runtime") as repair,
@@ -2245,7 +2248,7 @@ class ModelDownloadUITest(unittest.TestCase):
         with (
             patch.dict(os.environ, {"VNTTS_POCKET_TTS_RUNTIME": "runtime"}),
             patch(
-                "vntts.model_download_ui.pocket_public_assets_status",
+                "vntts.speech.backends.pocket.model.pocket_public_assets_status",
                 return_value=PocketPublicAssetsStatus(True, "Ready"),
             ),
             patch(
@@ -2288,7 +2291,7 @@ class ModelDownloadUITest(unittest.TestCase):
         setup.select_backend(POCKET_BACKEND, check=False)
         with (
             patch(
-                "vntts.model_download_ui.pocket_public_assets_status",
+                "vntts.speech.backends.pocket.model.pocket_public_assets_status",
                 return_value=PocketPublicAssetsStatus(True, "Ready"),
             ),
             patch("vntts.model_download_ui.repair_pocket_runtime") as repair,
@@ -2307,7 +2310,7 @@ class ModelDownloadUITest(unittest.TestCase):
         ready, cancel = Mock(), Mock()
         with (
             patch(
-                "vntts.model_download_ui.pocket_public_assets_status",
+                "vntts.speech.backends.pocket.model.pocket_public_assets_status",
                 return_value=PocketPublicAssetsStatus(True, "Ready"),
             ),
             patch("vntts.model_download_ui.repair_pocket_runtime"),
@@ -2337,7 +2340,7 @@ class ModelDownloadUITest(unittest.TestCase):
 
         with (
             patch(
-                "vntts.model_download_ui.pocket_public_assets_status",
+                "vntts.speech.backends.pocket.model.pocket_public_assets_status",
                 return_value=PocketPublicAssetsStatus(True, "Ready"),
             ),
             patch(
@@ -2397,7 +2400,7 @@ class ModelDownloadUITest(unittest.TestCase):
         later_ready, later_cancel = Mock(), Mock()
         with (
             patch(
-                "vntts.model_download_ui.pocket_public_assets_status",
+                "vntts.speech.backends.pocket.model.pocket_public_assets_status",
                 return_value=PocketPublicAssetsStatus(True, "Ready"),
             ),
             patch("vntts.model_download_ui.repair_pocket_runtime"),
@@ -2432,7 +2435,7 @@ class ModelDownloadUITest(unittest.TestCase):
                 side_effect=AssertionError("Weight metadata must not be inspected"),
             ) as inspect,
             patch(
-                "vntts.model_download_ui.pocket_public_assets_status",
+                "vntts.speech.backends.pocket.model.pocket_public_assets_status",
                 return_value=PocketPublicAssetsStatus(False, "Model files are missing"),
             ),
             patch("vntts.model_download_ui.prepare_pocket_public_assets") as weights,
@@ -2467,7 +2470,7 @@ class ModelDownloadUITest(unittest.TestCase):
         ready = Mock()
         with (
             patch(
-                "vntts.model_download_ui.pocket_public_assets_status",
+                "vntts.speech.backends.pocket.model.pocket_public_assets_status",
                 return_value=PocketPublicAssetsStatus(True, "Ready"),
             ) as status,
             patch(
@@ -2510,7 +2513,7 @@ class ModelDownloadUITest(unittest.TestCase):
         status = PocketPublicAssetsStatus(False, "Missing files")
         with (
             patch(
-                "vntts.model_download_ui.pocket_public_assets_status",
+                "vntts.speech.backends.pocket.model.pocket_public_assets_status",
                 side_effect=lambda _model: status,
             ),
             patch(
@@ -2710,7 +2713,7 @@ class ModelDownloadUITest(unittest.TestCase):
         status = PocketPublicAssetsStatus(False, "Missing files")
         with (
             patch(
-                "vntts.model_download_ui.pocket_public_assets_status",
+                "vntts.speech.backends.pocket.model.pocket_public_assets_status",
                 side_effect=lambda _model: status,
             ),
             patch(
@@ -2758,7 +2761,7 @@ class ModelDownloadUITest(unittest.TestCase):
             setup = self.make_setup()
             ready, cancel = Mock(), Mock()
             with patch(
-                "vntts.model_download_ui.pocket_public_assets_status",
+                "vntts.speech.backends.pocket.model.pocket_public_assets_status",
                 return_value=PocketPublicAssetsStatus(True, "Ready"),
             ):
                 setup.request_ready(QWEN_BACKEND, ready, on_cancel=cancel)

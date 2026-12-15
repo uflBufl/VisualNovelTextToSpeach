@@ -198,7 +198,7 @@ from vntts.speaker_announcements import announcement_cue, announcement_label
 from vntts.speech.backends.coqui.engine import TTSEngine
 from vntts.speech.backends.fish.context import fish_context_instructions
 from vntts.speech.backends.fish.model import fish_gguf_requested
-from vntts.speech.backends.pocket.model import pocket_model_ready
+from vntts.speech.backends.pocket import model as pocket_model
 from vntts.speech.backends.streaming import PreparedStreamingSpeech
 from vntts.speech.contracts import SpeechBackend
 from vntts.speech.errors import TTSConfigurationError
@@ -1459,7 +1459,7 @@ class AppController:
                 and role not in self.narrator_fallback_speakers
                 and role not in registry.assignments
                 and role not in registry.voices
-                and pocket_model_ready(self.settings.effective_tts_model)
+                and pocket_model.pocket_model_ready(self.settings.effective_tts_model)
             ):
                 for catalog in snapshot.catalogs:
                     if catalog.game_id != "reverse1999":
@@ -6480,7 +6480,7 @@ class AppController:
             getattr(backend, "narrator_reference", None),
             registry.resolve("Narrator") if registry is not None else None,
             self.settings.speech_backend == "pocket-tts"
-            and pocket_model_ready(self.settings.effective_tts_model),
+            and pocket_model.pocket_model_ready(self.settings.effective_tts_model),
             self.settings.effective_speaker_announcement_mode,
         )
 

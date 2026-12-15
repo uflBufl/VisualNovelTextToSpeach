@@ -10,7 +10,7 @@ from vntts.pregeneration.jobs.voices import (
     resolve_pregeneration_settings,
 )
 from vntts.settings import AppSettings
-from vntts.speech.backends.pocket.model import pocket_model_ready
+from vntts.speech.backends.pocket import model as pocket_model
 from vntts.voice_library import VoiceLibrary
 
 
@@ -59,7 +59,8 @@ class VoiceReview:
             plan is not None
             and plan.synthesis_backend == "pocket-tts"
             and isinstance(plan.pocket_voice_cloning, bool)
-            and plan.pocket_voice_cloning != pocket_model_ready(plan.synthesis_model)
+            and plan.pocket_voice_cloning
+            != pocket_model.pocket_model_ready(plan.synthesis_model)
         )
 
     def needs_update(self, library: VoiceLibrary) -> bool:

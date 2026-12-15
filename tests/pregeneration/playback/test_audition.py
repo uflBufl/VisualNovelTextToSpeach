@@ -42,6 +42,7 @@ from vntts.pregeneration.playback.audition import (
     preview_identity,
 )
 from vntts.settings import AppSettings
+from vntts.speech.backends.pocket import model as pocket_model
 from vntts.speech.errors import TTSSynthesisError
 from vntts.speech.synthesis import (
     SynthesisCachePolicy,
@@ -374,7 +375,7 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
                 tts_profile="stable",
                 xtts_terms_accepted=True,
             )
-            with patch.object(audition_module, "pocket_model_ready") as pocket_ready:
+            with patch.object(pocket_model, "pocket_model_ready") as pocket_ready:
                 service.warmup(settings, cancel_event=Event())
                 self.assertFalse(factory.call_args.kwargs["allow_download"])
                 self.assertEqual(
@@ -430,9 +431,9 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
                 xtts_terms_accepted=True,
             )
             with (
-                patch.object(audition_module, "pocket_model_ready", return_value=True),
+                patch.object(pocket_model, "pocket_model_ready", return_value=True),
                 patch.object(
-                    audition_module,
+                    pocket_model,
                     "pocket_public_assets_status",
                     return_value=SimpleNamespace(ready=True),
                 ),
@@ -478,9 +479,9 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
             story = replace(plan, synthesis_backend="fish-s2-pro")
             service.generate(story, group, group.candidates[0].source_id)
             with (
-                patch.object(audition_module, "pocket_model_ready", return_value=False),
+                patch.object(pocket_model, "pocket_model_ready", return_value=False),
                 patch.object(
-                    audition_module,
+                    pocket_model,
                     "pocket_public_assets_status",
                     return_value=SimpleNamespace(ready=True),
                 ),
@@ -501,7 +502,7 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
         service = VoiceAuditionPreviewService(backend_factory=factory)
         self.addCleanup(service.close)
         with patch.object(
-            audition_module,
+            pocket_model,
             "pocket_public_assets_status",
             return_value=SimpleNamespace(ready=False),
         ):
@@ -971,12 +972,12 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
             try:
                 source = group.candidates[0].source_id
                 with patch.object(
-                    audition_module, "pocket_model_ready", return_value=False
+                    pocket_model, "pocket_model_ready", return_value=False
                 ):
                     service.generate(plan, group, source)
                 enabled = replace(plan, pocket_voice_cloning=True)
                 with patch.object(
-                    audition_module, "pocket_model_ready", return_value=True
+                    pocket_model, "pocket_model_ready", return_value=True
                 ):
                     service.generate(
                         enabled, group, source, text=group.alternate_sample_text

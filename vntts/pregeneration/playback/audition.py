@@ -78,10 +78,7 @@ from vntts.speech.backends.fish.model import (
     fish_model_identity,
     fish_runtime_source,
 )
-from vntts.speech.backends.pocket.model import (
-    pocket_model_ready,
-    pocket_public_assets_status,
-)
+from vntts.speech.backends.pocket import model as pocket_model
 from vntts.speech.lifecycle import shutdown_speech_backend
 from vntts.speech.synthesis import (
     SynthesisCachePolicy,
@@ -272,7 +269,8 @@ class BackendConfig(NamedTuple):
             backend,
             *_normalized_model_settings(backend, model, language, profile),
             # Pocket presets and clones share the currently installed model.
-            pocket_voice_cloning=backend == "pocket-tts" and pocket_model_ready(model),
+            pocket_voice_cloning=backend == "pocket-tts"
+            and pocket_model.pocket_model_ready(model),
             xtts_terms_accepted=backend == "coqui-xtts" and xtts_terms_accepted,
         )
 
@@ -447,7 +445,9 @@ class VoiceAuditionPreviewService:
             _raise_if_cancelled(cancellation)
             if (
                 settings.speech_backend == "pocket-tts"
-                and not pocket_public_assets_status(settings.effective_tts_model).ready
+                and not pocket_model.pocket_public_assets_status(
+                    settings.effective_tts_model
+                ).ready
             ):
                 return
             config = BackendConfig.for_preview(

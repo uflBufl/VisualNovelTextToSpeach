@@ -13,7 +13,7 @@ from vntts.pregeneration.jobs.voices import (
 from vntts.pregeneration.ui.confirmation import VoiceConfirmationPanel
 from vntts.pregeneration.ui.voice_review import VoiceReview
 from vntts.settings import AppSettings
-from vntts.speech.backends.pocket.model import pocket_model_ready
+from vntts.speech.backends.pocket import model as pocket_model
 from vntts.speech.presentation import (
     speech_configuration_label,
     speech_configuration_rows,
@@ -113,7 +113,7 @@ class NarratorController(QObject):
             for name in built_in_speakers(backend, model)
         )
         if isinstance(plan.voice_manifest, (str, bytes)) and (
-            backend != "pocket-tts" or pocket_model_ready(model)
+            backend != "pocket-tts" or pocket_model.pocket_model_ready(model)
         ):
             catalog = voice_catalog_for_manifest(
                 plan.voice_manifest, plan if isinstance(plan, VoicePlan) else None

@@ -21,7 +21,8 @@ from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
 from vntts.huggingface_assets import AssetProgress
 from vntts.huggingface_auth import sign_in_to_hub
-from vntts.speech.backends.pocket.model import pocket_model_ready, prepare_pocket_model
+from vntts.speech.backends.pocket import model as pocket_model
+from vntts.speech.backends.pocket.model import prepare_pocket_model
 from vntts.speech.errors import TTSConfigurationError
 from vntts.ui_text import copy_text
 
@@ -334,7 +335,7 @@ class PocketCloningPanel(HubSignInPanel):
         )
 
     def _complete(self, error: Exception | None) -> bool:
-        ready = error is None and pocket_model_ready(self.model_name)
+        ready = error is None and pocket_model.pocket_model_ready(self.model_name)
         if error is not None:
             self.status.setText(f"Unable to prepare Pocket voice cloning: {error}")
             self.retry_button.show()
@@ -390,7 +391,7 @@ class PocketSetupControl(QWidget):
         return self._ready
 
     def refresh(self) -> None:
-        ready = pocket_model_ready(self.model_name)
+        ready = pocket_model.pocket_model_ready(self.model_name)
         changed = self._ready != ready
         self._ready = ready
         self.status.setText(

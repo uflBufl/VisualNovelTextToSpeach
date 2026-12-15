@@ -1,30 +1,15 @@
 """Keep Pocket capability tests independent of locally downloaded models."""
 
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from unittest.mock import Mock, patch
 
 
 @contextmanager
 def pocket_model_readiness(ready: bool) -> Iterator[Mock]:
-    capability = Mock(return_value=ready)
-    with ExitStack() as stack:
-        for module in (
-            "controller",
-            "controller_components",
-            "dashboard_ui",
-            "game_narrator",
-            "game_narrator_ui",
-            "model_download_ui",
-            "speech.backends.pocket.model",
-            "pocket_setup_ui",
-            "pregeneration.playback.audition",
-            "pregeneration.ui.narrator",
-            "pregeneration.ui.voice_review",
-            "pregeneration.jobs.voices",
-            "speech.presentation",
-        ):
-            stack.enter_context(patch(f"vntts.{module}.pocket_model_ready", capability))
+    with patch(
+        "vntts.speech.backends.pocket.model.pocket_model_ready", return_value=ready
+    ) as capability:
         yield capability
 
 
@@ -33,16 +18,12 @@ def public_pocket_model_readiness(ready: bool = True) -> Iterator[Mock]:
     """Give UI tests a deterministic installed public model without network access."""
     from vntts.speech.backends.pocket.model import PocketPublicAssetsStatus
 
-    status = Mock(
+    with patch(
+        "vntts.speech.backends.pocket.model.pocket_public_assets_status",
         return_value=PocketPublicAssetsStatus(
             ready, "Ready" if ready else "Missing files"
-        )
-    )
-    with ExitStack() as stack:
-        for module in ("speech.backends.pocket.model", "model_download_ui"):
-            stack.enter_context(
-                patch(f"vntts.{module}.pocket_public_assets_status", status)
-            )
+        ),
+    ) as status:
         yield status
 
 

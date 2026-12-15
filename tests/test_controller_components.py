@@ -650,7 +650,10 @@ class ControllerComponentsTest(unittest.TestCase):
         reader.emergency_stop()
         old_stop = reader.stop_event
         with (
-            patch("vntts.controller.pocket_model_ready", return_value=True),
+            patch(
+                "vntts.speech.backends.pocket.model.pocket_model_ready",
+                return_value=True,
+            ),
             patch.object(
                 controller, "_canonical_observed_character", return_value="Alice"
             ),

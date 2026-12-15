@@ -2,8 +2,8 @@
 
 ## Test selection and runtime
 
-- [ ] Trace remaining dynamic dependencies in the Stories/Pocket selection from `2f59729b`. Cover computed `patch` targets in `tests/pocket_model_fixtures.py` and package discovery inside subprocess probes without treating sample test IDs as imports. Compare the controller and fixture separately and together.
-- [ ] Profile the remaining broad Stories selection by shard, including Qt setup and teardown. Check fixture rebuilds and unnecessary waits outside `qt-catalog` with paired runs on the same revision. Preserve test isolation and distinct assertions.
+- [ ] Distinguish sample IDs in `tests/test_ci_unittest_runner.py` from real test references in patches, imports and subprocess commands. Verify that changing a test named only in synthetic inventories no longer selects the runner tests.
+- [ ] Profile repeated tray and settings construction across `tests/test_app.py` before changing fixture ownership. Preserve the existing Qt cleanup checks and compare both application shards on the same revision.
 
 ## Windows native crash diagnostics
 

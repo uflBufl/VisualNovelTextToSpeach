@@ -102,7 +102,7 @@ from vntts.reference_transcripts import (
 from vntts.role_portrait import role_portrait, role_portraits
 from vntts.section_button import FlatButton
 from vntts.settings import AppSettings
-from vntts.speech.backends.pocket.model import pocket_model_ready
+from vntts.speech.backends.pocket import model as pocket_model
 from vntts.speech.presentation import engine_model_label, speech_model_label
 from vntts.theme import section_divider
 from vntts.tts_benchmark import create_backend
@@ -1672,7 +1672,7 @@ class GameNarratorDialog(QDialog):
             synthesis_language=settings.tts_language,
             synthesis_profile=settings.effective_tts_profile,
             pocket_voice_cloning=settings.speech_backend == "pocket-tts"
-            and pocket_model_ready(settings.effective_tts_model),
+            and pocket_model.pocket_model_ready(settings.effective_tts_model),
             xtts_terms_accepted=settings.xtts_terms_accepted,
             synthesis_controls_sha256="",
             groups=(group,),
@@ -2220,8 +2220,9 @@ class GameNarratorDialog(QDialog):
                 tts_speaker_wav=None if is_narrator(role) else settings.tts_speaker_wav
             )
             return
-        if settings.speech_backend == "pocket-tts" and not pocket_model_ready(
-            settings.effective_tts_model
+        if (
+            settings.speech_backend == "pocket-tts"
+            and not pocket_model.pocket_model_ready(settings.effective_tts_model)
         ):
             raise ValueError(
                 "Add voice cloning to Pocket TTS in Settings > Models before saving a game voice."
@@ -2435,7 +2436,9 @@ class GameNarratorDialog(QDialog):
                 self.settings_value.speech_backend,
                 self.settings_value.effective_tts_model,
                 self.settings_value.speech_backend == "pocket-tts"
-                and pocket_model_ready(self.settings_value.effective_tts_model),
+                and pocket_model.pocket_model_ready(
+                    self.settings_value.effective_tts_model
+                ),
             )
         self.tts_model_label.setText(
             "<b>Preview phrase</b> · "

@@ -22,7 +22,7 @@ from vntts.pregeneration.jobs.voices import (
     validated_player_voice_catalog,
     voice_catalog_for_manifest,
 )
-from vntts.speech.backends.pocket.model import pocket_model_ready
+from vntts.speech.backends.pocket import model as pocket_model
 
 if TYPE_CHECKING:
     from vntts.game_voice_inventory import GameVoiceReferenceSession
@@ -528,7 +528,7 @@ def _preview_plan(
                 settings.effective_tts_model,
                 settings.effective_tts_profile,
                 settings.speech_backend == "pocket-tts"
-                and pocket_model_ready(settings.effective_tts_model),
+                and pocket_model.pocket_model_ready(settings.effective_tts_model),
             )
         ).encode()
     ).hexdigest()
@@ -564,7 +564,7 @@ def _preview_plan(
         synthesis_language=settings.effective_tts_language,
         synthesis_profile=settings.effective_tts_profile,
         pocket_voice_cloning=settings.speech_backend == "pocket-tts"
-        and pocket_model_ready(settings.effective_tts_model)
+        and pocket_model.pocket_model_ready(settings.effective_tts_model)
         and not preset,
         xtts_terms_accepted=settings.xtts_terms_accepted,
         synthesis_controls_sha256=controls,

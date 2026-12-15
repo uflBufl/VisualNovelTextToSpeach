@@ -12,7 +12,7 @@ from vntts.release_backends import (
     speech_model_choice,
 )
 from vntts.settings import AppSettings
-from vntts.speech.backends.pocket.model import pocket_model_ready
+from vntts.speech.backends.pocket import model as pocket_model
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import (
     compatible_voice_binding,
@@ -131,7 +131,7 @@ def speech_configuration_rows(
         settings.speech_backend,
         settings.effective_tts_model,
         pocket_cloning=settings.speech_backend == "pocket-tts"
-        and pocket_model_ready(settings.effective_tts_model),
+        and pocket_model.pocket_model_ready(settings.effective_tts_model),
     )
     return (
         (
@@ -324,7 +324,7 @@ def speech_configuration_label(
             settings.speech_backend,
             settings.effective_tts_model,
             pocket_cloning=settings.speech_backend == "pocket-tts"
-            and pocket_model_ready(settings.effective_tts_model),
+            and pocket_model.pocket_model_ready(settings.effective_tts_model),
         )
         + f"\nConfigured model: {settings.effective_tts_model or '(automatic)'}"
     )

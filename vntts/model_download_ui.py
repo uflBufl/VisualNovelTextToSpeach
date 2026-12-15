@@ -80,10 +80,9 @@ from vntts.speech.backends.moss.cpp_installation import (
     managed_download_space,
     moss_cpp_requested,
 )
+from vntts.speech.backends.pocket import model as pocket_model
 from vntts.speech.backends.pocket.model import (
     estimate_pocket_public_assets_download_size,
-    pocket_model_ready,
-    pocket_public_assets_status,
     prepare_pocket_public_assets,
     repair_pocket_runtime,
 )
@@ -305,7 +304,9 @@ class ModelSetup(QObject):
         if self.backend in POCKET_CLONING_MODELS:
             if self._cloning_panel is None:
                 self._checked = True
-                self._ready = pocket_model_ready(POCKET_CLONING_MODELS[self.backend])
+                self._ready = pocket_model.pocket_model_ready(
+                    POCKET_CLONING_MODELS[self.backend]
+                )
                 self.changed.emit()
             return
         if self.backend in POCKET_MODELS and self._repair_reason:
@@ -412,7 +413,7 @@ class ModelSetup(QObject):
         if backend in {POCKET_BACKEND, "fish-s2-pro"}:
             backend = _setup_choice(backend, model_name)
         if backend in POCKET_CLONING_MODELS:
-            return POCKET_BACKEND in self.models and pocket_model_ready(
+            return POCKET_BACKEND in self.models and pocket_model.pocket_model_ready(
                 POCKET_CLONING_MODELS[backend]
             )
         if backend in {*POCKET_MODELS, QWEN_BACKEND} and backend not in self.models:
@@ -422,7 +423,9 @@ class ModelSetup(QObject):
                 self._repair_reason and not self._repair_verified
             ):
                 return False
-            return pocket_public_assets_status(speech_model_selection(backend)[1]).ready
+            return pocket_model.pocket_public_assets_status(
+                speech_model_selection(backend)[1]
+            ).ready
         if backend == QWEN_BACKEND:
             return qwen_assets_status(cache_dir=self.cache_dir).ready
         if backend is None:
@@ -796,7 +799,9 @@ class ModelSetup(QObject):
         if backend in {COQUI_BACKEND, "chatterbox-nano"}:
             return SnapshotSize("configured", None, None, None, 0, 0)
         if backend in POCKET_MODELS:
-            status = pocket_public_assets_status(speech_model_selection(backend)[1])
+            status = pocket_model.pocket_public_assets_status(
+                speech_model_selection(backend)[1]
+            )
             if status.ready:
                 return status.snapshot or SnapshotSize("public", None, None, 0, 1, 1)
             return estimate_pocket_public_assets_download_size(
@@ -1129,7 +1134,9 @@ class ModelSetup(QObject):
                     progress=owner.report,
                     model_name=speech_model_selection(backend)[1],
                 )
-                status = pocket_public_assets_status(speech_model_selection(backend)[1])
+                status = pocket_model.pocket_public_assets_status(
+                    speech_model_selection(backend)[1]
+                )
                 if not status.ready:
                     raise RuntimeError(
                         status.reason or "Pocket model verification failed"

@@ -83,7 +83,7 @@ from vntts.reference_transcripts import (
     resolve_candidate_transcript,
 )
 from vntts.settings import AppSettings
-from vntts.speech.backends.pocket.model import pocket_model_ready
+from vntts.speech.backends.pocket import model as pocket_model
 from vntts.speech.profiles import default_tts_profile, get_tts_profile
 from vntts.story_voice_references import (
     catalog_reference_exists,
@@ -2840,7 +2840,7 @@ def _saved_original_source(
 def _public_pocket_mode(settings: AppSettings) -> bool:
     return bool(
         settings.speech_backend == "pocket-tts"
-        and not pocket_model_ready(settings.effective_tts_model)
+        and not pocket_model.pocket_model_ready(settings.effective_tts_model)
     )
 
 
@@ -3704,7 +3704,7 @@ def _synthesis_controls(settings: AppSettings) -> SynthesisControls:
             else settings.tts_profile
         ),
         "pocket_voice_cloning": (
-            pocket_model_ready(settings.effective_tts_model)
+            pocket_model.pocket_model_ready(settings.effective_tts_model)
             if settings.speech_backend == "pocket-tts"
             else None
         ),

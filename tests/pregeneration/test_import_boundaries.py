@@ -16,13 +16,36 @@ import sys
 sys.path.insert(0, sys.argv[1])
 from vntts.pregeneration import jobs, playback, state
 
-for package in (jobs, playback):
-    for module in pkgutil.walk_packages(package.__path__, package.__name__ + "."):
+for modules in (
+    pkgutil.walk_packages(jobs.__path__, "vntts.pregeneration.jobs."),
+    pkgutil.walk_packages(playback.__path__, "vntts.pregeneration.playback."),
+):
+    for module in modules:
         importlib.import_module(module.name)
         for forbidden in ("PySide6", "vntts.pregeneration.ui"):
             if forbidden in sys.modules:
                 raise AssertionError(f"{module.name} loaded {forbidden}")
 """
+        self.run_probe(probe)
+
+    def test_pocket_readiness_fixture_does_not_import_desktop_consumers(self):
+        self.run_probe("""
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from tests.pocket_model_fixtures import pocket_model_readiness, public_pocket_model_readiness
+
+with pocket_model_readiness(True), public_pocket_model_readiness(False):
+    from vntts.speech.backends.pocket import model
+    assert model.pocket_model_ready()
+    assert not model.pocket_public_assets_status().ready
+
+for name in ("PySide6", "vntts.controller", "vntts.pregeneration.ui"):
+    if name in sys.modules:
+        raise AssertionError(f"Pocket test fixture loaded {name}")
+""")
+
+    def run_probe(self, probe):
         result = subprocess.run(
             [
                 sys.executable,
