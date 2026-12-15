@@ -38,21 +38,11 @@ from vntts.capture.provenance import (
     CaptureProvenance,
     sanitize_capture_geometry,
 )
-from vntts.diagnostics import macos_permission_warnings
 from vntts.document_identity import is_lowercase_sha256, sha256_file
 from vntts.fatal_crashes import fatal_crash_report
 from vntts.json_types import decode_json, has_schema_version
 from vntts.numeric_values import optional_finite_number
-from vntts.ocr.regions import (
-    CAPTURE_COORDINATE_SPACE,
-    CaptureRegionNeedsCalibration,
-    get_dialog_region,
-)
-from vntts.ocr.review import OCR_REVIEW_SCHEMA_VERSION, OCRReviewMetadata
-from vntts.onboarding import probe_audio_output, probe_tesseract
 from vntts.path_safety import open_regular_binary
-from vntts.profiles import GameProfileStore, resolve_story_region
-from vntts.settings import AppSettings
 from vntts.support_timeline_acquisition import (
     INPUT_DIAGNOSTIC_FIELDS,
     PREROUTE_DIAGNOSTIC_REASONS,
@@ -60,13 +50,15 @@ from vntts.support_timeline_acquisition import (
     sanitize_input_diagnostics,
 )
 from vntts.versioned_json import read_versioned_json
-from vntts.voice_library import VoiceLibrary
 
 if TYPE_CHECKING:
+    from vntts.profiles import GameProfileStore
     from vntts.reading_diagnostics import (
         ReadingDiagnosticSession,
         SavedDiagnosticSession,
     )
+    from vntts.settings import AppSettings
+    from vntts.voice_library import VoiceLibrary
 
 SupportDocument = dict[str, object]
 SupportEntries = list[SupportDocument]
@@ -3109,6 +3101,8 @@ class SupportBundleBuilder:
         profile_store_loader: Callable[[], GameProfileStore] | None = None,
         progress: Callable[[str], None] | None = None,
     ) -> None:
+        from vntts.profiles import GameProfileStore
+
         self.settings = settings
         self.active_settings = settings if active_settings is None else active_settings
         self.event_log = event_log
@@ -3271,6 +3265,13 @@ def collect_capture_configuration(
     settings: AppSettings, profile_store: GameProfileStore
 ) -> SupportDocument:
     """Report effective capture permissions and geometry without target names or paths."""
+    from vntts.ocr.regions import (
+        CAPTURE_COORDINATE_SPACE,
+        CaptureRegionNeedsCalibration,
+        get_dialog_region,
+    )
+    from vntts.profiles import resolve_story_region
+
     report: SupportDocument = {
         "discover_text_layouts_enabled": settings.discover_text_layouts,
         "profile_selected": settings.active_profile_id is not None,
@@ -3625,6 +3626,8 @@ def _ocr_metric_average(values: Sequence[int | float]) -> int | float | None:
 
 
 def collect_ocr_metrics(directory: str | Path) -> SupportDocument:
+    from vntts.ocr.review import OCR_REVIEW_SCHEMA_VERSION, OCRReviewMetadata
+
     directory = Path(directory).expanduser()
     confidences: list[float] = []
     attempts: list[int] = []
@@ -3741,6 +3744,10 @@ def collect_build_identity() -> SupportDocument:
 
 
 def collect_dependency_status() -> SupportDocument:
+    # First-PCM logging imports this module on the playback thread.
+    from vntts.diagnostics import macos_permission_warnings
+    from vntts.onboarding import probe_audio_output, probe_tesseract
+
     modules = (
         "PySide6",
         "PIL",

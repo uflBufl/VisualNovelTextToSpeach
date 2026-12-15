@@ -44,6 +44,20 @@ for name in ("vntts.speech.worker.{excluded}", "PySide6", "torch", "mlx"):
 """
                 )
 
+    def test_first_pcm_logging_does_not_load_desktop_setup(self):
+        self.run_probe(
+            """
+from vntts.audio.lifecycle import record_audio_lifecycle
+
+record_audio_lifecycle("first-pcm")
+from vntts.support import audio_lifecycle_log
+assert audio_lifecycle_log.snapshot()[-1]["operation"] == "first-pcm"
+for name in ("vntts.onboarding", "vntts.settings", "vntts.ocr.review"):
+    if name in sys.modules:
+        raise AssertionError(f"Unexpected import of {name}")
+"""
+        )
+
     def run_probe(self, body, *flags):
         root = Path(__file__).resolve().parents[3]
         result = subprocess.run(
