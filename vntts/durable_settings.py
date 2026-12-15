@@ -39,6 +39,7 @@ from vntts.versioned_json import (
 if TYPE_CHECKING:
     from vntts.application_lifecycle import ApplicationLifecycle
     from vntts.configuration_apply import _Controller, _Dashboard, _Signals
+    from vntts.reading.ui.preparation import PreparationReadingSession
     from vntts.support import RuntimeSupportLog
 
 
@@ -279,6 +280,7 @@ class DurableSettingsMixin:
         controller: _Controller
         dashboard: _Dashboard
         lifecycle: ApplicationLifecycle
+        preparation_reading: PreparationReadingSession
         profile_store: GameProfileStore
         signals: _Signals
         onboarding_wizard: _OnboardingWizard | None
@@ -305,10 +307,6 @@ class DurableSettingsMixin:
         def _onboarding_runtime_settings(
             self, settings: AppSettings
         ) -> AppSettings: ...
-
-        def _retain_preparation_reading(self, settings: AppSettings) -> None: ...
-
-        def _bind_preparation_callbacks(self) -> None: ...
 
         def prepare_reading(
             self,
@@ -733,8 +731,8 @@ class DurableSettingsMixin:
             candidate.capture_mode, candidate.game_window_title
         ):
             reading_settings = self._onboarding_runtime_settings(candidate)
-            self._retain_preparation_reading(reading_settings)
-            self._bind_preparation_callbacks()
+            self.preparation_reading.retain(reading_settings)
+            self.preparation_reading.bind()
         self._onboarding_reading_settings = None
         self._update_auto_advance_action()
         # A recorded-audio test can succeed before the live reader is initialized.

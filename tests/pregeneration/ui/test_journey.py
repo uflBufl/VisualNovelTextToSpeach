@@ -532,10 +532,12 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                     )
                 dialog.reading.runner.start(lambda: result)
                 settings = dialog.runtime_playback_settings()
-                tray._retain_preparation_reading(settings)
-                identity = tray._reading_pack_identity(settings)
+                tray.controller.settings = settings
+                tray.preparation_reading.retain(settings)
+                tray.preparation_reading.bind()
+                description = tray.controller.speech_backend.progress_wait_description
                 self.application.processEvents()
-                self.assertIsNone(tray._preparation_wait_description(identity))
+                self.assertIsNone(description())
                 changed = Mock()
                 dialog.activityChanged.connect(changed)
 
@@ -551,14 +553,14 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                         dialog.runtime_playback_settings().live_sequence_plan, str(plan)
                     )
                 self.assertTrue(dialog.audio_run.runner.active)
-                self.assertIsNone(tray._preparation_wait_description(identity))
+                self.assertIsNone(description())
 
                 self._run_tasks(pool, 1)
                 self.assertFalse(dialog.has_pending_work())
                 self.assertIs(tray.pregeneration_dialog, dialog)
                 self.assertIn(
                     "Preparation is stopped",
-                    tray._preparation_wait_description(identity),
+                    description(),
                 )
 
     def test_sequence_terminal_does_not_finish_foreground_cancellation(self):

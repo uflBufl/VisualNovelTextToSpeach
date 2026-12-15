@@ -134,6 +134,7 @@ from vntts.reading.live import LiveDialogReader, ScreenObservation  # noqa: E402
 from vntts.reading.sequence.status import SequenceUnavailableReason  # noqa: E402
 from vntts.reading.tracking import SpeechChunk  # noqa: E402
 from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
+from vntts.reading.ui.preparation import reading_pack_identity  # noqa: E402
 from vntts.reading.ui.scope import StoryMatchPrompt  # noqa: E402
 from vntts.settings import (  # noqa: E402
     AppSettings,
@@ -2724,7 +2725,7 @@ class TrayApplicationTest(unittest.TestCase):
         controller.toggle_live.return_value = True
         if selected:
             controller.settings = progress
-            tray._retain_preparation_reading(progress)
+            tray.preparation_reading.retain(progress)
         return tray, controller, preparation, progress
 
     def test_required_preparation_without_runtime_never_reads_old_pack(self):
@@ -2810,8 +2811,8 @@ class TrayApplicationTest(unittest.TestCase):
                     effective = tray._runtime_settings()
                     self.assertEqual(getattr(effective, name), value)
                     self.assertEqual(
-                        tray._reading_pack_identity(effective),
-                        tray._reading_pack_identity(progress),
+                        reading_pack_identity(effective),
+                        reading_pack_identity(progress),
                     )
                     self.assertEqual(
                         tray._reading_source_choice(),
@@ -2853,8 +2854,8 @@ class TrayApplicationTest(unittest.TestCase):
                     controller.toggle_live.assert_called_once_with()
                     controller.start.assert_not_called()
                     self.assertEqual(
-                        tray._reading_pack_identity(tray._runtime_settings()),
-                        tray._reading_pack_identity(progress),
+                        reading_pack_identity(tray._runtime_settings()),
+                        reading_pack_identity(progress),
                     )
                     self.assertFalse(tray.lifecycle.busy)
                     self.assertIsNone(tray.last_controller_error)
@@ -2873,13 +2874,13 @@ class TrayApplicationTest(unittest.TestCase):
                 )
                 controller.settings = progress
                 preparation.runtime_playback_settings.return_value = progress
-                tray._retain_preparation_reading(progress)
+                tray.preparation_reading.retain(progress)
                 tray.settings = tray.settings.updated(auto_advance_enabled=True)
                 effective = tray._runtime_settings()
                 self.assertEqual(effective.live_sequence_mode, mode)
                 self.assertEqual(
-                    tray._reading_pack_identity(effective),
-                    tray._reading_pack_identity(progress),
+                    reading_pack_identity(effective),
+                    reading_pack_identity(progress),
                 )
                 tray.pregeneration_dialog = None
                 tray.shutdown()
@@ -2903,8 +2904,8 @@ class TrayApplicationTest(unittest.TestCase):
                     controller.settings = progress
                     controller.is_live_running = live
                     preparation.runtime_playback_settings.return_value = progress
-                    tray._retain_preparation_reading(progress)
-                    tray._bind_preparation_callbacks()
+                    tray.preparation_reading.retain(progress)
+                    tray.preparation_reading.bind()
                     backend = controller.speech_backend
                     wait_callback = backend.progress_wait_request
                     controller.story_cursor_lock = Lock()
@@ -2942,8 +2943,8 @@ class TrayApplicationTest(unittest.TestCase):
                         "line", "digest"
                     )
                     self.assertEqual(
-                        tray._reading_pack_identity(controller.settings),
-                        tray._reading_pack_identity(progress),
+                        reading_pack_identity(controller.settings),
+                        reading_pack_identity(progress),
                     )
                     tray.pregeneration_dialog = None
                     tray.shutdown()
@@ -2989,9 +2990,10 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertEqual(controller.settings.live_sequence_mode, "off")
             self.assertIsNone(controller.settings.live_sequence_plan)
             self.assertEqual(
-                tray._prepared_sequence_reason, SequenceUnavailableReason.NOT_READY
+                tray.preparation_reading.sequence_reason,
+                SequenceUnavailableReason.NOT_READY,
             )
-            tray._bind_preparation_callbacks()
+            tray.preparation_reading.bind()
             tray._apply_controller_action_state()
             controller.set_sequence_unavailable_reason.assert_called_with(
                 SequenceUnavailableReason.NOT_READY
@@ -3004,10 +3006,10 @@ class TrayApplicationTest(unittest.TestCase):
             other = pending.updated(generated_audio_manifest=str(other_audio))
             preparation.runtime_playback_settings.return_value = other
             controller.settings = other
-            tray._retain_preparation_reading(other)
-            tray._bind_preparation_callbacks()
+            tray.preparation_reading.retain(other)
+            tray.preparation_reading.bind()
             controller.set_sequence_unavailable_reason.assert_called_with(None)
-            self.assertIsNone(tray._prepared_sequence_reason)
+            self.assertIsNone(tray.preparation_reading.sequence_reason)
             tray.pregeneration_dialog = None
             tray.shutdown()
 
@@ -3042,8 +3044,8 @@ class TrayApplicationTest(unittest.TestCase):
                     self.application.processEvents()
             self.assertEqual(pool.tasks, [])
             self.assertEqual(
-                tray._reading_pack_identity(controller.settings),
-                tray._reading_pack_identity(progress),
+                reading_pack_identity(controller.settings),
+                reading_pack_identity(progress),
             )
             controller.toggle_live.assert_called_once_with()
             self.assertTrue(tray._runtime_control_state().ready)
@@ -3107,9 +3109,9 @@ class TrayApplicationTest(unittest.TestCase):
                 self.assertEqual(start.call_args.args[2], ordinary)
                 controller.settings = ordinary
                 tray._initial_start_finished(True, None)
-            self.assertIsNone(tray._prepared_settings)
-            self.assertIsNone(tray._progressive_runtime_settings())
-            self.assertFalse(tray._progress_preparation_active)
+            self.assertIsNone(tray.preparation_reading.selected)
+            self.assertIsNone(tray.preparation_reading.progressive_settings())
+            self.assertFalse(tray.preparation_reading.preparing)
             self.assertEqual(tray._runtime_settings(), ordinary)
             self.assertEqual(preparation.runtime_playback_settings(), progress)
             tray.pregeneration_dialog = None
@@ -5404,10 +5406,8 @@ class TrayApplicationTest(unittest.TestCase):
         controller.toggle_live.assert_not_called()
         tray.pregeneration_dialog = Mock()
         tray.pregeneration_dialog.has_pending_work.return_value = True
-        with (
-            patch.object(tray.voice_auditions, "suspend") as suspend,
-            patch.object(tray, "_preparation_runtime_settings", return_value=None),
-        ):
+        tray.pregeneration_dialog.runtime_playback_settings.return_value = None
+        with patch.object(tray.voice_auditions, "suspend") as suspend:
             tray.prepare_reading(require_preparation=True)
             suspend.assert_not_called()
         tray.pregeneration_dialog = None
@@ -12268,15 +12268,24 @@ class TrayApplicationTest(unittest.TestCase):
         tray.settings = controller.settings = tray.settings.updated(
             capture_mode="window", game_window_title="Game"
         )
-        tray._reading_window_retry_settings = tray.settings.updated(
-            story_index="selected-story.jsonl"
+        root = Path(self.enterContext(TemporaryDirectory()))
+        story = root / "selected-story.jsonl"
+        manifest = root / "selected-audio.json"
+        story.touch()
+        manifest.touch()
+        selected = tray.settings.updated(
+            story_index=str(story), generated_audio_manifest=str(manifest)
         )
-        tray._prepared_base_settings = tray.settings
-        tray._prepared_settings = tray._reading_window_retry_settings.updated(
-            generated_audio_manifest="selected-audio.json"
-        )
-        tray._prepared_sequence_reason = SequenceUnavailableReason.MANUAL_BOUNDARY
-        tray._progress_preparation_active = True
+        tray._reading_window_retry_settings = selected
+        panel = Mock()
+        panel.runtime_playback_settings.return_value = selected
+        panel.has_pending_work.return_value = True
+        with patch.object(tray, "pregeneration_dialog", panel):
+            tray.preparation_reading.retain(
+                selected, sequence_reason=SequenceUnavailableReason.MANUAL_BOUNDARY
+            )
+        self.assertTrue(tray.preparation_reading.preparing)
+        self.assertEqual(tray._runtime_settings().story_index, str(story))
         tray._reading_window_hint = "Open the game or choose another window."
         pool = ManualThreadPool()
         tray.configuration_runner.thread_pool = pool
@@ -12286,9 +12295,9 @@ class TrayApplicationTest(unittest.TestCase):
         pool.run_next()
         self.application.processEvents()
         self.assertIsNone(tray._reading_window_retry_settings)
-        self.assertIsNone(tray._prepared_settings)
-        self.assertIsNone(tray._prepared_sequence_reason)
-        self.assertFalse(tray._progress_preparation_active)
+        self.assertIsNone(tray.preparation_reading.selected)
+        self.assertIsNone(tray.preparation_reading.sequence_reason)
+        self.assertFalse(tray.preparation_reading.preparing)
         self.assertIsNone(tray._runtime_settings().story_index)
         self.assertIsNone(tray._runtime_settings().generated_audio_manifest)
         with patch.object(tray, "run_onboarding") as setup:

@@ -211,6 +211,13 @@ from vntts.reading.live import ScreenObservation
 from vntts.reading.sequence.status import SequenceUnavailableReason
 from vntts.reading.stop import ReadingStop, ReadingStopCoordinator, stop_reading
 from vntts.reading.ui.areas import ReadingAreas, ReadingAreasSummary
+from vntts.reading.ui.preparation import (
+    PreparationReadingSession,
+    ordinary_runtime_settings,
+    playback_source,
+    preparation_audio_identity,
+    reading_pack_identity,
+)
 from vntts.reading.ui.scope import LiveScopeController
 from vntts.reading_diagnostics import (
     DiagnosticSessionEntry,
@@ -378,7 +385,6 @@ class AppSignals(QObject):
     read_requested = Signal()
     live_requested = Signal()
     unknown_speaker = Signal(str)
-    preparation_line = Signal(object, object, bool, str, str)
 
 
 class SettingsDialog(QDialog):
@@ -1864,7 +1870,6 @@ class _OnboardingModelSetupRequired(RuntimeError):
 
 class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     controller: AppController
-    _progress_preparation_active: bool
     dashboard: ControlDashboard
     diagnostics_dialog: DiagnosticsDialog | None
     signals: AppSignals
@@ -1963,11 +1968,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             except OSError:
                 pass
         set_north_theme_mode(application, self.settings.theme_mode)
-        self._prepared_settings: AppSettings | None = None
-        self._prepared_sequence_reason: SequenceUnavailableReason | None = None
-        self._prepared_base_settings: AppSettings | None = None
-        self._preparation_reading_session: object | None = object()
-        runtime_settings = self._runtime_settings()
+        runtime_settings = ordinary_runtime_settings(self.settings)
         self.profile_store = profile_store or GameProfileStore.load()
         if uses_saved_settings:
             settings_elapsed_ms = (perf_counter() - settings_started) * 1000
@@ -2138,6 +2139,12 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.diagnostics_refresh_generation = 0
         self.readiness_dialog: ReadinessDialog | None = None
         self.pregeneration_dialog: OfflineAudioPreparationDialog | None = None
+        self.preparation_reading = PreparationReadingSession(
+            self,
+            self.controller,
+            preferences=lambda: self.settings,
+            panel=lambda: self.pregeneration_dialog,
+        )
         self._story_importer: Reverse1999GameImporter | None = None
         self.support_dialog: SupportCenterDialog | None = None
         self.voice_editor = VoiceEditorController(self)
@@ -2367,9 +2374,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.toggle_live, Qt.ConnectionType.QueuedConnection
         )
         self.signals.unknown_speaker.connect(self.speaker_mapping.offer)
-        self.signals.preparation_line.connect(
-            self._forward_preparation_line, Qt.ConnectionType.QueuedConnection
-        )
         self.application.aboutToQuit.connect(self.shutdown)
         current_sequence_status = getattr(
             self.controller, "get_live_sequence_status", None
@@ -2818,260 +2822,19 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.set_status("Audio playback is available. Retry playback to continue.")
         return True
 
-    @staticmethod
-    def _playback_source(settings: AppSettings) -> tuple[str | None, ...]:
-        return (
-            settings.active_profile_id,
-            *capture_target_identity(settings.capture_mode, settings.game_window_title),
-            *TrayApplication._reading_pack_identity(settings),
-            settings.live_speaker_corpus,
-        )
-
     def _runtime_settings(self, settings: AppSettings | None = None) -> AppSettings:
-        settings = self.settings if settings is None else settings
-        base = self._prepared_base_settings
-        if base is None or self._playback_source(settings) != self._playback_source(
-            base
-        ):
-            had_prepared_settings = self._prepared_settings is not None
-            self._prepared_base_settings = base = settings
-            self._progress_preparation_active = False
-            self._prepared_sequence_reason = None
-            self._prepared_settings = None
-            if had_prepared_settings:
-                self._clear_preparation_reading_position()
-        prepared = self._prepared_settings
-        if prepared is None:
-            return (
-                settings
-                if settings.live_sequence_plan
-                or settings.live_sequence_mode != "audio-auto"
-                else settings.updated(live_sequence_mode="off")
-            )
-        if (
-            settings.force_live_narrator != base.force_live_narrator
-            or settings.live_sequence_mode != base.live_sequence_mode
-        ):
-            # Preference edits change routing, not the selected preparation.
-            prepared = prepared.updated(
-                force_live_narrator=(
-                    settings.force_live_narrator
-                    if settings.force_live_narrator != base.force_live_narrator
-                    else prepared.force_live_narrator
-                ),
-                live_sequence_mode=(
-                    settings.live_sequence_mode
-                    if settings.live_sequence_mode != base.live_sequence_mode
-                    else prepared.live_sequence_mode
-                ),
-            )
-            self._prepared_settings = prepared
-            self._prepared_base_settings = settings
-        files = tuple(
-            Path(path) for path in self._reading_pack_identity(prepared) if path
-        )
-        if any(not path.is_file() for path in files):
-            logging.getLogger(__name__).warning(
-                "Prepared playback files are missing; retaining user preferences: %s",
-                prepared.game_pack,
-            )
-            self._prepared_settings = None
-            self._clear_preparation_reading_position()
-            return settings
-        return settings.updated(
-            game_pack=prepared.game_pack,
-            story_index=prepared.story_index,
-            voice_manifest=prepared.voice_manifest,
-            live_sequence_plan=prepared.live_sequence_plan,
-            generated_audio_manifest=prepared.generated_audio_manifest,
-            live_speaker_corpus=prepared.live_speaker_corpus,
-            live_sequence_mode=prepared.live_sequence_mode,
-            force_live_narrator=prepared.force_live_narrator,
-        )
-
-    def _preparation_runtime_settings(self) -> AppSettings | None:
-        dialog = self.pregeneration_dialog
-        factory = getattr(dialog, "runtime_playback_settings", None)
-        if not callable(factory):
-            return None
-        candidate = factory()
-        return candidate if isinstance(candidate, AppSettings) else None
-
-    def _progressive_runtime_settings(self) -> AppSettings | None:
-        settings = self._runtime_settings()
-        return (
-            settings
-            if self._prepared_settings is not None
-            and settings.game_pack is None
-            and settings.generated_audio_manifest
-            else None
-        )
-
-    def _retain_preparation_reading(
-        self,
-        settings: AppSettings,
-        *,
-        sequence_reason: SequenceUnavailableReason | None = None,
-    ) -> None:
-        previous = self._prepared_settings
-        source_changed = previous is not None and self._reading_pack_identity(
-            previous
-        ) != self._reading_pack_identity(settings)
-        if self._reading_pack_identity(settings) == self._reading_pack_identity(
-            self.settings
-        ):
-            self._prepared_settings = None
-            self._prepared_base_settings = None
-            self._prepared_sequence_reason = None
-            self._progress_preparation_active = False
-            if source_changed:
-                self._clear_preparation_reading_position()
-            return
-        self._prepared_base_settings = self.settings
-        self._prepared_settings = settings
-        self._prepared_sequence_reason = (
-            sequence_reason if settings.live_sequence_plan is None else None
-        )
-        candidate = self._preparation_runtime_settings()
-        self._progress_preparation_active = bool(
-            candidate is not None
-            and self._preparation_audio_identity(candidate)
-            == self._preparation_audio_identity(settings)
-            and self.pregeneration_dialog is not None
-            and self.pregeneration_dialog.has_pending_work()
-        )
-        if source_changed:
-            self._clear_preparation_reading_position()
-
-    def _preparation_sequence_reason(self) -> SequenceUnavailableReason | None:
-        getter = getattr(
-            self.pregeneration_dialog, "runtime_sequence_unavailable_reason", None
-        )
-        reason = getter() if callable(getter) else None
-        return reason if isinstance(reason, SequenceUnavailableReason) else None
-
-    def _bind_preparation_callbacks(self) -> None:
-        settings = self._progressive_runtime_settings()
-        loaded = getattr(self.controller, "settings", None)
-        backend = getattr(self.controller, "speech_backend", None)
-        if (
-            settings is None
-            or not isinstance(loaded, AppSettings)
-            or self._reading_pack_identity(loaded)
-            != self._reading_pack_identity(settings)
-            or backend is None
-        ):
-            return
-        setter = getattr(self.controller, "set_sequence_unavailable_reason", None)
-        if callable(setter):
-            setter(self._prepared_sequence_reason)
-        source = self._reading_pack_identity(settings)
-        notify = partial(
-            self.signals.preparation_line.emit,
-            source,
-            self._preparation_reading_session,
-        )
-        backend.progress_wait_request = partial(notify, True)
-        backend.progress_line_observed = partial(notify, False)
-        backend.progress_wait_description = partial(
-            self._preparation_wait_description, source
-        )
-
-    def _clear_preparation_reading_position(self) -> None:
-        clear = getattr(self.pregeneration_dialog, "clear_reading_position", None)
-        if callable(clear):
-            clear()
-
-    def _resume_preparation_reading(self) -> None:
-        if self._preparation_reading_session is None:
-            self._preparation_reading_session = object()
-            self._bind_preparation_callbacks()
-
-    def _forward_preparation_line(
-        self,
-        source: object,
-        session: object,
-        prioritize: bool,
-        line_id: str,
-        text_sha256: str,
-    ) -> None:
-        # A queued observation can arrive after Stop and even after a restart.
-        if (
-            self.lifecycle.shutting_down
-            or session is None
-            or session is not self._preparation_reading_session
-        ):
-            return
-        settings = self._progressive_runtime_settings()
-        candidate = self._preparation_runtime_settings()
-        if (
-            settings is None
-            or candidate is None
-            or source != self._reading_pack_identity(settings)
-            or self._preparation_audio_identity(candidate)
-            != self._preparation_audio_identity(settings)
-        ):
-            return
-        dialog = self.pregeneration_dialog
-        assert dialog is not None
-        if prioritize:
-            if dialog.has_pending_work():
-                dialog.prioritize_line(line_id, text_sha256)
-        else:
-            dialog.readingLineObserved.emit(line_id, text_sha256)
-
-    def _preparation_wait_description(self, source: object) -> str | None:
-        # Playback workers read only session data; Qt panels belong to the UI thread.
-        settings = self._prepared_settings
-        if (
-            settings is not None
-            and source == self._reading_pack_identity(settings)
-            and not self._progress_preparation_active
-        ):
-            return (
-                "Preparation is stopped; this dialogue has no prepared audio yet. "
-                "Open Stories and continue preparation."
-            )
-        return None
-
-    @staticmethod
-    def _preparation_audio_identity(settings: AppSettings) -> tuple[str | None, ...]:
-        # A late sequence changes how a future session can read these lines,
-        # but not which generation receives the current reader's requests.
-        return (
-            settings.game_pack,
-            settings.story_index,
-            settings.voice_manifest,
-            settings.generated_audio_manifest,
-        )
-
-    @staticmethod
-    def _reading_pack_identity(settings: AppSettings) -> tuple[str | None, ...]:
-        return (
-            *TrayApplication._preparation_audio_identity(settings),
-            settings.live_sequence_plan,
-        )
+        return self.preparation_reading.runtime_settings(settings)
 
     def _reading_source_choice(
         self, *, require_preparation: bool = False
     ) -> tuple[AppSettings | None, bool]:
         if require_preparation:
-            candidate = self._preparation_runtime_settings()
+            candidate = self.preparation_reading.available_settings()
             return candidate, candidate is not None
         return self._automatic_reading_settings(), True
 
     def _automatic_reading_settings(self) -> AppSettings:
         return user_preferences(self.settings)
-
-    def _preparation_playback_active(self) -> bool:
-        candidate = self._progressive_runtime_settings()
-        controller_settings = getattr(self.controller, "settings", None)
-        return bool(
-            candidate is not None
-            and isinstance(controller_settings, AppSettings)
-            and self._reading_pack_identity(controller_settings)
-            == self._reading_pack_identity(candidate)
-        )
 
     def _show_preparation_reading(self, runtime_settings: AppSettings | None) -> None:
         if runtime_settings is None:
@@ -3124,14 +2887,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.voice_auditions.suspend()
         sequence_reason = None
         if runtime_settings is not None:
-            retained = self._prepared_settings
-            sequence_reason = (
-                self._prepared_sequence_reason
-                if not require_preparation
-                and retained is not None
-                and self._reading_pack_identity(retained)
-                == self._reading_pack_identity(runtime_settings)
-                else self._preparation_sequence_reason()
+            sequence_reason = self.preparation_reading.reason_for(
+                runtime_settings, require_preparation=require_preparation
             )
         self._show_preparation_reading(runtime_settings)
         if not self.settings.onboarding_completed:
@@ -3263,14 +3020,14 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 "Unable to connect prepared audio. Start reading to try again."
             )
             return True
-        self._retain_preparation_reading(
+        self.preparation_reading.retain(
             runtime_settings, sequence_reason=sequence_reason
         )
         if self.controller.is_ready:
             self.lifecycle.ready = True
-            self._bind_preparation_callbacks()
+            self.preparation_reading.bind()
             self._apply_controller_action_state()
-            if self._progress_preparation_active:
+            if self.preparation_reading.preparing:
                 self._set_reading_status(
                     "Reading uses finished recordings while preparation continues. "
                     "If you catch up, it waits for that dialogue instead of starting "
@@ -3293,8 +3050,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         runtime_settings = runtime_settings or self._runtime_settings()
         loaded = getattr(self.controller, "settings", None)
         if isinstance(loaded, AppSettings) and (
-            self._reading_pack_identity(loaded)
-            != self._reading_pack_identity(runtime_settings)
+            reading_pack_identity(loaded) != reading_pack_identity(runtime_settings)
             or loaded.live_sequence_mode != runtime_settings.live_sequence_mode
             or restart_required_setting_changes(loaded, runtime_settings)
         ):
@@ -3309,7 +3065,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return
         settings = start.settings
         if ready and error is None and settings is not None:
-            self._retain_preparation_reading(
+            self.preparation_reading.retain(
                 settings, sequence_reason=start.sequence_reason
             )
         if not self._finish_controller_lifecycle(start.generation):
@@ -3438,7 +3194,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return
         self.session_timings.begin_reading(requested_at)
         self.voice_auditions.suspend()
-        self._resume_preparation_reading()
+        self.preparation_reading.resume()
         if self._runtime_control_state().indexed_current:
             self.controller.read_indexed_current_dialogue()
         else:
@@ -3634,7 +3390,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def _toggle_controller_live(self) -> bool:
         self.voice_auditions.suspend()
-        self._resume_preparation_reading()
+        self.preparation_reading.resume()
         running = self.controller.toggle_live()
         if running:
             self.compact_controller.reset_session(preserve_sequence=True)
@@ -3643,7 +3399,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def _start_live_from_ocr(self, *, new_session: bool = False) -> bool:
         self.voice_auditions.suspend()
-        self._resume_preparation_reading()
+        self.preparation_reading.resume()
         running = bool(self.controller.start_live_from_ocr())
         if running and new_session:
             self.compact_controller.reset_session(preserve_sequence=True)
@@ -4294,10 +4050,10 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             selected.capture_mode, selected.game_window_title
         ) != capture_target_identity(settings.capture_mode, settings.game_window_title):
             return self._runtime_settings(settings)
-        current = self._preparation_runtime_settings()
-        if current is not None and self._preparation_audio_identity(
+        current = self.preparation_reading.available_settings()
+        if current is not None and preparation_audio_identity(
             current
-        ) == self._preparation_audio_identity(selected):
+        ) == preparation_audio_identity(selected):
             # Story order can finish preparing while the setup window is open.
             self._onboarding_reading_settings = selected = current
         return settings.updated(
@@ -4974,23 +4730,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         sender = self.sender()
         if sender is not None and sender is not self.pregeneration_dialog:
             return
-        candidate = self._preparation_runtime_settings()
-        selected = self._progressive_runtime_settings()
-        same_source = (
-            selected is not None
-            and candidate is not None
-            and self._preparation_audio_identity(candidate)
-            == self._preparation_audio_identity(selected)
-        )
-        # Signals are queued per worker. The optional sequence can finish while
-        # the same story is still generating, recovering or being published.
-        self._progress_preparation_active = bool(
-            same_source
-            and self.pregeneration_dialog is not None
-            and self.pregeneration_dialog.has_pending_work()
-        )
-        if not same_source:
-            self._clear_preparation_reading_position()
+        self.preparation_reading.activity_changed()
         if not self._voice_audition_background_available():
             self.voice_auditions.cancel_warmup()
         self._apply_controller_action_state()
@@ -5012,8 +4752,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         dialog = self.pregeneration_dialog
         if dialog is None:
             return None
-        self._clear_preparation_reading_position()
-        self._progress_preparation_active = False
+        self.preparation_reading.panel_closed()
         self.pregeneration_dialog = None
         self.dashboard.remove_preparation(dialog)
         dialog.deleteLater()
@@ -5889,7 +5628,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             and isinstance(selected, WindowInfo)
             else None
         )
-        return self._playback_source(self.settings), window
+        return playback_source(self.settings), window
 
     def _sync_recent_dialogue_source(self) -> None:
         source = self._dialogue_source()
@@ -5971,15 +5710,13 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         loaded = getattr(self.controller, "settings", None)
         if enabled and isinstance(loaded, AppSettings):
             runtime_settings = (
-                self._runtime_settings()
-                if self._preparation_playback_active()
-                else self._automatic_reading_settings()
+                self.preparation_reading.loaded_settings()
+                or self._automatic_reading_settings()
             )
             if (
-                self._reading_pack_identity(loaded)
-                != self._reading_pack_identity(runtime_settings)
-                and not self._preparation_playback_active()
-            ) or loaded.live_sequence_mode != runtime_settings.live_sequence_mode:
+                reading_pack_identity(loaded) != reading_pack_identity(runtime_settings)
+                or loaded.live_sequence_mode != runtime_settings.live_sequence_mode
+            ):
                 enabled = False
                 initialization_needed = True
         if self._reading_window_retry_settings is not None:
@@ -6278,7 +6015,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return False
         if self._pocket_model_reload_pending:
             QTimer.singleShot(0, self, self._reload_prepared_pocket_model)
-        self._bind_preparation_callbacks()
+        self.preparation_reading.bind()
         self._apply_controller_action_state()
         self._update_auto_advance_action()
         if self.readiness_dialog is not None:
@@ -6311,11 +6048,10 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         set_action_icon(self.live_action, "square" if running else "play")
         self.dashboard.set_live(running)
         if running:
-            self._resume_preparation_reading()
+            self.preparation_reading.resume()
             self._apply_runtime_control_state(self._runtime_control_state())
         else:
-            self._preparation_reading_session = None
-            self._clear_preparation_reading_position()
+            self.preparation_reading.stop()
             self.set_speech_paused(False)
 
     def set_speech_paused(self, paused: bool) -> None:
@@ -6441,7 +6177,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.live_scope.cancel()
         self.speaker_mapping.shutdown()
         self.speech_runtime_timer.stop()
-        self._clear_preparation_reading_position()
+        self.preparation_reading.stop()
         history = getattr(self.controller, "history", None)
         if isinstance(history, DialogueHistory):
             history.changed_handler = None

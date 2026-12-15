@@ -515,6 +515,78 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
         self.assertEqual(panel.requests, [])
         self.assertEqual(panel.observations, [("current", "hash")])
 
+    def test_same_source_rebind_keeps_queued_lines_only_for_the_current_backend(self):
+        tray, controller, panel, _saved = self._tray()
+        self._read(tray, controller)
+        backend = controller.speech_backend
+        backend.progress_line_observed("queued", "hash")
+        self.assertTrue(
+            tray._attach_preparation_reading(panel.current_settings, start_live=False)
+        )
+        self.application.processEvents()
+        self.assertEqual(panel.observations, [("queued", "hash")])
+
+        backend.progress_wait_request("retired", "hash")
+        controller.speech_backend = Mock()
+        tray.preparation_reading.bind()
+        backend.progress_line_observed("late", "hash")
+        controller.speech_backend.progress_wait_request("current", "hash")
+        controller.speech_backend.progress_line_observed("current", "hash")
+        self.application.processEvents()
+        self.assertEqual(panel.requests, [("current", "hash")])
+        self.assertEqual(panel.observations, [("queued", "hash"), ("current", "hash")])
+
+    def test_returning_to_previous_source_discards_its_old_callbacks(self):
+        tray, controller, panel, saved = self._tray()
+        first = panel.current_settings
+        second = self._progress_settings("second", saved)
+        tray._attach_preparation_reading(first, start_live=False)
+        old_wait = controller.speech_backend.progress_wait_request
+        old_observe = controller.speech_backend.progress_line_observed
+        old_observe("before", "hash")
+        self.application.processEvents()
+        self.assertEqual(panel.reading_position, ("before", "hash"))
+
+        old_wait("queued", "hash")
+        old_observe("queued", "hash")
+        for source in (second, first):
+            panel.current_settings = source
+            tray._attach_preparation_reading(source, start_live=False)
+            self.assertEqual(controller.settings, source)
+            self.assertIsNone(panel.reading_position)
+
+        old_wait("late", "hash")
+        old_observe("late", "hash")
+        controller.speech_backend.progress_wait_request("current", "hash")
+        controller.speech_backend.progress_line_observed("current", "hash")
+        self.application.processEvents()
+        self.assertEqual(panel.requests, [("current", "hash")])
+        self.assertEqual(panel.observations, [("before", "hash"), ("current", "hash")])
+
+    def test_missing_manifest_releases_source_and_its_callbacks_immediately(self):
+        tray, controller, panel, saved = self._tray()
+        tray.settings = saved.updated(live_sequence_mode="audio-auto")
+        selected = panel.current_settings
+        tray._attach_preparation_reading(selected, start_live=False)
+        old_observe = controller.speech_backend.progress_line_observed
+        old_observe("before", "hash")
+        self.application.processEvents()
+        self.assertEqual(panel.reading_position, ("before", "hash"))
+
+        manifest = Path(selected.generated_audio_manifest)
+        moved = manifest.rename(self.root / "unavailable.json")
+        ordinary = tray.settings.updated(live_sequence_mode="off")
+        self.assertEqual(tray._runtime_settings(), ordinary)
+        self.assertIsNone(panel.reading_position)
+        moved.rename(manifest)
+        self.assertEqual(tray._runtime_settings(), ordinary)
+
+        tray._attach_preparation_reading(selected, start_live=False)
+        old_observe("late", "hash")
+        controller.speech_backend.progress_line_observed("current", "hash")
+        self.application.processEvents()
+        self.assertEqual(panel.observations, [("before", "hash"), ("current", "hash")])
+
     def test_one_shot_after_stop_can_observe_the_selected_preparation(self):
         tray, controller, panel, _saved = self._tray()
         self._read(tray, controller)
