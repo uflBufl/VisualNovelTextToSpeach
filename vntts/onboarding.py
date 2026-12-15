@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, TypeGuard
 
-from vntts.auto_advance_policy import auto_advance_allowed
 from vntts.cleanup import cleanup_on_exit
 from vntts.coqui_models import COQUI_MODEL_SOURCES
 from vntts.hotkeys import (
@@ -22,6 +21,7 @@ from vntts.native_capture import (
 )
 from vntts.ocr import CaptureRegionNeedsCalibration
 from vntts.profiles import GameProfileStore, resolve_story_region
+from vntts.reading.auto_advance_policy import auto_advance_allowed
 from vntts.release_backends import (
     FISH_GGUF_CHOICES,
     SPEECH_MODEL_LABELS,

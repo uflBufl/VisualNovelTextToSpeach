@@ -9,19 +9,19 @@ from unittest.mock import Mock, patch
 from PIL import Image
 from vntts_artifacts.generated_audio import text_sha256
 
-from tests.test_live import AutoAdvanceFakeFrameHarness
+from tests.reading.test_live import AutoAdvanceFakeFrameHarness
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame
-from vntts.live import RecognizedDialog
-from vntts.live_sequence import (
+from vntts.ocr import OCRResult
+from vntts.reading.live import RecognizedDialog
+from vntts.reading.sequence.cursor import (
     LiveSequenceChapter,
     LiveSequenceEvent,
     LiveSequencePlan,
     StoryCursor,
 )
-from vntts.live_snapshot import read_live_snapshot
-from vntts.ocr import OCRResult
+from vntts.reading.snapshot import read_live_snapshot
 from vntts.settings import AppSettings
 from vntts.voices import CharacterVoiceRegistry
 
@@ -470,7 +470,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                         side_effect=read_live_snapshot,
                     ),
                     patch(
-                        "vntts.live_snapshot.analyze_dialog_snapshot",
+                        "vntts.reading.snapshot.analyze_dialog_snapshot",
                         side_effect=analyze,
                     ),
                 ):

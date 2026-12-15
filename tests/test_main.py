@@ -40,20 +40,6 @@ from vntts.generated_audio import (
     PreparedSourceAudioPassThrough,
     SourceAudioRoute,
 )
-from vntts.live import (
-    AdaptiveSpeechBackpressure,
-    CanonicalDialogRoute,
-    IncrementalDialogTracker,
-    LiveDialogReader,
-    SilentDialogRoute,
-    SpeechChunk,
-)
-from vntts.live_sequence import (
-    LiveSequenceChapter,
-    LiveSequenceEvent,
-    LiveSequencePlan,
-    StoryCursorState,
-)
 from vntts.main import (
     AppController,
     CapturedDialogFrame,
@@ -84,10 +70,23 @@ from vntts.main import (
 from vntts.native_capture import CaptureError
 from vntts.ocr import DialogRegion, OCRResult, detect_standalone_ellipsis_frame
 from vntts.playback import PreparedPlayback, SilentPlayback
-from vntts.prepared_sequence_status import (
+from vntts.reading.live import (
+    AdaptiveSpeechBackpressure,
+    CanonicalDialogRoute,
+    LiveDialogReader,
+    SilentDialogRoute,
+)
+from vntts.reading.sequence.cursor import (
+    LiveSequenceChapter,
+    LiveSequenceEvent,
+    LiveSequencePlan,
+    StoryCursorState,
+)
+from vntts.reading.sequence.status import (
     SequenceUnavailableReason,
     sequence_unavailable_notice,
 )
+from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 from vntts.services.tts_engine import (
     AudioPlaybackError,
     TTSConfigurationError,
@@ -724,7 +723,7 @@ class MainTest(unittest.TestCase):
 
     def test_one_shot_routes_from_its_diagnostic_frame_not_previous_live_capture(self):
         from tests.test_dialog_capture import glyph_frame
-        from vntts.live import LiveDialogReader
+        from vntts.reading.live import LiveDialogReader
 
         controller = AppController(AppSettings(), tts_factory=Mock())
         reader = LiveDialogReader(
@@ -3684,7 +3683,7 @@ class MainTest(unittest.TestCase):
                     self.assertEqual(attempt.reason, "visual-wait")
 
     def test_uncertain_canonical_occurrence_rechecks_then_advances_without_replay(self):
-        from tests.test_live import ManualTimerScheduler
+        from tests.reading.test_live import ManualTimerScheduler
 
         controller, lines, _pipeline = self._sequence_controller()
         line = lines[0]
@@ -3718,7 +3717,7 @@ class MainTest(unittest.TestCase):
 
         reader.recognize_frame = recognize
         scheduler = ManualTimerScheduler()
-        with patch("vntts.live.Timer", side_effect=scheduler.create):
+        with patch("vntts.reading.live.Timer", side_effect=scheduler.create):
             reader._maybe_auto_advance()
             timer = reader.auto_advance_timer
             self.assertIsNotNone(timer)
@@ -3777,7 +3776,7 @@ class MainTest(unittest.TestCase):
                 )
                 reader.bind_current_frame_route()
                 reader.dialog_ready_generation = 4
-                with patch("vntts.live.Timer"):
+                with patch("vntts.reading.live.Timer"):
                     reader._maybe_auto_advance()
                 self.assertIsNone(reader.auto_advance_timer)
 
@@ -3888,7 +3887,7 @@ class MainTest(unittest.TestCase):
     def test_nonsequence_uncertainty_retains_admitted_audio_and_recovery_deduplicates(
         self,
     ):
-        from tests.test_live import QueuedExecutor
+        from tests.reading.test_live import QueuedExecutor
 
         controller = AppController(AppSettings(), tts_factory=Mock())
         speech, playback = QueuedExecutor(), QueuedExecutor()
@@ -3932,7 +3931,7 @@ class MainTest(unittest.TestCase):
             return "Alice", "Trusted line."
 
         reader.recognize_frame = recognize
-        with patch("vntts.live.Timer"):
+        with patch("vntts.reading.live.Timer"):
             reader._run_ocr(stopped_worker)
         self.assertFalse(reader.observation_uncertain)
         self.assertEqual(reader.active_generation, generation)
@@ -3958,7 +3957,7 @@ class MainTest(unittest.TestCase):
         reader.report_error.assert_not_called()
 
     def test_confirmed_new_line_after_uncertainty_keeps_accepted_speech(self):
-        from tests.test_live import QueuedExecutor
+        from tests.reading.test_live import QueuedExecutor
 
         controller = AppController(AppSettings(), tts_factory=Mock())
         speech, playback = QueuedExecutor(), QueuedExecutor()
@@ -3993,7 +3992,7 @@ class MainTest(unittest.TestCase):
         reader.report_error.assert_not_called()
 
     def test_nonsequence_uncertainty_preserves_explicit_cancellation(self):
-        from tests.test_live import QueuedExecutor
+        from tests.reading.test_live import QueuedExecutor
 
         for control in ("skip", "clear", "stop", "replacement"):
             with self.subTest(control=control):

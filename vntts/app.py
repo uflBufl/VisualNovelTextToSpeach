@@ -91,12 +91,6 @@ from vntts.asset_ui import AssetManagerDialog
 from vntts.async_ui import LatestTaskRunner
 from vntts.audio_output import PcmAdmission, pcm_admission_context
 from vntts.authoring.advisory_lock import AdvisoryLockBusyError
-from vntts.auto_advance_policy import (
-    auto_advance_control_state,
-    auto_advance_key_labels,
-    auto_advance_label,
-    auto_advance_next_step,
-)
 from vntts.calibration import (
     CaptureWindowVisibility,
     DialogRegionOverlay,
@@ -152,8 +146,6 @@ from vntts.history_ui import DialogueHistoryDialog
 from vntts.hotkey_ui import HotkeyRecorder, hotkey_display_text, hotkey_recording_errors
 from vntts.hotkeys import validate_hotkey_assignments
 from vntts.inline_notice import NoticeFrame
-from vntts.live import ScreenObservation
-from vntts.live_scope_ui import LiveScopeController
 from vntts.macos import (
     configure_macos_launch_at_login,
     get_macos_permission_status,
@@ -193,12 +185,21 @@ from vntts.pregeneration_generation import OfflineGenerationWorker
 from vntts.pregeneration_setup import GameContent
 from vntts.pregeneration_ui import OfflineAudioPreparationDialog
 from vntts.pregeneration_voices import VoicePlan, resolve_pregeneration_settings
-from vntts.prepared_sequence_status import SequenceUnavailableReason
 from vntts.profiles import GameProfileStore
 from vntts.profiles_ui import GameProfilesDialog
 from vntts.qt_dialogs import confirm_export_destination
 from vntts.readiness_ui import ReadinessDialog
-from vntts.reading_areas import ReadingAreas, ReadingAreasSummary
+from vntts.reading.auto_advance_policy import (
+    auto_advance_control_state,
+    auto_advance_key_labels,
+    auto_advance_label,
+    auto_advance_next_step,
+)
+from vntts.reading.live import ScreenObservation
+from vntts.reading.sequence.status import SequenceUnavailableReason
+from vntts.reading.stop import ReadingStop, ReadingStopCoordinator, stop_reading
+from vntts.reading.ui.areas import ReadingAreas, ReadingAreasSummary
+from vntts.reading.ui.scope import LiveScopeController
 from vntts.reading_diagnostics import (
     DiagnosticSessionEntry,
     ReadingDiagnosticSession,
@@ -210,7 +211,6 @@ from vntts.reading_diagnostics import (
     record_diagnostic_event,
     selected_recording_target,
 )
-from vntts.reading_stop import ReadingStop, ReadingStopCoordinator, stop_reading
 from vntts.release_backends import speech_model_profile, speech_model_selection
 from vntts.release_smoke_test import (
     configure_release_smoke_arguments,

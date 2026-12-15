@@ -10,7 +10,7 @@ from vntts.authoring.cli_generation import create_generation_parser, run_generat
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.current_voice import CurrentVoiceSnapshot
 from vntts.generated_audio import GeneratedAudioLibrary
-from vntts.prepared_audio_discovery import DiscoveredAudioLibrary, PreparedAudioSource
+from vntts.reading.content.discovery import DiscoveredAudioLibrary, PreparedAudioSource
 from vntts.settings import AppSettings
 from vntts.synthesis import SynthesisCompletion
 

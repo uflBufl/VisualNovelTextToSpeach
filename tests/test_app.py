@@ -84,9 +84,6 @@ from vntts.generated_audio import (  # noqa: E402
 )
 from vntts.history import DialogueHistory  # noqa: E402
 from vntts.hotkey_ui import HotkeyRecorder  # noqa: E402
-from vntts.live import LiveDialogReader, ScreenObservation  # noqa: E402
-from vntts.live_scope_ui import StoryMatchPrompt  # noqa: E402
-from vntts.live_tracking import SpeechChunk  # noqa: E402
 from vntts.moss_cpp_installation import MossCppInstallRequired  # noqa: E402
 from vntts.native_capture import CaptureError  # noqa: E402
 from vntts.ocr import (  # noqa: E402
@@ -115,9 +112,12 @@ from vntts.pregeneration_setup import ContentDiscovery, GameContent  # noqa: E40
 from vntts.pregeneration_ui import OfflineAudioPreparationDialog  # noqa: E402
 from vntts.pregeneration_voices import resolve_pregeneration_settings  # noqa: E402
 from vntts.preparation_state import PreparationStage  # noqa: E402
-from vntts.prepared_sequence_status import SequenceUnavailableReason  # noqa: E402
 from vntts.profiles import GameProfileStore  # noqa: E402
-from vntts.reading_areas import ReadingAreas  # noqa: E402
+from vntts.reading.live import LiveDialogReader, ScreenObservation  # noqa: E402
+from vntts.reading.sequence.status import SequenceUnavailableReason  # noqa: E402
+from vntts.reading.tracking import SpeechChunk  # noqa: E402
+from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
+from vntts.reading.ui.scope import StoryMatchPrompt  # noqa: E402
 from vntts.rust_audio import AudioRuntimeUnavailable  # noqa: E402
 from vntts.services.tts_engine import SpeechRuntimeError  # noqa: E402
 from vntts.settings import (  # noqa: E402
@@ -3073,7 +3073,7 @@ class TrayApplicationTest(unittest.TestCase):
 
     def test_old_saved_story_selection_cannot_pin_another_story_after_restart(self):
         from tests.test_pregeneration_pack import game_fixture
-        from vntts.prepared_audio_discovery import (
+        from vntts.reading.content.discovery import (
             PreparedAudioSnapshot,
             discover_prepared_audio,
         )
@@ -4068,7 +4068,7 @@ class TrayApplicationTest(unittest.TestCase):
                             controller, "unresolved_live_speakers", return_value=None
                         ),
                         patch(
-                            "vntts.live_snapshot.analyze_dialog_snapshot",
+                            "vntts.reading.snapshot.analyze_dialog_snapshot",
                             return_value=(image, None, uncertain),
                         ),
                     ):

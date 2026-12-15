@@ -439,7 +439,8 @@ class RustAudioProtocolTest(unittest.TestCase):
             GeneratedAudioRoute,
             PreparedGeneratedAudio,
         )
-        from vntts.live import LiveDialogReader, SpeechChunk
+        from vntts.reading.live import LiveDialogReader
+        from vntts.reading.tracking import SpeechChunk
         from vntts.settings import AppSettings
 
         pcm = np.arange(40, dtype=np.float32).reshape(-1, 1) / 100

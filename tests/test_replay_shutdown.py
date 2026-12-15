@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from tests.replay_fixtures import write_sequence_replay_corpus
 from vntts import live_replay
-from vntts.live import LiveDialogReader
+from vntts.reading.live import LiveDialogReader
 
 
 class BlockedReplay:

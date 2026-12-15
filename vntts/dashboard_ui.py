@@ -49,15 +49,15 @@ from PySide6.QtWidgets import (
 )
 
 from vntts.action_icons import action_icon, set_action_icon
-from vntts.auto_advance_policy import (
+from vntts.game_window_picker import GameWindowPicker
+from vntts.inline_notice import InlineNotice
+from vntts.pocket_model import pocket_model_ready
+from vntts.reading.auto_advance_policy import (
     auto_advance_control_state,
     auto_advance_label,
     auto_advance_next_step,
 )
-from vntts.game_window_picker import GameWindowPicker
-from vntts.inline_notice import InlineNotice
-from vntts.pocket_model import pocket_model_ready
-from vntts.reading_status import READING_STATE_MESSAGES, CompactTitle, reading_status
+from vntts.reading.status import READING_STATE_MESSAGES, CompactTitle, reading_status
 from vntts.release_backends import SPEECH_MODEL_LABELS
 from vntts.role_portrait import SpeakerPortrait, role_portrait
 from vntts.section_button import FlatButton, SectionButton

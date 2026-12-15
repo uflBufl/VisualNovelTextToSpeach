@@ -22,7 +22,7 @@ class TimelineAcquisitionTest(unittest.TestCase):
 
         from vntts.capture_provenance import CaptureProvenance
         from vntts.controller import AppController
-        from vntts.live import LiveDialogReader
+        from vntts.reading.live import LiveDialogReader
 
         session_id, capture_session_id, capture_id = (uuid4().hex for _ in range(3))
         log = GenerationTimelineLog()

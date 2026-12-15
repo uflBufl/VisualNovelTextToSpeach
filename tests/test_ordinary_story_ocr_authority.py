@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image
 
 from tests import test_story_ocr_authority as authority
-from tests.test_live import AutoAdvanceFakeFrameHarness
+from tests.reading.test_live import AutoAdvanceFakeFrameHarness
 from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.dialog_capture import CapturedDialogFrame, OCRUncertainError
 from vntts.generated_audio import (
@@ -16,8 +16,8 @@ from vntts.generated_audio import (
     PreparedGeneratedAudio,
     SourceAudioRoute,
 )
-from vntts.live import RecognizedDialog
 from vntts.ocr import DialogRegion, OCRRegions
+from vntts.reading.live import RecognizedDialog
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 
@@ -353,7 +353,8 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                     )
                 )
                 with patch(
-                    "vntts.live.Timer", side_effect=harness.timer_scheduler.create
+                    "vntts.reading.live.Timer",
+                    side_effect=harness.timer_scheduler.create,
                 ):
                     harness.start()
                     try:
@@ -460,7 +461,9 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
             )
 
         harness.reader.recognize_frame = recognize
-        with patch("vntts.live.Timer", side_effect=harness.timer_scheduler.create):
+        with patch(
+            "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+        ):
             harness.start()
             try:
                 observe(previous, previous.speaker, "new")
@@ -559,7 +562,9 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                 resolve_unidentified=False,
             )
         )
-        with patch("vntts.live.Timer", side_effect=harness.timer_scheduler.create):
+        with patch(
+            "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+        ):
             harness.start()
             try:
                 for index, (line, route_type) in enumerate(

@@ -29,7 +29,7 @@ from vntts.profiles import (  # noqa: E402
     profiles_schema_version,
 )
 from vntts.readiness_ui import ReadinessDialog  # noqa: E402
-from vntts.reading_areas import ReadingAreas  # noqa: E402
+from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
 from vntts.settings import AppSettings, load_app_settings  # noqa: E402
 from vntts.versioned_json import (  # noqa: E402
     StaleDocumentError,

@@ -7,10 +7,10 @@ from uuid import UUID
 from pynput import keyboard
 
 from tests import test_controller_transition_observation as sequence_fixtures
-from tests.test_live import AutoAdvanceFakeFrameHarness
-from vntts.auto_advance import DialogueAdvancer
+from tests.reading.test_live import AutoAdvanceFakeFrameHarness
 from vntts.controller import AppController
 from vntts.playback import PlaybackOutcome, PlaybackStatus
+from vntts.reading.auto_advance import DialogueAdvancer
 from vntts.settings import AppSettings
 from vntts.support import GenerationTimelineLog
 
@@ -75,7 +75,9 @@ class InputDispatchDiagnosticsTest(unittest.TestCase):
         harness.reader.auto_advance = controller._auto_advance_dialog
         harness.reader.pipeline_event_handler = record
         with (
-            patch("vntts.live.Timer", side_effect=harness.timer_scheduler.create),
+            patch(
+                "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+            ),
             patch("vntts.controller.DialogueAdvancer", side_effect=advancer),
         ):
             harness.start()

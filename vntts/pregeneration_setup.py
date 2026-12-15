@@ -49,7 +49,7 @@ from vntts.story_index_snapshot import load_story_index_snapshot
 
 if TYPE_CHECKING:
     from vntts.pregeneration_queue import PregenerationInput
-    from vntts.reading_catalog import ReadingCatalog
+    from vntts.reading.content.catalog import ReadingCatalog
 
 job_schema_version = 1
 story_catalog_schema_version = 15
@@ -437,7 +437,7 @@ def open_reading_catalog(
     from vntts.chapter_voice_preload import ChapterVoicePreloader
     from vntts.content_revision import ContentRevision, source_signature
     from vntts.dialogue_search import IndexedDialogueStore, MemoryDialogueStore
-    from vntts.reading_catalog import ReadingCatalog
+    from vntts.reading.content.catalog import ReadingCatalog
 
     path = Path(path).expanduser().absolute()
     signature = source_signature(path)

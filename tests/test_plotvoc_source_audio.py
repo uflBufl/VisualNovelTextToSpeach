@@ -12,7 +12,7 @@ from vntts.authoring.queue_builder import plan_generation_queue
 from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.game_content_importer import Reverse1999GameImporter
 from vntts.pregeneration_setup import open_reading_catalog
-from vntts.prepared_dialogue_store import PreparedDialogueStore
+from vntts.reading.content.dialogue_store import PreparedDialogueStore
 from vntts.source_audio_semantics import (
     reset_stale_source_audio_semantics,
     source_audio_semantics_need_migration,

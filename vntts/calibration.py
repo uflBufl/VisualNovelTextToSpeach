@@ -62,8 +62,8 @@ from vntts.ocr import (
 from vntts.ocr_assets import RecognitionFilesUnavailable
 from vntts.ocr_worker import recognize_dialog_image_result
 from vntts.qt_images import pixmap_from_pil
-from vntts.reading_area_canvas import ReadingAreaCanvas
-from vntts.reading_areas import ReadingAreas
+from vntts.reading.ui.area_canvas import ReadingAreaCanvas
+from vntts.reading.ui.areas import ReadingAreas
 from vntts.theme import set_style_flag
 from vntts.window_capture import (
     DisplayCaptureTarget,

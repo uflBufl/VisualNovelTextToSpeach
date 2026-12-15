@@ -11,7 +11,7 @@ if TYPE_CHECKING:
     from threading import Event
 
     from vntts.player_session import PlayerSessionOwner
-    from vntts.prepared_sequence_status import SequenceUnavailableReason
+    from vntts.reading.sequence.status import SequenceUnavailableReason
     from vntts.settings import AppSettings
 
 

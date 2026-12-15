@@ -50,11 +50,6 @@ from shiboken6 import isValid
 
 from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
-from vntts.auto_advance_policy import (
-    auto_advance_control_state,
-    auto_advance_label,
-    auto_advance_next_step,
-)
 from vntts.calibration import (
     CaptureWindowVisibility,
     DialogRegionOverlay,
@@ -84,8 +79,13 @@ from vntts.onboarding import (
     is_diagnostic_results,
 )
 from vntts.playback_button import set_playback_button_state
-from vntts.reading_areas import ReadingAreas, ReadingAreasSummary
-from vntts.reading_install_ui import ReadingModelInstall
+from vntts.reading.auto_advance_policy import (
+    auto_advance_control_state,
+    auto_advance_label,
+    auto_advance_next_step,
+)
+from vntts.reading.ui.areas import ReadingAreas, ReadingAreasSummary
+from vntts.reading.ui.install import ReadingModelInstall
 from vntts.release_backends import POCKET_18M_MODEL, speech_model_selection
 from vntts.section_button import SectionButton
 from vntts.settings import (

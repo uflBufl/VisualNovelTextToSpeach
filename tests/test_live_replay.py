@@ -23,7 +23,6 @@ from tests.story_fixtures import write_verified_source_story
 from tests.symlink_support import symlink_or_skip
 from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.dialog_capture import CapturedDialogFrame
-from vntts.live import LiveDialogReader
 from vntts.live_replay import (
     LiveReplayRunner,
     LiveReplaySequenceBinding,
@@ -39,6 +38,7 @@ from vntts.live_replay import (
     load_live_replay_corpus,
     main,
 )
+from vntts.reading.live import LiveDialogReader
 
 
 class LiveReplayTest(unittest.TestCase):
@@ -1182,7 +1182,7 @@ class LiveReplayTest(unittest.TestCase):
             expected_game_id = document["game_id"]
             document["game_id"] = "unbound replacement"
             observed_game_ids = []
-            from vntts.live_sequence import LiveSequencePlan
+            from vntts.reading.sequence.cursor import LiveSequencePlan
 
             load = LiveSequencePlan.load
 

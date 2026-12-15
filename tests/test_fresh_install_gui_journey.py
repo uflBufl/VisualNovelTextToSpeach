@@ -51,8 +51,8 @@ from vntts.pregeneration_voices import (  # noqa: E402
     VoiceDecisionStore,
     VoicePlanStore,
 )
-from vntts.prepared_audio_discovery import discover_prepared_audio  # noqa: E402
-from vntts.reading_areas import ReadingAreas  # noqa: E402
+from vntts.reading.content.discovery import discover_prepared_audio  # noqa: E402
+from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
 from vntts.settings import AppSettings, load_app_settings  # noqa: E402
 from vntts.voices import CharacterVoiceRegistry, application_voice_library  # noqa: E402
 

@@ -23,7 +23,7 @@ from vntts.path_safety import (
     read_regular_text,
     safe_relative_path,
 )
-from vntts.prepared_sequence_status import reason_from_extension
+from vntts.reading.sequence.status import reason_from_extension
 from vntts.settings import AppSettings
 from vntts.source_audio_semantics import (
     SourceAudioSemanticEvidenceError,

@@ -43,7 +43,7 @@ from vntts.live_replay_sequence_seal import (
     _write_bytes,
     _write_json,
 )
-from vntts.live_sequence import (
+from vntts.reading.sequence.cursor import (
     LiveSequenceEvent,
     LiveSequencePlan,
     LiveSequencePlanError,

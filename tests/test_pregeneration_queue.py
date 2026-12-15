@@ -24,8 +24,8 @@ from vntts_artifacts.voice_generation_queue import VoiceGenerationQueue
 import vntts.audio_store as audio_store_module
 import vntts.authoring.generation_state as generation_state
 import vntts.pregeneration_queue as queue_module
-import vntts.prepared_sequence as prepared_sequence
-import vntts.sequence_chapters as sequence_chapters
+import vntts.reading.sequence.chapters as sequence_chapters
+import vntts.reading.sequence.prepare as prepared_sequence
 from tests.bulk_generation_fixtures import (
     SyntheticRenderer,
     audio_samples,
@@ -79,7 +79,7 @@ from vntts.pregeneration_queue import (
 )
 from vntts.pregeneration_setup import PregenerationJobStore, inspect_story_index
 from vntts.pregeneration_voices import VoicePlanStore, _candidate_identity
-from vntts.prepared_sequence import PreparedSequenceError
+from vntts.reading.sequence.prepare import PreparedSequenceError
 from vntts.settings import AppSettings
 from vntts.source_audio_semantics import (
     SEMANTIC_EVIDENCE_METHOD,
@@ -3843,9 +3843,11 @@ class PregenerationInputStoreTest(unittest.TestCase):
             playback = store.sequence_preparation(prepared)
             sequence = prepared.directory / "live-sequence.json"
             with (
-                patch("vntts.prepared_sequence.load_live_sequence_snapshot") as parse,
                 patch(
-                    "vntts.prepared_sequence.load_story_index_snapshot"
+                    "vntts.reading.sequence.prepare.load_live_sequence_snapshot"
+                ) as parse,
+                patch(
+                    "vntts.reading.sequence.prepare.load_story_index_snapshot"
                 ) as parse_story,
             ):
                 self.assertEqual(
@@ -4132,7 +4134,7 @@ class PregenerationInputStoreTest(unittest.TestCase):
         from vntts.pregeneration_generation import OfflineGenerationWorker
         from vntts.pregeneration_pack import OfflinePackPublisher
         from vntts.pregeneration_recovery import OfflineRecoveryWorker
-        from vntts.prepared_audio_discovery import discover_prepared_audio
+        from vntts.reading.content.discovery import discover_prepared_audio
 
         root = Path(self.enterContext(TemporaryDirectory()))
         jobs = PregenerationJobStore(root / "jobs")

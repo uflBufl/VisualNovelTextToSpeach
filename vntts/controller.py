@@ -24,8 +24,6 @@ from vntts.authoring.audio_events import (
     plan_inline_audio_events,
     spoken_text_for_tts,
 )
-from vntts.auto_advance import DialogueAdvancer
-from vntts.auto_advance_policy import auto_advance_allowed, auto_advance_key_labels
 from vntts.caption_layout import select_caption
 from vntts.chapter_voice_preload import (
     EXACT_STORY_MATCHES,
@@ -66,7 +64,6 @@ from vntts.dialog_capture import (
 )
 from vntts.fish_context import fish_context_instructions
 from vntts.fish_model import fish_gguf_requested
-from vntts.game_reading_content import GameReadingContent
 from vntts.generated_audio import (
     AudioEventOmissionRoute,
     AudioRouteTrace,
@@ -85,35 +82,6 @@ from vntts.generated_audio import (
 )
 from vntts.history import DialogueHistory, DialogueHistoryEntry
 from vntts.history_playback import HistoryAudioPlayer
-from vntts.live import (
-    AdaptiveSpeechBackpressure,
-    AutoAdvanceAttempt,
-    CanonicalDialogRoute,
-    DialogObservationDecision,
-    LiveDialogReader,
-    LivePipelineMetrics,
-    RecognizedDialog,
-    ScreenObservation,
-    SilentDialogRoute,
-    SpeechChunk,
-)
-from vntts.live_sequence import (
-    LiveSequenceEvent,
-    LiveSequencePlan,
-    LiveSequencePlanError,
-    StoryCursor,
-    StoryCursorError,
-    StoryCursorSnapshot,
-    StoryCursorState,
-    load_live_sequence_plan,
-)
-from vntts.live_snapshot import read_live_snapshot as read_live_snapshot
-from vntts.live_speaker_corpus import LiveSpeakerCorpus
-from vntts.live_speech import (
-    TypedPlaybackBackend,
-    play_typed_text,
-    raise_playback_failure,
-)
 from vntts.model_assets import ModelAssetManager, ModelDownloadCancelled
 from vntts.numeric_values import optional_finite_number
 from vntts.ocr import (
@@ -147,30 +115,65 @@ from vntts.playback import (
 from vntts.playback_observer import observe_playback_start
 from vntts.pocket_model import pocket_model_ready
 from vntts.pregeneration_setup import PregenerationJobStore
-from vntts.prepared_audio_discovery import (
+from vntts.profiles import GameProfileStore, resolve_story_region
+from vntts.reading.auto_advance import DialogueAdvancer
+from vntts.reading.auto_advance_policy import (
+    auto_advance_allowed,
+    auto_advance_key_labels,
+)
+from vntts.reading.content.catalog import ReadingCatalog
+from vntts.reading.content.discovery import (
     PreparedAudioSnapshot,
     discover_prepared_audio,
 )
-from vntts.prepared_sequence_status import (
+from vntts.reading.content.game import GameReadingContent
+from vntts.reading.live import (
+    AdaptiveSpeechBackpressure,
+    AutoAdvanceAttempt,
+    CanonicalDialogRoute,
+    DialogObservationDecision,
+    LiveDialogReader,
+    LivePipelineMetrics,
+    RecognizedDialog,
+    ScreenObservation,
+    SilentDialogRoute,
+)
+from vntts.reading.sequence.cursor import (
+    LiveSequenceEvent,
+    LiveSequencePlan,
+    LiveSequencePlanError,
+    StoryCursor,
+    StoryCursorError,
+    StoryCursorSnapshot,
+    StoryCursorState,
+    load_live_sequence_plan,
+)
+from vntts.reading.sequence.status import (
     SequenceUnavailableReason,
     load_sequence_unavailable_reason,
     sequence_unavailable_notice,
 )
-from vntts.profiles import GameProfileStore, resolve_story_region
-from vntts.reading_catalog import ReadingCatalog
-from vntts.reading_diagnostics import record_diagnostic_event, retain_ocr_resolution
-from vntts.reading_status import (
+from vntts.reading.snapshot import read_live_snapshot as read_live_snapshot
+from vntts.reading.speaker_corpus import LiveSpeakerCorpus
+from vntts.reading.speech import (
+    TypedPlaybackBackend,
+    play_typed_text,
+    raise_playback_failure,
+)
+from vntts.reading.status import (
     FOCUS_LOST,
     FOCUS_LOST_WITH_ADVANCE,
     FOCUS_RESTORED,
     FOCUS_RESTORED_PAUSED,
     OUTPUT_CHANGED,
 )
-from vntts.reading_transition import (
+from vntts.reading.tracking import SpeechChunk
+from vntts.reading.transition import (
     ReadingTransition,
     TransitionKind,
     decide_transition,
 )
+from vntts.reading_diagnostics import record_diagnostic_event, retain_ocr_resolution
 from vntts.runtime_config import (
     LiveConfiguration,
     LiveTrackerOptions,

@@ -24,7 +24,7 @@ from vntts.chapter_voice_preload import (
     ChapterVoicePreloader,
     _normalize,
 )
-from vntts.live_tracking import IncrementalDialogTracker
+from vntts.reading.tracking import IncrementalDialogTracker
 
 
 def dialogue_document():

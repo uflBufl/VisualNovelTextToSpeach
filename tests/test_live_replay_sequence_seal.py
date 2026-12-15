@@ -30,7 +30,7 @@ from vntts.live_replay_sequence_seal import (
     build_parser,
     seal_sequence_replay,
 )
-from vntts.live_sequence import LiveSequencePlan
+from vntts.reading.sequence.cursor import LiveSequencePlan
 
 
 class LiveReplaySequenceSealTest(unittest.TestCase):

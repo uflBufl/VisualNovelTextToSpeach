@@ -68,7 +68,7 @@ from vntts.pregeneration_setup import (
     estimate_generation_resources,
     inspect_story_index,
 )
-from vntts.prepared_sequence_status import (
+from vntts.reading.sequence.status import (
     SequenceUnavailableReason,
     reason_from_extension,
 )
@@ -1425,7 +1425,7 @@ class OfflinePackPublisherTest(unittest.TestCase):
             replacement = root / "replacement.json"
             write_live_sequence_plan(replacement, replacement_document, current_story)
 
-            from vntts.live_sequence import load_live_sequence_snapshot
+            from vntts.reading.sequence.cursor import load_live_sequence_snapshot
 
             def replace_source_after_validation(
                 path, story_index, plan_payload, story_payload

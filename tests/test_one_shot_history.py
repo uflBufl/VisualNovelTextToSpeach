@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 from PIL import Image
 
-from tests.test_live import QueuedExecutor
+from tests.reading.test_live import QueuedExecutor
 from vntts.controller import (
     AppController,
     PreparedLiveChunkRoutes,
@@ -20,9 +20,9 @@ from vntts.generated_audio import (
     LiveTTSRoute,
     PreparedGeneratedAudio,
 )
-from vntts.live import LiveDialogReader
 from vntts.ocr import OCRResult
 from vntts.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
+from vntts.reading.live import LiveDialogReader
 from vntts.settings import AppSettings
 
 

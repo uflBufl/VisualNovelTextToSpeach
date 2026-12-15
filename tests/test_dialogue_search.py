@@ -18,7 +18,7 @@ from vntts.pregeneration_setup import (
     _cached_story_index_document,
     open_reading_catalog,
 )
-from vntts.prepared_dialogue_store import PreparedDialogueStore
+from vntts.reading.content.dialogue_store import PreparedDialogueStore
 from vntts.story_catalog import StoryCatalogError
 from vntts.story_text_matching import compare_text, edit_budget, prepare_text
 

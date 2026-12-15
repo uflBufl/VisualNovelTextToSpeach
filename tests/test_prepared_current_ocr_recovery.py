@@ -135,7 +135,9 @@ class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
 
         with (
             patch("vntts.controller.recognize_live_frame", side_effect=recognize),
-            patch("vntts.live.Timer", side_effect=harness.timer_scheduler.create),
+            patch(
+                "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+            ),
         ):
             harness.start()
             try:

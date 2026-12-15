@@ -2376,7 +2376,7 @@ def _onboarding_test_story(
 def _onboarding_story(state: str) -> QWidget:
     from vntts.ocr import DialogRegion
     from vntts.onboarding_ui import OnboardingWizard
-    from vntts.reading_areas import ReadingAreas
+    from vntts.reading.ui.areas import ReadingAreas
     from vntts.settings import AppSettings
 
     first_run = state.startswith("first-run-")
@@ -2543,7 +2543,6 @@ def _render_stories(
     from vntts.game_content_importer import ImporterAvailability
     from vntts.history import DialogueHistory
     from vntts.history_ui import DialogueHistoryDialog
-    from vntts.live_scope_ui import StoryMatchPrompt
     from vntts.ocr import DialogRegion
     from vntts.onboarding import DiagnosticResult, OnboardingDiagnostics
     from vntts.pregeneration_generation import OfflineGenerationProgress
@@ -2559,6 +2558,7 @@ def _render_stories(
     from vntts.profiles import GameProfile, GameProfileStore
     from vntts.profiles_ui import GameProfilesDialog
     from vntts.readiness_ui import ReadinessDialog
+    from vntts.reading.ui.scope import StoryMatchPrompt
     from vntts.settings import AppSettings
     from vntts.speaker_mapping_ui import SpeakerPrompt
     from vntts.voice_library import VoiceLibrary

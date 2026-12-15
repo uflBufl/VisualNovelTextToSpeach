@@ -19,10 +19,9 @@ from vntts.generated_audio import (
     PreparedGeneratedAudio,
     SourceAudioRoute,
 )
-from vntts.live import SpeechChunk
-from vntts.live_tracking import IncrementalDialogTracker
 from vntts.ocr import OCRResult
 from vntts.playback import PreparedPlayback
+from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 from vntts.settings import AppSettings
 from vntts.speech_backend_contract import SpeechBackendCapabilities
 

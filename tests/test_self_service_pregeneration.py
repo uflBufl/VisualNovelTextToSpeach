@@ -77,8 +77,8 @@ from vntts.pregeneration_voices import (  # noqa: E402
     VoicePlanStore,
 )
 from vntts.preparation_state import PreparationStage  # noqa: E402
-from vntts.prepared_audio_discovery import discover_prepared_audio  # noqa: E402
-from vntts.prepared_sequence_status import (  # noqa: E402
+from vntts.reading.content.discovery import discover_prepared_audio  # noqa: E402
+from vntts.reading.sequence.status import (  # noqa: E402
     PreparedSequenceResult,
     SequenceUnavailableReason,
     reason_from_extension,
@@ -289,7 +289,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
     def test_progressive_reading_keeps_manual_fish_context_but_skips_replaced_plan(
         self,
     ):
-        from tests.test_prepared_sequence import write_plan, write_story
+        from tests.reading.sequence.test_prepare import write_plan, write_story
         from vntts.document_identity import sha256_file
 
         with TemporaryDirectory() as directory:

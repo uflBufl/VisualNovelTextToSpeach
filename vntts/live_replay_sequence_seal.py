@@ -39,10 +39,12 @@ from vntts.live_replay_evidence import (
 )
 from vntts.live_replay_evidence import _decode_json as _decode_json
 from vntts.live_replay_evidence import _read_regular_file as _read_regular_file
-from vntts.live_sequence import LiveSequenceEvent, LiveSequencePlan
-from vntts.live_sequence import _next_visible_events as _next_visible_events
-from vntts.live_sequence import _ordered_visible_events as _ordered_visible_events
 from vntts.path_safety import read_regular_bytes
+from vntts.reading.sequence.cursor import LiveSequenceEvent, LiveSequencePlan
+from vntts.reading.sequence.cursor import _next_visible_events as _next_visible_events
+from vntts.reading.sequence.cursor import (
+    _ordered_visible_events as _ordered_visible_events,
+)
 from vntts.settings import (
     AppSettings,
     audio_source_policies,

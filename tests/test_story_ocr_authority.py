@@ -10,7 +10,7 @@ from PIL import Image
 from vntts_artifacts.generated_audio import text_sha256
 
 from tests.native_ocr_fixtures import requires_native_tesseract
-from tests.test_live import AutoAdvanceFakeFrameHarness
+from tests.reading.test_live import AutoAdvanceFakeFrameHarness
 from vntts.chapter_voice_preload import (
     ChapterDialogue,
     ChapterMatch,
@@ -29,11 +29,12 @@ from vntts.generated_audio import (
     PreparedGeneratedAudio,
     SourceAudioRoute,
 )
-from vntts.live import RecognizedDialog, SpeechChunk
-from vntts.live_sequence import StoryCursorState
-from vntts.live_snapshot import read_live_snapshot
 from vntts.ocr import OCRResult
 from vntts.ocr_worker import PersistentOCR
+from vntts.reading.live import RecognizedDialog
+from vntts.reading.sequence.cursor import StoryCursorState
+from vntts.reading.snapshot import read_live_snapshot
+from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
 from vntts.speech_backend import SpeechBackendCapabilities
 from vntts.voices import CharacterVoiceRegistry
@@ -441,7 +442,9 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                 )
 
         harness.reader.recognize_frame = recognize
-        with patch("vntts.live.Timer", side_effect=harness.timer_scheduler.create):
+        with patch(
+            "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+        ):
             harness.start()
             self.addCleanup(harness.stop)
             for _ in range(3):
@@ -497,7 +500,9 @@ class StoryOCRAuthorityTest(unittest.TestCase):
 
         harness.reader.recognize_frame = recognize
         harness.reader.play_prepared = play
-        with patch("vntts.live.Timer", side_effect=harness.timer_scheduler.create):
+        with patch(
+            "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+        ):
             harness.start()
             self.addCleanup(harness.stop)
             harness.push(line.speaker, line.text, background="trusted")
@@ -1203,7 +1208,8 @@ class StoryOCRAuthorityTest(unittest.TestCase):
 
                 harness.reader.recognize_frame = recognize
                 with patch(
-                    "vntts.live.Timer", side_effect=harness.timer_scheduler.create
+                    "vntts.reading.live.Timer",
+                    side_effect=harness.timer_scheduler.create,
                 ):
                     harness.start()
                     try:

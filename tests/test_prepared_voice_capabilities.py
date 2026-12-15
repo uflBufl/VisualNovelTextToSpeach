@@ -21,8 +21,8 @@ from vntts.generated_audio import (
     PendingGeneratedAudioRoute,
     PreparedGeneratedAudio,
 )
-from vntts.live import SpeechChunk
 from vntts.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
+from vntts.reading.tracking import SpeechChunk
 from vntts.services.tts_engine import TTSConfigurationError, TTSSynthesisError
 from vntts.settings import AppSettings
 from vntts.speech_backend import (

@@ -1,7 +1,7 @@
 import unittest
 
 from vntts.chapter_voice_preload import ChapterDialogue
-from vntts.live_tracking import IncrementalDialogTracker, SpeechChunk
+from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 
 
 class TrackerAdmissionDiagnosticsTests(unittest.TestCase):

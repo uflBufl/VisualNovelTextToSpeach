@@ -8,9 +8,9 @@ from PIL import Image
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame, recognize_live_frame
-from vntts.live import LiveDialogReader
 from vntts.ocr import DialogRegion, OCRPreviewCancelled, OCRResult
 from vntts.ocr_corrections import OCRCorrectionDictionary
+from vntts.reading.live import LiveDialogReader
 from vntts.settings import AppSettings
 from vntts.text_detection import ScreenTextDetection, TextLine
 

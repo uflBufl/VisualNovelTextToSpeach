@@ -16,7 +16,7 @@ from vntts.application_lifecycle import ApplicationLifecycle  # noqa: E402
 from vntts.calibration import show_calibration_overlay  # noqa: E402
 from vntts.configuration_apply import ConfigurationApplyMixin  # noqa: E402
 from vntts.ocr import DialogRegion, OCRResult  # noqa: E402
-from vntts.reading_areas import ReadingAreas  # noqa: E402
+from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
 from vntts.window_capture import WindowGeometry  # noqa: E402
 

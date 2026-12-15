@@ -3,7 +3,7 @@ import unittest
 
 from tests.test_complete_story_matching import dialogue
 from vntts.chapter_voice_preload import ChapterMatch, ChapterVoicePreloader
-from vntts.live_tracking import IncrementalDialogTracker
+from vntts.reading.tracking import IncrementalDialogTracker
 from vntts.story_text_matching import fold_latin_diacritics
 
 

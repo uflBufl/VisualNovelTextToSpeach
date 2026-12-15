@@ -5,8 +5,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from tests.test_live import process_advance_ocr
-from vntts.live import AutoAdvanceAttempt, LiveDialogReader
+from tests.reading.test_live import process_advance_ocr
+from vntts.reading.live import AutoAdvanceAttempt, LiveDialogReader
 from vntts.support import GenerationTimelineLog
 from vntts.support_timeline_acquisition import TimelineAcquisition
 
@@ -46,7 +46,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
                 (args, details)
             )
         )
-        with patch("vntts.live.Timer"):
+        with patch("vntts.reading.live.Timer"):
             reader._run_auto_advance(3)
             process_advance_ocr(reader)
         reader.auto_advance.assert_not_called()
@@ -72,7 +72,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
         reader = self.reader(frame_equivalent=Mock(return_value=True))
         anchor = reader.routed_frame = object()
         latest = reader.latest_frame = object()
-        with patch("vntts.live.Timer"):
+        with patch("vntts.reading.live.Timer"):
             reader._run_auto_advance(3)
             process_advance_ocr(reader)
         reader.frame_equivalent.assert_called_once_with(anchor, latest)
@@ -114,7 +114,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
                     return True
 
                 reader.frame_equivalent = compare
-                with patch("vntts.live.Timer"):
+                with patch("vntts.reading.live.Timer"):
                     reader._run_auto_advance(3)
                     process_advance_ocr(reader)
                 reader.auto_advance.assert_not_called()
@@ -126,7 +126,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
             auto_advance=Mock(side_effect=error),
         )
         reader.routed_frame, reader.latest_frame = object(), object()
-        with patch("vntts.live.Timer"):
+        with patch("vntts.reading.live.Timer"):
             reader._run_auto_advance(3)
             process_advance_ocr(reader)
             process_advance_ocr(reader)
@@ -145,7 +145,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
             return True
 
         reader.frame_equivalent = lose_focus
-        with patch("vntts.live.Timer"):
+        with patch("vntts.reading.live.Timer"):
             reader._run_auto_advance(3)
             process_advance_ocr(reader)
         reader.auto_advance.assert_not_called()
@@ -158,7 +158,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
             with self.subTest(comparator=comparator):
                 reader = self.reader(frame_equivalent=comparator)
                 reader.routed_frame, reader.latest_frame = object(), object()
-                with patch("vntts.live.Timer"):
+                with patch("vntts.reading.live.Timer"):
                     reader._run_auto_advance(3)
                     process_advance_ocr(reader)
                 reader.auto_advance.assert_not_called()
@@ -175,7 +175,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
     def test_scheduler_barrier_reports_why_no_timer_was_created(self):
         reader = self.reader()
         reader.observation_uncertain = True
-        with patch("vntts.live.Timer") as timer:
+        with patch("vntts.reading.live.Timer") as timer:
             reader._maybe_auto_advance()
         timer.assert_not_called()
         reader.auto_advance.assert_not_called()
@@ -197,7 +197,10 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
                 events.append(details)
 
         reader.pipeline_event_handler = record
-        with patch("vntts.live.Timer"), patch("vntts.live.monotonic") as clock:
+        with (
+            patch("vntts.reading.live.Timer"),
+            patch("vntts.reading.live.monotonic") as clock,
+        ):
             for now in (10.0, 10.1, 10.9, 11.0):
                 clock.return_value = now
                 reader._run_auto_advance(3)
@@ -216,7 +219,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
                 )
                 reader.routed_frame_fingerprint = reader.latest_frame_fingerprint
                 reader.frame_equivalent = lambda *_: True
-                with patch("vntts.live.Timer"):
+                with patch("vntts.reading.live.Timer"):
                     reader._run_auto_advance(3)
                     process_advance_ocr(reader)
                 self.assertIsNone(reader.pending_auto_advance_generation)
@@ -231,7 +234,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "reading.jsonl"
             log.start_acquisition(path)
-            with patch("vntts.live.Timer"):
+            with patch("vntts.reading.live.Timer"):
                 reader._run_auto_advance(3)
                 process_advance_ocr(reader)
             log.record("capture", 4, 30.0)

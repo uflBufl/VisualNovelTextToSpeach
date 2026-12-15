@@ -13,7 +13,7 @@ from vntts.authoring.authority import write_json_document_no_replace
 from vntts.cli import cli_error, cli_messages
 from vntts.json_types import has_schema_version, is_json_object
 from vntts.live_replay_evidence import _decode_json, _read_regular_file
-from vntts.live_sequence import (
+from vntts.reading.sequence.cursor import (
     LiveSequenceEvent,
     LiveSequencePlan,
     LiveSequencePlanError,

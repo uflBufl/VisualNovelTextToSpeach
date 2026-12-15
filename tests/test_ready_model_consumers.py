@@ -30,7 +30,7 @@ from vntts.pregeneration_setup import (  # noqa: E402
     inspect_story_index,
 )
 from vntts.pregeneration_ui import OfflineAudioPreparationDialog  # noqa: E402
-from vntts.reading_areas import ReadingAreas  # noqa: E402
+from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
 from vntts.voice_library import VoiceLibrary  # noqa: E402
 

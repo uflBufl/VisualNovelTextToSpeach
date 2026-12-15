@@ -4,8 +4,8 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from tests.reading.sequence.test_cursor import plan_input, write_story
 from tests.story_fixtures import write_synthetic_game_pack
-from tests.test_live_sequence import plan_input, write_story
 from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.fish_context import fish_context_instructions
@@ -15,13 +15,13 @@ from vntts.generated_audio import (
     LiveFallbackDecision,
     PendingGeneratedAudioRoute,
 )
-from vntts.live import SpeechChunk
-from vntts.live_sequence import write_live_sequence_plan
 from vntts.playback import PreparedPlayback
-from vntts.prepared_audio_discovery import (
+from vntts.reading.content.discovery import (
     PreparedAudioSnapshot,
     discover_prepared_audio,
 )
+from vntts.reading.sequence.cursor import write_live_sequence_plan
+from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
 from vntts.speech_backend_contract import SpeechBackendCapabilities
 

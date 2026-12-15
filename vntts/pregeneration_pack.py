@@ -81,7 +81,6 @@ from vntts.generation_database import (
 )
 from vntts.generation_database import state_path as generation_state_path
 from vntts.json_types import decode_json
-from vntts.live_sequence import load_live_sequence_snapshot
 from vntts.path_safety import copy_regular_file, read_regular_bytes, safe_relative_path
 from vntts.pregeneration_contract import (
     OfflineGenerationCancelled,
@@ -109,7 +108,8 @@ from vntts.pregeneration_setup import (
     load_verified_story_records,
     story_game_id,
 )
-from vntts.prepared_sequence_status import (
+from vntts.reading.sequence.cursor import load_live_sequence_snapshot
+from vntts.reading.sequence.status import (
     SequenceUnavailableReason,
     reason_from_extension,
 )

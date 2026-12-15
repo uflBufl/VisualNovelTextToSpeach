@@ -48,7 +48,7 @@ from vntts.ocr import DialogRegion  # noqa: E402
 from vntts.onboarding import DiagnosticResult, OnboardingDiagnostics  # noqa: E402
 from vntts.onboarding_ui import OnboardingWizard, ReadingTestPhase  # noqa: E402
 from vntts.profiles import GameProfile, GameProfileStore  # noqa: E402
-from vntts.reading_areas import ReadingAreas  # noqa: E402
+from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
 from vntts.services.tts_engine import TTSSynthesisError  # noqa: E402
 from vntts.settings import (  # noqa: E402
     AppSettings,
@@ -1971,7 +1971,7 @@ class OnboardingWizardTest(unittest.TestCase):
 
         permission_status = {"accessibility": False}
         with patch(
-            "vntts.auto_advance_policy.get_macos_permission_status",
+            "vntts.reading.auto_advance_policy.get_macos_permission_status",
             return_value=permission_status,
         ):
             page.game_window.select_window(WindowInfo(1, "Game", 42))

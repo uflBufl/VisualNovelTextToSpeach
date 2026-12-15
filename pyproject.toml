@@ -153,7 +153,7 @@ extend-select = [
 
 [tool.ruff.lint.per-file-ignores]
 # These tests exercise dependency compatibility and raw-copy fixture/counterexamples.
-"tests/test_*.py" = ["TID251"]
+"tests/**/test_*.py" = ["TID251"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "durable_file.sha256_file" = { msg = "Use vntts.document_identity.sha256_file for regular-file admission." }
@@ -164,7 +164,7 @@ extend-select = [
 
 [tool.mypy]
 python_version = "3.14"
-files = ["vntts", "scripts", "tests/*_fixtures.py"]
+files = ["vntts", "scripts", "tests/**/*_fixtures.py"]
 explicit_package_bases = true
 follow_imports = "normal"
 ignore_missing_imports = true

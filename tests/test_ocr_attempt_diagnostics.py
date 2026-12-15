@@ -4,15 +4,19 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from vntts.dialog_capture import OCRUncertainError
-from vntts.live import LiveDialogReader, RecognizedDialog, _TrackerAdmissionDiagnostics
-from vntts.live_tracking import IncrementalDialogTracker
 from vntts.ocr import OCRPreviewCancelled, OCRResult
+from vntts.reading.live import (
+    LiveDialogReader,
+    RecognizedDialog,
+    _TrackerAdmissionDiagnostics,
+)
+from vntts.reading.tracking import IncrementalDialogTracker
 
 
 class OCRAttemptDiagnosticsTest(unittest.TestCase):
     def setUp(self):
         self.now = 10.0
-        self.clock = patch("vntts.live.monotonic", side_effect=lambda: self.now)
+        self.clock = patch("vntts.reading.live.monotonic", side_effect=lambda: self.now)
         self.clock.start()
         self.addCleanup(self.clock.stop)
         self.events = []

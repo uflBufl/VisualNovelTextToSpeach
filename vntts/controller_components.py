@@ -25,7 +25,6 @@ if TYPE_CHECKING:
     )
 
 from vntts.asset_integrity import ModelIntegrityError
-from vntts.auto_advance_policy import auto_advance_control_state
 from vntts.chapter_voice_preload import (
     ChapterDialogue,
     ChapterVoicePreloader,
@@ -55,9 +54,6 @@ from vntts.generated_audio import (
     RouteDecision,
     _narrator_fallback_role,
 )
-from vntts.live import IncrementalDialogTracker
-from vntts.live_snapshot import read_live_snapshot
-from vntts.live_speech import play_typed_text, raise_playback_failure
 from vntts.moss_cpp_installation import MossCppInstallRequired
 from vntts.ocr import DialogRegion, OCRResult
 from vntts.ocr_worker import (
@@ -70,6 +66,10 @@ from vntts.playback import PlaybackOutcome, PreparedPlayback
 from vntts.playback import TypedPlaybackBackend as _TypedPlaybackBackend
 from vntts.playback_observer import playback_started_context
 from vntts.pocket_model import pocket_model_ready
+from vntts.reading.auto_advance_policy import auto_advance_control_state
+from vntts.reading.snapshot import read_live_snapshot
+from vntts.reading.speech import play_typed_text, raise_playback_failure
+from vntts.reading.tracking import IncrementalDialogTracker
 from vntts.reading_diagnostics import record_diagnostic_event
 from vntts.runtime_config import (
     get_auto_advance_delay_seconds,

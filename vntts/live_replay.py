@@ -51,15 +51,17 @@ from vntts.generated_audio import (
     SourceAudioRoute,
 )
 from vntts.json_types import decode_json
-from vntts.live import (
-    LiveDialogReader,
-    SpeechChunk,
-)
-from vntts.live_sequence import LiveSequenceEvent, LiveSequencePlan, StoryCursor
 from vntts.numeric_values import optional_finite_number
 from vntts.ocr import DialogRegion, OCRResult
 from vntts.path_safety import ensure_separate_output, open_regular_candidate
 from vntts.playback import PlaybackOutcome, PreparedPlayback, outcome_for_prepared
+from vntts.reading.live import LiveDialogReader
+from vntts.reading.sequence.cursor import (
+    LiveSequenceEvent,
+    LiveSequencePlan,
+    StoryCursor,
+)
+from vntts.reading.tracking import SpeechChunk
 from vntts.settings import (
     AppSettings,
     audio_source_policies,

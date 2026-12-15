@@ -34,7 +34,7 @@ from vntts.diagnostics import DiagnosticSnapshot  # noqa: E402
 from vntts.diagnostics_ui import DiagnosticsDialog  # noqa: E402
 from vntts.native_capture import CaptureError  # noqa: E402
 from vntts.ocr import DialogRegion, OCRResult  # noqa: E402
-from vntts.reading_areas import ReadingAreas  # noqa: E402
+from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
 from vntts.window_capture import (  # noqa: E402
     DisplayCaptureTarget,
     MacOSWindowBackend,

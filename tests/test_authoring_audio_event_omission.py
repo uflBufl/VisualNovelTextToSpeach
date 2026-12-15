@@ -38,8 +38,8 @@ from vntts.generated_audio import (
     GeneratedAudioFallbackBackend,
     GeneratedAudioLibrary,
 )
-from vntts.live import SpeechChunk
 from vntts.playback import PlaybackStatus, PreparedPlayback, outcome_for_prepared
+from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
 from vntts.speech_backend import SpeechBackendCapabilities
 

@@ -37,7 +37,7 @@ from vntts.dashboard_ui import (  # noqa: E402
 )
 from vntts.diagnostics import DiagnosticSnapshot  # noqa: E402
 from vntts.history import DialogueHistory  # noqa: E402
-from vntts.reading_status import (  # noqa: E402
+from vntts.reading.status import (  # noqa: E402
     FOCUS_LOST,
     FOCUS_RESTORED,
     OUTPUT_CHANGED,

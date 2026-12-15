@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Protocol, TypeVar
 from PySide6.QtWidgets import QDialog
 
 from vntts.authoring.advisory_lock import exclusive_advisory_lock
-from vntts.auto_advance_policy import auto_advance_control_state
 from vntts.ocr import (
     CAPTURE_COORDINATE_SPACE,
     DialogRegion,
@@ -19,6 +18,7 @@ from vntts.ocr import (
     save_story_region,
 )
 from vntts.profiles import GameProfileStore, profiles_schema_version
+from vntts.reading.auto_advance_policy import auto_advance_control_state
 from vntts.settings import (
     AppSettings,
     capture_target_identity,
