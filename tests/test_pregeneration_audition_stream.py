@@ -13,8 +13,9 @@ import numpy as np
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QObject, QThreadPool  # noqa: E402
+from PySide6.QtCore import QEvent, QObject, QThreadPool  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
+from shiboken6 import isValid  # noqa: E402
 
 from tests.pregeneration_fixtures import ambiguous_fixture  # noqa: E402
 from vntts.fish_model import MODEL_GGUF, MODEL_GGUF_IDENTITY  # noqa: E402
@@ -82,13 +83,16 @@ class StreamingPreviewTest(unittest.TestCase):
         self.service = VoiceAuditionPreviewService(root / "previews")
         self.owner = VoiceAuditionCoordinator(self.service)
         self.addCleanup(self.owner.close)
-        self.addCleanup(self._finish_workers)
 
-    def _finish_workers(self):
+    def _finish_workers(self, parent):
+        # Keep the Qt parent alive through shutdown and queued worker results.
         self.resume.set()
         self.drained.set()
         self.assertTrue(QThreadPool.globalInstance().waitForDone(5000))
         self.app.processEvents()
+        parent.deleteLater()
+        self.app.sendPostedEvents(parent, QEvent.Type.DeferredDelete)
+        self.assertFalse(isValid(parent))
 
     def wait(self, condition):
         deadline = monotonic() + 5
@@ -101,10 +105,17 @@ class StreamingPreviewTest(unittest.TestCase):
         panel = VoiceAuditionPanel(
             Mock(), preview_service=self.owner.session(), player=self.player
         )
-        self.addCleanup(panel.deleteLater)
+        self.addCleanup(self._finish_workers, panel)
         self.addCleanup(panel.shutdown)
         panel.start(self.plan, group_id=self.group.group_id)
         return panel
+
+    def story_preview(self):
+        parent = QObject()
+        story = StoryVoicePreview(self.owner.session(), parent, player=self.player)
+        self.addCleanup(self._finish_workers, parent)
+        self.addCleanup(story.close)
+        return story
 
     def test_voice_preview_starts_before_render_ends_then_drains_and_replays_cache(
         self,
@@ -143,9 +154,7 @@ class StreamingPreviewTest(unittest.TestCase):
             self.assertIsNone(self.service.backend)
 
     def test_story_click_joins_automatic_render_and_stop_aborts_the_drain(self):
-        parent = QObject()
-        story = StoryVoicePreview(self.owner.session(), parent, player=self.player)
-        self.addCleanup(story.close)
+        story = self.story_preview()
         request = (
             replace(self.plan, synthesis_model=MODEL_GGUF),
             self.group,
@@ -171,9 +180,7 @@ class StreamingPreviewTest(unittest.TestCase):
         self.server.render.assert_called_once()
 
     def test_short_story_preview_flushes_partial_start_buffer_once(self):
-        parent = QObject()
-        story = StoryVoicePreview(self.owner.session(), parent, player=self.player)
-        self.addCleanup(story.close)
+        story = self.story_preview()
         self.samples = self.samples[:4410]
         self.resume.set()
         self.drained.set()
