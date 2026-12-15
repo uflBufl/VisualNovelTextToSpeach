@@ -517,9 +517,9 @@ def audio_event_omission_entries(state: _GenerationState) -> list[dict[str, obje
 
 
 def validate_success_file(
-    queue_id: str, result: _GenerationResult, audio: Path
+    queue_id: str, result: _GenerationResult, audio: Path | AuthoritySnapshot
 ) -> AudioQuality:
-    """Read/hash current bytes and validate their derived technical quality."""
+    """Validate the checksum and technical quality of captured or live bytes."""
     quality, _speech = _validated_success_analysis(queue_id, result, audio)
     return quality
 

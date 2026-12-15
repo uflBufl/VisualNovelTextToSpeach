@@ -77,6 +77,58 @@ def unselected_failures(path, selected="one", *, allowed=("one", "two")):
 
 
 class GenerationDatabaseTest(unittest.TestCase):
+    def test_review_holds_write_lock_and_only_commits_the_selected_item(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "generation-state.sqlite3"
+            original = state()
+            database.write_state(path, original)
+            authority = dict(
+                queue_sha256=original["queue_sha256"], state_sha256=sha256_file(path)
+            )
+            with closing(sqlite3.connect(path, timeout=0)) as other:
+                header = "SELECT revision, metadata FROM run"
+                revision, metadata = other.execute(header).fetchone()
+
+                def decide(row):
+                    with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                        other.execute("BEGIN IMMEDIATE")
+                    return {**row, "review_status": "rejected"}
+
+                with (
+                    patch.object(
+                        database, "_write_items", side_effect=ValueError("interrupted")
+                    ),
+                    self.assertRaisesRegex(ValueError, "interrupted"),
+                ):
+                    database.review_item(path, "one", update=decide, **authority)
+                self.assertEqual(sha256_file(path), authority["state_sha256"])
+                with (
+                    patch.object(
+                        database,
+                        "_validate_item_headers",
+                        side_effect=AssertionError("unrelated headers"),
+                    ),
+                    patch.object(
+                        database,
+                        "_read_metadata",
+                        side_effect=AssertionError("unrelated controls"),
+                    ),
+                ):
+                    changed = database.review_item(
+                        path, "one", update=decide, **authority
+                    )
+                self.assertEqual(
+                    other.execute(header).fetchone(), (revision + 1, metadata)
+                )
+            self.assertEqual(
+                changed, original["items"]["one"] | {"review_status": "rejected"}
+            )
+            original["items"]["one"] = changed
+            self.assertEqual(database.read_state(path), original)
+            with self.assertRaisesRegex(ValueError, "authority changed"):
+                database.review_item(path, "two", update=decide, **authority)
+            self.assertEqual(database.read_state(path), original)
+
     def test_generation_measurements_aggregate_fast_transactions_until_completion(self):
         log = PerformanceLog()
         with (

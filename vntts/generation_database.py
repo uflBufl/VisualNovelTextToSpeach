@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import sqlite3
 import stat
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -1202,6 +1203,54 @@ def write_state(
         return
     with _connection(path, write=True, batch=True) as connection:
         _write(connection, state, changed_items, controls_unchanged=controls_unchanged)
+
+
+def _check_review_snapshot(
+    connection: sqlite3.Connection, path: Path, expected_sha256: str
+) -> None:
+    # Read through SQLite. Opening and closing a second descriptor for the
+    # database can release the connection's POSIX locks. WAL is rejected by
+    # _verify, so the committed pages must match the displayed file exactly.
+    payload = connection.serialize()
+    if (
+        len(payload) != path.stat().st_size
+        or hashlib.sha256(payload).hexdigest() != expected_sha256
+    ):
+        raise ValueError(
+            "Review authority changed after the item was displayed; refresh before deciding"
+        )
+
+
+def review_item(
+    path: Path,
+    queue_id: str,
+    *,
+    state_sha256: str,
+    queue_sha256: str,
+    update: Callable[[dict[str, object]], dict[str, object]] | None = None,
+) -> dict[str, object]:
+    """Read or update one previously displayed row in a digest-bound transaction.
+
+    A decision takes the write lock before checking the snapshot. The caller
+    verifies the recording and lease before returning the replacement row.
+    """
+    identity = path.stat(follow_symlinks=False)
+    with _connection(path, write=update is not None) as connection:
+        _check_review_snapshot(connection, path, state_sha256)
+        if _progress_header(connection)[0] != queue_sha256:
+            raise ValueError("Generation state items or queue identity changed")
+        items = _read_items(connection, None, frozenset((queue_id,)), False)
+        item = items.get(queue_id)
+        if not isinstance(item, dict):
+            raise ValueError(f"Generated queue item does not exist: {queue_id}")
+        if update is not None:
+            item = update(item)
+        if not os.path.samestat(identity, path.stat(follow_symlinks=False)):
+            raise ValueError("Review authority changed during the transaction")
+        if update is not None:
+            _write_items(connection, {queue_id: item}, (queue_id,))
+            connection.execute("UPDATE run SET revision=revision+1 WHERE id=1")
+        return item
 
 
 def replace_items_if_current(

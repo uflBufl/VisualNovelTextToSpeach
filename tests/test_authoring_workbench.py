@@ -4122,8 +4122,8 @@ class AuthoringWorkbenchTest(unittest.TestCase):
                     "vntts.path_safety.open", side_effect=track_audio_reads, create=True
                 ),
                 patch.object(
-                    review_module,
-                    "load_generation_state",
+                    generation_database,
+                    "_read",
                     side_effect=AssertionError("full state scan is forbidden"),
                 ),
                 patch.object(

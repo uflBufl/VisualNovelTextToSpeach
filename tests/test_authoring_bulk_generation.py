@@ -35,7 +35,7 @@ from tests.bulk_generation_fixtures import (
 )
 from tests.generation_state_fixtures import replace_generation_state
 from tests.symlink_support import symlink_or_skip
-from vntts import generation_database
+from vntts import generation_database, path_safety
 from vntts.audio.cache import PersistentAudioCache
 from vntts.authoring.advisory_lock import exclusive_advisory_lock
 from vntts.authoring.bulk_generation import (
@@ -1188,24 +1188,19 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                 authority = generation_review_authority(result.state, item["queue_id"])
                 library = GeneratedAudioLibrary.load_optional(result.state)
                 self.assertIsNotNone(library.find(item["line_id"], item["text_sha256"]))
-                original = review_module.write_generation_state
+                original = generation_database.review_item
 
-                def interrupt_after_commit(path, state, **options):
-                    self.assertEqual(
-                        options,
-                        {
-                            "changed_items": (item["queue_id"],),
-                            "controls_unchanged": True,
-                        },
-                    )
-                    original(path, state, **options)
+                def interrupt_after_commit(path, queue_id, **options):
+                    self.assertEqual(queue_id, item["queue_id"])
+                    self.assertEqual(options["state_sha256"], authority.state_sha256)
+                    original(path, queue_id, **options)
                     if Path(path).resolve() == result.state.resolve():
                         raise OSError("interrupted after rejection state commit")
 
                 with (
                     patch.object(
-                        review_module,
-                        "write_generation_state",
+                        generation_database,
+                        "review_item",
                         side_effect=interrupt_after_commit,
                     ),
                     self.assertRaises(BulkGenerationError),
@@ -1314,22 +1309,18 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                 items[1]["queue_id"]: "approved",
             }
             before = tree_hashes(root)
-            for name, failed_read in (
-                ("_assert_cohort_review_snapshot_stable", 1),
-                ("_assert_cohort_commit_authority", 2),
+            for name in (
+                "_assert_cohort_review_snapshot_stable",
+                "_assert_cohort_commit_authority",
             ):
                 with self.subTest(recheck=name):
                     check = getattr(review_module, name)
                     checksum = review_module.sha256_file
                     failure = PermissionError("Cohort state recheck was blocked")
-                    state_reads = 0
 
                     def unreadable_state(path):
-                        nonlocal state_reads
                         if Path(path) == result.state:
-                            state_reads += 1
-                            if state_reads == failed_read:
-                                raise failure
+                            raise failure
                         return checksum(path)
 
                     def fail_final_check(*args, **kwargs):
@@ -1360,7 +1351,6 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                         )
 
                     self.assertIs(caught.exception.__cause__, failure)
-                    self.assertEqual(state_reads, failed_read)
                     self.assertEqual(tree_hashes(root), before)
                     self.assertFalse(list(result.state.parent.glob("*.tmp")))
                     self.assertFalse(
@@ -2762,6 +2752,111 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             state["items"][item["queue_id"]]["file_sha256"],
         )
 
+    def test_displayed_review_and_replay_read_only_the_selected_recording(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            items = [queue_item("first"), queue_item("second")]
+            queue = write_queue(root / "queue.jsonl", items)
+            result = self.run_generation(queue, root / "output", SyntheticRenderer())
+            selected, neighbor = (row["queue_id"] for row in items)
+            before = generation_database.read_state(result.state)
+            audio = result.state.parent / before["items"][selected]["path"]
+            original = audio.read_bytes()
+            acquire = path_safety.open_regular_candidate
+            read = generation_database._read_items
+            opened, decoded = [], []
+
+            def track_open(path, flags):
+                if Path(path).suffix in {".wav", ".jsonl"}:
+                    opened.append(Path(path))
+                return acquire(path, flags)
+
+            def track_rows(*args, **kwargs):
+                rows = read(*args, **kwargs)
+                decoded.extend(rows)
+                return rows
+
+            with (
+                patch.object(path_safety, "open_regular_candidate", track_open),
+                patch.object(generation_database, "_read_items", track_rows),
+            ):
+                authority = generation_review_authority(result.state, selected)
+                self.assertEqual(opened, [audio])
+                self.assertEqual(decoded, [selected])
+                for decision in ("play", "approved", "rejected"):
+                    opened.clear()
+                    decoded.clear()
+                    if decision == "play":
+                        self.assertEqual(
+                            review_module.load_review_audio_bytes(
+                                result.state, queue, selected, authority
+                            ),
+                            original,
+                        )
+                    else:
+                        commit = review_generation_item(
+                            result.state,
+                            selected,
+                            decision,
+                            expected_authority=authority,
+                            queue_path=queue,
+                        )
+                        self.assertEqual(commit.review_status, decision)
+                        authority = commit.authority
+                        self.assertEqual(
+                            authority.state_sha256, sha256_file(result.state)
+                        )
+                    self.assertCountEqual(opened, [queue, audio])
+                    self.assertEqual(decoded, [selected])
+            saved = generation_database.read_state(result.state)
+            self.assertEqual(saved["items"][neighbor], before["items"][neighbor])
+            self.assertEqual(saved["items"][selected]["review_status"], "rejected")
+            self.assertEqual(audio.read_bytes(), original)
+
+    def test_review_rejects_changed_neighbor_and_queue_after_lease_acquisition(self):
+        for change in ("neighbor", "queue"):
+            with self.subTest(change=change), TemporaryDirectory() as directory:
+                root = Path(directory)
+                items = [queue_item("first"), queue_item("second")]
+                queue = write_queue(root / "queue.jsonl", items)
+                result = self.run_generation(
+                    queue, root / "output", SyntheticRenderer()
+                )
+                selected, neighbor = (row["queue_id"] for row in items)
+                authority = generation_review_authority(result.state, selected)
+                before = generation_database.read_state(result.state)
+                transaction = generation_database.review_item
+
+                def change_input(path, key, **options):
+                    self.assertTrue((path.parent / ".generation-lease.json").exists())
+                    target = queue if change == "queue" else path
+                    info = target.stat()
+                    if change == "queue":
+                        target.write_bytes(b"!" + queue.read_bytes()[1:])
+                    else:
+                        before["items"][neighbor]["review_status"] = "rejected"
+                        generation_database.write_state(
+                            path, before, changed_items=(neighbor,)
+                        )
+                    os.utime(target, ns=(info.st_atime_ns, info.st_mtime_ns))
+                    return transaction(path, key, **options)
+
+                with (
+                    patch.object(generation_database, "review_item", change_input),
+                    self.assertRaisesRegex(BulkGenerationError, "changed"),
+                ):
+                    review_generation_item(
+                        result.state,
+                        selected,
+                        "approved",
+                        expected_authority=authority,
+                        queue_path=queue,
+                    )
+                self.assertEqual(generation_database.read_state(result.state), before)
+                self.assertFalse(
+                    (result.state.parent / ".generation-lease.json").exists()
+                )
+
     def test_review_lease_loss_is_detected_before_state_write(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -2840,10 +2935,10 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             queue = write_queue(root / "queue.jsonl", [item])
             result = self.run_generation(queue, root / "output", SyntheticRenderer())
             authority = generation_review_authority(result.state, item["queue_id"])
-            original_write = review_module.write_generation_state
+            original_write = generation_database.review_item
 
-            def steal_after_state_commit(path, state, **options):
-                saved = original_write(path, state, **options)
+            def steal_after_state_commit(path, key, **options):
+                saved = original_write(path, key, **options)
                 if Path(path).resolve() == result.state.resolve():
                     lease_path = result.state.parent / ".generation-lease.json"
                     lease = json.loads(lease_path.read_text(encoding="utf-8"))
@@ -2853,8 +2948,8 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
 
             with (
                 patch.object(
-                    review_module,
-                    "write_generation_state",
+                    generation_database,
+                    "review_item",
                     side_effect=steal_after_state_commit,
                 ),
                 self.assertRaisesRegex(BulkGenerationError, "decision was saved"),
@@ -2954,13 +3049,20 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             original_validate = review_module._validate_success_file
 
             def track_validation(queue_id, item, audio):
-                checked.append(queue_id)
+                checked.append((queue_id, type(audio)))
                 return original_validate(queue_id, item, audio)
 
-            with patch.object(
-                review_module,
-                "_validate_success_file",
-                side_effect=track_validation,
+            with (
+                patch.object(
+                    review_module,
+                    "_validate_success_file",
+                    side_effect=track_validation,
+                ),
+                patch.object(
+                    review_module,
+                    "decode_generation_state_snapshot",
+                    wraps=review_module.decode_generation_state_snapshot,
+                ) as decode,
             ):
                 review_module.review_generation_cohort(
                     result.state,
@@ -2975,8 +3077,14 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             with self.assertRaisesRegex(BulkGenerationError, "checksum mismatch"):
                 self.approved_entries(result.state)
 
-        self.assertEqual(set(checked), {second["queue_id"]})
-        self.assertEqual(checked.count(second["queue_id"]), 2)
+        decode.assert_called_once()
+        self.assertEqual(
+            checked,
+            [
+                (second["queue_id"], review_module.AuthoritySnapshot),
+                (second["queue_id"], type(first_wav)),
+            ],
+        )
         self.assertEqual(
             state["items"][second["queue_id"]]["review_status"], "approved"
         )
