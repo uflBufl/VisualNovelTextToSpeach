@@ -86,6 +86,14 @@ def _flatten_suite(suite: unittest.TestSuite) -> Iterator[unittest.TestCase]:
 type _TestIds = tuple[str, ...]
 
 
+def is_test_module(name: str) -> bool:
+    return (
+        name.startswith("tests.")
+        and name.rpartition(".")[2].startswith("test_")
+        and all(part.isidentifier() for part in name.split("."))
+    )
+
+
 def partition_ui_test_ids(
     test_ids: Iterable[str], *, require_all: bool = True
 ) -> tuple[_TestIds, _TestIds, _TestIds, _TestIds]:
@@ -528,7 +536,7 @@ def main(arguments: list[str] | None = None) -> int:
     }
     if arguments and arguments[0] in sharded_selection:
         modules = arguments[1:]
-        if not modules or any(not value.startswith("tests.test_") for value in modules):
+        if not modules or not all(map(is_test_module, modules)):
             return 2
         modules = list(dict.fromkeys(modules))
         system = platform.system()
@@ -536,8 +544,11 @@ def main(arguments: list[str] | None = None) -> int:
             return sharded_selection[arguments[0]](system, modules)
         arguments = modules
     system = platform.system()
-    if system in SHARD_TIMEOUTS and arguments == ["discover", "-s", "tests"]:
-        return _run_sharded_full_discovery(system)
+    if arguments == ["discover", "-s", "tests"]:
+        if system in SHARD_TIMEOUTS:
+            return _run_sharded_full_discovery(system)
+        # Match selected runs and sharded discovery, including the tests. prefix.
+        arguments = [*arguments, "-t", "."]
     completed = run_process(
         [sys.executable, "-u", "-m", "unittest", *arguments],
         stdout=subprocess.PIPE,

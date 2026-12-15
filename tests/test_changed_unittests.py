@@ -38,6 +38,37 @@ class ChangedUnittestsTest(unittest.TestCase):
         self.assertIsNone(selected)
         self.assertIn("cannot map Python imports", reason)
 
+    def test_nested_tests_follow_package_fixture_and_source_changes(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch("scripts.run_changed_unittests.ROOT", root))
+        sources = {
+            "vntts/reading/live.py": "VALUE = 1",
+            "tests/reading/__init__.py": "",
+            "tests/reading/helpers.py": "from vntts.reading.live import VALUE",
+            "tests/reading/test_runtime.py": "from .helpers import VALUE",
+            "tests/reading/test_session.py": "",
+            "tests/test_session.py": "",
+        }
+        for name, source in sources.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(source, encoding="utf-8")
+
+        for changed in (
+            "vntts/reading/live.py",
+            "tests/reading/helpers.py",
+            "tests/reading/test_runtime.py",
+        ):
+            with self.subTest(changed=changed):
+                self.assertEqual(
+                    select_test_modules({changed}),
+                    (["tests.reading.test_runtime"], None),
+                )
+        self.assertEqual(
+            select_test_modules({"tests/reading/__init__.py"}),
+            (["tests.reading.test_runtime", "tests.reading.test_session"], None),
+        )
+
     def test_branch_local_changes_and_transitive_imports(self):
         with patch(
             "scripts.run_changed_unittests._git",

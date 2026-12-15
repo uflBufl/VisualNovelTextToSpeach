@@ -131,8 +131,8 @@ class CiUnitTestRunnerTest(unittest.TestCase):
     def test_remainder_keeps_modules_together_and_runs_both_after_failure(self):
         grouped = (
             "tests.test_alpha.Alpha.test_a",
-            "tests.test_beta.Beta.test_b",
-            "tests.test_beta.Beta.test_c",
+            "tests.reading.test_beta.Beta.test_b",
+            "tests.reading.test_beta.Beta.test_c",
             "tests.test_zed.Zed.test_d",
         )
         inventory = [
@@ -591,8 +591,21 @@ class CiUnitTestRunnerTest(unittest.TestCase):
             self.assertIn("tests.test_typo_missing", errors.getvalue())
             self.assertEqual(inventories, [("remainder", expected)])
 
+    def test_unsharded_discovery_uses_the_same_package_root_as_selection(self):
+        with (
+            patch("scripts.run_ci_unittests.platform.system", return_value="Linux"),
+            patch(
+                "scripts.run_ci_unittests.run_process",
+                return_value=Mock(returncode=0, stdout=""),
+            ) as run,
+        ):
+            self.assertEqual(main(["discover", "-s", "tests"]), 0)
+            self.assertEqual(
+                run.call_args.args[0][-5:], ["discover", "-s", "tests", "-t", "."]
+            )
+
     def test_selected_modules_are_forwarded_once_in_first_seen_order(self):
-        selected = ["tests.test_alpha", "tests.test_beta"]
+        selected = ["tests.test_alpha", "tests.reading.test_beta"]
         for system in ("Darwin", "Windows", "Linux"):
             with (
                 self.subTest(system=system),

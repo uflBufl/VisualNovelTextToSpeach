@@ -10,6 +10,7 @@ from collections.abc import Iterable, Mapping
 from itertools import pairwise
 from pathlib import Path
 
+from scripts.run_ci_unittests import is_test_module
 from scripts.run_ci_unittests import main as run_unittests
 from vntts.path_safety import read_regular_text
 
@@ -246,6 +247,9 @@ def _reverse_dependencies(
 ) -> defaultdict[str, set[str]]:
     reverse: defaultdict[str, set[str]] = defaultdict(set)
     for module, path in modules.items():
+        if module.startswith("tests."):
+            # Discovery imports the containing test package before each module.
+            reverse[module.rpartition(".")[0]].add(module)
         for imported, dependent in _imports(path, module, known):
             reverse[imported].add(dependent)
     return reverse
@@ -281,9 +285,7 @@ def select_test_modules(
 
     reached = _reachable_modules(reverse, changed_modules)
     selected = sorted(
-        module
-        for module in reached
-        if module.startswith("tests.test_") and module in modules
+        module for module in reached if module in modules and is_test_module(module)
     )
     uncovered = []
     for module in changed_modules:
