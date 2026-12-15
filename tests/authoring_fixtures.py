@@ -671,7 +671,9 @@ def create_carry_source_workspace(
     return fixture, imported, source
 
 
-def create_outcome_merge_repair(root: Path):
+def create_outcome_merge_repair(
+    root: Path,
+) -> tuple[LegacyFixture, WorkspaceCreationResult, WorkspaceCreationResult, bytes]:
     from tests.bulk_generation_fixtures import SyntheticRenderer
     from vntts.authoring.bulk_generation import (
         run_bulk_generation,
