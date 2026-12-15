@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 from collections.abc import Mapping
 from contextlib import nullcontext
 from functools import partial
@@ -14,7 +13,6 @@ from vntts_artifacts import (
     VoiceGenerationQueue,
     VoiceGenerationQueueItem,
 )
-from vntts_artifacts.voice_manifest import VoiceManifestEntry
 
 from vntts import generation_database
 from vntts.authoring.audio_events import FISH_AUDIO_EVENTS_TRANSFORM
@@ -46,6 +44,7 @@ from vntts.authoring.generation_fallback import (
     authorize_live_fallback,
 )
 from vntts.authoring.generation_lease import BulkGenerationError
+from vntts.authoring.generation_manifest import GenerationVoiceManifest
 from vntts.authoring.generation_review import review_generation_item
 from vntts.authoring.generation_state import LIVE_FALLBACK_REASONS
 from vntts.authoring.missing_voice_policy import (
@@ -60,13 +59,11 @@ from vntts.authoring.source_reference_bindings import (
 from vntts.cleanup import temporary_directory
 from vntts.cli import print_json
 from vntts.document_identity import file_sha256
-from vntts.path_safety import read_regular_bytes
 from vntts.speech_backend_runtime import shutdown_speech_backend
 from vntts.synthesis import SynthesisCancellation
 from vntts.tts_benchmark import create_backend
 from vntts.voices import (
     CharacterVoiceRegistry,
-    load_voice_manifest,
     synthesis_character_for_line,
 )
 
@@ -310,23 +307,18 @@ def _configure_regeneration_parsers(
 
 def _load_stable_voice_registry(
     manifest_path: str | Path,
-) -> tuple[
-    CharacterVoiceRegistry, str, dict[str, object], tuple[VoiceManifestEntry, ...]
-]:
-    manifest_path = Path(manifest_path).expanduser().resolve()
+) -> tuple[CharacterVoiceRegistry, GenerationVoiceManifest]:
+    path = Path(manifest_path).expanduser().resolve()
     try:
-        payload = read_regular_bytes(manifest_path)
+        manifest = GenerationVoiceManifest.load(path, strict_utf8=True)
     except OSError as error:
         raise BulkGenerationError(
-            f"Unable to read voice manifest {manifest_path}: {error}"
+            f"Unable to read voice manifest {path}: {error}"
         ) from error
-    digest = hashlib.sha256(payload).hexdigest()
-    with temporary_directory() as directory:
-        snapshot = Path(directory) / "manifest.json"
-        snapshot.write_bytes(payload)
-        document, entries = load_voice_manifest(snapshot)
-    registry = CharacterVoiceRegistry.from_document(document, manifest_path)
-    return registry, digest, document, entries
+    registry = CharacterVoiceRegistry.from_validated_manifest(
+        manifest.document, manifest.entries, path
+    )
+    return registry, manifest
 
 
 def _workspace_generation_controls(
@@ -370,14 +362,10 @@ def _generation_voices(
     voice_manifest: Path,
 ) -> tuple[
     CharacterVoiceRegistry,
-    str,
-    dict[str, object],
-    tuple[VoiceManifestEntry, ...],
+    GenerationVoiceManifest,
     FailureReferenceRuntimeBinding | None,
 ]:
-    registry, manifest_sha256, manifest_document, manifest_entries = (
-        _load_stable_voice_registry(voice_manifest)
-    )
+    registry, manifest = _load_stable_voice_registry(voice_manifest)
     runtime_binding = None
     if arguments.workspace is not None:
         from vntts.authoring.workbench import failure_reference_runtime_binding
@@ -387,26 +375,19 @@ def _generation_voices(
         registry = CharacterVoiceRegistry(
             (*registry.unique_voices(), *runtime_binding.voices)
         )
-    return (
-        registry,
-        manifest_sha256,
-        manifest_document,
-        manifest_entries,
-        runtime_binding,
-    )
+    return registry, manifest, runtime_binding
 
 
 def _queue_voice_overrides(
-    manifest_document: dict[str, object],
-    manifest_entries: tuple[VoiceManifestEntry, ...],
+    manifest: GenerationVoiceManifest,
     policy_queue: VoiceGenerationQueue,
     runtime_binding: FailureReferenceRuntimeBinding | None,
 ) -> dict[str, str]:
     try:
         overrides = queue_voice_overrides_from_manifest(
-            manifest_document,
+            manifest.document,
             queue_ids=(item.queue_id for item in policy_queue.items),
-            voices=manifest_entries,
+            voices=manifest.entries,
         )
     except SourceReferenceBindingError as error:
         raise BulkGenerationError(str(error)) from error
@@ -478,17 +459,16 @@ def _generation_control_files(
     registry: CharacterVoiceRegistry,
     runtime_binding: FailureReferenceRuntimeBinding | None,
     expected_workspace_controls: dict[Path, str] | None,
-    voice_manifest: Path,
-    manifest_sha256: str,
+    manifest: GenerationVoiceManifest,
 ) -> tuple[dict[str, tuple[Path, str]], dict[Path, str]]:
     if (
         expected_workspace_controls is not None
-        and expected_workspace_controls.get(voice_manifest) != manifest_sha256
+        and expected_workspace_controls.get(manifest.path) != manifest.sha256
     ):
         raise BulkGenerationError(
             "Workspace voice manifest changed before backend construction"
         )
-    control_files = {"voice_manifest": (voice_manifest, manifest_sha256)}
+    control_files = {"voice_manifest": (manifest.path, manifest.sha256)}
     reference_checksums = _add_voice_reference_controls(
         control_files, registry, expected_workspace_controls
     )
@@ -607,6 +587,7 @@ def _run_bulk_generation(
     fish_prefetch: FishBatchPrefetch | None = None,
     *,
     snapshot: GenerationQueueSnapshot,
+    manifest: GenerationVoiceManifest,
     fresh_output: bool,
 ) -> BulkGenerationResult:
     ready = partial(
@@ -686,6 +667,7 @@ def _run_bulk_generation(
                 item_filter=ready,
                 seed=arguments.seed,
                 control_files=control_files,
+                voice_manifest=manifest,
                 text_transform=text_transform,
                 text_transform_id=text_transform_id,
                 workspace_output_identity=workspace_output_identity,
@@ -763,23 +745,14 @@ def run_generation(
     expected_controls, workspace_output_identity = _workspace_generation_controls(
         arguments, missing_policy, repair_policy, voice_manifest, projection_ids
     )
-    (
-        registry,
-        manifest_sha256,
-        manifest_document,
-        manifest_entries,
-        runtime_binding,
-    ) = _generation_voices(arguments, voice_manifest)
-    queue_overrides = _queue_voice_overrides(
-        manifest_document, manifest_entries, snapshot.queue, runtime_binding
-    )
+    registry, manifest, runtime_binding = _generation_voices(arguments, voice_manifest)
+    queue_overrides = _queue_voice_overrides(manifest, snapshot.queue, runtime_binding)
     control_files, reference_checksums = _generation_control_files(
         arguments,
         registry,
         runtime_binding,
         expected_controls,
-        voice_manifest,
-        manifest_sha256,
+        manifest,
     )
     narrator_reference = _narrator_reference(
         arguments, registry, control_files, reference_checksums
@@ -814,6 +787,7 @@ def run_generation(
         transcribe_fish_batch,
         fish_prefetch,
         snapshot=snapshot,
+        manifest=manifest,
         fresh_output=saved_sha256 is None,
     )
 

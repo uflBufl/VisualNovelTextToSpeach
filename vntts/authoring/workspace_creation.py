@@ -2565,19 +2565,20 @@ def _workspace_generation_controls(
     controls: GenerationControls = {
         "voice_manifest": (manifest, sha256_control_path(manifest))
     }
-    references = sorted(
-        {
-            path.resolve()
-            for voice in registry.unique_voices()
-            for path in voice.references
-        },
-        key=str,
-    )
-    for index, path in enumerate(references, start=1):
-        controls[f"voice_reference:{index:04d}"] = (
-            path,
-            sha256_control_path(path),
-        )
+    references = {
+        path: path.resolve()
+        for voice in registry.unique_voices()
+        for path in voice.references
+    }
+    reference_controls = {
+        path: (path, sha256_control_path(path))
+        for path in sorted(set(references.values()), key=str)
+    }
+    for index, control in enumerate(reference_controls.values(), start=1):
+        controls[f"voice_reference:{index:04d}"] = control
+    if narrator_voice is not None and narrator_voice.references:
+        reference = references[narrator_voice.references[0]]
+        controls[f"narrator_selection:{narrator}"] = reference_controls[reference]
     runtime_binding = _failure_reference_runtime_binding(directory, workspace)
     if runtime_binding is not None:
         binding_path = (runtime_binding.directory / "binding.json").resolve()
@@ -2600,12 +2601,6 @@ def _workspace_generation_controls(
         controls["model_artifact"] = (
             model_path,
             sha256_control_path(model_path),
-        )
-    if narrator_voice is not None and narrator_voice.references:
-        reference = narrator_voice.references[0]
-        controls[f"narrator_selection:{narrator}"] = (
-            reference,
-            sha256_control_path(reference),
         )
     return controls
 

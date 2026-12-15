@@ -30,6 +30,39 @@ class GeneratedWavSnapshotTest(unittest.TestCase):
         manifest._audio_quality_cache.clear()
         manifest._speech_quality_cache.clear()
 
+    def test_legacy_recording_attribution_retains_json_byte_encodings(self):
+        for encoding in ("utf-8-sig", "utf-16"):
+            with self.subTest(encoding=encoding), TemporaryDirectory() as directory:
+                path = Path(directory) / "voices.json"
+                payload = '{"voices":[{"character":"Ada","speaker":"marius"}]}'.encode(
+                    encoding
+                )
+                path.write_bytes(payload)
+                digest = hashlib.sha256(payload).hexdigest()
+                controls = [
+                    {
+                        "role": "voice_manifest",
+                        "kind": "file",
+                        "path": path,
+                        "sha256": digest,
+                    }
+                ]
+                for captured in (
+                    manifest.generation_voice_manifest(controls, payload),
+                    manifest.GenerationVoiceManifest.load(path, expected_sha256=digest),
+                ):
+                    voices = manifest.snapshot_recorded_voices(
+                        controls,
+                        captured,
+                        backend="pocket-tts",
+                        model_name="pocket-tts",
+                    )
+                    self.assertEqual(voices["ada"]["speaker"], "marius")
+                with self.assertRaises(BulkGenerationError):
+                    manifest.generation_voice_manifest(
+                        controls, payload, require_fallback=True
+                    )
+
     def test_xtts_preset_attribution_is_bound_to_the_generating_model(self):
         from vntts.coqui_models import DEFAULT_XTTS
 
@@ -57,9 +90,10 @@ class GeneratedWavSnapshotTest(unittest.TestCase):
                     "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                 }
             ]
+            captured = manifest.GenerationVoiceManifest.load(path)
             self.assertEqual(
                 manifest.snapshot_recorded_voices(
-                    controls, backend="coqui-xtts", model_name=DEFAULT_XTTS
+                    controls, captured, backend="coqui-xtts", model_name=DEFAULT_XTTS
                 ),
                 {
                     "ada": {
@@ -76,7 +110,7 @@ class GeneratedWavSnapshotTest(unittest.TestCase):
                 with self.subTest(backend=backend, model=model):
                     self.assertEqual(
                         manifest.snapshot_recorded_voices(
-                            controls, backend=backend, model_name=model
+                            controls, captured, backend=backend, model_name=model
                         ),
                         {},
                     )

@@ -217,10 +217,10 @@ class VoiceManifestLoadingTest(unittest.TestCase):
                 ) as raised:
                     _load_stable_voice_registry(path)
                 self.assertIsInstance(raised.exception.__cause__, OSError)
-            registry, digest, document, entries = _load_stable_voice_registry(path)
-            self.assertEqual(digest, hashlib.sha256(payload).hexdigest())
-            self.assertEqual(document, json.loads(payload))
-            self.assertEqual(registry.resolve("A").speaker, entries[0].speaker)
+            registry, captured = _load_stable_voice_registry(path)
+            self.assertEqual(captured.sha256, hashlib.sha256(payload).hexdigest())
+            self.assertEqual(captured.document, json.loads(payload))
+            self.assertEqual(registry.resolve("A").speaker, captured.entries[0].speaker)
 
     @unittest.skipUnless(
         hasattr(os, "mkfifo") and hasattr(os, "O_NONBLOCK"), "POSIX FIFO"

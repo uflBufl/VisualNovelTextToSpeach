@@ -9,7 +9,7 @@ import os
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import BinaryIO, Protocol, TypeAlias, TypedDict, TypeGuard
+from typing import BinaryIO, Protocol, TypeAlias, TypedDict, TypeGuard, cast
 
 from vntts_artifacts.audio import (
     PCM16_MONO_WAV_FORMAT,
@@ -17,12 +17,17 @@ from vntts_artifacts.audio import (
     read_pcm16_mono_wav,
 )
 from vntts_artifacts.voice_manifest import (
+    VoiceManifestEntry,
+    VoiceManifestError,
     normalize_character_name,
     validate_voice_manifest,
 )
 
 from vntts.audio_cache import BoundedCache
-from vntts.authoring.generation_lease import BulkGenerationError
+from vntts.authoring.generation_lease import (
+    BulkGenerationError,
+    BulkGenerationSourceChangedError,
+)
 from vntts.authoring.speech_quality import (
     LEGACY_SPEECH_QUALITY_ANALYSIS_VERSION,
     SPEECH_QUALITY_ANALYSIS_VERSION,
@@ -32,7 +37,7 @@ from vntts.authoring.speech_quality import (
 from vntts.document_identity import canonical_document_sha256
 from vntts.json_types import decode_json
 from vntts.path_safety import read_regular_bytes
-from vntts.voices import built_in_speakers
+from vntts.voices import built_in_speakers, validate_voice_reference_paths
 
 
 class GeneratedAudioUnavailableError(BulkGenerationError):
@@ -99,26 +104,97 @@ def _generation_items(state: _GenerationState) -> dict[str, _GenerationResult]:
     return items
 
 
+@dataclass(frozen=True)
+class GenerationVoiceManifest:
+    """A single parse of the bytes identified by a generation control."""
+
+    path: Path
+    sha256: str
+    document: dict[str, object]
+    entries: tuple[VoiceManifestEntry, ...]
+
+    @classmethod
+    def load(
+        cls,
+        path: Path,
+        *,
+        expected_sha256: str | None = None,
+        strict_utf8: bool = False,
+    ) -> GenerationVoiceManifest:
+        payload = read_regular_bytes(path)
+        digest = hashlib.sha256(payload).hexdigest()
+        if expected_sha256 is not None and digest != expected_sha256:
+            raise BulkGenerationSourceChangedError(
+                "Recorded voice manifest changed during capture"
+            )
+        return cls.from_snapshot(path, payload, digest, strict_utf8=strict_utf8)
+
+    @classmethod
+    def from_snapshot(
+        cls, path: Path, payload: bytes, digest: str, *, strict_utf8: bool
+    ) -> GenerationVoiceManifest:
+        # Legacy recording attribution accepts the JSON decoder's byte encodings.
+        try:
+            document = decode_json(payload.decode("utf-8") if strict_utf8 else payload)
+        except ValueError as error:
+            raise VoiceManifestError(
+                f"Unable to read voice manifest {path}: {error}"
+            ) from error
+        entries = validate_voice_manifest(document)
+        return cls(path, digest, cast(_JsonObject, document), entries)
+
+
+def generation_voice_manifest(
+    controls: Sequence[GenerationControlSnapshot],
+    captured: GenerationVoiceManifest | bytes | None,
+    *,
+    require_fallback: bool = False,
+) -> GenerationVoiceManifest | None:
+    """Bind the pre-startup parse to the current controls, or load a direct caller's manifest."""
+    control = next(
+        (value for value in controls if value["role"] == "voice_manifest"), None
+    )
+    if control is None or control["kind"] != "file" or captured is None:
+        if require_fallback:
+            raise BulkGenerationError(
+                "Narrator fallback requires a bound voice_manifest control"
+            )
+        return None
+    try:
+        if isinstance(captured, bytes):
+            captured = GenerationVoiceManifest.from_snapshot(
+                control["path"],
+                captured,
+                control["sha256"],
+                strict_utf8=require_fallback,
+            )
+        elif (captured.path, captured.sha256) != (control["path"], control["sha256"]):
+            raise BulkGenerationSourceChangedError(
+                "Voice manifest changed before the run started"
+            )
+        if require_fallback:
+            # Paths can become links during backend startup even with identical bytes.
+            validate_voice_reference_paths(captured.entries, captured.path)
+        return captured
+    except (OSError, ValueError) as error:
+        if require_fallback:
+            raise BulkGenerationError(str(error)) from error
+        # Legacy/custom producers may bind a different control format.
+        return None
+
+
 def snapshot_recorded_voices(
     controls: Sequence[GenerationControlSnapshot],
+    manifest: GenerationVoiceManifest | None,
     *,
     narrator_character: str | None = None,
     backend: str,
     model_name: str,
 ) -> dict[str, RecordedVoice]:
     """Keep display identities from the same immutable inputs used for synthesis."""
-    manifest = next(
-        (control for control in controls if control["role"] == "voice_manifest"), None
-    )
-    if manifest is None or manifest["kind"] != "file":
+    if manifest is None:
         return {}
     try:
-        payload = read_regular_bytes(manifest["path"])
-        if hashlib.sha256(payload).hexdigest() != manifest["sha256"]:
-            raise BulkGenerationError("Recorded voice manifest changed during capture")
-        document = decode_json(payload)
-        voices = validate_voice_manifest(document)
-        assert isinstance(document, dict)
         references = {
             control["path"]: control["sha256"]
             for control in controls
@@ -127,11 +203,11 @@ def snapshot_recorded_voices(
         }
         result: dict[str, RecordedVoice] = {}
         reference_paths: dict[str, tuple[Path, ...]] = {}
-        for raw, voice in zip(document["voices"], voices, strict=True):
+        raw_voices = cast(list[_JsonObject], manifest.document["voices"])
+        for raw, voice in zip(raw_voices, manifest.entries, strict=True):
             # All current cloning backends use the first reference, not the pool.
             paths: tuple[Path, ...] = tuple(
-                (manifest["path"].parent / value).resolve()
-                for value in voice.references
+                (manifest.path.parent / value).resolve() for value in voice.references
             )
             reference: Path | None = paths[0] if paths else None
             digest = references.get(reference) if reference is not None else None

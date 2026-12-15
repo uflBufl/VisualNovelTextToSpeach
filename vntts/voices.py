@@ -173,7 +173,7 @@ class CharacterVoiceRegistry:
         manifest_path = Path(manifest_path).expanduser().resolve()
         # Building the registry resolves and checks each reference below.
         manifest, entries = _read_voice_entries(manifest_path, allow_legacy=True)
-        return cls._from_validated_manifest(manifest, entries, manifest_path)
+        return cls.from_validated_manifest(manifest, entries, manifest_path)
 
     @classmethod
     def from_document(
@@ -182,10 +182,10 @@ class CharacterVoiceRegistry:
         """Project captured data using the original manifest's reference root."""
         manifest_path = Path(manifest_path).expanduser().resolve()
         entries = validate_voice_manifest(manifest, allow_legacy=True)
-        return cls._from_validated_manifest(manifest, entries, manifest_path)
+        return cls.from_validated_manifest(manifest, entries, manifest_path)
 
     @classmethod
-    def _from_validated_manifest(
+    def from_validated_manifest(
         cls,
         manifest: object,
         entries: Sequence[VoiceManifestEntry],
@@ -775,13 +775,20 @@ def voice_manifest_entries_at_path(
     entries: tuple[VoiceManifestEntry, ...] = validate_voice_manifest(
         document, allow_legacy=allow_legacy
     )
+    validate_voice_reference_paths(entries, manifest_path)
+    return entries
+
+
+def validate_voice_reference_paths(
+    entries: Sequence[VoiceManifestEntry], manifest_path: str | os.PathLike[str]
+) -> None:
+    """Check reference containment against the current filesystem."""
     reference_root = Path(manifest_path).parent.resolve()
     for entry in entries:
         for reference in entry.references:
             _contained_manifest_reference(
                 manifest_path, reference, reference_root=reference_root
             )
-    return entries
 
 
 def _contained_manifest_reference(

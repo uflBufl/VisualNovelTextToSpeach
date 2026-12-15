@@ -2845,6 +2845,39 @@ class AuthoringWorkbenchTest(unittest.TestCase):
                     base.directory, tampered_path, root / "tampered-merged"
                 )
 
+    def test_carry_forward_uses_the_same_narrator_reference_for_both_roles(self):
+        with TemporaryDirectory() as directory:
+            _, _, source = create_carry_source_workspace(Path(directory))
+            workspace = json.loads((source.directory / "workspace.json").read_text())
+            with (
+                patch.object(
+                    workspace_creation_module,
+                    "sha256_control_path",
+                    wraps=workspace_creation_module.sha256_control_path,
+                ) as digest,
+                patch.object(
+                    workspace_creation_module,
+                    "snapshot_generation_control_files",
+                    wraps=bulk_generation_module.snapshot_generation_control_files,
+                ) as capture,
+            ):
+                workspace_creation_module._workspace_generation_provenance(
+                    source.directory, workspace
+                )
+            controls = capture.call_args.args[0]
+            narrator = controls["narrator_selection:" + workspace["narrator_character"]]
+            self.assertIn(
+                narrator,
+                [
+                    value
+                    for role, value in controls.items()
+                    if role.startswith("voice_reference:")
+                ],
+            )
+            self.assertEqual(
+                [call.args[0] for call in digest.call_args_list].count(narrator[0]), 1
+            )
+
     def test_carry_forward_copies_new_full_outcome_with_exact_controls(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

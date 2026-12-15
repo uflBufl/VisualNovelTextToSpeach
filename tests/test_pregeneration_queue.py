@@ -1976,8 +1976,8 @@ class PregenerationInputStoreTest(unittest.TestCase):
             reopened = PregenerationInputStore(jobs)
             with patch.object(
                 CharacterVoiceRegistry,
-                "_from_validated_manifest",
-                wraps=CharacterVoiceRegistry._from_validated_manifest,
+                "from_validated_manifest",
+                wraps=CharacterVoiceRegistry.from_validated_manifest,
             ) as build:
                 self.assertEqual(
                     reopened.materialize(job, edited, defer_recordings=True), preview

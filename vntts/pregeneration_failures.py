@@ -29,6 +29,7 @@ from vntts.authoring.generation_lease import (
 )
 from vntts.authoring.generation_manifest import (
     GenerationControlSnapshot,
+    GenerationVoiceManifest,
     RecordedVoice,
     inspect_generated_wav_with_samples,
     snapshot_recorded_voices,
@@ -310,6 +311,7 @@ def _recorded_voices(
     )
     if (
         manifest is None
+        or manifest["kind"] != "file"
         or manifest["path"].resolve() != generation_input.voice_manifest.resolve()
         or manifest["sha256"] != generation_input.voice_manifest_sha256
     ):
@@ -317,6 +319,9 @@ def _recorded_voices(
     try:
         return snapshot_recorded_voices(
             snapshots,
+            GenerationVoiceManifest.load(
+                manifest["path"], expected_sha256=manifest["sha256"]
+            ),
             narrator_character=narrator,
             backend=provider,
             model_name=model,

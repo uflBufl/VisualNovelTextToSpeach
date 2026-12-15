@@ -82,7 +82,6 @@ from vntts.synthesis import (
     SynthesisResult,
     SynthesisTiming,
 )
-from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 
 class CacheAwareSyntheticRenderer:
@@ -1748,22 +1747,78 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             renderer.model_name = "pocket-tts"
             policy = MissingVoicePolicy(NARRATOR_ROLES, ("Poacher I",))
 
-            result = run_bulk_generation(
-                queue,
-                root / "output",
-                renderer,
-                provider="pocket-tts",
-                model="pocket-tts",
-                generation_profile="default",
-                retries=0,
-                synthesis_character_overrides={"Poacher I": "Narrator"},
-                missing_voice_policy=policy.to_document(),
-                narrator_character="Narrator",
-                control_files={"voice_manifest": voice_manifest},
+            with (
+                patch.object(
+                    manifest_module, "decode_json", wraps=manifest_module.decode_json
+                ) as parse,
+                patch.object(
+                    bulk_module,
+                    "sha256_control_path",
+                    wraps=bulk_module.sha256_control_path,
+                ) as hash_again,
+                patch.object(
+                    bulk_module,
+                    "read_regular_bytes",
+                    wraps=bulk_module.read_regular_bytes,
+                ) as read,
+            ):
+                result = run_bulk_generation(
+                    queue,
+                    root / "output",
+                    renderer,
+                    provider="pocket-tts",
+                    model="pocket-tts",
+                    generation_profile="default",
+                    retries=0,
+                    synthesis_character_overrides={"Poacher I": "Narrator"},
+                    missing_voice_policy=policy.to_document(),
+                    narrator_character="Narrator",
+                    control_files={"voice_manifest": voice_manifest},
+                )
+
+            parse.assert_called_once()
+            hash_again.assert_not_called()
+            self.assertEqual(
+                [call.args[0] for call in read.call_args_list].count(
+                    voice_manifest.resolve()
+                ),
+                1,
             )
 
         self.assertEqual(result.generated, 1)
         self.assertEqual(renderer.requests[0].voice, "Narrator")
+
+    def test_custom_manifest_is_optional_for_attribution_but_cannot_authorize_fallback(
+        self,
+    ):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            item = queue_item()
+            queue = write_queue(root / "queue.jsonl", [item])
+            custom = root / "voices.json"
+            custom.write_text('{"custom": true}')
+            controls = {"voice_manifest": custom}
+            generated = self.run_generation(
+                queue, root / "direct", SyntheticRenderer(), control_files=controls
+            )
+            record = load_generation_state(generated.state, queue)["items"][
+                item["queue_id"]
+            ]
+            self.assertNotIn("vntts.recorded_voice", record)
+            renderer = SyntheticRenderer()
+            with self.assertRaisesRegex(BulkGenerationError, "voices list"):
+                self.run_generation(
+                    queue,
+                    root / "fallback",
+                    renderer,
+                    control_files=controls,
+                    synthesis_character_overrides={"Hero": "Narrator"},
+                    missing_voice_policy=MissingVoicePolicy(
+                        NARRATOR_ROLES, ("Hero",)
+                    ).to_document(),
+                    narrator_character="Narrator",
+                )
+            self.assertFalse(renderer.requests)
 
     def test_fallback_manifest_checks_reference_symlinks_at_source_root(self):
         with TemporaryDirectory() as directory:
@@ -1789,9 +1844,13 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            control = {"path": manifest, "sha256": sha256_file(manifest)}
+            controls, payload = bulk_module._snapshot_control_files(
+                {"voice_manifest": manifest}, capture_manifest=True
+            )
             with self.assertRaisesRegex(BulkGenerationError, "symlinks"):
-                bulk_module._fallback_manifest_entries(control)
+                manifest_module.generation_voice_manifest(
+                    controls, payload, require_fallback=True
+                )
 
     def test_fallback_manifest_preserves_legacy_and_missing_reference_policy(self):
         with TemporaryDirectory() as directory:
@@ -1811,8 +1870,12 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                     if version is not None:
                         document["version"] = version
                     manifest.write_text(json.dumps(document), encoding="utf-8")
-                    control = {"path": manifest, "sha256": sha256_file(manifest)}
-                    entries = bulk_module._fallback_manifest_entries(control)
+                    controls, payload = bulk_module._snapshot_control_files(
+                        {"voice_manifest": manifest}, capture_manifest=True
+                    )
+                    entries = manifest_module.generation_voice_manifest(
+                        controls, payload, require_fallback=True
+                    ).entries
                     self.assertEqual(len(entries), 1)
                     self.assertEqual(entries[0].character, "Narrator")
                     self.assertEqual(entries[0].aliases, ("Storyteller",))
@@ -3395,6 +3458,66 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
 
         self.assertEqual(unchanged["active"]["line_id"], "wrong-line")
         self.assertEqual(unchanged["items"], {})
+
+    def test_control_snapshot_hashes_a_shared_reference_once_per_snapshot(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            control = root / "reference.wav"
+            control.write_bytes(b"first reference")
+            original_digest = sha256_file(control)
+            roles = ("narrator_selection:Narrator", "voice_reference:0001")
+            controls = dict.fromkeys(roles, control)
+
+            with patch.object(
+                bulk_module,
+                "sha256_control_path",
+                wraps=bulk_module.sha256_control_path,
+            ) as hash_control:
+                original_snapshot = bulk_module.snapshot_generation_control_files(
+                    controls
+                )
+                hash_control.assert_called_once_with(control)
+                self.assertEqual(
+                    [(record["role"], record["path"]) for record in original_snapshot],
+                    [(role, control) for role in roles],
+                )
+                self.assertEqual(
+                    [record["sha256"] for record in original_snapshot],
+                    [original_digest] * len(roles),
+                )
+
+                replacement = root / "replacement.wav"
+                replacement.write_bytes(b"replacement reference")
+                replacement.replace(control)
+                replacement_digest = sha256_file(control)
+                hash_control.reset_mock()
+
+                updated_snapshot = bulk_module.snapshot_generation_control_files(
+                    controls
+                )
+
+                hash_control.assert_called_once_with(control)
+                self.assertEqual(
+                    [record["sha256"] for record in updated_snapshot],
+                    [replacement_digest] * len(roles),
+                )
+
+    def test_control_snapshot_checks_expected_digest_for_each_role(self):
+        with TemporaryDirectory() as directory:
+            control = Path(directory) / "reference.wav"
+            control.write_bytes(b"shared reference")
+            digest = sha256_file(control)
+            roles = ("narrator_selection:Narrator", "voice_reference:0001")
+
+            for role in roles:
+                with self.subTest(role=role):
+                    controls = dict.fromkeys(roles, (control, digest))
+                    controls[role] = (control, "0" * 64)
+                    with self.assertRaisesRegex(
+                        bulk_module.BulkGenerationSourceChangedError,
+                        rf"{role!r} changed before",
+                    ):
+                        bulk_module.snapshot_generation_control_files(controls)
 
     def test_generation_uses_admitted_control_identity_until_next_operation(self):
         with TemporaryDirectory() as directory:
@@ -5850,6 +5973,25 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             with self.assertRaisesRegex(BulkGenerationError, "game"):
                 load_generation_state(result.state, queue)
 
+    def write_hero_manifest(self, root):
+        manifest = root / "voices.json"
+        (root / "hero.wav").write_bytes(b"synthetic reference")
+        manifest.write_text(
+            json.dumps(
+                {
+                    "voices": [
+                        {
+                            "character": "Hero",
+                            "speaker": "hero",
+                            "references": ["hero.wav"],
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        return manifest
+
     def test_cli_generate_review_and_status_use_public_state(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -5859,13 +6001,7 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             renderer = SyntheticRenderer()
             renderer.shutdown = Mock()
             generated_output = StringIO()
-            voice_manifest = root / "voices.json"
-            voice_manifest.write_text("{}\n", encoding="utf-8")
-            reference = root / "hero.wav"
-            reference.write_bytes(b"synthetic reference")
-            registry = CharacterVoiceRegistry(
-                [CharacterVoice("Hero", "hero", references=(reference,))]
-            )
+            voice_manifest = self.write_hero_manifest(root)
 
             def create_renderer(name, _registry, _cache, **_options):
                 renderer.name = name
@@ -5873,15 +6009,6 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                 return renderer
 
             with (
-                patch(
-                    "vntts.authoring.cli_generation._load_stable_voice_registry",
-                    return_value=(
-                        registry,
-                        sha256_file(voice_manifest),
-                        {},
-                        (),
-                    ),
-                ),
                 patch(
                     "vntts.authoring.cli_generation.create_backend",
                     side_effect=create_renderer,
@@ -5918,7 +6045,7 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             self.assertTrue(
                 any(
                     control["role"] == "narrator_selection:Hero"
-                    and control["sha256"] == sha256_file(reference)
+                    and control["sha256"] == sha256_file(root / "hero.wav")
                     for control in controls
                 )
             )
@@ -5965,23 +6092,13 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             item = queue_item()
             queue = write_queue(root / "queue.jsonl", [item])
             output = root / "output"
-            voice_manifest = root / "voices.json"
-            voice_manifest.write_text("{}\n", encoding="utf-8")
-            reference = root / "hero.wav"
-            reference.write_bytes(b"synthetic reference")
-            registry = CharacterVoiceRegistry(
-                [CharacterVoice("Hero", "hero", references=(reference,))]
-            )
+            voice_manifest = self.write_hero_manifest(root)
             renderer = SyntheticRenderer()
             renderer.name = "moss-tts"
             renderer.model_name = "openmoss-cpp:sha256:resolved"
             renderer.shutdown = Mock()
 
             with (
-                patch(
-                    "vntts.authoring.cli_generation._load_stable_voice_registry",
-                    return_value=(registry, sha256_file(voice_manifest), {}, ()),
-                ),
                 patch(
                     "vntts.authoring.cli_generation.create_backend",
                     return_value=renderer,
@@ -6022,13 +6139,7 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             root = Path(directory)
             queue = write_queue(root / "queue.jsonl", [queue_item()])
             cache = root / "shared-cache"
-            voice_manifest = root / "voices.json"
-            voice_manifest.write_text("{}\n", encoding="utf-8")
-            reference = root / "hero.wav"
-            reference.write_bytes(b"synthetic reference")
-            registry = CharacterVoiceRegistry(
-                [CharacterVoice("Hero", "hero", references=(reference,))]
-            )
+            voice_manifest = self.write_hero_manifest(root)
             renderers = []
 
             def create_renderer(_name, _registry, cache_root, **_options):
@@ -6038,10 +6149,6 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                 return renderer
 
             with (
-                patch(
-                    "vntts.authoring.cli_generation._load_stable_voice_registry",
-                    return_value=(registry, sha256_file(voice_manifest), {}, ()),
-                ),
                 patch(
                     "vntts.authoring.cli_generation.create_backend",
                     side_effect=create_renderer,

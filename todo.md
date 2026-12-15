@@ -6,8 +6,9 @@
 
 ## Stories generation performance
 
-- [ ] Reuse the parsed voice manifest for recorded voice identities and narrator fallback after checking its digest at backend startup. On copied Fish and MOSS jobs a single selected line triggered three manifest parses. Keep standalone bulk generation working and test a manifest edit during startup.
-- [ ] Hash each distinct voice reference once per control snapshot. The narrator WAV currently appears as both a voice reference and a narrator selection. Keep both roles and validate both expected digests. Check mismatched digests and compare reads on the same stories.
+- [ ] For an exact queue selection, stop loading and validating every saved outcome in `bulk_generation._load_or_create_state`. Read selected evidence with `generation_database.read_state(selected_queue_ids=..., allowed_queue_ids=...)` and use indexed progress for the complete story. Preserve global failure counts, ready lines, cancellation and reset events. Keep full reads for state-wide publication checks, recovery and callbacks that need the full state. Use item-level writes only on partial state, including new synthesis controls. Verify untouched rows, progress and retries on copied Fish and MOSS jobs.
+- [ ] Share one manifest and failure-reference binding between registry and queue overrides in workspace carry-forward, config rebase and failed-control carry. `_workspace_generation_provenance` still parses the same manifest twice. Reuse typed entries in `workspace_inspection._load_voice_routing`. Test reference containment, exact queue overrides, legacy rejection and unchanged provenance.
+- [ ] For local model directories, measure duplicate reads in `sha256_control_path` and `_control_directory_files` within one snapshot. Derive the tree digest from a single inventory where safe. Preserve the check across engine startup and verify changes during enumeration, empty trees, Unicode and file replacement.
 
 ## Live Reading OCR
 

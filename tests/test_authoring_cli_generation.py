@@ -7,11 +7,11 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from vntts_artifacts.voice_generation_queue import VoiceGenerationQueue
-from vntts_artifacts.voice_manifest import load_voice_manifest
 
 from tests.bulk_generation_fixtures import SyntheticRenderer, queue_item, write_queue
 from tests.symlink_support import symlink_or_skip
 from vntts import generation_database
+from vntts.authoring import generation_manifest
 from vntts.authoring.bulk_generation import FishBatchPrefetch
 from vntts.authoring.cli import create_parser
 from vntts.authoring.cli_generation import (
@@ -121,6 +121,7 @@ class AuthoringGenerationCleanupTest(unittest.TestCase):
                         None,
                         progress_observer=observer,
                         snapshot=Mock(),
+                        manifest=Mock(),
                         fresh_output=False,
                     )
                 self.assertIs(raised.exception, expected)
@@ -263,6 +264,66 @@ class AuthoringGenerationVoiceInputTest(unittest.TestCase):
             self.assertEqual(events, ["whisper", "fish", "fish"])
             self.assertEqual(check.call_count, len(items))
 
+    def test_backend_startup_cannot_change_the_manifest_or_redirect_fallback(self):
+        for change in ("manifest", "reference", "link"):
+            with self.subTest(change=change), TemporaryDirectory() as directory:
+                root = Path(directory)
+                queue = write_queue(
+                    root / "queue.jsonl", [queue_item(character="Missing")]
+                )
+                reference = root / "narrator.wav"
+                reference.write_bytes(b"voice")
+                manifest = root / "voices.json"
+                manifest.write_text(
+                    json.dumps(
+                        {
+                            "voices": [
+                                {
+                                    "character": "Narrator",
+                                    "speaker": "initial",
+                                    "references": [reference.name],
+                                }
+                            ]
+                        }
+                    )
+                )
+                args = create_parser().parse_args(
+                    [
+                        "generate",
+                        "--backend",
+                        "moss-tts",
+                        "--queue",
+                        str(queue),
+                        "--output",
+                        str(root / "output"),
+                        "--voice-manifest",
+                        str(manifest),
+                        "--narrator-fallback-all",
+                    ]
+                )
+                renderer = SyntheticRenderer(diagnostics_backend="moss-tts")
+                renderer.name = "moss-tts"
+
+                def start(*_args, **_kwargs):
+                    if change == "manifest":
+                        manifest.write_text(
+                            manifest.read_text().replace("initial", "changed")
+                        )
+                    elif change == "reference":
+                        reference.write_bytes(b"other")
+                    else:
+                        other = reference.rename(root / "other.wav")
+                        symlink_or_skip(reference, other)
+                    return renderer
+
+                with self.assertRaisesRegex(
+                    BulkGenerationError,
+                    "symlinks" if change == "link" else "changed before",
+                ):
+                    run_generation(args, backend_factory=start)
+                self.assertFalse(renderer.requests)
+                self.assertFalse(generation_database.state_path(args.output).exists())
+
     def test_generation_skips_missing_wavs_without_replacing_a_pocket_preset(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -315,7 +376,13 @@ class AuthoringGenerationVoiceInputTest(unittest.TestCase):
             renderer = SyntheticRenderer(diagnostics_backend="pocket-tts")
             renderer.name = "pocket-tts"
             factory = Mock(return_value=renderer)
-            run_generation(arguments, backend_factory=factory)
+            with patch.object(
+                generation_manifest,
+                "decode_json",
+                wraps=generation_manifest.decode_json,
+            ) as parse:
+                run_generation(arguments, backend_factory=factory)
+                parse.assert_called_once()
             self.assertEqual(factory.call_args.kwargs["narrator_reference"], "marius")
             self.assertEqual(
                 [request.voice for request in renderer.requests], ["Ada", "Narrator"]
@@ -359,21 +426,20 @@ class AuthoringGenerationVoiceInputTest(unittest.TestCase):
                 path.write_bytes(payload)
                 expected = CharacterVoiceRegistry.from_file(path)
 
+                decode = generation_manifest.decode_json
+
                 def load_captured(snapshot):
                     path.write_text("{}", encoding="utf-8")
-                    return load_voice_manifest(snapshot)
+                    return decode(snapshot)
 
-                with patch(
-                    "vntts.authoring.cli_generation.load_voice_manifest",
-                    side_effect=load_captured,
+                with patch.object(
+                    generation_manifest, "decode_json", side_effect=load_captured
                 ):
-                    registry, digest, captured, entries = _load_stable_voice_registry(
-                        path
-                    )
+                    registry, captured = _load_stable_voice_registry(path)
                 self.assertEqual(registry.unique_voices(), expected.unique_voices())
-                self.assertEqual(digest, hashlib.sha256(payload).hexdigest())
-                self.assertEqual(captured, document)
-                self.assertEqual(entries[0].character, "Voice")
+                self.assertEqual(captured.sha256, hashlib.sha256(payload).hexdigest())
+                self.assertEqual(captured.document, document)
+                self.assertEqual(captured.entries[0].character, "Voice")
                 voice = registry.resolve("Alias")
                 self.assertEqual(voice.reference_root, root)
                 self.assertEqual(voice.source_character, "Display identity")

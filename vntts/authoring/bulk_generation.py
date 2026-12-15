@@ -6,7 +6,6 @@ import copy
 import hashlib
 import importlib
 import io
-import json
 import os
 import re
 import signal
@@ -32,7 +31,6 @@ from vntts_artifacts.voice_generation_queue import (
 )
 from vntts_artifacts.voice_manifest import (
     VoiceManifestEntry,
-    VoiceManifestError,
     normalize_character_name,
 )
 
@@ -115,7 +113,9 @@ from vntts.authoring.generation_lease import (
 from vntts.authoring.generation_manifest import AudioQuality as AudioQuality
 from vntts.authoring.generation_manifest import (
     GeneratedAudioUnavailableError,
+    GenerationVoiceManifest,
     approved_manifest_entries,
+    generation_voice_manifest,
     inspect_generated_wav_with_samples,
     snapshot_recorded_voices,
     validate_success_file,
@@ -307,7 +307,6 @@ from vntts.generation_database import (
     require_registered_output,
 )
 from vntts.generation_database import state_path as generation_state_path
-from vntts.json_types import decode_json
 from vntts.json_types import is_json_object as _is_json_document
 from vntts.path_safety import read_regular_bytes
 from vntts.pcm_samples import pcm16_to_float32
@@ -339,10 +338,7 @@ from vntts.synthesis import (
 from vntts.synthesis import (
     normalize_short_trailing_ellipsis as normalize_short_trailing_ellipsis,
 )
-from vntts.voices import (
-    synthesis_character_for_line,
-    voice_manifest_entries_at_path,
-)
+from vntts.voices import synthesis_character_for_line
 
 NO_PROMPT_SHA256 = hashlib.sha256(b"").hexdigest()
 PURE_SOUND_EFFECT_PATTERN = re.compile(r'^\s*["“”]?\*[^*]+\*["“”]?[.!?]?\s*$')
@@ -974,7 +970,7 @@ def _synthesis_fallback_document(
 
 
 def _assert_missing_voice_overrides_match_manifest(
-    controls: Sequence[_GenerationControl],
+    manifest: GenerationVoiceManifest | None,
     character_overrides: Mapping[str, str],
     narrator_character: str | None,
     provider: str,
@@ -982,47 +978,14 @@ def _assert_missing_voice_overrides_match_manifest(
 ) -> None:
     if not character_overrides:
         return
-    manifest_control = next(
-        (value for value in controls if value["role"] == "voice_manifest"), None
-    )
-    if manifest_control is None or manifest_control["kind"] != "file":
-        raise BulkGenerationError(
-            "Narrator fallback requires a bound voice_manifest control"
-        )
-    entries = _fallback_manifest_entries(manifest_control)
-    indexed = _voice_manifest_entries_by_name(entries)
+    assert manifest is not None
+    indexed = _voice_manifest_entries_by_name(manifest.entries)
     _assert_fallback_roles_are_unconfigured(
         character_overrides, indexed, provider, model
     )
     _assert_fallback_narrator_has_reference(
         narrator_character, provider, indexed, model
     )
-
-
-def _fallback_manifest_entries(
-    control: _GenerationControl,
-) -> Sequence[VoiceManifestEntry]:
-    path = control["path"]
-    try:
-        payload = read_regular_bytes(path)
-    except OSError as error:
-        raise BulkGenerationError(
-            f"Unable to read fallback voice manifest: {error}"
-        ) from error
-    if hashlib.sha256(payload).hexdigest() != control["sha256"]:
-        raise BulkGenerationSourceChangedError(
-            "Voice manifest changed while fallback roles were validated"
-        )
-    try:
-        document = decode_json(payload.decode("utf-8"))
-        return voice_manifest_entries_at_path(document, path)
-    except (
-        OSError,
-        UnicodeDecodeError,
-        json.JSONDecodeError,
-        VoiceManifestError,
-    ) as error:
-        raise BulkGenerationError(str(error)) from error
 
 
 def _voice_manifest_entries_by_name(
@@ -2974,6 +2937,7 @@ def run_bulk_generation(
     seed: object = 0,
     cancellation: SynthesisCancellation = None,
     control_files: Mapping[str, str | Path | tuple[str | Path, str]] | None = None,
+    voice_manifest: GenerationVoiceManifest | None = None,
     text_transform: Callable[[str], str] | None = None,
     text_transform_id: object = None,
     process_checker: Callable[[object], bool] | None = None,
@@ -3045,15 +3009,23 @@ def run_bulk_generation(
     queue_voice_overrides = inputs.queue_voice_overrides
     selected_queue_ids = inputs.selected_queue_ids
     evidence_directory = inputs.evidence_directory
-    controls = _snapshot_control_files(control_files or {})
+    controls, payload = _snapshot_control_files(
+        control_files or {}, capture_manifest=voice_manifest is None
+    )
+    manifest = generation_voice_manifest(
+        controls,
+        voice_manifest if voice_manifest is not None else payload,
+        require_fallback=bool(character_overrides),
+    )
     recorded_voices = snapshot_recorded_voices(
         controls,
+        manifest,
         narrator_character=narrator_character,
         backend=provider,
         model_name=model,
     )
     _assert_missing_voice_overrides_match_manifest(
-        controls, character_overrides, narrator_character, provider, model
+        manifest, character_overrides, narrator_character, provider, model
     )
     control_records = [_stored_control(value) for value in controls]
     synthesis_configuration = {
@@ -4018,11 +3990,23 @@ _archive_interrupted_artifact = archive_interrupted_artifact
 def snapshot_generation_control_files(
     control_files: Mapping[str, str | Path | tuple[str | Path, str]],
 ) -> list[_GenerationControl]:
+    controls, _ = _snapshot_control_files(control_files, capture_manifest=False)
+    return controls
+
+
+def _snapshot_control_files(
+    control_files: Mapping[str, str | Path | tuple[str | Path, str]],
+    *,
+    capture_manifest: bool,
+) -> tuple[list[_GenerationControl], bytes | None]:
+    """Retain the hashed bytes only when a direct caller still needs to parse them."""
     if not isinstance(control_files, dict):
         raise BulkGenerationError(
             "Generation control files must be a role/path mapping"
         )
+    payload = None
     snapshots: list[_GenerationControl] = []
+    file_digests: dict[Path, str] = {}
     for role, configured in sorted(control_files.items()):
         role = _required_text(role, "Control-file role")
         expected = None
@@ -4030,17 +4014,37 @@ def snapshot_generation_control_files(
         if isinstance(configured, tuple) and len(configured) == 2:
             path, expected = configured
         path = Path(path).expanduser().resolve()
-        try:
-            digest = sha256_control_path(path)
-        except OSError as error:
-            raise BulkGenerationError(
-                f"Unable to read generation control {role!r} {path}: {error}"
-            ) from error
+        digest = file_digests.get(path)
+        is_directory = False
+        if capture_manifest and role == "voice_manifest" and path.is_file():
+            try:
+                payload = read_regular_bytes(path)
+            except OSError as error:
+                raise BulkGenerationError(
+                    f"Unable to read voice manifest {path}: {error}"
+                ) from error
+            captured_digest = hashlib.sha256(payload).hexdigest()
+            if digest is not None and digest != captured_digest:
+                raise BulkGenerationSourceChangedError(
+                    "Voice manifest changed during capture"
+                )
+            digest = captured_digest
+            file_digests[path] = digest
+        elif digest is None:
+            try:
+                digest = sha256_control_path(path)
+            except OSError as error:
+                raise BulkGenerationError(
+                    f"Unable to read generation control {role!r} {path}: {error}"
+                ) from error
+            is_directory = path.is_dir()
+            if not is_directory:
+                file_digests[path] = digest
         if expected is not None and digest != expected:
             raise BulkGenerationSourceChangedError(
                 f"Generation control {role!r} changed before the run started"
             )
-        directory_files = _control_directory_files(path) if path.is_dir() else []
+        directory_files = _control_directory_files(path) if is_directory else []
         if directory_files and _control_directory_digest(directory_files) != digest:
             raise BulkGenerationSourceChangedError(
                 f"Generation control {role!r} changed while it was inventoried"
@@ -4050,14 +4054,11 @@ def snapshot_generation_control_files(
                 "role": role,
                 "path": path,
                 "sha256": digest,
-                "kind": "directory" if path.is_dir() else "file",
+                "kind": "directory" if is_directory else "file",
                 "files": directory_files,
             }
         )
-    return snapshots
-
-
-_snapshot_control_files = snapshot_generation_control_files
+    return snapshots, payload
 
 
 def _control_directory_files(path: Path) -> list[dict[str, str]]:
