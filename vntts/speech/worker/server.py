@@ -33,7 +33,7 @@ from vntts.speech.worker.bootstrap import (
     report_failure,
     write_frame,
 )
-from vntts.speech.worker.messages import FrameDocument
+from vntts.speech.worker.messages import FrameDocument, RegistryDocument, VoiceDocument
 from vntts.speech.worker.protocol import (
     _asset_progress_document,
     _document_value,
@@ -206,6 +206,31 @@ def _worker_commands(
             yield command, None
 
 
+def _only_learned_transcripts(
+    previous: RegistryDocument, current: RegistryDocument
+) -> bool:
+    """Fish and Qwen key both prompts and audio by recording and transcript."""
+
+    def compatible(old: VoiceDocument | None, new: VoiceDocument | None) -> bool:
+        return old == new or (
+            new is not None
+            and new.get("automatic_transcript") is True
+            and new["reference_transcript"] is not None
+            and old == {**new, "reference_transcript": None}
+        )
+
+    before, after = previous["assignments"], current["assignments"]
+    return (
+        len(previous["voices"]) == len(current["voices"])
+        and before.keys() == after.keys()
+        and all(
+            compatible(old, new)
+            for old, new in zip(previous["voices"], current["voices"], strict=True)
+        )
+        and all(compatible(before[key], after[key]) for key in before)
+    )
+
+
 def worker_main(
     *,
     input_stream: _ReadableBinaryStream | None = None,
@@ -336,15 +361,21 @@ def worker_main(
                     if incoming == registry_document
                     else _registry_document(incoming)
                 )
-                registry_changed = next_registry != registry_document
-                if registry_changed:
+                invalidate_voices = False
+                if next_registry != registry_document:
+                    # Learning a new speaker's words during warm-up must not
+                    # evict the prompts already prepared for other speakers.
+                    invalidate_voices = not (
+                        backend_name in {"fish-s2-pro", "qwen-tts"}
+                        and _only_learned_transcripts(registry_document, next_registry)
+                    )
                     backend.registry = _registry_from_document(next_registry)
                     registry_document = next_registry
                 story_handoff = (
                     command_type == "fish-story-cache" and backend_name == "fish-s2-pro"
                 )
                 if (
-                    registry_changed
+                    invalidate_voices
                     or narrator_reference != backend.narrator_reference
                     or story_handoff
                 ):

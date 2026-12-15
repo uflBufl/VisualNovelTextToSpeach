@@ -167,6 +167,13 @@ class CharacterVoice:
         ).reference_transcript
 
     @property
+    def known_transcript(self) -> str | None:
+        """Read the cached result for this binding without starting recognition."""
+        if "conditioning_transcript" in vars(self):
+            return self.conditioning_transcript
+        return self.reference_transcript
+
+    @property
     def donor_name(self) -> str:
         return voice_source_label(self.source_character or self.character)
 
@@ -285,6 +292,12 @@ class CharacterVoiceRegistry:
         if voice is not None:
             _validate_voice_reference_ownership(voice)
         return voice
+
+    def prepare_transcript(self, character: str) -> None:
+        """Resolve only the requested binding, falling back to the narrator."""
+        voice = self._lookup(character) or self._lookup("Narrator")
+        if voice is not None and voice.pending_subtitles is not None:
+            _ = voice.conditioning_transcript
 
     def resolve_with_reference(
         self, character: str | None
@@ -1258,7 +1271,7 @@ class ResolvedVoiceReference:
     def transcript(self, registry: CharacterVoiceRegistry) -> str | None:
         if self.selected_voice is not None:
             return (self.selected_voice.conditioning_transcript or "").strip() or None
-        # An override or unknown role has no matching selected voice. Only
+        # An override may have no matching selected voice. Only
         # unambiguous metadata for the effective recording can be used.
         return reference_transcript_for_source(registry, self.source)
 
@@ -1294,12 +1307,13 @@ def resolve_required_voice_reference(
         source = primary
     else:
         voice_key = "narrator"
+        if not narrator:
+            # Unknown roles inherit the narrator's exact binding, including
+            # an explicit choice to use audio only on a shared recording.
+            voice, primary = registry.resolve_with_reference("Narrator")
         source = resolve_narrator_reference(narrator_reference, voice, primary)
         if source is None and use_registry_narrator:
-            if narrator:
-                source = primary
-            else:
-                _, source = registry.resolve_with_reference("Narrator")
+            source = primary
     if source is None:
         raise error_type(missing_message)
     if not source.is_file():

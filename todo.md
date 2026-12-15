@@ -6,9 +6,9 @@
 
 ## Stories generation performance
 
-- [ ] Keep previously recognized transcripts stable in Fish and Qwen worker requests. With two warmed live voices using pending_subtitles, _serialize_registry drops the inactive transcript on every role switch, causing a registry rebuild and a full cache clear. Reproduce with alternating speakers and a batch. Preserve lazy recognition for unused voices and invalidate real recording, transcript or assignment changes.
 - [ ] On Windows, profile repeated SQLite opens during selected generation. Only retain a connection if an in-place restore can be detected even when file size, mtime and the SQLite header are unchanged. Verify with a replaced cancellation record.
 - [ ] Share one manifest and failure-reference binding between registry and queue overrides in workspace carry-forward, config rebase and failed-control carry. `_workspace_generation_provenance` still parses the same manifest twice. Reuse typed entries in `workspace_inspection._load_voice_routing`. Test reference containment, exact queue overrides, legacy rejection and unchanged provenance.
+- [ ] Avoid sending the full unchanged voice registry with each worker command. Compare frame sizes and preparation cost on a live library. Reuse only a snapshot accepted by the same worker, resend on restart or any change, and test failed requests, cancellation, Fish handoff and newly recognized transcripts.
 - [ ] For local model directories, measure duplicate reads in `sha256_control_path` and `_control_directory_files` within one snapshot. Derive the tree digest from a single inventory where safe. Preserve the check across engine startup and verify changes during enumeration, empty trees, Unicode and file replacement.
 
 ## Live Reading OCR

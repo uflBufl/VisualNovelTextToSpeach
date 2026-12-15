@@ -13,13 +13,15 @@ from vntts.reference_transcripts import (
     choose_reference_text,
     resolve_candidate_transcript,
 )
+from vntts.speech.worker.factories import RetainedWorkerRuntime
 from vntts.speech.worker.protocol import _registry_from_document, _serialize_registry
-from vntts.voice_library import VoiceLibrary
+from vntts.voice_library import VoiceBinding, VoiceLibrary
 from vntts.voices import (
     CharacterVoice,
     CharacterVoiceRegistry,
     registry_with_voice_library,
     remember_voice_binding,
+    resolve_required_voice_reference,
 )
 
 
@@ -191,6 +193,43 @@ class ReferenceTranscriptTest(unittest.TestCase):
             whisper.assert_called_once()
             self.assertEqual(whisper.return_value.call_count, 2)
 
+    def test_worker_recognizes_the_selected_recording_even_with_a_shared_name(self):
+        def pending(seconds):
+            path = self.root / f"{seconds}.wav"
+            audio = clean_wav_bytes(seconds=seconds)
+            path.write_bytes(audio)
+            binding = VoiceBinding(
+                "Voice",
+                None,
+                "voice",
+                (hashlib.sha256(audio).hexdigest(),),
+                None,
+                {"evidence": {"source_excerpts": self.candidate.source_excerpts}},
+            )
+            return CharacterVoice(
+                "Voice", "voice", path, pending_subtitles=(binding, self.asr)
+            )
+
+        original, alternate = pending(2), pending(3)
+        live = CharacterVoiceRegistry([original])
+        live.assignments["narrator"] = alternate
+        self.asr.recognize.side_effect = ("Stop the train!", "Wait for me!")
+        first = _serialize_registry(live, ("???",))
+        self.asr.recognize.assert_called_once()
+        self.assertIsNone(first["voices"][0]["reference_transcript"])
+        self.assertEqual(
+            first["assignments"]["narrator"]["reference_transcript"], "Stop the train!"
+        )
+        self.assertEqual(_serialize_registry(live, ("Unknown",)), first)
+        warmed = _serialize_registry(live, ("Voice",))
+        self.assertEqual(warmed["voices"][0]["reference_transcript"], "Wait for me!")
+        self.assertEqual(warmed["assignments"], first["assignments"])
+        self.assertEqual(_serialize_registry(live), warmed)
+        live.assignments["narrator"] = replace(alternate, reference_transcript="")
+        cleared = _serialize_registry(live, ("Narrator",))
+        self.assertEqual(cleared["assignments"]["narrator"]["reference_transcript"], "")
+        self.assertEqual(self.asr.recognize.call_count, 2)
+
     def test_live_worker_checks_only_requested_unresolved_library_voices(self):
         path = self.root / "sample.wav"
         path.write_bytes(self.audio)
@@ -225,9 +264,26 @@ class ReferenceTranscriptTest(unittest.TestCase):
                     self.assertIsNone(live.resolve("Guest").conditioning_transcript)
                     asr.assert_not_called()
                     continue
+                runtime = RetainedWorkerRuntime(backend)
+                configured = runtime._configuration_identity(live, {})
                 restored = _registry_from_document(
                     _serialize_registry(live, ("Guest",))
                 )
+                self.assertEqual(runtime._configuration_identity(live, {}), configured)
+                quiet = restored.resolve("Quiet")
+                self.assertIsNone(quiet.reference_transcript)
+                restored.assignments["narrator"] = quiet
+                for role in ("Narrator", "Unknown"):
+                    reference = resolve_required_voice_reference(
+                        restored,
+                        role,
+                        None if backend == "fish-s2-pro" else quiet.reference,
+                        backend_name=backend,
+                        missing_message="Missing narrator",
+                        use_registry_narrator=backend == "fish-s2-pro",
+                    )
+                    self.assertIs(reference.selected_voice, quiet)
+                    self.assertIsNone(reference.transcript(restored))
                 self.assertEqual(
                     restored.resolve("Guest").reference_transcript, "Stop the train!"
                 )

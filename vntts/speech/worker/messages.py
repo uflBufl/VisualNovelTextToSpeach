@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, TypeAlias, TypedDict
+from typing import TYPE_CHECKING, NotRequired, TypeAlias, TypedDict
 
 from vntts.speech.synthesis import SynthesisCachePolicy
 
@@ -33,6 +33,7 @@ class VoiceDocument(TypedDict):
     references: list[str]
     reference_root: str | None
     reference_transcript: str | None
+    automatic_transcript: NotRequired[bool]
 
 
 class RegistryDocument(TypedDict):

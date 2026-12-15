@@ -35,12 +35,7 @@ from vntts.speech.worker.messages import (
     SynthesisTimingDocument,
     VoiceDocument,
 )
-from vntts.voices import (
-    CharacterVoice,
-    CharacterVoiceRegistry,
-    normalize_character_name,
-    synthesis_character,
-)
+from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 WorkerFrame: TypeAlias = tuple[FrameDocument, bytes]
 
@@ -172,7 +167,7 @@ def _voice_document(value: object) -> VoiceDocument:
         and not isinstance(reference_root, str)
     ):
         raise TTSConfigurationError("Speech worker voice registry is malformed")
-    return {
+    voice: VoiceDocument = {
         "character": _required_text(document, "character"),
         "speaker": _required_text(document, "speaker"),
         "aliases": aliases,
@@ -184,6 +179,9 @@ def _voice_document(value: object) -> VoiceDocument:
             else None
         ),
     }
+    if document.get("automatic_transcript") is True:
+        voice["automatic_transcript"] = True
+    return voice
 
 
 def _registry_document(value: object) -> RegistryDocument:
@@ -301,40 +299,35 @@ def _read_frame(stream: _ReadableBinaryStream) -> WorkerFrame | None:
     return document, payload
 
 
-def _serialize_voice(voice: CharacterVoice) -> VoiceDocument:
-    return {
-        "character": voice.character,
-        "speaker": voice.speaker,
-        "aliases": list(voice.aliases),
-        "references": [str(value) for value in voice.references],
-        "reference_transcript": voice.reference_transcript,
-        "reference_root": (
-            None if voice.reference_root is None else str(voice.reference_root)
-        ),
-    }
-
-
 def _serialize_registry(
     registry: CharacterVoiceRegistry,
     active_characters: tuple[str, ...] = (),
+    *,
+    include_recognized: bool = True,
 ) -> RegistryDocument:
-    # Live libraries may also contain unverified voices from audio-only engines.
-    # Run recognition in the host, never on every voice when the worker boots.
-    active: set[str] = set()
+    # Only requested voices may start recognition. Once known, their words
+    # belong to every snapshot, even when the next command has no speaker.
     for character in active_characters:
-        key = normalize_character_name(synthesis_character(character))
-        voice = registry.assignments.get(key, registry.voices.get(key))
-        if voice is None:
-            voice = registry.assignments.get(
-                "narrator", registry.voices.get("narrator")
-            )
-        if voice is not None and voice.pending_subtitles is not None:
-            active.add(voice.character)
+        registry.prepare_transcript(character)
 
     def serialize(voice: CharacterVoice) -> VoiceDocument:
-        document = _serialize_voice(voice)
-        if voice.character in active:
-            document["reference_transcript"] = voice.conditioning_transcript
+        document: VoiceDocument = {
+            "character": voice.character,
+            "speaker": voice.speaker,
+            "aliases": list(voice.aliases),
+            "references": [str(value) for value in voice.references],
+            "reference_transcript": voice.reference_transcript,
+            "reference_root": (
+                None if voice.reference_root is None else str(voice.reference_root)
+            ),
+        }
+        if (
+            include_recognized
+            and voice.pending_subtitles is not None
+            and voice.reference_transcript is None
+        ):
+            document["automatic_transcript"] = True
+            document["reference_transcript"] = voice.known_transcript
         return document
 
     return {

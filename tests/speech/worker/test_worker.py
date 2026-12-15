@@ -1926,6 +1926,102 @@ class FishBatchWorkerTests(unittest.TestCase):
         # Narrator change, each handoff (including a transcript change), assignment.
         self.assertEqual(backend.audio_cache.clear.call_count, 4)
 
+    def test_worker_keeps_warm_transcripts_across_roles_and_batches(self):
+        from vntts.voice_library import VoiceBinding
+
+        def pending_voice(name, recording):
+            binding = VoiceBinding(name, None, "voice", (), None, {})
+            return CharacterVoice(
+                name, name, recording, pending_subtitles=(binding, MagicMock())
+            )
+
+        def recognize(candidate, read_original, *, transcriber):
+            return replace(
+                candidate, reference_transcript=f"{candidate.source_character} speaks."
+            )
+
+        self.enterContext(
+            patch("vntts.reference_transcripts.resolve_candidate_transcript", recognize)
+        )
+        observed = []
+        cleared = []
+
+        class ObservedBackend(FakeWorkerBackend):
+            def __init__(self, registry):
+                super().__init__(registry)
+                self.audio_cache = SimpleNamespace(
+                    clear=lambda: cleared.append(self.registry)
+                )
+
+            def prime(self, voice):
+                observed.append(self.registry)
+                return True
+
+            def render_batch(self, batch):
+                observed.append(self.registry)
+                return [self.render(request).collect() for request in batch]
+
+            def set_live_mode_active(self, active):
+                observed.append(self.registry)
+                return active
+
+        root = Path(self.enterContext(TemporaryDirectory()))
+        bea = pending_voice("Bea", root / "bea.wav")
+
+        def registry_for(recording):
+            registry = CharacterVoiceRegistry((pending_voice("Ada", recording), bea))
+            registry.set_assignment("Guest", "character:Ada")
+            return registry
+
+        registry = registry_for(root / "ada.wav")
+        incoming = BytesIO()
+
+        def send(command, active_characters=(), **payload):
+            snapshot = _serialize_registry(registry, active_characters)
+            write_frame(incoming, {"type": command, "registry": snapshot, **payload})
+
+        send("initialize", backend="fish-s2-pro", runtime_site=".")
+        roles = ("Guest", "Bea")
+        for role in roles * 2:
+            send("prime", (role,), voice=role)
+        request = dict(text="Hello.", generation_profile="stable", cache_policy="use")
+        lanes = [dict(request, voice=role) for role in roles]
+        send("render-batch", roles, requests=lanes)
+        send("set-live-mode", active=True)
+        replacement = root / "new.wav"
+        registry = registry_for(replacement)
+        send("prime", ("Guest",), voice="Guest")
+        cleared_voice = replace(registry.resolve("Guest"), pending_subtitles=None)
+        registry.assignments["guest"] = cleared_voice
+        send("prime", ("Guest",), voice="Guest")
+        registry.assignments["guest"] = replace(
+            cleared_voice, reference_transcript="Edited words."
+        )
+        send("prime", ("Guest",), voice="Guest")
+        incoming.seek(0)
+        self.assertEqual(
+            worker_main(
+                input_stream=incoming,
+                output_stream=BytesIO(),
+                backend_classes={"fish-s2-pro": ObservedBackend},
+                required_modules={"fish-s2-pro": ()},
+            ),
+            0,
+        )
+        first, warmed, *reused, replaced, removed, edited = observed
+        self.assertEqual(len(reused), 4)
+        self.assertIsNone(first.resolve("Bea").reference_transcript)
+        self.assertEqual(warmed.resolve("Guest").reference_transcript, "Ada speaks.")
+        self.assertEqual(warmed.resolve("Bea").reference_transcript, "Bea speaks.")
+        for snapshot in reused:
+            self.assertIs(snapshot, warmed)
+        self.assertIsNot(replaced, warmed)
+        self.assertEqual(replaced.resolve("Guest").reference, replacement)
+        self.assertEqual(replaced.resolve("Guest").reference_transcript, "Ada speaks.")
+        self.assertIsNone(removed.resolve("Guest").reference_transcript)
+        self.assertEqual(edited.resolve("Guest").reference_transcript, "Edited words.")
+        self.assertEqual(cleared, [replaced, removed, edited])
+
     def test_worker_batch_frames_use_the_same_registry_and_independent_instructions(
         self,
     ):

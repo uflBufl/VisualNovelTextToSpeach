@@ -223,8 +223,10 @@ class RetainedWorkerRuntime:
             cache = cloning_cache or pocket_public_model_cache(model_name)
             if cache is not None:
                 model_cache = (str(cache), cloning_cache is not None)
+        # Recognizing a subtitle updates worker requests, not the model configuration.
+        configured = _serialize_registry(registry, include_recognized=False)
         return json.dumps(
-            [_serialize_registry(registry), stable_options, model_cache],
+            [configured, stable_options, model_cache],
             sort_keys=True,
             separators=(",", ":"),
         )
