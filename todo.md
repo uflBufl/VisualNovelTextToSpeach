@@ -2,7 +2,7 @@
 
 ## Windows native crash diagnostics
 
-- [ ] On Windows x64, run `uv run python -m unittest tests.test_fatal_crashes` after rebuilding with MSVC. Verify the portable bundle self-test imports `vntts._windows_crash`. On the next real SIGABRT, check that `fatal-crashes.json` contains the UTC time, native caller offsets and Python frames in the same entry.
+- [ ] Verify the Windows portable bundle self-test imports `vntts._windows_crash`. On the next real SIGABRT, check that `fatal-crashes.json` contains the UTC time, native caller offsets and Python frames in the same entry.
 
 ## Stories generation performance
 
@@ -127,10 +127,6 @@ Evidence: `vntts-support (31).zip` and diagnostic session
       the failure before changing worker ownership or retry behavior.
 
 ## Repair current GitHub CI failures
-
-- [ ] Confirm the ZONOS3-Mini checksum revalidation fix in the next Windows CI
-      unit-test run. The local regression covers same-size rewrites with
-      unchanged file metadata.
 
 - [ ] Qualify native UI test ownership so discarded tray widgets are destroyed on the GUI thread; obtain a reproducible owner/lifetime sequence before changing it. If native app exit0 after initial UI readiness recurs unexpectedly, capture the quit reason and in-flight task/drain order; manual closure versus unexpected exit remains unconfirmed. Keep that exit investigation separate from the reproduced retired-signal completion and from Rust feeding.
 
