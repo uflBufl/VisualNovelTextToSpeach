@@ -627,7 +627,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             dialog._job = job
             dialog._generation_input = generation_input
             dialog.workflow.stage = PreparationStage.GENERATING
-            dialog.progress_timer.start()
+            dialog.progress.timer.start()
             failure = RuntimeError("recovery pool unavailable")
 
             with patch.object(pool, "start", side_effect=failure):
@@ -638,7 +638,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertIsNot(dialog.workflow.stage, PreparationStage.GENERATING)
             self.assertIsNot(dialog.workflow.stage, PreparationStage.RECOVERING)
             self.assertFalse(dialog.recovery_runner.active)
-            self.assertFalse(dialog.progress_timer.isActive())
+            self.assertFalse(dialog.progress.timer.isActive())
             self.assertEqual(
                 dialog.progress_panel.resume_status.text(),
                 f"Unable to recover offline audio: {failure}",
@@ -1542,7 +1542,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             dialog._generation_input = Mock(ready_items=2, progress_items=2)
             dialog.workflow.stage = PreparationStage.GENERATING
             dialog._start_generation_progress()
-            dialog.progress_timer.stop()
+            dialog.progress.timer.stop()
             dialog.show()
             self.application.processEvents()
             self.assertFalse(dialog.progress_panel.configuration.isVisibleTo(dialog))
@@ -1585,7 +1585,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertIn("Centurion", self.application.clipboard().text())
             self.assertNotIn("Marius", self.application.clipboard().text())
             dialog.workflow.finish()
-            dialog._stop_generation_progress()
+            dialog.progress.stop()
             dialog.reject()
             dialog.deleteLater()
 

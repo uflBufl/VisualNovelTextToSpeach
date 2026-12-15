@@ -3416,7 +3416,7 @@ def _render_stories(
                 runtime_status="Apple GPU - model loaded",
                 ready_line_ids=tuple(f"chapter-7:{index}" for index in range(14)),
             )
-            dialog._progress_finished(progress, None)
+            dialog.progress.report_finished(progress, None)
             dialog.play_ready_button.setFocus()
             return dialog
         if state == "failure":
@@ -3427,9 +3427,9 @@ def _render_stories(
                 runtime_status="Apple GPU - model loaded",
                 ready_line_ids=tuple(f"chapter-7:{index}" for index in range(14)),
             )
-            dialog._progress_finished(progress, None)
+            dialog.progress.report_finished(progress, None)
             dialog.workflow.stage = PreparationStage.IDLE
-            dialog._stop_generation_progress()
+            dialog.progress.stop()
             dialog._preparation_paused(
                 "Generation paused",
                 "One line could not be generated safely.",
@@ -3446,8 +3446,8 @@ def _render_stories(
             return dialog
 
         dialog.workflow.stage = PreparationStage.IDLE
-        dialog._stop_generation_progress()
-        dialog._render_generation_progress(OfflineGenerationProgress(generated=34))
+        dialog.progress.stop()
+        dialog.progress.render(OfflineGenerationProgress(generated=34))
         dialog._show_generation_results(
             OfflinePackResult(
                 "example",
