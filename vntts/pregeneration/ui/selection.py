@@ -1,12 +1,12 @@
 """Story selection, search and readiness controls."""
 
+from collections.abc import Sequence
+
 from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt
 from PySide6.QtGui import QIcon, QKeyEvent, QResizeEvent, QShowEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
-    QFormLayout,
-    QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from vntts.action_icons import action_icon
+from vntts.pregeneration.jobs.setup import StorySelection
 
 
 class _StorySelectionCheckbox(QCheckBox):
@@ -71,47 +72,6 @@ class WrappingPanel(QWidget):
         super().resizeEvent(event)
         if event.size().width() != event.oldSize().width():
             self.updateGeometry()
-
-
-class StorySelectionPanel(WrappingPanel):
-    def __init__(self, source: QWidget, models: QWidget) -> None:
-        super().__init__()
-        self.source_slot = QHBoxLayout()
-        self.source_slot.addWidget(source)
-        self._models = models
-        self.toolbar = QFormLayout()
-        self.toolbar.setContentsMargins(0, 0, 0, 0)
-        self.toolbar.setFormAlignment(
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
-        )
-        self.toolbar.setFieldGrowthPolicy(
-            QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint
-        )
-        self.toolbar.setHorizontalSpacing(24)
-        self.toolbar.setLayout(0, QFormLayout.ItemRole.LabelRole, self.source_slot)
-        self.toolbar.setWidget(0, QFormLayout.ItemRole.FieldRole, models)
-        self.toolbar.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
-
-    def _fit_toolbar(self) -> None:
-        required = (
-            self.source_slot.sizeHint().width()
-            + self.toolbar.horizontalSpacing()
-            + self._models.sizeHint().width()
-        )
-        policy = QFormLayout.RowWrapPolicy
-        wrap = policy.WrapAllRows if self.width() < required else policy.WrapLongRows
-        if self.toolbar.rowWrapPolicy() != wrap:
-            self.toolbar.setRowWrapPolicy(wrap)
-
-    def event(self, event: QEvent) -> bool:
-        if event.type() == QEvent.Type.LayoutRequest:
-            self._fit_toolbar()
-        return super().event(event)
-
-    def resizeEvent(self, event: QResizeEvent) -> None:
-        if event.size().width() != event.oldSize().width():
-            self._fit_toolbar()
-        super().resizeEvent(event)
 
 
 class ViewedStoryTitle(QLabel):
@@ -290,3 +250,27 @@ class StoryTree(StoryStatusTree):
             for row in range(item.childCount())
             for story in self.story_descendants(item.child(row))
         ]
+
+
+def story_title(selection: StorySelection, *, grouped: bool = False) -> str:
+    stage = selection.title
+    if selection.parent_story_title is not None:
+        stage = stage.removeprefix(f"{selection.parent_story_title} - ")
+    title = stage if grouped else selection.title
+    known_titles = {stage.casefold(), selection.title.casefold()}
+    episodes = []
+    for episode in selection.episode_titles:
+        if episode and episode.casefold() not in known_titles:
+            episodes.append(episode)
+            known_titles.add(episode.casefold())
+    return f"{title}: {'; '.join(episodes)}" if episodes else title
+
+
+def story_count_label(selections: Sequence[StorySelection]) -> str:
+    count = len(
+        {
+            (selection.kind, selection.parent_story_id or selection.selection_id)
+            for selection in selections
+        }
+    )
+    return f"{count} {'story' if count == 1 else 'stories'}"

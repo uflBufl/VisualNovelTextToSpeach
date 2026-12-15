@@ -3304,7 +3304,9 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
                 job_store=PregenerationJobStore(root / "jobs"),
             )
             self.addCleanup(dialog.deleteLater)
-            dialog.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
+            dialog.selection_panel.stories.item(0).setCheckState(
+                0, Qt.CheckState.Checked
+            )
             dialog._voice_plan = plan
             dialog.voice_planner.cached = PreparedCandidates(
                 "prepared-job", root / "prepared-voices.json"
@@ -3314,11 +3316,13 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
                 "Narrator", route="voice", source_id="preset:marius"
             )
             dialog._show_voice_confirmation(plan)
-            dialog.narrator_choice.setCurrentIndex(1)
-            self.assertNotIn("Marius", dialog.confirmed_narrator.text())
+            dialog.voice_confirmation.narrator_choice.setCurrentIndex(1)
+            self.assertNotIn(
+                "Marius", dialog.voice_confirmation.confirmed_narrator.text()
+            )
             dialog.content_scroll.show()
 
-            dialog.back_to_story_selection.click()
+            dialog.voice_confirmation.back_to_story_selection.click()
 
             self.assertFalse(dialog.workflow.awaiting_confirmation)
             self.assertFalse(dialog.selection_panel.isHidden())
@@ -3327,7 +3331,8 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
             self.assertEqual(dialog.step.text(), "Story library")
             self.assertEqual(dialog.cancel_button.text(), "Cancel")
             self.assertEqual(
-                dialog.stories.item(0).checkState(0), Qt.CheckState.Checked
+                dialog.selection_panel.stories.item(0).checkState(0),
+                Qt.CheckState.Checked,
             )
             self.assertIsNone(dialog.voice_plan())
             self.assertIsNone(dialog.voice_planner.cached)
@@ -3347,7 +3352,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
             dialog.game_narrator_chooser = Mock(return_value=None)
             dialog.apply_narrator_settings = Mock()
             bindings = dialog.voice_library.bindings()
-            dialog.inspect_character_voice.click()
+            dialog.voice_confirmation.inspect_character_voice.click()
             self.assertTrue(dialog.cancel_button.isEnabled())
             self.assertFalse(dialog.voice_confirmation.isHidden())
             self.assertEqual(dialog.voice_plan(), plan)
@@ -3367,8 +3372,8 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
             self.addCleanup(dialog.deleteLater)
             dialog._voice_plan = plan
             dialog._show_voice_confirmation(plan)
-            item = dialog.voice_routes.item(0)
-            card = dialog.voice_routes.itemWidget(item)
+            item = dialog.voice_confirmation.routes.item(0)
+            card = dialog.voice_confirmation.routes.itemWidget(item)
             assert card is not None
             labels = [
                 label.text()
@@ -3416,12 +3421,14 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
             dialog.show()
             self.application.processEvents()
 
-            routes = dialog.voice_routes
+            routes = dialog.voice_confirmation.routes
             routes.scrollToItem(routes.item(1))
             second = routes.visualItemRect(routes.item(1)).center()
             QTest.mouseClick(routes.viewport(), Qt.MouseButton.LeftButton, pos=second)
             self.assertEqual(routes.currentRow(), 1)
-            self.assertTrue(dialog.inspect_character_voice.isEnabled())
+            self.assertTrue(
+                dialog.voice_confirmation.inspect_character_voice.isEnabled()
+            )
 
             routes.setCurrentRow(0)
             routes.setFocus()
@@ -3460,18 +3467,18 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
             dialog._voice_plan = plan
             dialog._job = Mock(job_id="job", selected_story_ids=("story",))
             dialog._show_voice_confirmation(plan)
-            first_item = dialog.voice_routes.item(0)
+            first_item = dialog.voice_confirmation.routes.item(0)
             original_role = first_item.data(Qt.ItemDataRole.UserRole)
             first_item.setData(Qt.ItemDataRole.UserRole, "Narrator")
-            dialog.voice_routes.setCurrentRow(0)
+            dialog.voice_confirmation.routes.setCurrentRow(0)
             dialog._update_voice_route_actions()
-            self.assertFalse(dialog.link_identity.isEnabled())
+            self.assertFalse(dialog.voice_confirmation.link_identity.isEnabled())
             first_item.setData(Qt.ItemDataRole.UserRole, original_role)
             dialog._update_voice_route_actions()
-            for row in range(dialog.voice_routes.count()):
-                item = dialog.voice_routes.item(row)
+            for row in range(dialog.voice_confirmation.routes.count()):
+                item = dialog.voice_confirmation.routes.item(row)
                 if item.data(Qt.ItemDataRole.UserRole) == "Aderyn":
-                    dialog.voice_routes.setCurrentRow(row)
+                    dialog.voice_confirmation.routes.setCurrentRow(row)
                     break
             with (
                 patch(
@@ -3483,7 +3490,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
                     return_value=QMessageBox.StandardButton.Yes,
                 ),
             ):
-                dialog.link_identity.click()
+                dialog.voice_confirmation.link_identity.click()
 
             self.assertEqual(dialog.voice_library.canonical_role("Aderyn"), "Rhiannon")
             self.assertTrue(dialog.workflow.matching_voices)
@@ -3525,14 +3532,14 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
                 selected_story_ids=(),
             )
             dialog._show_voice_confirmation(plan)
-            self.assertEqual(dialog.voice_routes.count(), 2)
-            self.assertTrue(dialog.voice_route_summary.isHidden())
+            self.assertEqual(dialog.voice_confirmation.routes.count(), 2)
+            self.assertTrue(dialog.voice_confirmation.route_summary.isHidden())
             self.assertIn(
-                "Choose a narrator", dialog.voice_confirmation_status.toPlainText()
+                "Choose a narrator", dialog.voice_confirmation.status.toPlainText()
             )
             self.assertFalse(dialog.continue_button.isEnabled())
-            for row in range(dialog.voice_routes.count()):
-                item = dialog.voice_routes.item(row)
+            for row in range(dialog.voice_confirmation.routes.count()):
+                item = dialog.voice_confirmation.routes.item(row)
                 accessible_text = item.data(Qt.ItemDataRole.AccessibleTextRole)
                 if item.data(Qt.ItemDataRole.UserRole) == "Rhiannon":
                     self.assertTrue(accessible_text.startswith("REVIEW VOICE: "))
@@ -3550,18 +3557,23 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
                         "Link same person",
                         item.data(Qt.ItemDataRole.AccessibleDescriptionRole),
                     )
-                    dialog.voice_routes.setCurrentRow(row)
+                    dialog.voice_confirmation.routes.setCurrentRow(row)
                     break
 
-            self.assertFalse(dialog.identity_suggestion.isHidden())
-            self.assertIn("Rhiannon", dialog.identity_suggestion.text())
-            self.assertIn("2 matching portraits", dialog.identity_suggestion.text())
+            self.assertFalse(dialog.voice_confirmation.identity_suggestion.isHidden())
+            self.assertIn(
+                "Rhiannon", dialog.voice_confirmation.identity_suggestion.text()
+            )
+            self.assertIn(
+                "2 matching portraits",
+                dialog.voice_confirmation.identity_suggestion.text(),
+            )
             self.assertEqual(dialog.voice_library.canonical_role("Aderyn"), "Aderyn")
             with patch(
                 "vntts.pregeneration.ui.dialog.QInputDialog.getItem",
                 return_value=("", False),
             ) as choose:
-                dialog.link_identity.click()
+                dialog.voice_confirmation.link_identity.click()
             self.assertEqual(choose.call_args.args[3][0], "Rhiannon")
             self.assertEqual(choose.call_args.args[4], 0)
             self.assertEqual(dialog.voice_library.canonical_role("Aderyn"), "Aderyn")
@@ -3575,7 +3587,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
                 "vntts.pregeneration.ui.dialog.QInputDialog.getItem",
                 return_value=("", False),
             ) as choose:
-                dialog.link_identity.click()
+                dialog.voice_confirmation.link_identity.click()
             self.assertEqual(choose.call_args.args[3][0], "")
 
             dialog.voice_library.link_person("Rhiannon", "Gwyndolyn")
@@ -3584,13 +3596,13 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
                 "vntts.pregeneration.ui.dialog.QInputDialog.getItem",
                 return_value=("", False),
             ) as choose:
-                dialog.link_identity.click()
+                dialog.voice_confirmation.link_identity.click()
             self.assertEqual(choose.call_args.args[3].count("Rhiannon"), 1)
             self.assertEqual(choose.call_args.args[3][0], "Rhiannon")
 
             dialog._job.story_index_sha256 = "stale"
             dialog._update_voice_route_actions()
-            self.assertTrue(dialog.identity_suggestion.isHidden())
+            self.assertTrue(dialog.voice_confirmation.identity_suggestion.isHidden())
 
     def test_voice_plan_keeps_icons_when_portrait_coverage_is_sparse(self):
         with TemporaryDirectory() as temporary_directory:
@@ -3608,7 +3620,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
             )
             plan = replace(plan, groups=(group,))
             dialog._show_voice_confirmation(plan)
-            self.assertFalse(dialog.voice_routes.item(0).icon().isNull())
+            self.assertFalse(dialog.voice_confirmation.routes.item(0).icon().isNull())
 
             other = replace(
                 group,
@@ -3621,8 +3633,8 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
             dialog._show_voice_confirmation(replace(plan, groups=(group, other)))
             self.assertTrue(
                 all(
-                    not dialog.voice_routes.item(row).icon().isNull()
-                    for row in range(dialog.voice_routes.count())
+                    not dialog.voice_confirmation.routes.item(row).icon().isNull()
+                    for row in range(dialog.voice_confirmation.routes.count())
                 )
             )
 
@@ -3635,7 +3647,9 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
                 self.addCleanup(dialog.deleteLater)
                 dialog.show()
                 dialog.activateWindow()
-                dialog.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
+                dialog.selection_panel.stories.item(0).setCheckState(
+                    0, Qt.CheckState.Checked
+                )
                 dialog.continue_button.click()
                 pool.tasks.pop().run()
                 self.application.processEvents()
@@ -3644,7 +3658,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
                 dialog._show_voice_confirmation(plan)
                 dialog.game_narrator_chooser = Mock(return_value=dialog.settings)
                 store.create.side_effect = OSError("voice reference changed")
-                dialog.inspect_character_voice.click()
+                dialog.voice_confirmation.inspect_character_voice.click()
                 pool.tasks.pop().run()
                 self.application.processEvents()
                 self.assertFalse(dialog.selection_panel.isHidden())
@@ -3654,7 +3668,11 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
                 self.assertTrue(dialog.cancel_button.autoDefault())
                 clicked = Mock()
                 dialog.continue_button.clicked.connect(clicked)
-                target = dialog if focus_target == "dialog" else dialog.stories
+                target = (
+                    dialog
+                    if focus_target == "dialog"
+                    else dialog.selection_panel.stories
+                )
                 target.setFocus()
                 QTest.keyClick(target, Qt.Key.Key_Return)
                 self.assertEqual(clicked.call_count, 1)
@@ -3665,7 +3683,9 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
                 self._story_voice_dialog(Path(temporary_directory))
             )
             self.addCleanup(dialog.deleteLater)
-            dialog.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
+            dialog.selection_panel.stories.item(0).setCheckState(
+                0, Qt.CheckState.Checked
+            )
             dialog.continue_button.click()
             pool.tasks.pop().run()
             self.application.processEvents()
@@ -3674,7 +3694,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
             dialog.workflow.finish()
             dialog._show_voice_confirmation(plan)
             dialog.game_narrator_chooser = Mock(return_value=dialog.settings)
-            dialog.inspect_character_voice.click()
+            dialog.voice_confirmation.inspect_character_voice.click()
             self.assertTrue(dialog.workflow.matching_voices)
             pool.tasks.pop().run()
             self.application.processEvents()
@@ -3685,13 +3705,13 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
             self.assertIs(dialog.workflow.stage, PreparationStage.PREPARING_INPUTS)
             self.assertEqual(len(pool.tasks), 1)
             self.assertTrue(dialog.input_runner.active)
-            self.assertIn("Checking", dialog.resume_status.text())
+            self.assertIn("Checking", dialog.progress_panel.resume_status.text())
 
     def test_repeated_story_change_stops_until_the_user_retries(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         dialog, pool, *_ = self._story_voice_dialog(root)
         self.addCleanup(dialog.deleteLater)
-        dialog.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
+        dialog.selection_panel.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
         error = PregenerationQueueError("Unable to read selected dialogue")
         error.__cause__ = StoryContentChanged("Story content checksum changed")
         dialog.input_store.materialize.side_effect = error
@@ -3715,7 +3735,9 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
                 root
             )
             self.addCleanup(dialog.deleteLater)
-            dialog.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
+            dialog.selection_panel.stories.item(0).setCheckState(
+                0, Qt.CheckState.Checked
+            )
             dialog.continue_button.click()
             pool.tasks.pop().run()
             self.application.processEvents()

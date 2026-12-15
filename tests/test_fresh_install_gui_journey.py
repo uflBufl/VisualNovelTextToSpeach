@@ -290,19 +290,24 @@ def _choose_fresh_pack_narrator(dialog, pool, application, player):
         _run_next(pool, application)
     if not dialog.workflow.awaiting_confirmation:
         raise AssertionError("Voice confirmation did not open")
-    narrator_index = dialog.narrator_choice.findData("character:centurion")
+    narrator_index = dialog.voice_confirmation.narrator_choice.findData(
+        "character:centurion"
+    )
     if narrator_index < 0:
         raise AssertionError("Centurion was not offered as a game narrator")
-    dialog.narrator_choice.setCurrentIndex(narrator_index)
-    dialog.play_narrator_reference.click()
+    dialog.voice_confirmation.narrator_choice.setCurrentIndex(narrator_index)
+    dialog.voice_confirmation.play_narrator_reference.click()
     player.play_bytes.assert_called_once()
     if not player.play_bytes.call_args.args[0]:
         raise AssertionError("Narrator playback did not receive reference bytes")
-    if "Centurion" not in dialog.confirmed_narrator.text():
+    if "Centurion" not in dialog.voice_confirmation.confirmed_narrator.text():
         raise AssertionError("Narrator confirmation hid the selected voice")
-    if dialog.play_narrator_reference.property("playbackState") != "preparing":
+    if (
+        dialog.voice_confirmation.play_narrator_reference.property("playbackState")
+        != "preparing"
+    ):
         raise AssertionError("Narrator startup did not show preparation")
-    if dialog.engine_choice.currentData() != "pocket-tts":
+    if dialog.selection_panel.engine_choice.currentData() != "pocket-tts":
         raise AssertionError("The selected generation engine was not retained")
     if "Pocket TTS" not in dialog._full_narrator_configuration():
         raise AssertionError("The full preparation details hid the generation engine")
@@ -367,14 +372,14 @@ def _first_process(root):
         with patch("vntts.app.OfflineAudioPreparationDialog", return_value=dialog):
             tray.open_pregeneration()
 
-        dialog.detect_game_action.trigger()
-        if dialog.game_source_button.isEnabled():
+        dialog.selection_panel.detect_game_action.trigger()
+        if dialog.selection_panel.game_source_button.isEnabled():
             raise AssertionError("Import controls stayed enabled during import")
         _run_next(pool, application)
-        if dialog.stories.count() != 2:
+        if dialog.selection_panel.stories.count() != 2:
             raise AssertionError("Imported catalog did not show both stories")
-        dialog.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
-        dialog.stories.item(1).setCheckState(0, Qt.CheckState.Unchecked)
+        dialog.selection_panel.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
+        dialog.selection_panel.stories.item(1).setCheckState(0, Qt.CheckState.Unchecked)
         application.processEvents()
         if dialog.selected_story_ids() != ("selected-story",):
             raise AssertionError("The unprepared story was not left unselected")
@@ -392,7 +397,7 @@ def _first_process(root):
                 break
         if dialog.pack_result() is None:
             raise AssertionError(
-                f"Preparation did not finish: {dialog.resume_status.text()}"
+                f"Preparation did not finish: {dialog.progress_panel.resume_status.text()}"
             )
 
         if (
@@ -492,7 +497,7 @@ def _second_process(root):
                 "Restart did not restore the story library",
             )
         stories = tray.pregeneration_dialog
-        if stories is None or stories.stories.count() != 2:
+        if stories is None or stories.selection_panel.stories.count() != 2:
             raise AssertionError("Restart lost stories that were not prepared")
         if stories.selected_story_ids() != ("selected-story",):
             raise AssertionError("Restart lost the saved story selection")

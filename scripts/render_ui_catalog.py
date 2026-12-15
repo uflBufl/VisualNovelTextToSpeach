@@ -709,9 +709,9 @@ def _voice_overview_story(
         plan = replace(plan, groups=groups)
     if state in {"draft", "missing", "review", "long-narrator"}:
         dialog.game_narrator_chooser = None
-        dialog.narrator_controls.show()
-        dialog.confirmed_narrator.hide()
-        dialog.edit_confirmed_narrator.hide()
+        dialog.voice_confirmation.narrator_controls.show()
+        dialog.voice_confirmation.confirmed_narrator.hide()
+        dialog.voice_confirmation.edit_confirmed_narrator.hide()
     if state == "review":
         plan = replace(
             plan,
@@ -730,19 +730,27 @@ def _voice_overview_story(
     dialog._voice_plan = plan
     dialog._show_voice_confirmation(plan)
     if state in {"draft", "missing"}:
-        dialog.narrator_choice.setCurrentIndex(
-            dialog.narrator_choice.findData("preset:marius") if state == "draft" else 0
+        dialog.voice_confirmation.narrator_choice.setCurrentIndex(
+            dialog.voice_confirmation.narrator_choice.findData("preset:marius")
+            if state == "draft"
+            else 0
         )
-        dialog.voice_routes.setCurrentRow(dialog.voice_routes.count() - 1)
+        dialog.voice_confirmation.routes.setCurrentRow(
+            dialog.voice_confirmation.routes.count() - 1
+        )
     if state == "long-narrator":
-        dialog.narrator_choice.addItem(
+        dialog.voice_confirmation.narrator_choice.addItem(
             "The Narrator of the Northern Library and Traveling Company",
             "character:long-narrator",
         )
-        dialog.narrator_choice.setCurrentIndex(dialog.narrator_choice.count() - 1)
-        dialog.voice_routes.setCurrentRow(dialog.voice_routes.count() - 1)
+        dialog.voice_confirmation.narrator_choice.setCurrentIndex(
+            dialog.voice_confirmation.narrator_choice.count() - 1
+        )
+        dialog.voice_confirmation.routes.setCurrentRow(
+            dialog.voice_confirmation.routes.count() - 1
+        )
     if state.endswith("details"):
-        dialog.more_voice_actions_toggle.setChecked(True)
+        dialog.voice_confirmation.more_voice_actions_toggle.setChecked(True)
     if compact:
         font = dialog.font()
         font.setPointSize(max(20, font.pointSize() * 2))
@@ -1164,8 +1172,8 @@ def _prepare_offline_preparation_screenshot(
         "offline-preparation.voice-overview-compact-"
     ) and story_id.endswith("-actions"):
         assert isinstance(widget, OfflineAudioPreparationDialog)
-        widget.confirmation_options_scroll.verticalScrollBar().setValue(
-            widget.confirmation_options_scroll.verticalScrollBar().maximum()
+        widget.voice_confirmation.options_scroll.verticalScrollBar().setValue(
+            widget.voice_confirmation.options_scroll.verticalScrollBar().maximum()
         )
         app.processEvents()
     if story_id in {
@@ -1173,36 +1181,38 @@ def _prepare_offline_preparation_screenshot(
         "offline-preparation.voice-overview-shared-character-compact-actions",
     }:
         assert isinstance(widget, OfflineAudioPreparationDialog)
-        widget.confirmation_options_scroll.verticalScrollBar().setValue(
-            widget.confirmation_options_scroll.verticalScrollBar().maximum()
+        widget.voice_confirmation.options_scroll.verticalScrollBar().setValue(
+            widget.voice_confirmation.options_scroll.verticalScrollBar().maximum()
         )
         app.processEvents()
     if story_id == "offline-preparation.voice-overview-many-compact-more-actions":
         assert isinstance(widget, OfflineAudioPreparationDialog)
-        widget.confirmation_options_scroll.ensureWidgetVisible(
-            widget.more_voice_actions
+        widget.voice_confirmation.options_scroll.ensureWidgetVisible(
+            widget.voice_confirmation.more_voice_actions
         )
         app.processEvents()
     if story_id == "offline-preparation.voice-overview-many-compact-details":
         assert isinstance(widget, OfflineAudioPreparationDialog)
-        widget.confirmation_options_scroll.ensureWidgetVisible(
-            widget.voice_route_details
+        widget.voice_confirmation.options_scroll.ensureWidgetVisible(
+            widget.voice_confirmation.route_details
         )
         app.processEvents()
     if story_id == "offline-preparation.voice-confirmation-compact-scrolled":
         assert isinstance(widget, OfflineAudioPreparationDialog)
-        widget.confirmation_options_scroll.verticalScrollBar().setValue(
-            widget.confirmation_options_scroll.verticalScrollBar().maximum()
+        widget.voice_confirmation.options_scroll.verticalScrollBar().setValue(
+            widget.voice_confirmation.options_scroll.verticalScrollBar().maximum()
         )
         app.processEvents()
     if story_id == "offline-preparation.voice-confirmation-compact-last-route":
         assert isinstance(widget, OfflineAudioPreparationDialog)
-        widget.confirmation_options_scroll.verticalScrollBar().setValue(
-            widget.confirmation_options_scroll.verticalScrollBar().maximum()
+        widget.voice_confirmation.options_scroll.verticalScrollBar().setValue(
+            widget.voice_confirmation.options_scroll.verticalScrollBar().maximum()
         )
-        widget.voice_routes.setCurrentRow(widget.voice_routes.count() - 1)
-        widget.voice_routes.verticalScrollBar().setValue(
-            widget.voice_routes.verticalScrollBar().maximum()
+        widget.voice_confirmation.routes.setCurrentRow(
+            widget.voice_confirmation.routes.count() - 1
+        )
+        widget.voice_confirmation.routes.verticalScrollBar().setValue(
+            widget.voice_confirmation.routes.verticalScrollBar().maximum()
         )
         app.processEvents()
 
@@ -3226,8 +3236,10 @@ def _render_stories(
             return dialog
 
         if state == "selection":
-            dialog.stories.setCurrentRow(1)
-            dialog.stories.item(1).setCheckState(0, Qt.CheckState.Checked)
+            dialog.selection_panel.stories.setCurrentRow(1)
+            dialog.selection_panel.stories.item(1).setCheckState(
+                0, Qt.CheckState.Checked
+            )
             dialog.selections.discard_pending()
             dialog.continue_button.setFocus()
             return dialog
@@ -3422,7 +3434,7 @@ def _render_stories(
                 "Generation paused",
                 "One line could not be generated safely.",
             )
-            dialog.resume_status.setText(
+            dialog.progress_panel.resume_status.setText(
                 "Unable to generate one dialogue line safely. Continue to retry it."
             )
             dialog.progress_cancel_consequence.setText(

@@ -2289,9 +2289,11 @@ class TrayApplicationTest(unittest.TestCase):
             tray.dashboard.show_stories()
             live_editor._settings_dirty = True
             self.assertTrue(
-                preparation.edit_confirmed_narrator.isVisibleTo(preparation)
+                preparation.voice_confirmation.edit_confirmed_narrator.isVisibleTo(
+                    preparation
+                )
             )
-            preparation.edit_confirmed_narrator.click()
+            preparation.voice_confirmation.edit_confirmed_narrator.click()
             self.assertIs(tray.narrator_dialog, live_editor)
             self.assertEqual(live_editor.selected_role, "Sonetto")
             self.assertIn(
@@ -2302,7 +2304,7 @@ class TrayApplicationTest(unittest.TestCase):
                 live_editor._settings_dirty = False
                 tray.dashboard.show_stories()
                 self.wait_until(lambda: live_editor.can_change_context)
-                preparation.edit_confirmed_narrator.click()
+                preparation.voice_confirmation.edit_confirmed_narrator.click()
                 self.wait_until(lambda: tray.narrator_dialog not in (None, live_editor))
                 prepare.assert_not_called()
 
@@ -3309,7 +3311,9 @@ class TrayApplicationTest(unittest.TestCase):
             tray._begin_controller_lifecycle()
             preparation.cancel_button.click()
             self.assertTrue(preparation.voice_cancel_event.is_set())
-            self.assertIn("Cancelling generation", preparation.progress_phase.text())
+            self.assertIn(
+                "Cancelling generation", preparation.progress_panel.phase.text()
+            )
             tray.set_status("Reading is loading")
             self.assertFalse(preparation.cancel_button.isEnabled())
         finally:
@@ -3694,8 +3698,12 @@ class TrayApplicationTest(unittest.TestCase):
                 self.addCleanup(delete_dialog, preparation)
                 tray.pregeneration_dialog = preparation
                 preparation.set_voice_editor_open(True)
-                self.assertFalse(preparation.engine_controls.isEnabled())
-                self.assertFalse(preparation.game_source_button.isEnabled())
+                self.assertFalse(
+                    preparation.selection_panel.engine_controls.isEnabled()
+                )
+                self.assertFalse(
+                    preparation.selection_panel.game_source_button.isEnabled()
+                )
                 dialog = QDialog()
                 dialog.result_settings = settings.updated(tts_speaker="marius")
                 tray.voice_editor.attach(dialog, initial=tray.settings)
@@ -3706,10 +3714,14 @@ class TrayApplicationTest(unittest.TestCase):
                     patch.object(tray, "_reload_game_narrator"),
                 ):
                     self.finish_voice_editor(tray, result)
-                self.assertTrue(preparation.engine_controls.isEnabled())
-                self.assertTrue(preparation.game_source_button.isEnabled())
-                self.assertTrue(preparation.refresh_sources.isEnabled())
-                self.assertTrue(preparation.import_index_action.isEnabled())
+                self.assertTrue(preparation.selection_panel.engine_controls.isEnabled())
+                self.assertTrue(
+                    preparation.selection_panel.game_source_button.isEnabled()
+                )
+                self.assertTrue(preparation.selection_panel.refresh_sources.isEnabled())
+                self.assertTrue(
+                    preparation.selection_panel.import_index_action.isEnabled()
+                )
                 tray.pregeneration_dialog = None
                 tray.shutdown()
 
@@ -5806,7 +5818,7 @@ class TrayApplicationTest(unittest.TestCase):
         )
         panel.table.setRowCount(1)
         panel.table.setCurrentCell(0, 0)
-        dialog = Mock(failures_panel=panel)
+        dialog = Mock(progress_panel=Mock(failures=panel))
         dialog.has_pending_work.return_value = False
         tray.pregeneration_dialog = dialog
         panel.before_playback = partial(tray._prepare_failure_playback, dialog)

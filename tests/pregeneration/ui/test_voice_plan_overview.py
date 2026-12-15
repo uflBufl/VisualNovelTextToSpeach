@@ -90,7 +90,9 @@ class VoicePlanOverviewTest(unittest.TestCase):
         return plan
 
     def row_values(self, row=0):
-        card = self.dialog.voice_routes.itemWidget(self.dialog.voice_routes.item(row))
+        card = self.dialog.voice_confirmation.routes.itemWidget(
+            self.dialog.voice_confirmation.routes.item(row)
+        )
         return tuple(
             label.text()
             for label in card.findChildren(QLabel)
@@ -146,7 +148,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
             choices = self.dialog._voice_choices(plan)
         self.assertEqual(choices, expected)
         self.dialog._populate_narrator_choices(choices)
-        combo = self.dialog.narrator_choice
+        combo = self.dialog.voice_confirmation.narrator_choice
         with patch.object(combo, "setItemText", wraps=combo.setItemText) as update:
             self.dialog._populate_narrator_choices(choices)
             update.assert_not_called()
@@ -179,7 +181,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
             patch.object(self.dialog, "_replan_voice_choices") as replan,
         ):
             self.dialog._show_voice_confirmation(plan)
-            combo = self.dialog.narrator_choice
+            combo = self.dialog.voice_confirmation.narrator_choice
             combo.setCurrentIndex(combo.findData(source))
             preview, group, _ = self.dialog._summary_narrator_request()
             self.assertIs(preview.prepared_registry(), plan.prepared_registry())
@@ -203,7 +205,8 @@ class VoicePlanOverviewTest(unittest.TestCase):
         self.library.select("Narrator", route="voice", source_id="character:centurion")
         plan = self.show_plan((self.saved_group(narrator_candidate=None),))
         self.assertEqual(
-            self.dialog.narrator_choice.currentData(), "character:centurion"
+            self.dialog.voice_confirmation.narrator_choice.currentData(),
+            "character:centurion",
         )
         manifest = Path(plan.voice_manifest)
         manifest.write_bytes(manifest.read_bytes() + b"\n")
@@ -213,7 +216,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
                 self.dialog._play_summary_narrator()
             play.assert_not_called()
         self.assertIn(
-            "inventory changed", self.dialog.voice_confirmation_status.toPlainText()
+            "inventory changed", self.dialog.voice_confirmation.status.toPlainText()
         )
         self.assertTrue(self.dialog.workflow.awaiting_confirmation)
 
@@ -240,12 +243,20 @@ class VoicePlanOverviewTest(unittest.TestCase):
         )
         self.dialog._show_voice_confirmation(plan)
         self.assertEqual(
-            self.dialog.narrator_choice.currentData(), default_voice_choice_id
+            self.dialog.voice_confirmation.narrator_choice.currentData(),
+            default_voice_choice_id,
         )
-        self.assertEqual(self.dialog.narrator_choice.currentText(), "Automatic voice")
+        self.assertEqual(
+            self.dialog.voice_confirmation.narrator_choice.currentText(),
+            "Automatic voice",
+        )
         self.assertTrue(self.dialog.continue_button.isEnabled())
-        self.assertIn("Automatic voice", self.dialog.confirmed_narrator.text())
-        self.assertFalse(self.dialog.play_narrator_reference.isEnabled())
+        self.assertIn(
+            "Automatic voice", self.dialog.voice_confirmation.confirmed_narrator.text()
+        )
+        self.assertFalse(
+            self.dialog.voice_confirmation.play_narrator_reference.isEnabled()
+        )
         with (
             patch.object(
                 self.dialog, "_voice_plan_completion_error", return_value=None
@@ -270,20 +281,28 @@ class VoicePlanOverviewTest(unittest.TestCase):
             )
             self.assertFalse(self.dialog.voice_confirmation.isHidden())
             self.assertFalse(self.dialog.continue_button.isEnabled())
-            self.assertFalse(self.dialog.narrator_choice.isEnabled())
-            self.assertFalse(self.dialog.edit_confirmed_narrator.isEnabled())
-            self.assertFalse(self.dialog.inspect_character_voice.isEnabled())
-            self.assertFalse(self.dialog.back_to_story_selection.isEnabled())
+            self.assertFalse(self.dialog.voice_confirmation.narrator_choice.isEnabled())
+            self.assertFalse(
+                self.dialog.voice_confirmation.edit_confirmed_narrator.isEnabled()
+            )
+            self.assertFalse(
+                self.dialog.voice_confirmation.inspect_character_voice.isEnabled()
+            )
+            self.assertFalse(
+                self.dialog.voice_confirmation.back_to_story_selection.isEnabled()
+            )
             self.assertIn(
                 "Checking saved audio",
-                self.dialog.voice_confirmation_status.toPlainText(),
+                self.dialog.voice_confirmation.status.toPlainText(),
             )
             self.dialog.continue_button.click()
             self.dialog._confirm_voice_plan()
             self.assertFalse(self.dialog.workflow.stage is PreparationStage.GENERATING)
             self.assertEqual(len(self.pool.tasks), 1)
-            self.dialog.voice_routes.setCurrentRow(0)
-            card = self.dialog.voice_routes.itemWidget(self.dialog.voice_routes.item(0))
+            self.dialog.voice_confirmation.routes.setCurrentRow(0)
+            card = self.dialog.voice_confirmation.routes.itemWidget(
+                self.dialog.voice_confirmation.routes.item(0)
+            )
 
             self.pool.run_next()
             self.application.processEvents()
@@ -293,27 +312,37 @@ class VoicePlanOverviewTest(unittest.TestCase):
             )
             self.assertIs(self.dialog.generation_input(), prepared)
             self.assertTrue(self.dialog.continue_button.isEnabled())
-            self.assertTrue(self.dialog.narrator_choice.isEnabled())
-            self.assertTrue(self.dialog.edit_confirmed_narrator.isEnabled())
-            self.assertTrue(self.dialog.inspect_character_voice.isEnabled())
-            self.assertTrue(self.dialog.back_to_story_selection.isEnabled())
+            self.assertTrue(self.dialog.voice_confirmation.narrator_choice.isEnabled())
+            self.assertTrue(
+                self.dialog.voice_confirmation.edit_confirmed_narrator.isEnabled()
+            )
+            self.assertTrue(
+                self.dialog.voice_confirmation.inspect_character_voice.isEnabled()
+            )
+            self.assertTrue(
+                self.dialog.voice_confirmation.back_to_story_selection.isEnabled()
+            )
             estimate = [
                 label.text()
-                for label in self.dialog.generation_estimate.findChildren(QLabel)
+                for label in self.dialog.voice_confirmation.generation_estimate.findChildren(
+                    QLabel
+                )
             ]
             self.assertIn("Saved recordings", estimate)
             self.assertIn("1 to reuse", estimate)
             self.assertNotIn(
                 "Checking saved audio",
-                self.dialog.voice_confirmation_status.toPlainText(),
+                self.dialog.voice_confirmation.status.toPlainText(),
             )
             self.assertIs(
-                self.dialog.voice_routes.itemWidget(self.dialog.voice_routes.item(0)),
+                self.dialog.voice_confirmation.routes.itemWidget(
+                    self.dialog.voice_confirmation.routes.item(0)
+                ),
                 card,
             )
             self.assertEqual(render.call_count, 1)
-            self.dialog.narrator_choice.setCurrentIndex(
-                self.dialog.narrator_choice.findData("preset:marius")
+            self.dialog.voice_confirmation.narrator_choice.setCurrentIndex(
+                self.dialog.voice_confirmation.narrator_choice.findData("preset:marius")
             )
             self.assertEqual(render.call_count, 2)
             self.assertIn("Marius", self.row_values()[1])
@@ -335,7 +364,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
             self.assertTrue(self.dialog.voice_cancel_event.is_set())
             self.assertFalse(self.dialog.cancel_button.isEnabled())
             self.assertIn(
-                "Cancelling", self.dialog.voice_confirmation_status.toPlainText()
+                "Cancelling", self.dialog.voice_confirmation.status.toPlainText()
             )
             reject.assert_not_called()
 
@@ -389,24 +418,29 @@ class VoicePlanOverviewTest(unittest.TestCase):
     def test_routine_routes_do_not_repeat_summary_or_assignment_explanation(self):
         group = self.saved_group()
         self.show_plan((group,))
-        self.assertTrue(self.dialog.voice_route_summary.isHidden())
-        details = self.dialog.voice_route_details.text()
+        self.assertTrue(self.dialog.voice_confirmation.route_summary.isHidden())
+        details = self.dialog.voice_confirmation.route_details.text()
         self.assertIn(group.character, details)
         self.assertIn("reference recording", details)
         self.assertNotIn("Saved character voice assignment", details)
         self.show_plan((replace(group, resolution="automatic-character-match"),))
         self.assertNotIn(
-            "Automatic character match", self.dialog.voice_route_details.text()
+            "Automatic character match",
+            self.dialog.voice_confirmation.route_details.text(),
         )
 
     def test_narrator_only_plan_explains_absent_character_rows(self):
         plan = replace(self.plan, groups=(replace(self.group, character="Narrator"),))
         self.dialog._voice_plan = plan
         self.dialog._show_voice_confirmation(plan)
-        self.assertEqual(self.dialog.voice_routes.count(), 0)
-        self.assertIn("No character voices", self.dialog.voice_routes_empty.text())
-        self.assertTrue(self.dialog.voice_route_summary.isHidden())
-        self.assertTrue(self.dialog.more_voice_actions_toggle.isHidden())
+        self.assertEqual(self.dialog.voice_confirmation.routes.count(), 0)
+        self.assertIn(
+            "No character voices", self.dialog.voice_confirmation.routes_empty.text()
+        )
+        self.assertTrue(self.dialog.voice_confirmation.route_summary.isHidden())
+        self.assertTrue(
+            self.dialog.voice_confirmation.more_voice_actions_toggle.isHidden()
+        )
 
     def test_narrator_reference_count_uses_the_narrator_not_previous_character(self):
         candidate = replace(self.group.candidates[0], reference_duration_seconds=12.5)
@@ -419,7 +453,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
             narrator_candidate=candidate,
         )
         self.show_plan((group,))
-        details = self.dialog.voice_route_details.text()
+        details = self.dialog.voice_confirmation.route_details.text()
         self.assertIn("1 reference recording, 12.5 s", details)
         self.assertNotIn("3 reference", details)
 
@@ -438,8 +472,10 @@ class VoicePlanOverviewTest(unittest.TestCase):
         for control in ("narrator", "cloning"):
             with self.subTest(control=control):
                 if control == "narrator":
-                    self.dialog.narrator_choice.setCurrentIndex(
-                        self.dialog.narrator_choice.findData("preset:marius")
+                    self.dialog.voice_confirmation.narrator_choice.setCurrentIndex(
+                        self.dialog.voice_confirmation.narrator_choice.findData(
+                            "preset:marius"
+                        )
                     )
                 else:
                     self.pocket_readiness.return_value = False
@@ -448,24 +484,25 @@ class VoicePlanOverviewTest(unittest.TestCase):
                     self.dialog.continue_button.text(), "Apply voice changes"
                 )
                 self.assertIn(
-                    "review character voices", self.dialog.change_summary.text()
+                    "review character voices",
+                    self.dialog.voice_confirmation.change_summary.text(),
                 )
-                self.dialog.voice_routes.setCurrentRow(1)
-                self.dialog.voice_routes.setCurrentRow(0)
-                self.dialog.voice_routes.setCurrentRow(
+                self.dialog.voice_confirmation.routes.setCurrentRow(1)
+                self.dialog.voice_confirmation.routes.setCurrentRow(0)
+                self.dialog.voice_confirmation.routes.setCurrentRow(
                     next(
                         row
-                        for row in range(self.dialog.voice_routes.count())
-                        if self.dialog.voice_routes.item(row).data(
+                        for row in range(self.dialog.voice_confirmation.routes.count())
+                        if self.dialog.voice_confirmation.routes.item(row).data(
                             Qt.ItemDataRole.UserRole
                         )
                         == group.character
                     )
                 )
                 for action in (
-                    self.dialog.inspect_character_voice,
-                    self.dialog.link_identity,
-                    self.dialog.unlink_identity,
+                    self.dialog.voice_confirmation.inspect_character_voice,
+                    self.dialog.voice_confirmation.link_identity,
+                    self.dialog.voice_confirmation.unlink_identity,
                 ):
                     self.assertFalse(action.isEnabled())
                 aliases = self.library.person_aliases()
@@ -473,8 +510,8 @@ class VoicePlanOverviewTest(unittest.TestCase):
                     "vntts.pregeneration.ui.dialog.QInputDialog.getItem"
                 ) as picker:
                     self.dialog._choose_character_voice()
-                    self.dialog.voice_routes.itemDoubleClicked.emit(
-                        self.dialog.voice_routes.currentItem()
+                    self.dialog.voice_confirmation.routes.itemDoubleClicked.emit(
+                        self.dialog.voice_confirmation.routes.currentItem()
                     )
                     self.dialog._choose_character_voice()
                     self.dialog._link_selected_person()
@@ -483,15 +520,21 @@ class VoicePlanOverviewTest(unittest.TestCase):
                 self.assertEqual(self.library.person_aliases(), aliases)
                 self.dialog.game_narrator_chooser.assert_not_called()
                 if control == "narrator":
-                    self.dialog.narrator_choice.setCurrentIndex(
-                        self.dialog.narrator_choice.findData("preset:alba")
+                    self.dialog.voice_confirmation.narrator_choice.setCurrentIndex(
+                        self.dialog.voice_confirmation.narrator_choice.findData(
+                            "preset:alba"
+                        )
                     )
                 else:
                     self.pocket_readiness.return_value = True
                     self.dialog._pocket_ready_changed(True)
                 self.assertEqual(self.dialog.continue_button.text(), "Generate audio")
-                self.assertTrue(self.dialog.inspect_character_voice.isEnabled())
-                self.assertTrue(self.dialog.unlink_identity.isEnabled())
+                self.assertTrue(
+                    self.dialog.voice_confirmation.inspect_character_voice.isEnabled()
+                )
+                self.assertTrue(
+                    self.dialog.voice_confirmation.unlink_identity.isEnabled()
+                )
 
     def test_character_without_candidates_opens_the_shared_editor(self):
         group = replace(
@@ -502,7 +545,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
         )
         self.show_plan((group,))
         self.dialog.game_narrator_chooser = Mock(return_value=None)
-        self.dialog.inspect_character_voice.click()
+        self.dialog.voice_confirmation.inspect_character_voice.click()
         self.dialog.game_narrator_chooser.assert_called_once_with(
             self.dialog.settings, self.dialog, character=group.character
         )
@@ -610,10 +653,12 @@ class VoicePlanOverviewTest(unittest.TestCase):
             self.saved_group(), line_ids=("story-one:line", "story-two:line")
         )
         self.show_plan((group,))
-        self.assertEqual(self.dialog.voice_routes.count(), 1)
+        self.assertEqual(self.dialog.voice_confirmation.routes.count(), 1)
         self.assertEqual(self.row_values()[3], "2")
         self.assertTrue(
-            self.dialog.voice_route_details.text().startswith(f"{group.character}: ")
+            self.dialog.voice_confirmation.route_details.text().startswith(
+                f"{group.character}: "
+            )
         )
         self.dialog.game_narrator_chooser = Mock(return_value=None)
         self.dialog._choose_character_voice()
@@ -626,12 +671,13 @@ class VoicePlanOverviewTest(unittest.TestCase):
         self.library.link_person(group.character, "Other name")
         self.show_plan((group,))
         self.dialog._replan_voice_choices = Mock()
-        self.assertTrue(self.dialog.unlink_identity.isEnabled())
-        self.assertFalse(self.dialog.link_identity.isEnabled())
+        self.assertTrue(self.dialog.voice_confirmation.unlink_identity.isEnabled())
+        self.assertFalse(self.dialog.voice_confirmation.link_identity.isEnabled())
         self.assertEqual(
-            self.dialog.identity_suggestion.text(), "Linked names: othername"
+            self.dialog.voice_confirmation.identity_suggestion.text(),
+            "Linked names: othername",
         )
-        self.dialog.unlink_identity.click()
+        self.dialog.voice_confirmation.unlink_identity.click()
         self.assertEqual(self.library.person_aliases(), {})
         self.dialog._replan_voice_choices.assert_called_once()
 
@@ -645,7 +691,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
             "vntts.pregeneration.ui.dialog.QInputDialog.getItem",
             return_value=("secondname", True),
         ):
-            self.dialog.unlink_identity.click()
+            self.dialog.voice_confirmation.unlink_identity.click()
         self.assertEqual(set(self.library.person_aliases()), {"othername"})
         self.dialog._replan_voice_choices.assert_called_once()
 
@@ -667,7 +713,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
             line_ids=("fallback",),
         )
         self.show_plan((direct, fallback))
-        routes = self.dialog.voice_routes
+        routes = self.dialog.voice_confirmation.routes
         self.assertEqual(routes.count(), 2)
         routes.setCurrentRow(0)
         self.assertEqual(
@@ -682,9 +728,11 @@ class VoicePlanOverviewTest(unittest.TestCase):
             routes.currentItem().data(int(Qt.ItemDataRole.UserRole) + 1),
             fallback.group_id,
         )
-        self.assertTrue(self.dialog.inspect_character_voice.isEnabled())
+        self.assertTrue(
+            self.dialog.voice_confirmation.inspect_character_voice.isEnabled()
+        )
         self.assertEqual(
-            self.dialog.voice_route_details.text(),
+            self.dialog.voice_confirmation.route_details.text(),
             routes.currentItem().data(int(Qt.ItemDataRole.UserRole) + 3),
         )
 
@@ -713,28 +761,42 @@ class VoicePlanOverviewTest(unittest.TestCase):
         dialog = self.dialog
         dialog._preparation_changes = OfflinePreparationChanges(3, 10, 0, 0, 0, 0, 0, 0)
         plan = self._show_searchable_plan()
-        routes = dialog.voice_routes
-        self.assertIn("Optional review for 1 role", dialog.voice_route_summary.text())
-        self.assertFalse(dialog.voice_route_summary.isHidden())
+        routes = dialog.voice_confirmation.routes
+        self.assertIn(
+            "Optional review for 1 role", dialog.voice_confirmation.route_summary.text()
+        )
+        self.assertFalse(dialog.voice_confirmation.route_summary.isHidden())
         self.assertTrue(dialog.continue_button.isEnabled())
-        self.assertEqual(dialog._generation_values["To generate"][1].text(), "10 lines")
+        self.assertEqual(
+            dialog.voice_confirmation._generation_values["To generate"][1].text(),
+            "10 lines",
+        )
         for value, expected in (
             ("narrator", {"Guide", "Traveler"}),
             ("needs-audition", {"Traveler"}),
             ("all", {"Traveler", "Guide", "Visitor"}),
         ):
-            dialog.voice_filter.setCurrentIndex(dialog.voice_filter.findData(value))
+            dialog.voice_confirmation.route_filter.setCurrentIndex(
+                dialog.voice_confirmation.route_filter.findData(value)
+            )
             shown = {
                 routes.item(row).data(Qt.ItemDataRole.UserRole)
                 for row in range(routes.count())
                 if not routes.item(row).isHidden()
             }
             self.assertEqual(shown, expected)
-        dialog.voice_search.setText("gUiDe")
-        self.assertEqual(dialog._selected_routing_role(), "Guide")
-        self.assertIn("Showing 1 of 3 roles", dialog.voice_route_summary.text())
-        self.assertIn("all selected stories", dialog.voice_route_summary.text())
-        self.assertEqual(dialog._generation_values["To generate"][1].text(), "10 lines")
+        dialog.voice_confirmation.search.setText("gUiDe")
+        self.assertEqual(dialog.voice_confirmation.selected_routing_role(), "Guide")
+        self.assertIn(
+            "Showing 1 of 3 roles", dialog.voice_confirmation.route_summary.text()
+        )
+        self.assertIn(
+            "all selected stories", dialog.voice_confirmation.route_summary.text()
+        )
+        self.assertEqual(
+            dialog.voice_confirmation._generation_values["To generate"][1].text(),
+            "10 lines",
+        )
         with patch.object(dialog, "_start_generation_input") as prepare:
             dialog.continue_button.click()
             prepare.assert_called_once_with(plan)
@@ -748,23 +810,25 @@ class VoicePlanOverviewTest(unittest.TestCase):
         dialog.continue_button.setDefault(True)
         pressed = Mock()
         dialog.continue_button.pressed.connect(pressed)
-        search = dialog.voice_search
+        search = dialog.voice_confirmation.search
         search.setFocus()
         search.setText(plan.groups[0].source_character.swapcase())
-        self.assertEqual(dialog._selected_routing_role(), "Visitor")
+        self.assertEqual(dialog.voice_confirmation.selected_routing_role(), "Visitor")
         QTest.keyClick(search, Qt.Key.Key_Return)
-        self.assertTrue(dialog.voice_routes.hasFocus())
+        self.assertTrue(dialog.voice_confirmation.routes.hasFocus())
         dialog.game_narrator_chooser = Mock(return_value=None)
-        dialog.inspect_character_voice.click()
+        dialog.voice_confirmation.inspect_character_voice.click()
         dialog.game_narrator_chooser.assert_called_once_with(
             dialog.settings, dialog, character="Visitor"
         )
         search.setFocus()
         search.setText("No matches")
-        self.assertTrue(dialog.no_matching_voices.isVisible())
-        self.assertIsNone(dialog.voice_routes.currentItem())
-        self.assertFalse(dialog.inspect_character_voice.isEnabled())
-        self.assertFalse(dialog.more_voice_actions_toggle.isEnabled())
+        self.assertTrue(dialog.voice_confirmation.no_matching_voices.isVisible())
+        self.assertIsNone(dialog.voice_confirmation.routes.currentItem())
+        self.assertFalse(dialog.voice_confirmation.inspect_character_voice.isEnabled())
+        self.assertFalse(
+            dialog.voice_confirmation.more_voice_actions_toggle.isEnabled()
+        )
         self.assertTrue(dialog.continue_button.isEnabled())
         QTest.keyClick(search, Qt.Key.Key_Return)
         self.assertTrue(search.hasFocus())
@@ -772,36 +836,42 @@ class VoicePlanOverviewTest(unittest.TestCase):
         QTest.keyClick(search, Qt.Key.Key_Escape)
         self.assertTrue(dialog.isVisible())
         self.assertEqual(search.text(), "")
-        self.assertFalse(dialog.no_matching_voices.isVisible())
-        self.assertTrue(dialog.inspect_character_voice.isEnabled())
+        self.assertFalse(dialog.voice_confirmation.no_matching_voices.isVisible())
+        self.assertTrue(dialog.voice_confirmation.inspect_character_voice.isEnabled())
 
     def test_voice_filter_survives_refresh_but_resets_for_another_job(self):
         dialog = self.dialog
         plan = self._show_searchable_plan()
-        dialog.voice_filter.setCurrentIndex(dialog.voice_filter.findData("narrator"))
-        dialog.voice_search.setText("Guide")
+        dialog.voice_confirmation.route_filter.setCurrentIndex(
+            dialog.voice_confirmation.route_filter.findData("narrator")
+        )
+        dialog.voice_confirmation.search.setText("Guide")
         dialog._render_voice_routes(plan)
-        self.assertEqual(dialog._selected_routing_role(), "Guide")
-        self.assertEqual(dialog.voice_filter.currentData(), "narrator")
+        self.assertEqual(dialog.voice_confirmation.selected_routing_role(), "Guide")
+        self.assertEqual(
+            dialog.voice_confirmation.route_filter.currentData(), "narrator"
+        )
         dialog._render_voice_routes(replace(plan, job_id="new-job"))
-        self.assertEqual(dialog.voice_filter.currentData(), "all")
-        self.assertEqual(dialog.voice_search.text(), "")
-        self.assertEqual(dialog._selected_routing_role(), "Traveler")
-        self.assertFalse(dialog.voice_routes.item(1).isHidden())
+        self.assertEqual(dialog.voice_confirmation.route_filter.currentData(), "all")
+        self.assertEqual(dialog.voice_confirmation.search.text(), "")
+        self.assertEqual(dialog.voice_confirmation.selected_routing_role(), "Traveler")
+        self.assertFalse(dialog.voice_confirmation.routes.item(1).isHidden())
 
     def test_voice_edit_only_replaces_changed_cards_and_preserves_selection(self):
         dialog = self.dialog
         plan = self._show_searchable_plan()
-        routes = dialog.voice_routes
-        dialog.voice_search.setText("Visitor")
+        routes = dialog.voice_confirmation.routes
+        dialog.voice_confirmation.search.setText("Visitor")
         selected = routes.currentItem()
         unchanged = routes.itemWidget(routes.item(0))
-        buttons = dialog._summary_preview_rows.copy()
+        buttons = dialog.voice_confirmation.preview_buttons.copy()
         replacement = replace(plan.groups[0], source_character="Another voice")
         updated = replace(plan, groups=(replacement, *plan.groups[1:]))
         with (
             patch.object(
-                dialog, "_set_voice_route_card", wraps=dialog._set_voice_route_card
+                dialog.voice_confirmation,
+                "_set_voice_route_card",
+                wraps=dialog.voice_confirmation._set_voice_route_card,
             ) as build,
             patch.object(
                 dialog, "_voice_selection_labels", wraps=dialog._voice_selection_labels
@@ -812,32 +882,42 @@ class VoicePlanOverviewTest(unittest.TestCase):
             build.assert_called_once()
             self.assertIsNot(routes.currentItem(), selected)
             self.assertIs(routes.itemWidget(routes.item(0)), unchanged)
-            self.assertEqual(dialog._selected_routing_role(), "Visitor")
-            self.assertEqual(dialog.voice_search.text(), "Visitor")
+            self.assertEqual(
+                dialog.voice_confirmation.selected_routing_role(), "Visitor"
+            )
+            self.assertEqual(dialog.voice_confirmation.search.text(), "Visitor")
             self.assertIn("Another voice", routes.currentItem().toolTip())
-            self.assertIs(dialog._summary_preview_rows["guide"], buttons["guide"])
+            self.assertIs(
+                dialog.voice_confirmation.preview_buttons["guide"], buttons["guide"]
+            )
             self.assertIsNot(
-                dialog._summary_preview_rows["visitor"], buttons["visitor"]
+                dialog.voice_confirmation.preview_buttons["visitor"], buttons["visitor"]
             )
             dialog._show_voice_confirmation(updated)
             build.assert_called_once()
-        dialog.voice_search.clear()
+        dialog.voice_confirmation.search.clear()
         with patch.object(dialog, "_play_summary_voice") as play:
             buttons["guide"].click()
-            self.assertEqual(dialog._selected_routing_role(), "Guide")
+            self.assertEqual(dialog.voice_confirmation.selected_routing_role(), "Guide")
             play.assert_called_once_with("guide")
 
     def test_narrator_edit_keeps_direct_voice_and_updates_fallback_rows(self):
         dialog = self.dialog
         self._show_searchable_plan()
-        buttons = dialog._summary_preview_rows.copy()
-        dialog.narrator_choice.setCurrentIndex(
-            dialog.narrator_choice.findData("preset:marius")
+        buttons = dialog.voice_confirmation.preview_buttons.copy()
+        dialog.voice_confirmation.narrator_choice.setCurrentIndex(
+            dialog.voice_confirmation.narrator_choice.findData("preset:marius")
         )
-        self.assertIs(dialog._summary_preview_rows["visitor"], buttons["visitor"])
+        self.assertIs(
+            dialog.voice_confirmation.preview_buttons["visitor"], buttons["visitor"]
+        )
         for group_id in ("guide", "traveler"):
-            self.assertIsNot(dialog._summary_preview_rows[group_id], buttons[group_id])
-            self.assertFalse(dialog._summary_preview_rows[group_id].isEnabled())
+            self.assertIsNot(
+                dialog.voice_confirmation.preview_buttons[group_id], buttons[group_id]
+            )
+            self.assertFalse(
+                dialog.voice_confirmation.preview_buttons[group_id].isEnabled()
+            )
         self.assertTrue(dialog.continue_button.isEnabled())
         self.assertEqual(dialog.continue_button.text(), "Apply voice changes")
 
@@ -856,23 +936,23 @@ class VoicePlanOverviewTest(unittest.TestCase):
         self.dialog.show()
         self.dialog.activateWindow()
         self.application.processEvents()
-        self.dialog.voice_routes.setCurrentRow(0)
-        self.dialog.voice_routes.setFocus()
-        before = self.dialog.voice_route_details.text()
-        QTest.keyClick(self.dialog.voice_routes, Qt.Key.Key_Down)
-        self.assertEqual(self.dialog.voice_routes.currentRow(), 1)
+        self.dialog.voice_confirmation.routes.setCurrentRow(0)
+        self.dialog.voice_confirmation.routes.setFocus()
+        before = self.dialog.voice_confirmation.route_details.text()
+        QTest.keyClick(self.dialog.voice_confirmation.routes, Qt.Key.Key_Down)
+        self.assertEqual(self.dialog.voice_confirmation.routes.currentRow(), 1)
         self.assertEqual(
-            self.dialog.voice_route_details.text(),
-            self.dialog.voice_routes.currentItem().data(
+            self.dialog.voice_confirmation.route_details.text(),
+            self.dialog.voice_confirmation.routes.currentItem().data(
                 int(Qt.ItemDataRole.UserRole) + 3
             ),
         )
-        self.assertNotEqual(self.dialog.voice_route_details.text(), before)
-        details = self.dialog.voice_route_details
-        self.dialog.more_voice_actions_toggle.click()
+        self.assertNotEqual(self.dialog.voice_confirmation.route_details.text(), before)
+        details = self.dialog.voice_confirmation.route_details
+        self.dialog.voice_confirmation.more_voice_actions_toggle.click()
         self.application.processEvents()
         self.assertTrue(details.isVisible())
-        self.dialog.voice_routes.setFocus()
+        self.dialog.voice_confirmation.routes.setFocus()
         for _ in range(30):
             QTest.keyClick(self.application.focusWidget(), Qt.Key.Key_Tab)
             if self.application.focusWidget() is details:
@@ -894,8 +974,8 @@ class VoicePlanOverviewTest(unittest.TestCase):
         self.dialog.show()
         self.application.processEvents()
         self.dialog.game_narrator_chooser = Mock(return_value=None)
-        self.dialog.inspect_character_voice.click()
-        routes = self.dialog.voice_routes
+        self.dialog.voice_confirmation.inspect_character_voice.click()
+        routes = self.dialog.voice_confirmation.routes
         second_item = routes.item(1)
         card = routes.itemWidget(second_item)
         label = card.findChildren(QLabel)[0]
@@ -909,15 +989,15 @@ class VoicePlanOverviewTest(unittest.TestCase):
                 call(self.dialog.settings, self.dialog, character=second.character),
             ],
         )
-        button = self.dialog._summary_preview_rows[second.group_id]
+        button = self.dialog.voice_confirmation.preview_buttons[second.group_id]
         button.setFocus()
         with patch.object(self.dialog, "_play_summary_voice") as preview:
             QTest.keyClick(button, Qt.Key.Key_Space)
             preview.assert_called_once_with(second.group_id)
 
     def assert_voice_columns_aligned(self):
-        routes = self.dialog.voice_routes
-        header = self.dialog.voice_routes_header
+        routes = self.dialog.voice_confirmation.routes
+        header = self.dialog.voice_confirmation.routes_header
         for row in range(routes.count()):
             card = routes.itemWidget(routes.item(row))
             for column in range(5):
@@ -958,7 +1038,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
         self.addCleanup(self.dialog.close)
         for _ in range(3):
             self.application.processEvents()
-        routes = self.dialog.voice_routes
+        routes = self.dialog.voice_confirmation.routes
         self.assertEqual(routes.iconSize().width(), 34)
         for row in range(routes.count()):
             self.assertFalse(routes.item(row).icon().isNull())
@@ -1010,7 +1090,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
             self.dialog.setFont(font)
             dashboard.resize(1800, 1200)
             self.application.processEvents()
-            routes = self.dialog.voice_routes
+            routes = self.dialog.voice_confirmation.routes
             ordinary_height = routes.visualItemRect(routes.item(0)).height()
             with self.subTest(scale=scale):
                 dashboard.resize(620, 440)
@@ -1020,13 +1100,17 @@ class VoicePlanOverviewTest(unittest.TestCase):
                 self.assert_voice_columns_aligned()
                 self.assertTrue(self.dialog.content_scroll.isHidden())
                 self.assertTrue(self.dialog.cancel_button.isHidden())
-                self.assertTrue(self.dialog.back_to_story_selection.isEnabled())
+                self.assertTrue(
+                    self.dialog.voice_confirmation.back_to_story_selection.isEnabled()
+                )
                 for widget in (
                     routes,
-                    self.dialog.inspect_character_voice,
+                    self.dialog.voice_confirmation.inspect_character_voice,
                     self.dialog.continue_button,
-                    self.dialog.back_to_story_selection,
-                    *self.dialog.generation_estimate.findChildren(QLabel),
+                    self.dialog.voice_confirmation.back_to_story_selection,
+                    *self.dialog.voice_confirmation.generation_estimate.findChildren(
+                        QLabel
+                    ),
                 ):
                     self.assertTrue(widget.isVisible())
                     position = widget.mapTo(dashboard, widget.rect().topLeft())
@@ -1082,13 +1166,15 @@ class VoicePlanOverviewTest(unittest.TestCase):
             ("Voice changes", "Two voices require review"),
         )
         self.show_plan((self.saved_group(),))
-        summary = self.dialog.change_summary.text()
+        summary = self.dialog.voice_confirmation.change_summary.text()
         self.assertIn("Two voices", summary)
         for repeated_count in ("saved recordings", "120 lines", "previously failed"):
             self.assertNotIn(repeated_count, summary)
         estimate = [
             label.text()
-            for label in self.dialog.generation_estimate.findChildren(QLabel)
+            for label in self.dialog.voice_confirmation.generation_estimate.findChildren(
+                QLabel
+            )
         ]
         for expected in (
             "To generate",
@@ -1128,11 +1214,13 @@ class VoicePlanOverviewTest(unittest.TestCase):
 
         estimate = [
             label.text()
-            for label in self.dialog.generation_estimate.findChildren(QLabel)
+            for label in self.dialog.voice_confirmation.generation_estimate.findChildren(
+                QLabel
+            )
         ]
         self.assertIn("0 lines", estimate)
         self.assertIn("No new WAVs", estimate)
-        self.assertTrue(self.dialog.change_summary.isHidden())
+        self.assertTrue(self.dialog.voice_confirmation.change_summary.isHidden())
 
     def test_long_voice_rows_fit_compact_and_large_font_then_shrink_when_widened(self):
         first = self.saved_group(
@@ -1153,8 +1241,10 @@ class VoicePlanOverviewTest(unittest.TestCase):
             resolution="automatic-narrator-fallback",
         )
         self.show_plan((first, second))
-        self.dialog.narrator_choice.setCurrentIndex(
-            self.dialog.narrator_choice.findData("character:centurion")
+        self.dialog.voice_confirmation.narrator_choice.setCurrentIndex(
+            self.dialog.voice_confirmation.narrator_choice.findData(
+                "character:centurion"
+            )
         )
         self.assertEqual(self.row_values(1)[1], "Narrator (Centurion)")
         self.dialog._summary_preview_target = first.group_id
@@ -1167,7 +1257,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
         self.application.processEvents()
 
         def fitted_row_heights():
-            routes = self.dialog.voice_routes
+            routes = self.dialog.voice_confirmation.routes
             heights = []
             for row in range(routes.count()):
                 item = routes.item(row)
@@ -1198,7 +1288,9 @@ class VoicePlanOverviewTest(unittest.TestCase):
                             widget.text(),
                         )
                 heights.append(allocated)
-            for label in self.dialog.voice_routes_header.findChildren(QLabel):
+            for label in self.dialog.voice_confirmation.routes_header.findChildren(
+                QLabel
+            ):
                 self.assertGreaterEqual(
                     label.height(), label.heightForWidth(label.width()), label.text()
                 )
@@ -1210,7 +1302,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
         self.dialog.setFont(font)
         self.application.processEvents()
         compact_heights = fitted_row_heights()
-        compact_width = self.dialog.voice_routes.viewport().width()
+        compact_width = self.dialog.voice_confirmation.routes.viewport().width()
 
         self.dialog.resize(1040, 760)
         self.application.processEvents()
@@ -1226,7 +1318,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
                 wide < compact
                 for wide, compact in zip(wide_heights, compact_heights, strict=True)
             ),
-            f"Widths {compact_width} -> {self.dialog.voice_routes.viewport().width()}; "
+            f"Widths {compact_width} -> {self.dialog.voice_confirmation.routes.viewport().width()}; "
             f"row heights {compact_heights} -> {wide_heights}",
         )
 
@@ -1238,15 +1330,17 @@ class VoicePlanOverviewTest(unittest.TestCase):
             reference_sha256s=("a" * 64,) * 3,
         )
         self.show_plan((group,))
-        self.dialog.narrator_choice.setCurrentIndex(
-            self.dialog.narrator_choice.findData("preset:marius")
+        self.dialog.voice_confirmation.narrator_choice.setCurrentIndex(
+            self.dialog.voice_confirmation.narrator_choice.findData("preset:marius")
         )
         self.assertIn("Marius", self.row_values()[1])
-        details = self.dialog.voice_routes.item(0).data(
+        details = self.dialog.voice_confirmation.routes.item(0).data(
             int(Qt.ItemDataRole.UserRole) + 3
         )
         self.assertEqual(details, group.character)
-        self.assertIn("Apply these changes", self.dialog.change_summary.text())
+        self.assertIn(
+            "Apply these changes", self.dialog.voice_confirmation.change_summary.text()
+        )
         self.assertNotIn("3 reference", details)
         self.assertEqual(self.dialog.continue_button.text(), "Apply voice changes")
 
@@ -1269,14 +1363,14 @@ class VoicePlanOverviewTest(unittest.TestCase):
         self.assertTrue(self.dialog.workflow.awaiting_confirmation)
         self.assertFalse(self.dialog.continue_button.isEnabled())
         self.assertIn(
-            "Choose a narrator", self.dialog.voice_confirmation_status.toPlainText()
+            "Choose a narrator", self.dialog.voice_confirmation.status.toPlainText()
         )
 
     def test_missing_narrator_blocks_both_fallback_routes(self):
         for route in ("narrator", "needs-audition"):
             with self.subTest(route=route):
                 self.show_plan((replace(self.group, route=route),))
-                self.dialog.narrator_choice.setCurrentIndex(0)
+                self.dialog.voice_confirmation.narrator_choice.setCurrentIndex(0)
                 self.assertFalse(self.dialog.continue_button.isEnabled())
                 self.assertIn("required", self.row_values()[1].casefold())
 
@@ -1285,33 +1379,53 @@ class VoicePlanOverviewTest(unittest.TestCase):
             0, len(self.group.line_ids), 0, 0, 0, 0, 0, 0
         )
         self.show_plan()
-        self.assertEqual(self.dialog.confirmed_narrator.text(), "Alba")
-        self.assertEqual(self.dialog.narrator_panel.accessibleName(), "Narrator")
+        self.assertEqual(
+            self.dialog.voice_confirmation.confirmed_narrator.text(), "Alba"
+        )
+        self.assertEqual(
+            self.dialog.voice_confirmation.narrator_panel.accessibleName(), "Narrator"
+        )
         self.assertTrue(
-            self.dialog.narrator_panel.isAncestorOf(self.dialog.edit_confirmed_narrator)
+            self.dialog.voice_confirmation.narrator_panel.isAncestorOf(
+                self.dialog.voice_confirmation.edit_confirmed_narrator
+            )
         )
         self.assertFalse(
-            self.dialog.narrator_panel.isAncestorOf(self.dialog.voice_routes)
+            self.dialog.voice_confirmation.narrator_panel.isAncestorOf(
+                self.dialog.voice_confirmation.routes
+            )
         )
         self.assertTrue(
-            self.dialog.generation_estimate.isVisibleTo(self.dialog.voice_confirmation)
+            self.dialog.voice_confirmation.generation_estimate.isVisibleTo(
+                self.dialog.voice_confirmation
+            )
         )
-        self.assertTrue(self.dialog.more_voice_actions.isHidden())
+        self.assertTrue(self.dialog.voice_confirmation.more_voice_actions.isHidden())
         self.assertTrue(
-            self.dialog.more_voice_actions.isAncestorOf(self.dialog.voice_route_details)
+            self.dialog.voice_confirmation.more_voice_actions.isAncestorOf(
+                self.dialog.voice_confirmation.route_details
+            )
         )
         self.assertFalse(
-            self.dialog.link_identity.isVisibleTo(self.dialog.voice_confirmation)
+            self.dialog.voice_confirmation.link_identity.isVisibleTo(
+                self.dialog.voice_confirmation
+            )
         )
-        self.dialog.more_voice_actions_toggle.click()
-        self.assertFalse(self.dialog.more_voice_actions.isHidden())
+        self.dialog.voice_confirmation.more_voice_actions_toggle.click()
+        self.assertFalse(self.dialog.voice_confirmation.more_voice_actions.isHidden())
         self.assertTrue(
-            self.dialog.link_identity.isVisibleTo(self.dialog.voice_confirmation)
+            self.dialog.voice_confirmation.link_identity.isVisibleTo(
+                self.dialog.voice_confirmation
+            )
         )
-        self.assertTrue(self.dialog.inspect_character_voice.isEnabled())
+        self.assertTrue(
+            self.dialog.voice_confirmation.inspect_character_voice.isEnabled()
+        )
         headers = [
             label.text()
-            for label in self.dialog.voice_routes_header.findChildren(QLabel)
+            for label in self.dialog.voice_confirmation.routes_header.findChildren(
+                QLabel
+            )
         ]
         self.assertEqual(
             headers, ["Character", "Voice", "Preview", "Selected by", "Lines"]
@@ -1321,17 +1435,17 @@ class VoicePlanOverviewTest(unittest.TestCase):
         job, _prepared, _result, _items = fixture(self.root / "rematch")
         self.dialog._job = job
         self.show_plan()
-        self.dialog.more_voice_actions_toggle.click()
+        self.dialog.voice_confirmation.more_voice_actions_toggle.click()
         with (
             patch("vntts.pregeneration.ui.dialog.QMessageBox.question") as confirm,
             patch.object(self.dialog, "_replan_voice_choices") as replan,
         ):
             confirm.return_value = QMessageBox.StandardButton.No
-            self.dialog.rematch_voices.click()
+            self.dialog.voice_confirmation.rematch_voices.click()
             replan.assert_not_called()
 
             confirm.return_value = QMessageBox.StandardButton.Yes
-            self.dialog.rematch_voices.click()
+            self.dialog.voice_confirmation.rematch_voices.click()
             replan.assert_called_once_with(ignore_decisions=True)
 
 

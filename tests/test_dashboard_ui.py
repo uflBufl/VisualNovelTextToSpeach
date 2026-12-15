@@ -1094,8 +1094,8 @@ class ControlDashboardTest(unittest.TestCase):
                 dashboard.embed_preparation(dialog)
                 self.application.processEvents()
                 # Empty Stories intentionally offers the source menu once.
-                self.assertEqual(shown, [dialog.game_source_menu])
-                dialog.game_source_menu.close()
+                self.assertEqual(shown, [dialog.selection_panel.game_source_menu])
+                dialog.selection_panel.game_source_menu.close()
                 shown.clear()
                 for _ in range(2):
                     dialog._set_discovery_loading(True)

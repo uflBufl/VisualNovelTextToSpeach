@@ -349,23 +349,29 @@ class ReadyModelConsumersTest(unittest.TestCase):
             self.addCleanup(dialog.reject)
             changed = Mock()
             dialog.offlinePreferencesChanged.connect(changed)
-            self.assertEqual(dialog.engine_choice.currentIndex(), -1)
+            self.assertEqual(dialog.selection_panel.engine_choice.currentIndex(), -1)
             self.assertFalse(dialog._generation_engine_available())
             self.assertEqual(dialog.settings, settings)
-            dialog.story_selection_header.checkbox.click()
-            self.assertIn("A speech model is required", dialog.selection_status.text())
-            self.assertEqual(dialog.models_button.text(), "Manage models…")
-            dialog.models_button.click()
+            dialog.selection_panel.header.checkbox.click()
+            self.assertIn(
+                "A speech model is required", dialog.selection_panel.status.text()
+            )
+            self.assertEqual(
+                dialog.selection_panel.models_button.text(), "Manage models…"
+            )
+            dialog.selection_panel.models_button.click()
             setup.open_catalog.assert_called_once_with()
             setup.request_ready.assert_not_called()
             setup.models["qwen-tts"] = "Qwen3-TTS"
             setup.models_changed.emit()
-            self.assertEqual(dialog.engine_choice.currentData(), "qwen-tts")
-            self.assertFalse(dialog.engine_choice.isHidden())
+            self.assertEqual(
+                dialog.selection_panel.engine_choice.currentData(), "qwen-tts"
+            )
+            self.assertFalse(dialog.selection_panel.engine_choice.isHidden())
             setup.models.pop("qwen-tts")
-            dialog.engine_choice.showPopup()
-            dialog.engine_choice.hidePopup()
-            self.assertEqual(dialog.engine_choice.currentIndex(), -1)
+            dialog.selection_panel.engine_choice.showPopup()
+            dialog.selection_panel.engine_choice.hidePopup()
+            self.assertEqual(dialog.selection_panel.engine_choice.currentIndex(), -1)
             self.assertEqual(dialog.settings, settings)
             changed.assert_not_called()
             dialog._generation_input = Mock()
@@ -394,19 +400,19 @@ class ReadyModelConsumersTest(unittest.TestCase):
             )
             self.addCleanup(dialog.deleteLater)
             self.addCleanup(dialog.reject)
-            self.assertTrue(dialog.pocket_setup.isHidden())
+            self.assertTrue(dialog.selection_panel.pocket_setup.isHidden())
             self.assertFalse(hasattr(dialog, "pocket_terms"))
             reference = root / "reference.wav"
             reference.write_bytes(b"selected reference")
             dialog.settings = dialog.settings.updated(tts_speaker_wav=str(reference))
             dialog._update_pocket_setup_visibility()
-            self.assertFalse(dialog.pocket_setup.isHidden())
-            dialog.pocket_setup.button.click()
+            self.assertFalse(dialog.selection_panel.pocket_setup.isHidden())
+            dialog.selection_panel.pocket_setup.button.click()
             setup.open_catalog.assert_called_once_with()
             setup.request_ready.assert_not_called()
             ready.return_value = True
             setup.pocket_cloning_installed.emit()
-            self.assertTrue(dialog.pocket_setup.isHidden())
+            self.assertTrue(dialog.selection_panel.pocket_setup.isHidden())
             self.assertEqual(dialog.settings.tts_speaker_wav, str(reference))
 
     def test_reading_preserves_selected_model_and_origin_on_cache_loss(self):

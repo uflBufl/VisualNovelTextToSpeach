@@ -209,14 +209,14 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 [call("second", "digest"), call("second", "updated-digest")]
             )
             self.assertEqual(
-                dialog._story_readiness_counts(("first", "second")), (1, 1, 1)
+                dialog._story_readiness().counts(("first", "second")), (1, 1, 1)
             )
 
             dialog.clear_reading_position()
 
             recovery.clear_reading_position.assert_called_once_with()
             self.assertEqual(
-                dialog._story_readiness_counts(("first", "second")), (1, 0, 0)
+                dialog._story_readiness().counts(("first", "second")), (1, 0, 0)
             )
             self.assertIs(dialog.workflow.stage, PreparationStage.GENERATING)
             dialog.workflow.finish()
@@ -231,29 +231,31 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             dialog.sourceAudioProgress.emit(
                 SourceAudioProgress("duration", 12, 111, "analyzing")
             )
-            self.assertEqual(dialog.progress_bar.maximum(), 111)
-            self.assertEqual(dialog.progress_bar.value(), 12)
-            self.assertIn("12 of 111", dialog.progress_counts.text())
+            self.assertEqual(dialog.progress_panel.bar.maximum(), 111)
+            self.assertEqual(dialog.progress_panel.bar.value(), 12)
+            self.assertIn("12 of 111", dialog.progress_panel.counts.text())
             dialog.sourceAudioProgress.emit(
                 SourceAudioProgress("semantics", 49, 49, "publishing")
             )
-            self.assertEqual(dialog.progress_bar.maximum(), 49)
-            self.assertEqual(dialog.progress_bar.value(), 49)
-            self.assertIn("Saving", dialog.resume_status.text())
+            self.assertEqual(dialog.progress_panel.bar.maximum(), 49)
+            self.assertEqual(dialog.progress_panel.bar.value(), 49)
+            self.assertIn("Saving", dialog.progress_panel.resume_status.text())
             self.assertTrue(dialog.workflow.matching_voices)
             dialog.sourceAudioProgress.emit(
                 SourceAudioProgress("references", 50, 1456, "analyzing")
             )
-            self.assertIn("50 of 1456 voice references", dialog.progress_counts.text())
+            self.assertIn(
+                "50 of 1456 voice references", dialog.progress_panel.counts.text()
+            )
             dialog.sourceAudioProgress.emit(
                 SourceAudioProgress("portraits", 2, 12, "publishing")
             )
-            self.assertIn("2 of 12 game archives", dialog.progress_counts.text())
+            self.assertIn("2 of 12 game archives", dialog.progress_panel.counts.text())
             dialog.workflow.request_stop(sequence_active=False)
             dialog.sourceAudioProgress.emit(
                 SourceAudioProgress("duration", 1, 2, "analyzing")
             )
-            self.assertEqual(dialog.progress_bar.value(), 2)
+            self.assertEqual(dialog.progress_panel.bar.value(), 2)
 
     def test_optional_sequence_preparation_does_not_block_voice_controls(self):
         with TemporaryDirectory() as directory:
@@ -351,7 +353,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             )
             dialog.workflow.finish()
             dialog._show_generation_results(pack)
-            self.assertFalse(dialog.resume_status.text())
+            self.assertFalse(dialog.progress_panel.resume_status.text())
             dialog.reject()
 
     def test_previous_input_failure_cannot_replace_the_new_sequence_outcome(self):
@@ -461,7 +463,9 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 self._run_tasks(pool, 1)
             self.assertTrue(dialog.isVisible())
             self.assertTrue(dialog.cancel_button.isEnabled())
-            self.assertTrue(dialog.import_game_folder_action.isEnabled())
+            self.assertTrue(
+                dialog.selection_panel.import_game_folder_action.isEnabled()
+            )
             dialog.cancel_button.click()
             self.assertFalse(dialog.isVisible())
             dialog.deleteLater()
@@ -481,12 +485,14 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             dialog._set_import_controls(False)
             dialog.show()
             self.assertFalse(dialog.close())
-            self.assertIn("Cancelling generation", dialog.progress_phase.text())
+            self.assertIn("Cancelling generation", dialog.progress_panel.phase.text())
             self._run_tasks(pool, 1)
             self.assertTrue(dialog.isVisible())
             self.assertTrue(dialog.has_pending_work())
             self.assertFalse(dialog.cancel_button.isEnabled())
-            self.assertFalse(dialog.import_game_folder_action.isEnabled())
+            self.assertFalse(
+                dialog.selection_panel.import_game_folder_action.isEnabled()
+            )
             dialog._generation_finished(None, RuntimeError("cancelled"))
             self.assertFalse(dialog.isVisible())
             dialog.deleteLater()
@@ -534,7 +540,9 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                         question.assert_called_once()
                         self.assertTrue(dialog.isVisible())
                         self.assertTrue(dialog.cancel_button.isEnabled())
-                        self.assertTrue(dialog.import_game_folder_action.isEnabled())
+                        self.assertTrue(
+                            dialog.selection_panel.import_game_folder_action.isEnabled()
+                        )
                 if not save_selection:
                     dialog.cancel_button.click()
                     finished.assert_called_once_with(QDialog.DialogCode.Rejected)
@@ -578,12 +586,15 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             dialog._generation_finished(None, error)
 
             details = f"Unable to generate offline audio: {error}"
-            self.assertEqual(dialog.resume_status.text(), details)
-            self.assertEqual(dialog.resume_status.textFormat(), Qt.TextFormat.PlainText)
+            self.assertEqual(dialog.progress_panel.resume_status.text(), details)
+            self.assertEqual(
+                dialog.progress_panel.resume_status.textFormat(),
+                Qt.TextFormat.PlainText,
+            )
             dialog.copy_resume_error.click()
             self.assertEqual(self.application.clipboard().text(), details)
             self.assertEqual(
-                dialog.resume_status.sizePolicy().horizontalPolicy(),
+                dialog.progress_panel.resume_status.sizePolicy().horizontalPolicy(),
                 QSizePolicy.Policy.Ignored,
             )
             dialog.deleteLater()
@@ -625,10 +636,12 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertFalse(dialog.recovery_runner.active)
             self.assertFalse(dialog.progress_timer.isActive())
             self.assertEqual(
-                dialog.resume_status.text(),
+                dialog.progress_panel.resume_status.text(),
                 f"Unable to recover offline audio: {failure}",
             )
-            self.assertEqual(dialog.progress_phase.text(), "Automatic recovery paused")
+            self.assertEqual(
+                dialog.progress_panel.phase.text(), "Automatic recovery paused"
+            )
             self.assertIs(dialog.generation_result(), failed)
             self.assertEqual(pool.tasks, [])
             self.assertEqual(
@@ -701,7 +714,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             with patch("vntts.app.OfflineAudioPreparationDialog", return_value=dialog):
                 tray.open_pregeneration()
             tray.show_dashboard()
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             self.assertTrue(dialog.selected_story_ids())
             with patch.object(self.application, "quit") as quit_application:
                 yield tray, dialog, store, content, pool, quit_application
@@ -1109,7 +1122,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 patch("vntts.app.check_audio_runtime"),
             ):
                 tray.open_pregeneration()
-                dialog.story_selection_header.checkbox.click()
+                dialog.selection_panel.header.checkbox.click()
                 dialog.continue_button.click()
                 self.assertTrue(dialog.has_pending_work())
                 tray.dashboard.show_reading()
@@ -1147,42 +1160,54 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.addCleanup(dialog.close)
             dialog.resize(900, 690)
             with patch.object(
-                dialog.game_source_menu, "popup", wraps=dialog.game_source_menu.popup
+                dialog.selection_panel.game_source_menu,
+                "popup",
+                wraps=dialog.selection_panel.game_source_menu.popup,
             ) as popup:
                 popup.assert_not_called()
                 dialog.show()
                 self.application.processEvents()
                 popup.assert_called_once()
-                self.assertTrue(dialog.game_source_menu.isVisible())
-                self.assertEqual(dialog.game_source_button.text(), "Choose game...")
-                self.assertTrue(dialog.game_source_button.isVisibleTo(dialog))
-                self.assertTrue(dialog.source_summary.isHidden())
-                self.assertTrue(dialog.refresh_sources.isHidden())
-                self.assertTrue(dialog.engine_controls.isVisibleTo(dialog))
-                self.assertIn("Add model", dialog.models_button.text())
+                self.assertTrue(dialog.selection_panel.game_source_menu.isVisible())
+                self.assertEqual(
+                    dialog.selection_panel.game_source_button.text(), "Choose game..."
+                )
+                self.assertTrue(
+                    dialog.selection_panel.game_source_button.isVisibleTo(dialog)
+                )
+                self.assertTrue(dialog.selection_panel.source_summary.isHidden())
+                self.assertTrue(dialog.selection_panel.refresh_sources.isHidden())
+                self.assertTrue(
+                    dialog.selection_panel.engine_controls.isVisibleTo(dialog)
+                )
+                self.assertIn("Add model", dialog.selection_panel.models_button.text())
                 self.assertTrue(dialog.continue_button.isHidden())
-                self.assertTrue(dialog.story_browser.isHidden())
-                self.assertTrue(dialog.selection_notice_scroll.isHidden())
+                self.assertTrue(dialog.selection_panel.story_browser.isHidden())
+                self.assertTrue(dialog.selection_panel.notice_scroll.isHidden())
                 for action in (
-                    dialog.detect_game_action,
-                    dialog.import_game_folder_action,
-                    dialog.import_index_action,
+                    dialog.selection_panel.detect_game_action,
+                    dialog.selection_panel.import_game_folder_action,
+                    dialog.selection_panel.import_index_action,
                 ):
-                    self.assertIn(action, dialog.game_source_menu.actions())
+                    self.assertIn(
+                        action, dialog.selection_panel.game_source_menu.actions()
+                    )
                     self.assertTrue(action.isEnabled())
                     self.assertTrue(action.isVisible())
-                QTest.keyClick(dialog.game_source_menu, Qt.Key.Key_Escape)
-                self.assertFalse(dialog.game_source_menu.isVisible())
+                QTest.keyClick(
+                    dialog.selection_panel.game_source_menu, Qt.Key.Key_Escape
+                )
+                self.assertFalse(dialog.selection_panel.game_source_menu.isVisible())
                 dialog.hide()
                 dialog.show()
                 self.application.processEvents()
                 popup.assert_called_once()
-                self.assertFalse(dialog.game_source_menu.isVisible())
+                self.assertFalse(dialog.selection_panel.game_source_menu.isVisible())
             with patch(
                 "vntts.pregeneration.ui.dialog.QFileDialog.getOpenFileName",
                 return_value=("", ""),
             ) as choose_index:
-                dialog.import_index_action.trigger()
+                dialog.selection_panel.import_index_action.trigger()
                 choose_index.assert_called_once()
             dialog.close()
 
@@ -1227,32 +1252,40 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 job_store=PregenerationJobStore(root / "jobs"),
             )
             self.addCleanup(dialog.deleteLater)
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             dialog.resize(900, 600)
-            with patch.object(dialog.game_source_menu, "popup") as popup:
+            with patch.object(
+                dialog.selection_panel.game_source_menu, "popup"
+            ) as popup:
                 dialog.show()
                 self.application.processEvents()
                 popup.assert_not_called()
-            self.assertTrue(dialog.game_source_button.isVisibleTo(dialog))
-            self.assertIn(content.display_name, dialog.game_source_button.text())
-            self.assertIn("2 stories", dialog.source_summary.text())
-            self.assertEqual(dialog.refresh_sources.text(), "")
-            self.assertTrue(dialog.refresh_sources.accessibleName())
-            self.assertTrue(dialog.refresh_sources.isVisibleTo(dialog))
-            self.assertTrue(dialog.engine_controls.isVisibleTo(dialog))
+            self.assertTrue(
+                dialog.selection_panel.game_source_button.isVisibleTo(dialog)
+            )
+            self.assertIn(
+                content.display_name, dialog.selection_panel.game_source_button.text()
+            )
+            self.assertIn("2 stories", dialog.selection_panel.source_summary.text())
+            self.assertEqual(dialog.selection_panel.refresh_sources.text(), "")
+            self.assertTrue(dialog.selection_panel.refresh_sources.accessibleName())
+            self.assertTrue(dialog.selection_panel.refresh_sources.isVisibleTo(dialog))
+            self.assertTrue(dialog.selection_panel.engine_controls.isVisibleTo(dialog))
             self.application.processEvents()
-            initial_height = dialog.stories.height()
+            initial_height = dialog.selection_panel.stories.height()
             dialog.resize(900, 950)
             self.application.processEvents()
-            self.assertGreater(dialog.stories.height(), initial_height)
-            self.assertTrue(dialog.stories.isVisibleTo(dialog))
+            self.assertGreater(dialog.selection_panel.stories.height(), initial_height)
+            self.assertTrue(dialog.selection_panel.stories.isVisibleTo(dialog))
             other = replace(content, story_index_sha256="f" * 64, game="Other game")
             dialog._apply_discovery(ContentDiscovery((content, other)))
-            self.assertTrue(dialog.game_source_button.isVisibleTo(dialog))
+            self.assertTrue(
+                dialog.selection_panel.game_source_button.isVisibleTo(dialog)
+            )
             self.assertEqual(
                 [
                     action.data()
-                    for action in dialog.game_source_menu.actions()
+                    for action in dialog.selection_panel.game_source_menu.actions()
                     if action.data() is not None
                 ],
                 [content, other],
@@ -1281,24 +1314,31 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 job_store=PregenerationJobStore(root / "jobs"),
             )
             self.addCleanup(dialog.deleteLater)
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             dialog.resize(850, 600)
             dialog.show()
-            dialog.stories.expandAll()
+            dialog.selection_panel.stories.expandAll()
             self.application.processEvents()
-            dialog.stories.setCurrentRow(40)
-            dialog.stories.scrollToItem(dialog.stories.item(40))
-            dialog.stories.setFocus()
+            dialog.selection_panel.stories.setCurrentRow(40)
+            dialog.selection_panel.stories.scrollToItem(
+                dialog.selection_panel.stories.item(40)
+            )
+            dialog.selection_panel.stories.setFocus()
             self.application.processEvents()
-            tree_position = dialog.stories.verticalScrollBar().value()
+            tree_position = dialog.selection_panel.stories.verticalScrollBar().value()
             dialog.refresh()
             self.application.processEvents()
             self.assertEqual(
-                dialog.stories.current_story_item().data(0, Qt.ItemDataRole.UserRole),
+                dialog.selection_panel.stories.current_story_item().data(
+                    0, Qt.ItemDataRole.UserRole
+                ),
                 "story-40",
             )
-            self.assertEqual(dialog.stories.verticalScrollBar().value(), tree_position)
-            self.assertTrue(dialog.stories.hasFocus())
+            self.assertEqual(
+                dialog.selection_panel.stories.verticalScrollBar().value(),
+                tree_position,
+            )
+            self.assertTrue(dialog.selection_panel.stories.hasFocus())
             dialog.close()
 
     def test_missing_moss_narrator_is_requested_before_input_preparation(self):
@@ -1332,7 +1372,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertFalse(dialog.continue_button.isEnabled())
             self.assertIn(
                 "Choose a narrator in Voices",
-                dialog.voice_confirmation_status.toPlainText(),
+                dialog.voice_confirmation.status.toPlainText(),
             )
 
     def test_character_route_opens_editor_and_saved_choice_invalidates_plan(self):
@@ -1353,8 +1393,10 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 preview_player=player,
                 thread_pool=pool,
             )
-            self.assertFalse(dialog.inspect_character_voice.isEnabled())
-            dialog.story_selection_header.checkbox.click()
+            self.assertFalse(
+                dialog.voice_confirmation.inspect_character_voice.isEnabled()
+            )
+            dialog.selection_panel.header.checkbox.click()
             dialog.continue_button.click()
             for _ in range(2):
                 pool.tasks.pop(0).run()
@@ -1373,15 +1415,17 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             )
             dialog._voice_plan = plan
             dialog._render_voice_routes(plan)
-            for row in range(dialog.voice_routes.count()):
+            for row in range(dialog.voice_confirmation.routes.count()):
                 if (
-                    dialog.voice_routes.item(row).data(Qt.ItemDataRole.UserRole)
+                    dialog.voice_confirmation.routes.item(row).data(
+                        Qt.ItemDataRole.UserRole
+                    )
                     == "Aderyn"
                 ):
-                    dialog.voice_routes.setCurrentRow(row)
+                    dialog.voice_confirmation.routes.setCurrentRow(row)
                     break
             dialog._render_voice_routes(plan)
-            dialog.inspect_character_voice.click()
+            dialog.voice_confirmation.inspect_character_voice.click()
             chooser.assert_called_once_with(settings, dialog, character="Aderyn")
             player.stop.assert_called()
             self.assertIs(dialog.voice_plan(), plan)
@@ -1397,7 +1441,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 return settings
 
             chooser.side_effect = save_aderyn
-            dialog.inspect_character_voice.click()
+            dialog.voice_confirmation.inspect_character_voice.click()
             self.assertIs(dialog.settings, settings)
             self.assertIsNone(dialog.voice_plan())
             self.assertTrue(dialog.voice_confirmation.isHidden())
@@ -1415,32 +1459,37 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             dialog, pool, selected = self._shared_voice_replan_dialog(root)
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             stories = dialog.selected_story_ids()
             dialog.continue_button.click()
             self._run_tasks(pool)
             self.assertTrue(dialog.workflow.awaiting_confirmation)
-            self.assertFalse(dialog.stories.isEnabled())
+            self.assertFalse(dialog.selection_panel.stories.isEnabled())
             old_input = dialog.generation_input()
 
             dialog.show()
             self.application.processEvents()
-            self.assertTrue(dialog.confirmed_narrator.isVisible())
-            self.assertTrue(dialog.edit_confirmed_narrator.isVisible())
-            dialog.edit_confirmed_narrator.click()
+            self.assertTrue(dialog.voice_confirmation.confirmed_narrator.isVisible())
+            self.assertTrue(
+                dialog.voice_confirmation.edit_confirmed_narrator.isVisible()
+            )
+            dialog.voice_confirmation.edit_confirmed_narrator.click()
 
             self.assertIs(dialog.settings, selected)
             self.assertEqual(dialog.selected_story_ids(), stories)
-            self.assertFalse(dialog.stories.isEnabled())
+            self.assertFalse(dialog.selection_panel.stories.isEnabled())
             self.assertFalse(dialog.continue_button.isEnabled())
             self.assertIsNone(dialog.generation_input())
             self.assertIsNone(dialog.voice_plan())
             self.assertFalse(dialog.workflow.awaiting_confirmation)
             self.assertTrue(dialog.voice_confirmation.isHidden())
             self.assertEqual(dialog.step.text(), "Choose voices")
-            self.assertEqual(dialog.engine_choice.currentData(), "moss-tts")
             self.assertEqual(
-                dialog.engine_choice.currentText(), "MOSS selected-model.gguf"
+                dialog.selection_panel.engine_choice.currentData(), "moss-tts"
+            )
+            self.assertEqual(
+                dialog.selection_panel.engine_choice.currentText(),
+                "MOSS selected-model.gguf",
             )
             self.assertEqual(dialog.settings.offline_tts_model, "selected-model.gguf")
 
@@ -1451,9 +1500,9 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertEqual(dialog.voice_plan().synthesis_model, "selected-model.gguf")
             self.assertNotEqual(dialog.generation_input().identity, old_input.identity)
             self.assertTrue(old_input.directory.exists())
-            self.assertTrue(dialog.narrator_controls.isHidden())
-            self.assertFalse(dialog.engine_controls.isHidden())
-            self.assertFalse(dialog.engine_choice.isEnabled())
+            self.assertTrue(dialog.voice_confirmation.narrator_controls.isHidden())
+            self.assertFalse(dialog.selection_panel.engine_controls.isHidden())
+            self.assertFalse(dialog.selection_panel.engine_choice.isEnabled())
             dialog.reject()
             dialog.deleteLater()
 
@@ -1472,16 +1521,18 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 generator=Mock(),
                 thread_pool=ManualThreadPool(),
             )
-            dialog.engine_choice.setCurrentIndex(
-                dialog.engine_choice.findData("moss-tts")
+            dialog.selection_panel.engine_choice.setCurrentIndex(
+                dialog.selection_panel.engine_choice.findData("moss-tts")
             )
             dialog.apply_narrator_settings(
                 dialog.settings.updated(offline_tts_model="selected-model.gguf")
             )
             self.assertEqual(dialog.settings.offline_tts_model, "selected-model.gguf")
             self.assertEqual(settings.speech_backend, "pocket-tts")
-            dialog.story_selection_header.checkbox.click()
-            self.assertIn("Stories:", plain_label_text(dialog.story_context))
+            dialog.selection_panel.header.checkbox.click()
+            self.assertIn(
+                "Stories:", plain_label_text(dialog.progress_panel.story_context)
+            )
             dialog._set_import_controls(False)
             dialog.selection_panel.hide()
             dialog._generation_input = Mock(ready_items=2, progress_items=2)
@@ -1490,18 +1541,26 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             dialog.progress_timer.stop()
             dialog.show()
             self.application.processEvents()
-            self.assertFalse(dialog.progress_configuration.isVisibleTo(dialog))
-            self.assertTrue(dialog.progress_details_toggle.isVisibleTo(dialog))
-            dialog.progress_details_toggle.click()
+            self.assertFalse(dialog.progress_panel.configuration.isVisibleTo(dialog))
+            self.assertTrue(dialog.progress_panel.details_toggle.isVisibleTo(dialog))
+            dialog.progress_panel.details_toggle.click()
             self.application.processEvents()
-            self.assertTrue(dialog.progress_configuration.isVisibleTo(dialog))
-            self.assertFalse(dialog.story_context.isVisibleTo(dialog))
-            self.assertFalse(dialog.engine_choice.isEnabled())
-            self.assertIn("Centurion", plain_label_text(dialog.progress_configuration))
-            self.assertIn("Model:", plain_label_text(dialog.progress_configuration))
-            self.assertIn("Source:", plain_label_text(dialog.story_context))
-            self.assertTrue(dialog.copy_progress_configuration.isVisibleTo(dialog))
-            dialog.copy_progress_configuration.click()
+            self.assertTrue(dialog.progress_panel.configuration.isVisibleTo(dialog))
+            self.assertFalse(dialog.progress_panel.story_context.isVisibleTo(dialog))
+            self.assertFalse(dialog.selection_panel.engine_choice.isEnabled())
+            self.assertIn(
+                "Centurion", plain_label_text(dialog.progress_panel.configuration)
+            )
+            self.assertIn(
+                "Model:", plain_label_text(dialog.progress_panel.configuration)
+            )
+            self.assertIn(
+                "Source:", plain_label_text(dialog.progress_panel.story_context)
+            )
+            self.assertTrue(
+                dialog.progress_panel.copy_configuration.isVisibleTo(dialog)
+            )
+            dialog.progress_panel.copy_configuration.click()
             self.assertIn(
                 "Model: selected-model.gguf", self.application.clipboard().text()
             )
@@ -1509,14 +1568,16 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self._voice_library.select(
                 "Narrator", route="voice", source_id="preset:marius"
             )
-            dialog.copy_progress_configuration.click()
+            dialog.progress_panel.copy_configuration.click()
             self.assertIn("Centurion", self.application.clipboard().text())
             self.assertNotIn("Marius", self.application.clipboard().text())
             dialog._show_waiting_phase(
                 "Saving offline audio", "Saving the pack", "Finished lines are saved."
             )
-            self.assertIn("Centurion", plain_label_text(dialog.progress_configuration))
-            dialog.copy_progress_configuration.click()
+            self.assertIn(
+                "Centurion", plain_label_text(dialog.progress_panel.configuration)
+            )
+            dialog.progress_panel.copy_configuration.click()
             self.assertIn("Centurion", self.application.clipboard().text())
             self.assertNotIn("Marius", self.application.clipboard().text())
             dialog.workflow.finish()
@@ -1533,23 +1594,23 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 discovery=lambda: ContentDiscovery((content,)),
                 job_store=PregenerationJobStore(root / "jobs"),
             )
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             dialog._set_discovery_loading(False)
             self.assertFalse(dialog.continue_button.isEnabled())
             dialog._save_selection()
             self.assertIsNone(dialog.job())
             self.assertIn(
                 "Accept the XTTS model terms",
-                plain_label_text(dialog.selection_status),
+                plain_label_text(dialog.selection_panel.status),
             )
-            dialog.engine_choice.setCurrentIndex(
-                dialog.engine_choice.findData("pocket-tts")
+            dialog.selection_panel.engine_choice.setCurrentIndex(
+                dialog.selection_panel.engine_choice.findData("pocket-tts")
             )
             if (
-                dialog.story_selection_header.checkbox.checkState()
+                dialog.selection_panel.header.checkbox.checkState()
                 != Qt.CheckState.Checked
             ):
-                dialog.story_selection_header.checkbox.click()
+                dialog.selection_panel.header.checkbox.click()
             self.assertTrue(dialog.continue_button.isEnabled())
             dialog.reject()
             dialog.deleteLater()
@@ -1557,27 +1618,34 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
     def _assert_initial_voice_confirmation(self, dialog, portraits):
         self.assertTrue(dialog.workflow.awaiting_confirmation)
         self.assertTrue(
-            dialog.generation_estimate.isVisibleTo(dialog.voice_confirmation)
+            dialog.voice_confirmation.generation_estimate.isVisibleTo(
+                dialog.voice_confirmation
+            )
         )
         self.assertIn(
             "To generate",
-            [label.text() for label in dialog.generation_estimate.findChildren(QLabel)],
+            [
+                label.text()
+                for label in dialog.voice_confirmation.generation_estimate.findChildren(
+                    QLabel
+                )
+            ],
         )
         self.assertTrue(
             all(
-                not dialog.voice_routes.item(index)
+                not dialog.voice_confirmation.routes.item(index)
                 .data(Qt.ItemDataRole.AccessibleTextRole)
                 .startswith("Narrator ->")
-                for index in range(dialog.voice_routes.count())
+                for index in range(dialog.voice_confirmation.routes.count())
             )
         )
         self.assertEqual(
-            dialog.voice_routes.count(),
+            dialog.voice_confirmation.routes.count(),
             sum(group.character != "Narrator" for group in dialog._voice_plan.groups),
         )
 
         def role_icons():
-            routes = dialog.voice_routes
+            routes = dialog.voice_confirmation.routes
             icons = {}
             for index in range(routes.count()):
                 item = routes.item(index)
@@ -1594,8 +1662,12 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
         self.assertNotEqual(before["Rhiannon"], after["Rhiannon"])
         self.assertEqual(before["Hotelier"], after["Hotelier"])
         self.assertEqual(dialog.step.text(), "Choose voices")
-        self.assertEqual(dialog.engine_choice.currentData(), "pocket-tts")
-        self.assertIn("Pocket TTS", dialog.confirmed_narrator.toolTip())
+        self.assertEqual(
+            dialog.selection_panel.engine_choice.currentData(), "pocket-tts"
+        )
+        self.assertIn(
+            "Pocket TTS", dialog.voice_confirmation.confirmed_narrator.toolTip()
+        )
         self.assertFalse(dialog.audition_service._closed)
         self.assertEqual(dialog.continue_button.text(), "Generate audio")
         self.assertFalse(dialog.generation_runner.active)
@@ -1622,7 +1694,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 thread_pool=pool,
             )
 
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             dialog.continue_button.click()
             pool.tasks.pop(0).run()
             self.application.processEvents()
@@ -1637,34 +1709,38 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
 
             self._assert_initial_voice_confirmation(dialog, portraits)
             choices = {
-                dialog.narrator_choice.itemData(index)
-                for index in range(dialog.narrator_choice.count())
+                dialog.voice_confirmation.narrator_choice.itemData(index)
+                for index in range(dialog.voice_confirmation.narrator_choice.count())
             }
             self.assertNotIn("character:centurion", choices)
             self.assertIn("preset:alba", choices)
             readiness.return_value = True
-            dialog.pocket_setup.refresh()
+            dialog.selection_panel.pocket_setup.refresh()
             self.assertEqual(dialog.continue_button.text(), "Apply voice changes")
             choices = {
-                dialog.narrator_choice.itemData(index)
-                for index in range(dialog.narrator_choice.count())
+                dialog.voice_confirmation.narrator_choice.itemData(index)
+                for index in range(dialog.voice_confirmation.narrator_choice.count())
             }
             self.assertIn("character:centurion", choices)
             self.assertIn("character:rhiannon", choices)
             self.assertIn(
                 "Rhiannon",
                 " ".join(
-                    dialog.voice_routes.item(index).data(
+                    dialog.voice_confirmation.routes.item(index).data(
                         Qt.ItemDataRole.AccessibleTextRole
                     )
-                    for index in range(dialog.voice_routes.count())
+                    for index in range(dialog.voice_confirmation.routes.count())
                 ),
             )
 
-            dialog.narrator_choice.setCurrentIndex(
-                dialog.narrator_choice.findData("character:centurion")
+            dialog.voice_confirmation.narrator_choice.setCurrentIndex(
+                dialog.voice_confirmation.narrator_choice.findData(
+                    "character:centurion"
+                )
             )
-            self.assertEqual("Centurion", dialog.narrator_choice.currentText())
+            self.assertEqual(
+                "Centurion", dialog.voice_confirmation.narrator_choice.currentText()
+            )
             dialog.continue_button.click()
             self.assertTrue(pool.tasks)
             pool.tasks.pop(0).run()
@@ -1673,7 +1749,9 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.application.processEvents()
 
             self.assertTrue(dialog.workflow.awaiting_confirmation)
-            self.assertEqual(dialog.narrator_choice.currentText(), "Centurion")
+            self.assertEqual(
+                dialog.voice_confirmation.narrator_choice.currentText(), "Centurion"
+            )
             narrator_groups = tuple(
                 group
                 for group in dialog._voice_plan.groups
@@ -1722,21 +1800,22 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 thread_pool=pool,
                 preview_player=player,
             )
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             dialog.continue_button.click()
             pool.tasks.pop(0).run()
             self.application.processEvents()
             pool.tasks.pop(0).run()
             self.application.processEvents()
             self.assertTrue(
-                dialog.workflow.awaiting_confirmation, dialog.resume_status.text()
+                dialog.workflow.awaiting_confirmation,
+                dialog.progress_panel.resume_status.text(),
             )
             self.assertFalse(dialog.audition_service._closed)
             player.reset_mock()
             dialog.continue_button.click()
             self.assertTrue(
                 dialog.workflow.stage is PreparationStage.GENERATING,
-                dialog.resume_status.text(),
+                dialog.progress_panel.resume_status.text(),
             )
             self.assertFalse(dialog.workflow.matching_voices)
             player.stop.assert_called()
@@ -1759,7 +1838,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 job_store=PregenerationJobStore(root / "jobs"),
                 thread_pool=pool,
             )
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             dialog.continue_button.click()
             pool.tasks.pop(0).run()
             self.application.processEvents()
@@ -1769,11 +1848,11 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 "broken", encoding="utf-8"
             )
             readiness.return_value = True
-            dialog.pocket_setup.refresh()
+            dialog.selection_panel.pocket_setup.refresh()
             self.assertFalse(dialog.workflow.awaiting_confirmation)
             self.assertTrue(dialog.selection_panel.isVisibleTo(dialog))
-            self.assertFalse(dialog.narrator_choice.signalsBlocked())
-            self.assertIn("Unable to show", dialog.selection_status.text())
+            self.assertFalse(dialog.voice_confirmation.narrator_choice.signalsBlocked())
+            self.assertIn("Unable to show", dialog.selection_panel.status.text())
             self.assertFalse(pool.tasks)
             dialog.reject()
 
@@ -1912,9 +1991,12 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             recovery=OfflineRecoveryWorker(generator),
             thread_pool=pool,
         )
-        visible_text = [dialog.selection_status.text(), dialog.resume_status.text()]
-        if dialog.story_selection_header.checkbox.checkState() != Qt.CheckState.Checked:
-            dialog.story_selection_header.checkbox.click()
+        visible_text = [
+            dialog.selection_panel.status.text(),
+            dialog.progress_panel.resume_status.text(),
+        ]
+        if dialog.selection_panel.header.checkbox.checkState() != Qt.CheckState.Checked:
+            dialog.selection_panel.header.checkbox.click()
         dialog.continue_button.click()
         for _step in range(12):
             if dialog.pack_result() is not None:
@@ -1922,13 +2004,16 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             if dialog.workflow.awaiting_confirmation:
                 self.assertEqual(dialog.continue_button.text(), "Generate audio")
                 dialog.continue_button.click()
-            self.assertTrue(pool.tasks, f"step {_step}: {dialog.resume_status.text()}")
+            self.assertTrue(
+                pool.tasks,
+                f"step {_step}: {dialog.progress_panel.resume_status.text()}",
+            )
             pool.tasks.pop(0).run()
             self.application.processEvents()
             visible_text.extend(
                 (
-                    dialog.selection_status.text(),
-                    dialog.resume_status.text(),
+                    dialog.selection_panel.status.text(),
+                    dialog.progress_panel.resume_status.text(),
                     dialog.cancel_button.text(),
                 )
             )
@@ -1954,7 +2039,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 root / "pregeneration"
             )
             job = dialog.job()
-            source = dialog.failures_panel.generation_input
+            source = dialog.progress_panel.failures.generation_input
             dialog.reject()
             self.addCleanup(dialog.deleteLater)
             report = inspect_storage(root)
@@ -2014,7 +2099,9 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 self.assertEqual(dialog.job().job_id, selected.job_id)
                 self.assertEqual(dialog.job().estimate.original_audio_lines, 0)
                 self.assertEqual(dialog.job().status, "prepared")
-                self.assertEqual(dialog.results_summary.counts["Game audio"], 1)
+                self.assertEqual(
+                    dialog.progress_panel.results_summary.counts["Game audio"], 1
+                )
             finally:
                 dialog.reject()
 
@@ -2037,7 +2124,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 self._prepared_synthetic_live_fallback_pack(root)
             )
             self.assertTrue(dialog.continue_button.isHidden())
-            self.assertTrue(dialog.progress_bar.isHidden())
+            self.assertTrue(dialog.progress_panel.bar.isHidden())
             self.assertTrue(generator.rendered)
             self.assertEqual(dialog.voice_plan().audition_count, 0)
             self.assertEqual(dialog.recovery_result().live_fallbacks, 1)
@@ -2101,7 +2188,9 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 thread_pool=pool,
             )
             self.addCleanup(dialog.deleteLater)
-            dialog.story_filter.setCurrentIndex(dialog.story_filter.findData("ready"))
+            dialog.selection_panel.status_filter.setCurrentIndex(
+                dialog.selection_panel.status_filter.findData("ready")
+            )
             return dialog
 
         first = open_stories()
@@ -2112,8 +2201,8 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             side_effect=AssertionError("per-episode query"),
         ):
             self._run_tasks(pool, 1)
-        self.assertFalse(first.stories.item(0).isHidden())
-        self.assertFalse(first.stories.item(1).isHidden())
+        self.assertFalse(first.selection_panel.stories.item(0).isHidden())
+        self.assertFalse(first.selection_panel.stories.item(1).isHidden())
         first.reject()
         with (
             patch(
@@ -2133,9 +2222,9 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
         ):
             reopened = open_stories()
             self.assertEqual(reopened.selected_story_ids(), ())
-            self.assertFalse(reopened.stories.item(0).isHidden())
-            self.assertFalse(reopened.stories.item(1).isHidden())
-            reopened.story_selection_header.checkbox.click()
+            self.assertFalse(reopened.selection_panel.stories.item(0).isHidden())
+            self.assertFalse(reopened.selection_panel.stories.item(1).isHidden())
+            reopened.selection_panel.header.checkbox.click()
             self.assertEqual(reopened.continue_button.text(), "Start reading")
             reopened.apply_playback_settings(settings.updated(game_pack=None))
             self.assertEqual(reopened.continue_button.text(), "View results")
@@ -2178,7 +2267,10 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             pool.tasks.pop().run()
             QTest.qWait(1)
 
-            self.assertEqual(reopened.results_summary.counts["Fallback to live TTS"], 1)
+            self.assertEqual(
+                reopened.progress_panel.results_summary.counts["Fallback to live TTS"],
+                1,
+            )
             self.assertTrue(reopened.continue_button.isHidden())
             self.assertEqual(reopened.pack_result().identity, pack.identity)
             self.assertIsNone(reopened.job())
@@ -2238,8 +2330,8 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             dialog.show()
             while pool.tasks:
                 self._run_tasks(pool, 1)
-            for row in range(dialog.stories.count()):
-                item = dialog.stories.item(row)
+            for row in range(dialog.selection_panel.stories.count()):
+                item = dialog.selection_panel.stories.item(row)
                 item.setCheckState(
                     0,
                     Qt.CheckState.Checked
@@ -2262,16 +2354,21 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 if not pool.tasks:
                     break
                 self._run_tasks(pool, 1)
-            self.assertIsNotNone(dialog.pack_result(), dialog.resume_status.text())
+            self.assertIsNotNone(
+                dialog.pack_result(), dialog.progress_panel.resume_status.text()
+            )
             self.assertEqual(generator.calls, int(regenerate))
             return dialog
 
         subset = reopen((other.selection_id,))
         self.assertEqual(
-            subset.results_summary.total.text(), f"{other.line_count} lines"
+            subset.progress_panel.results_summary.total.text(),
+            f"{other.line_count} lines",
         )
-        self.assertEqual(subset.results_summary.counts["Fallback to live TTS"], 0)
-        self.assertFalse(subset.failures_panel.failures)
+        self.assertEqual(
+            subset.progress_panel.results_summary.counts["Fallback to live TTS"], 0
+        )
+        self.assertFalse(subset.progress_panel.failures.failures)
         subset.close()
         retry = reopen((chapter.selection_id,), regenerate=True)
         self.assertIn(failed, retry.pack_result().ready_line_ids)
@@ -2280,18 +2377,25 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
         for _ in range(2):
             combined = reopen((other.selection_id, chapter.selection_id))
             self.assertEqual(combined.pack_result().manifest, full.manifest)
-            self.assertEqual(combined.results_summary.counts["Fallback to live TTS"], 0)
-            self.assertEqual(combined.results_summary.counts["Generated audio"], 2)
-            self.assertIn(failed, combined._ready_line_ids())
-            self.assertFalse(combined.failures_panel.failures)
-            self.assertTrue(combined.failures_panel.isHidden())
+            self.assertEqual(
+                combined.progress_panel.results_summary.counts["Fallback to live TTS"],
+                0,
+            )
+            self.assertEqual(
+                combined.progress_panel.results_summary.counts["Generated audio"], 2
+            )
+            self.assertIn(failed, combined._story_readiness().ready)
+            self.assertFalse(combined.progress_panel.failures.failures)
+            self.assertTrue(combined.progress_panel.failures.isHidden())
             self.assertEqual(
                 combined._audio_index.entries[chapter.selection_id][0].live, 0
             )
             combined.close()
         latest = reopen((chapter.selection_id,))
         self.assertEqual(latest.pack_result().manifest, chapter_manifest)
-        self.assertEqual(latest.results_summary.counts["Generated audio"], 1)
+        self.assertEqual(
+            latest.progress_panel.results_summary.counts["Generated audio"], 1
+        )
         latest.close()
         self.assertEqual(full.manifest.read_bytes(), original)
 
@@ -2321,10 +2425,14 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
         dialog.continue_button.click()
         while pool.tasks:
             self._run_tasks(pool, 1)
-        self.assertEqual(dialog.results_summary.counts["Fallback to live TTS"], 1)
+        self.assertEqual(
+            dialog.progress_panel.results_summary.counts["Fallback to live TTS"], 1
+        )
         (retaken,) = self._run_retakes(dialog, SyntheticRenderer())
         self.assertIn(retaken.line_id, chapter.line_ids)
-        self.assertEqual(dialog.results_summary.counts["Fallback to live TTS"], 0)
+        self.assertEqual(
+            dialog.progress_panel.results_summary.counts["Fallback to live TTS"], 0
+        )
         self.assertEqual(dialog._audio_index.entries[chapter.selection_id][0].live, 0)
         self.assertEqual(dialog._audio_index.entries[other.selection_id][0].live, 1)
         dialog.close()
@@ -2365,7 +2473,9 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                     part.continue_button.click()
             combined = part.pack_result()
             self.assertEqual(combined.fallback_line_ids, base.fallback_line_ids)
-            self.assertEqual(part.results_summary.counts["Fallback to live TTS"], 1)
+            self.assertEqual(
+                part.progress_panel.results_summary.counts["Fallback to live TTS"], 1
+            )
             part.close()
 
         jobs.save_selection(content, (chapter.selection_id, other.selection_id))
@@ -2385,20 +2495,24 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             return dialog
 
         dialog = reopen()
-        self.assertEqual(len(dialog.failures_panel.review_sources), 2)
+        self.assertEqual(len(dialog.progress_panel.failures.review_sources), 2)
         retaken = self._run_retakes(dialog, SyntheticRenderer())
         self.assertEqual({row.line_id for row in retaken}, combined.fallback_line_ids)
-        self.assertEqual(dialog.results_summary.counts["Fallback to live TTS"], 0)
+        self.assertEqual(
+            dialog.progress_panel.results_summary.counts["Fallback to live TTS"], 0
+        )
         dialog.close()
         saved = reopen()
-        self.assertEqual(saved.results_summary.counts["Generated audio"], 2)
-        self.assertFalse(saved.failures_panel.failures)
+        self.assertEqual(
+            saved.progress_panel.results_summary.counts["Generated audio"], 2
+        )
+        self.assertFalse(saved.progress_panel.failures.failures)
         saved.close()
 
     def _open_retake_review(self, dialog):
         self.addCleanup(dialog.deleteLater)
         dialog.show()
-        panel = dialog.failures_panel
+        panel = dialog.progress_panel.failures
         pool = panel.inspector.thread_pool
         while pool.tasks:
             self._run_tasks(pool, 1)
@@ -2462,7 +2576,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.addCleanup(prepared.deleteLater)
             pack = prepared.pack_result()
             manifest = pack.manifest.read_bytes()
-            source = prepared.failures_panel.generation_input
+            source = prepared.progress_panel.failures.generation_input
             path = generation_database.state_path(source.output_directory)
             before = generation_database.read_state(path)["items"]
             prepared.close()
@@ -2492,12 +2606,12 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 [request.text for request in renderer.requests], [failure.text]
             )
             self.assertEqual(
-                dialog.progress_phase.text(),
+                dialog.progress_panel.phase.text(),
                 "New take saved",
-                dialog.resume_status.text(),
+                dialog.progress_panel.resume_status.text(),
             )
-            self.assertTrue(dialog.failures_panel.isHidden())
-            self.assertFalse(dialog.readiness_panel.isHidden())
+            self.assertTrue(dialog.progress_panel.failures.isHidden())
+            self.assertFalse(dialog.progress_panel.readiness_panel.isHidden())
             after = generation_database.read_state(path)["items"]
             self.assertEqual(
                 {k for k in before if before[k] != after[k]}, {failure.queue_id}
@@ -2508,16 +2622,21 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             )
             self.assertNotIn("accepted_failure", take)
             self.assertEqual(pack.manifest.read_bytes(), manifest)
-            self.assertEqual(dialog.results_summary.counts["Fallback to live TTS"], 0)
+            self.assertEqual(
+                dialog.progress_panel.results_summary.counts["Fallback to live TTS"], 0
+            )
             dialog.close()
             reopened = reopen()
             self.assertTrue(
                 all(
-                    reopened.stories.item(row).text(1) == "Ready"
-                    for row in range(reopened.stories.count())
+                    reopened.selection_panel.stories.item(row).text(1) == "Ready"
+                    for row in range(reopened.selection_panel.stories.count())
                 )
             )
-            self.assertEqual(reopened.results_summary.counts["Fallback to live TTS"], 0)
+            self.assertEqual(
+                reopened.progress_panel.results_summary.counts["Fallback to live TTS"],
+                0,
+            )
             settings = AppSettings(game_window_title="Reverse: 1999")
             discovered = discover_prepared_audio(jobs).for_settings(settings)
             line = discovered.preloader.line_for_id(failure.line_id)
@@ -2535,7 +2654,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 _, _, dialog, _, _ = self._prepared_synthetic_live_fallback_pack(
                     Path(directory)
                 )
-            source = dialog.failures_panel.generation_input
+            source = dialog.progress_panel.failures.generation_input
             path = generation_database.state_path(source.output_directory)
             before = generation_database.read_state(path)["items"]
             renderer = SyntheticRenderer(
@@ -2557,8 +2676,10 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 [request.text for request in renderer.requests],
                 [row.text for row in selected],
             )
-            self.assertEqual(dialog.progress_phase.text(), "Saved 1 of 2 new takes")
-            panel = dialog.failures_panel
+            self.assertEqual(
+                dialog.progress_panel.phase.text(), "Saved 1 of 2 new takes"
+            )
+            panel = dialog.progress_panel.failures
             (remaining,) = panel.failures
             self.assertEqual(remaining.text, renderer.requests[-1].text)
             keys = {row.queue_id for row in selected}
@@ -2567,7 +2688,9 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 [(True, keys), (False, keys), (True, keys - {remaining.queue_id})],
             )
             self.assertEqual(panel.table.item(0, 0).checkState(), Qt.CheckState.Checked)
-            self.assertEqual(dialog.results_summary.counts["Fallback to live TTS"], 1)
+            self.assertEqual(
+                dialog.progress_panel.results_summary.counts["Fallback to live TTS"], 1
+            )
             after = generation_database.read_state(path)["items"]
             self.assertEqual(after[remaining.queue_id], before[remaining.queue_id])
             self.assertEqual(
@@ -2597,7 +2720,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             _, _, dialog, _, _ = self._prepared_synthetic_live_fallback_pack(
                 Path(directory)
             )
-            source = dialog.failures_panel.generation_input
+            source = dialog.progress_panel.failures.generation_input
             path = generation_database.state_path(source.output_directory)
             newer = generation_database.read_state(path)
             failed = next(
@@ -2611,26 +2734,28 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             )
             self._run_retakes(dialog, renderer)
             self.assertEqual(
-                dialog.progress_phase.text(), "Could not generate new takes"
+                dialog.progress_panel.phase.text(), "Could not generate new takes"
             )
             self.assertEqual(generation_database.read_state(path), newer)
-            self.assertEqual(dialog.results_summary.counts["Fallback to live TTS"], 1)
-            self.assertFalse(dialog.failures_panel.retake.isVisible())
+            self.assertEqual(
+                dialog.progress_panel.results_summary.counts["Fallback to live TTS"], 1
+            )
+            self.assertFalse(dialog.progress_panel.failures.retake.isVisible())
 
     def test_failed_or_cancelled_retake_keeps_diagnostic_and_fallback(self):
         with TemporaryDirectory() as directory:
             _, _, dialog, _, _ = self._prepared_synthetic_live_fallback_pack(
                 Path(directory)
             )
-            source = dialog.failures_panel.generation_input
+            source = dialog.progress_panel.failures.generation_input
             path = generation_database.state_path(source.output_directory)
             before = generation_database.read_state(path)
             renderer = SyntheticRenderer([SynthesisCompletion.LIMITED])
             selected = self._run_retakes(dialog, renderer)
             self.assertEqual(
-                dialog.progress_phase.text(), "No new takes passed the checks"
+                dialog.progress_panel.phase.text(), "No new takes passed the checks"
             )
-            panel = dialog.failures_panel
+            panel = dialog.progress_panel.failures
             self.assertEqual(panel.failures, selected)
             self.assertEqual(generation_database.read_state(path), before)
             panel.retake.click()
@@ -2638,7 +2763,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             pool = panel.inspector.thread_pool
             while pool.tasks:
                 self._run_tasks(pool, 1)
-            self.assertEqual(dialog.progress_phase.text(), "New takes cancelled")
+            self.assertEqual(dialog.progress_panel.phase.text(), "New takes cancelled")
             self.assertTrue(dialog.isVisible())
             self.assertEqual(generation_database.read_state(path), before)
             self.assertEqual(panel.failures, selected)
@@ -2671,16 +2796,16 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 self._prepared_synthetic_live_fallback_pack(Path(directory))
             )
             self.addCleanup(dialog.deleteLater)
-            pool = dialog.failures_panel.inspector.thread_pool
+            pool = dialog.progress_panel.failures.inspector.thread_pool
             dialog.show()
             self._run_tasks(pool, len(pool.tasks))
-            results = dialog.failures_panel
+            results = dialog.progress_panel.failures
             results.toggle.click()
             self._run_tasks(pool, len(pool.tasks))
             self.assertEqual(len(results.failures), 1)
             failure = results.failures[0]
             self.assertTrue(failure.live_fallback)
-            self.assertTrue(dialog.readiness_panel.isHidden())
+            self.assertTrue(dialog.progress_panel.readiness_panel.isHidden())
             self.assertIn("Line ", results.location.text())
             self.assertTrue(results.use_recording.isVisible())
             self.assertTrue(
@@ -2691,10 +2816,14 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             results.use_recording.click()
             while pool.tasks:
                 self._run_tasks(pool, 1)
-            self.assertEqual(dialog.results_summary.counts["Generated audio"], 2)
-            self.assertEqual(dialog.results_summary.counts["Fallback to live TTS"], 0)
+            self.assertEqual(
+                dialog.progress_panel.results_summary.counts["Generated audio"], 2
+            )
+            self.assertEqual(
+                dialog.progress_panel.results_summary.counts["Fallback to live TTS"], 0
+            )
             self.assertTrue(results.isHidden())
-            self.assertFalse(dialog.readiness_panel.isHidden())
+            self.assertFalse(dialog.progress_panel.readiness_panel.isHidden())
             self.assertEqual(packet.manifest.read_bytes(), original_pack)
             dialog.close()
 
@@ -2722,8 +2851,13 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             reopened.continue_button.click()
             while pool.tasks:
                 self._run_tasks(pool, 1)
-            self.assertEqual(reopened.results_summary.counts["Generated audio"], 2)
-            self.assertEqual(reopened.results_summary.counts["Fallback to live TTS"], 0)
+            self.assertEqual(
+                reopened.progress_panel.results_summary.counts["Generated audio"], 2
+            )
+            self.assertEqual(
+                reopened.progress_panel.results_summary.counts["Fallback to live TTS"],
+                0,
+            )
 
     def test_opening_generation_results_rechecks_saved_files_and_can_be_cancelled(self):
         with TemporaryDirectory() as directory:
@@ -2764,12 +2898,17 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                         self.assertIsNot(
                             dialog.workflow.stage, PreparationStage.LOADING_RESULTS
                         )
-                        self.assertIn("Needs attention", dialog.stories.item(0).text(1))
+                        self.assertIn(
+                            "Needs attention",
+                            dialog.selection_panel.stories.item(0).text(1),
+                        )
                         self.assertIn(
                             "Unable to open generation results",
-                            plain_label_text(dialog.selection_status),
+                            plain_label_text(dialog.selection_panel.status),
                         )
-                        self.assertFalse(dialog.selection_notice_scroll.isHidden())
+                        self.assertFalse(
+                            dialog.selection_panel.notice_scroll.isHidden()
+                        )
                         self.assertEqual(
                             dialog.continue_button.text(), "Resume generation"
                         )
@@ -2806,7 +2945,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 thread_pool=pool,
             )
 
-            first.story_selection_header.checkbox.click()
+            first.selection_panel.header.checkbox.click()
             first.continue_button.click()
             pool.tasks.pop(0).run()
             self.application.processEvents()
@@ -2850,13 +2989,13 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                     second.continue_button.click()
                 self.assertTrue(
                     pool.tasks,
-                    f"step {_step}: {second.resume_status.text()}",
+                    f"step {_step}: {second.progress_panel.resume_status.text()}",
                 )
                 pool.tasks.pop(0).run()
                 self.application.processEvents()
 
             self.assertEqual(
-                second.progress_phase.text(),
+                second.progress_panel.phase.text(),
                 "Audio saved",
             )
             second.cancel_button.click()
@@ -2898,9 +3037,9 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             finished = Mock()
             dialog.finished.connect(finished)
             self.assertTrue(dialog.cancel_button.isHidden())
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             selected = dialog.selected_story_ids()
-            dialog.story_search.setText("Storm")
+            dialog.selection_panel.search.setText("Storm")
             dialog.continue_button.click()
             for _ in range(8):
                 if dialog.workflow.awaiting_confirmation:
@@ -2930,14 +3069,14 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertIs(dashboard.stories_stack.currentWidget(), dialog)
             self.assertTrue(dialog.selection_panel.isVisible())
             self.assertTrue(dialog.cancel_button.isHidden())
-            self.assertEqual(dialog.story_search.text(), "Storm")
+            self.assertEqual(dialog.selection_panel.search.text(), "Storm")
             self.assertEqual(dialog.selected_story_ids(), selected)
             self.assertEqual(dialog.continue_button.text(), "Resume generation")
             self.assertIn(
                 "Some audio saved",
                 [
-                    dialog.stories.item(row).text(1)
-                    for row in range(dialog.stories.count())
+                    dialog.selection_panel.stories.item(row).text(1)
+                    for row in range(dialog.selection_panel.stories.count())
                 ],
             )
             generator.interrupt = False
@@ -2986,10 +3125,10 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 thread_pool=pool,
             )
 
-            first.story_selection_header.checkbox.click()
+            first.selection_panel.header.checkbox.click()
             first.continue_button.click()
             for _step in range(8):
-                if first.progress_phase.text() == "Generation paused":
+                if first.progress_panel.phase.text() == "Generation paused":
                     break
                 if first.workflow.awaiting_confirmation:
                     first.continue_button.click()
@@ -2997,10 +3136,12 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 self.application.processEvents()
             interrupted_job_id = first.job().job_id
             interrupted_input_id = first.generation_input().identity
-            self.assertIn("Generation cancelled", first.resume_status.text())
-            self.assertEqual(first.progress_phase.text(), "Generation paused")
             self.assertIn(
-                "last available progress", plain_label_text(first.progress_timing)
+                "Generation cancelled", first.progress_panel.resume_status.text()
+            )
+            self.assertEqual(first.progress_panel.phase.text(), "Generation paused")
+            self.assertIn(
+                "last available progress", plain_label_text(first.progress_panel.timing)
             )
             self.assertIn(
                 "generate only unfinished lines",
@@ -3028,8 +3169,9 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertEqual(second.continue_button.text(), "Resume generation")
             self.assertTrue(
                 any(
-                    second.stories.item(row).text(1) == "Some audio saved"
-                    for row in range(second.stories.count())
+                    second.selection_panel.stories.item(row).text(1)
+                    == "Some audio saved"
+                    for row in range(second.selection_panel.stories.count())
                 )
             )
             self.assertFalse(second.audio_index_runner.active)
@@ -3049,14 +3191,14 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                         second.continue_button.click()
                     self.assertTrue(
                         pool.tasks,
-                        f"step {_step}: {second.resume_status.text()}",
+                        f"step {_step}: {second.progress_panel.resume_status.text()}",
                     )
                     pool.tasks.pop(0).run()
                     self.application.processEvents()
             generate.assert_called_once()
             review.assert_not_called()
 
-            self.assertEqual(second.progress_phase.text(), "Audio saved")
+            self.assertEqual(second.progress_panel.phase.text(), "Audio saved")
             second.cancel_button.click()
             self.assertEqual(second.result(), QDialog.DialogCode.Rejected)
             self.assertEqual(second.job().job_id, interrupted_job_id)

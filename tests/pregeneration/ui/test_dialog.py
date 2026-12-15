@@ -226,14 +226,17 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
             self.addCleanup(dialog.deleteLater)
 
-            dialog.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
-            self.assertIn("&lt;1999&gt;", dialog.story_context.text())
-            self.assertIn("&lt;story&gt;", dialog.story_context.text())
+            dialog.selection_panel.stories.item(0).setCheckState(
+                0, Qt.CheckState.Checked
+            )
+            self.assertIn("&lt;1999&gt;", dialog.progress_panel.story_context.text())
+            self.assertIn("&lt;story&gt;", dialog.progress_panel.story_context.text())
             self.assertIn(
-                "Source: Reverse <1999>", plain_label_text(dialog.story_context)
+                "Source: Reverse <1999>",
+                plain_label_text(dialog.progress_panel.story_context),
             )
             dialog._show_waiting_phase("Checking", "Please wait", "Saved work")
-            dialog.copy_progress_configuration.click()
+            dialog.progress_panel.copy_configuration.click()
             copied = self.application.clipboard().text()
             self.assertIn("Source: Reverse <1999>", copied)
             self.assertIn("Stories: Main <story>", copied)
@@ -271,13 +274,13 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
             self.addCleanup(dialog.deleteLater)
             dialog.show()
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             self.assertEqual(dialog.selected_story_ids(), ("main-1", "rhiannon"))
             self.assertTrue(
-                dialog.continue_button.isEnabled(), dialog.selection_status.text()
+                dialog.continue_button.isEnabled(), dialog.selection_panel.status.text()
             )
             dialog.continue_button.click()
-            self.assertTrue(pool.tasks, dialog.selection_status.text())
+            self.assertTrue(pool.tasks, dialog.selection_panel.status.text())
             self.run_next_task(pool)
 
             importer.prepare_voice_candidates.assert_not_called()
@@ -285,11 +288,11 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertTrue(dialog.selection_panel.isVisible())
             self.assertFalse(dialog.content_scroll.isVisible())
             self.assertFalse(dialog.progress_panel.isVisible())
-            self.assertTrue(dialog.selection_status.isVisible())
+            self.assertTrue(dialog.selection_panel.status.isVisible())
             self.assertTrue(dialog.copy_resume_error.isVisible())
             self.assertIn(
                 "Rhiannon' requires Pocket voice cloning access",
-                dialog.selection_status.text(),
+                dialog.selection_panel.status.text(),
             )
 
     def test_worker_callbacks_fail_closed_on_malformed_success_payloads(self):
@@ -301,37 +304,37 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         self.addCleanup(dialog.deleteLater)
 
         dialog._discovery_finished(object(), None)
-        self.assertIn("invalid result", dialog.source_status.text())
+        self.assertIn("invalid result", dialog.selection_panel.source_status.text())
 
         dialog.workflow.stage = PreparationStage.IMPORTING
         dialog._import_finished(object(), None)
         self.assertIsNot(dialog.workflow.stage, PreparationStage.IMPORTING)
-        self.assertIn("invalid content", dialog.source_status.text())
+        self.assertIn("invalid content", dialog.selection_panel.source_status.text())
 
         dialog.workflow.stage = PreparationStage.PREPARING_INPUTS
         dialog._generation_input_finished(object(), None)
         self.assertIsNot(dialog.workflow.stage, PreparationStage.PREPARING_INPUTS)
-        self.assertIn("invalid input", dialog.resume_status.text())
+        self.assertIn("invalid input", dialog.progress_panel.resume_status.text())
 
         dialog.workflow.stage = PreparationStage.PLANNING_VOICES
         dialog._voice_plan_finished(object(), None)
         self.assertFalse(dialog.workflow.matching_voices)
-        self.assertIn("invalid voice plan", dialog.resume_status.text())
+        self.assertIn("invalid voice plan", dialog.progress_panel.resume_status.text())
 
         dialog.workflow.stage = PreparationStage.GENERATING
         dialog._generation_finished(object(), None)
         self.assertIsNot(dialog.workflow.stage, PreparationStage.GENERATING)
-        self.assertIn("invalid result", dialog.resume_status.text())
+        self.assertIn("invalid result", dialog.progress_panel.resume_status.text())
 
         dialog.workflow.stage = PreparationStage.RECOVERING
         dialog._recovery_finished(object(), None)
         self.assertIsNot(dialog.workflow.stage, PreparationStage.RECOVERING)
-        self.assertIn("invalid result", dialog.resume_status.text())
+        self.assertIn("invalid result", dialog.progress_panel.resume_status.text())
 
         dialog.workflow.stage = PreparationStage.PUBLISHING_PACK
         dialog._publication_finished(object(), None)
         self.assertIsNot(dialog.workflow.stage, PreparationStage.PUBLISHING_PACK)
-        self.assertIn("invalid result", dialog.resume_status.text())
+        self.assertIn("invalid result", dialog.progress_panel.resume_status.text())
 
     def run_next_task(self, pool):
         pool.tasks.pop().run()
@@ -360,26 +363,30 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
             self.addCleanup(dialog.deleteLater)
             for choice in (small, "pocket-tts", small):
-                dialog.engine_choice.setCurrentIndex(
-                    dialog.engine_choice.findData(choice)
+                dialog.selection_panel.engine_choice.setCurrentIndex(
+                    dialog.selection_panel.engine_choice.findData(choice)
                 )
                 selected = resolve_pregeneration_settings(dialog.settings)
                 self.assertEqual(selected.live_model_choice, choice)
                 self.assertEqual(dialog.settings.tts_model, "custom-live.gguf")
                 self.assertEqual(dialog.settings.speech_backend, "moss-tts")
                 self.assertTrue(dialog._generation_engine_available())
-                self.assertEqual(dialog.pocket_setup.model_name, selected.tts_model)
+                self.assertEqual(
+                    dialog.selection_panel.pocket_setup.model_name, selected.tts_model
+                )
             with patch.object(
                 dialog.model_setup,
                 "ready_models",
                 return_value={"pocket-tts": "Pocket TTS"},
             ):
                 dialog._models_changed()
-                self.assertEqual(dialog.engine_choice.currentIndex(), -1)
+                self.assertEqual(
+                    dialog.selection_panel.engine_choice.currentIndex(), -1
+                )
                 self.assertFalse(dialog._generation_engine_available())
                 self.assertEqual(dialog.settings.offline_tts_model, small)
             dialog._models_changed()
-            self.assertEqual(dialog.engine_choice.currentData(), small)
+            self.assertEqual(dialog.selection_panel.engine_choice.currentData(), small)
 
     def test_configured_model_path_survives_refresh_and_shared_settings_save(self):
         with TemporaryDirectory() as directory:
@@ -396,12 +403,17 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
             self.addCleanup(dialog.deleteLater)
 
-            self.assertEqual(dialog.engine_controls.findChildren(QLineEdit), [])
+            self.assertEqual(
+                dialog.selection_panel.engine_controls.findChildren(QLineEdit), []
+            )
             dialog._models_changed()
             self.assertEqual(dialog.settings.offline_tts_model, model)
-            self.assertEqual(dialog.engine_choice.currentData(), "moss-tts")
             self.assertEqual(
-                dialog.engine_choice.currentText(), "MOSS custom-model.gguf"
+                dialog.selection_panel.engine_choice.currentData(), "moss-tts"
+            )
+            self.assertEqual(
+                dialog.selection_panel.engine_choice.currentText(),
+                "MOSS custom-model.gguf",
             )
             self.assertIn(model, dialog._full_narrator_configuration())
             self.assertTrue(dialog._generation_engine_available())
@@ -411,9 +423,12 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 settings.updated(offline_tts_model=replacement)
             )
             self.assertEqual(dialog.settings.offline_tts_model, replacement)
-            self.assertEqual(dialog.engine_choice.currentData(), "moss-tts")
             self.assertEqual(
-                dialog.engine_choice.currentText(), "MOSS replacement-model.gguf"
+                dialog.selection_panel.engine_choice.currentData(), "moss-tts"
+            )
+            self.assertEqual(
+                dialog.selection_panel.engine_choice.currentText(),
+                "MOSS replacement-model.gguf",
             )
             self.assertIn(replacement, dialog._full_narrator_configuration())
 
@@ -432,8 +447,8 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.addCleanup(dialog.deleteLater)
             self.assertEqual(
                 [
-                    dialog.engine_choice.itemData(i)
-                    for i in range(dialog.engine_choice.count())
+                    dialog.selection_panel.engine_choice.itemData(i)
+                    for i in range(dialog.selection_panel.engine_choice.count())
                 ],
                 [
                     "pocket-tts",
@@ -445,34 +460,44 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                     "fish-s2-pro",
                 ],
             )
-            dialog.engine_choice.setCurrentIndex(
-                dialog.engine_choice.findData("moss-tts")
+            dialog.selection_panel.engine_choice.setCurrentIndex(
+                dialog.selection_panel.engine_choice.findData("moss-tts")
             )
             self.assertEqual(dialog.settings.speech_backend, "pocket-tts")
             self.assertEqual(dialog.settings.offline_speech_backend, "moss-tts")
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             dialog.resize(620, 440)
             dialog.show()
             self.application.processEvents()
-            self.assertTrue(dialog.selection_line_count.isVisibleTo(dialog))
-            self.assertEqual(dialog.selection_line_count.text(), "3 lines")
-            self.assertTrue(dialog.selection_notice_scroll.isHidden())
+            self.assertTrue(dialog.selection_panel.line_count.isVisibleTo(dialog))
+            self.assertEqual(dialog.selection_panel.line_count.text(), "3 lines")
+            self.assertTrue(dialog.selection_panel.notice_scroll.isHidden())
             with patch.object(dialog.model_setup, "ready_models", return_value={}):
                 dialog._models_changed()
                 self.application.processEvents()
-                self.assertEqual(dialog.engine_choice.currentIndex(), -1)
-                self.assertEqual(dialog.engine_choice.count(), 0)
+                self.assertEqual(
+                    dialog.selection_panel.engine_choice.currentIndex(), -1
+                )
+                self.assertEqual(dialog.selection_panel.engine_choice.count(), 0)
                 self.assertEqual(dialog.settings.offline_speech_backend, "moss-tts")
-                self.assertTrue(dialog.selection_status.isVisibleTo(dialog))
+                self.assertTrue(dialog.selection_panel.status.isVisibleTo(dialog))
                 self.assertIn(
                     "A speech model is required to generate story audio.",
-                    plain_label_text(dialog.selection_status),
+                    plain_label_text(dialog.selection_panel.status),
                 )
                 self.assertFalse(dialog.continue_button.isEnabled())
-                self.assertTrue(dialog.selection_notice_scroll.isVisibleTo(dialog))
-                self.assertFalse(dialog.narrator_panel.isVisibleTo(dialog))
-                self.assertTrue(dialog.models_button.isVisibleTo(dialog))
-                self.assertEqual(dialog.models_button.text(), "Add model…")
+                self.assertTrue(
+                    dialog.selection_panel.notice_scroll.isVisibleTo(dialog)
+                )
+                self.assertFalse(
+                    dialog.voice_confirmation.narrator_panel.isVisibleTo(dialog)
+                )
+                self.assertTrue(
+                    dialog.selection_panel.models_button.isVisibleTo(dialog)
+                )
+                self.assertEqual(
+                    dialog.selection_panel.models_button.text(), "Add model…"
+                )
                 chooser.assert_not_called()
 
     def test_default_discovery_runs_after_the_window_opens(self):
@@ -495,7 +520,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 dialog.show()
                 self.application.processEvents()
                 self.assertEqual(len(pool.tasks), 1)
-                self.assertEqual(dialog.stories.count(), 0)
+                self.assertEqual(dialog.selection_panel.stories.count(), 0)
                 self.assertTrue(dialog.discovery_panel.isVisible())
                 self.assertFalse(dialog.selection_panel.isVisible())
                 self.assertFalse(dialog.continue_button.isEnabled())
@@ -507,26 +532,26 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
 
                 self.assertFalse(dialog.discovery_panel.isVisible())
                 self.assertTrue(dialog.selection_panel.isVisible())
-                dialog.story_selection_header.checkbox.click()
+                dialog.selection_panel.header.checkbox.click()
                 self.assertTrue(dialog.continue_button.isEnabled())
                 dialog.voice_planner.cached = PreparedCandidates(
                     "stale-job", Path("stale-voices.json")
                 )
-                dialog.refresh_sources.click()
+                dialog.selection_panel.refresh_sources.click()
                 self.assertIsNone(dialog.voice_planner.cached)
                 self.assertEqual(len(pool.tasks), 1)
                 self.assertFalse(dialog.discovery_panel.isVisible())
                 self.assertTrue(dialog.selection_panel.isVisible())
-                self.assertFalse(dialog.refresh_sources.isEnabled())
+                self.assertFalse(dialog.selection_panel.refresh_sources.isEnabled())
                 self.assertFalse(dialog.continue_button.isEnabled())
                 self.assertTrue(dialog.cancel_button.isEnabled())
 
                 self.run_next_task(pool)
 
-            self.assertEqual(dialog.stories.count(), 2)
+            self.assertEqual(dialog.selection_panel.stories.count(), 2)
             self.assertFalse(dialog.discovery_panel.isVisible())
             self.assertTrue(dialog.selection_panel.isVisible())
-            self.assertTrue(dialog.refresh_sources.isEnabled())
+            self.assertTrue(dialog.selection_panel.refresh_sources.isEnabled())
             dialog.close()
             dialog.deleteLater()
 
@@ -570,22 +595,28 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                         self.run_next_task(pool)
                         self.assertEqual(dialog.current_content().story_index, path)
                         self.assertEqual(
-                            dialog.stories.count(), len(content.selections)
+                            dialog.selection_panel.stories.count(),
+                            len(content.selections),
                         )
                         self.assertIn(
-                            "Unable to restore", dialog.selection_status.text()
+                            "Unable to restore", dialog.selection_panel.status.text()
                         )
                         self.assertEqual(dialog.selected_story_ids(), ())
                         self.assertFalse(dialog.continue_button.isEnabled())
                         self.assertFalse(dialog.edit_story_voices.isEnabled())
                         self.assertTrue(
                             all(
-                                dialog.stories.item(row).text(1) == "Needs attention"
-                                for row in range(dialog.stories.count())
+                                dialog.selection_panel.stories.item(row).text(1)
+                                == "Needs attention"
+                                for row in range(dialog.selection_panel.stories.count())
                             )
                         )
-                        dialog.stories.setCurrentItem(dialog.stories.item(0))
-                        self.assertTrue(dialog.story_audio_status.isHidden())
+                        dialog.selection_panel.stories.setCurrentItem(
+                            dialog.selection_panel.stories.item(0)
+                        )
+                        self.assertTrue(
+                            dialog.selection_panel.story_audio_status.isHidden()
+                        )
                         record.assert_any_call(
                             "preparation-catalog",
                             outcome="failed",
@@ -599,10 +630,12 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                         if not reopened:
                             dialog._import_finished(content, None)
                             self.assertEqual(
-                                dialog.stories.count(), len(content.selections)
+                                dialog.selection_panel.stories.count(),
+                                len(content.selections),
                             )
                             self.assertIn(
-                                "Unable to restore", dialog.selection_status.text()
+                                "Unable to restore",
+                                dialog.selection_panel.status.text(),
                             )
                             dialog.refresh()
                             self.run_next_task(pool)
@@ -630,9 +663,9 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         self.addCleanup(dialog.deleteLater)
         self.application.processEvents()
         self.run_next_task(pool)
-        dialog.stories.item(0).setCheckState(0, Qt.CheckState.Unchecked)
+        dialog.selection_panel.stories.item(0).setCheckState(0, Qt.CheckState.Unchecked)
         dialog.refresh()
-        dialog.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
+        dialog.selection_panel.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
         self.assertTrue(dialog.discovery_runner.active)
         self.assertFalse(dialog.continue_button.isEnabled())
         self.assertTrue(dialog.edit_story_voices.isHidden())
@@ -665,17 +698,19 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 dialog.show()
                 self.application.processEvents()
                 self.run_next_task(pool)
-                dialog.story_selection_header.checkbox.click()
+                dialog.selection_panel.header.checkbox.click()
                 selected = dialog.selected_story_ids()
                 error = PermissionError("Saved preparation catalog cannot be read")
                 with patch.object(store.catalog, "story_jobs", side_effect=error):
                     dialog.refresh()
                     self.run_next_task(pool)
-                dialog.stories.setCurrentItem(dialog.stories.item(0))
+                dialog.selection_panel.stories.setCurrentItem(
+                    dialog.selection_panel.stories.item(0)
+                )
 
                 self.assertEqual(dialog.selected_story_ids(), selected)
-                self.assertIn(str(error), dialog.selection_status.text())
-                self.assertTrue(dialog.selection_status.isVisibleTo(dialog))
+                self.assertIn(str(error), dialog.selection_panel.status.text())
+                self.assertTrue(dialog.selection_panel.status.isVisibleTo(dialog))
                 self.assertEqual(
                     [
                         label
@@ -683,10 +718,10 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                         if label.isVisibleTo(dialog)
                         and str(error) in plain_label_text(label)
                     ],
-                    [dialog.selection_status],
+                    [dialog.selection_panel.status],
                 )
-                self.assertEqual(dialog.resume_status.text(), "")
-                self.assertTrue(dialog.story_audio_status.isHidden())
+                self.assertEqual(dialog.progress_panel.resume_status.text(), "")
+                self.assertTrue(dialog.selection_panel.story_audio_status.isHidden())
                 self.assertFalse(dialog.continue_button.isEnabled())
                 self.assertFalse(dialog.edit_story_voices.isEnabled())
                 self.assertFalse(pool.tasks)
@@ -695,13 +730,19 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 self.run_next_task(pool)
 
                 self.assertIsNone(dialog._preparation_catalog_error)
-                self.assertFalse(dialog.selection_status.isVisibleTo(dialog))
-                self.assertNotIn(str(error), dialog.resume_status.text())
-                self.assertEqual(dialog.selection_line_count.text(), "3 lines")
+                self.assertFalse(dialog.selection_panel.status.isVisibleTo(dialog))
+                self.assertNotIn(str(error), dialog.progress_panel.resume_status.text())
+                self.assertEqual(dialog.selection_panel.line_count.text(), "3 lines")
                 self.assertTrue(dialog.continue_button.isEnabled())
-                dialog.stories.setCurrentItem(dialog.stories.item(0))
-                self.assertNotIn(str(error), dialog.story_audio_status.text())
-                self.assertTrue(dialog.story_audio_status.isVisibleTo(dialog))
+                dialog.selection_panel.stories.setCurrentItem(
+                    dialog.selection_panel.stories.item(0)
+                )
+                self.assertNotIn(
+                    str(error), dialog.selection_panel.story_audio_status.text()
+                )
+                self.assertTrue(
+                    dialog.selection_panel.story_audio_status.isVisibleTo(dialog)
+                )
                 dialog.close()
 
     def test_story_timing_separates_catalog_work_queue_and_user_wait(self):
@@ -911,9 +952,9 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
 
             self.assertEqual(len(self._source_actions(dialog)), 1)
             self.assertEqual(dialog.current_content(), content)
-            self.assertIn("update failed", dialog.source_status.text())
-            self.assertTrue(dialog.source_status.isVisibleTo(dialog))
-            self.assertTrue(dialog.detect_game_action.isEnabled())
+            self.assertIn("update failed", dialog.selection_panel.source_status.text())
+            self.assertTrue(dialog.selection_panel.source_status.isVisibleTo(dialog))
+            self.assertTrue(dialog.selection_panel.detect_game_action.isEnabled())
 
     def test_reimport_preserves_still_available_story_selection(self):
         with TemporaryDirectory() as directory:
@@ -927,7 +968,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 thread_pool=ManualThreadPool(),
             )
             self.addCleanup(dialog.deleteLater)
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             selected = dialog.selected_story_ids()
 
             dialog._select_content(updated, "Updated stories")
@@ -943,8 +984,10 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog._select_content(reduced, "Updated stories")
             self.assertEqual(len(self._source_actions(dialog)), 1)
             self.assertEqual(dialog.selected_story_ids(), selected[:1])
-            self.assertIn("no longer available", dialog.source_status.text())
-            self.assertTrue(dialog.source_status.isVisibleTo(dialog))
+            self.assertIn(
+                "no longer available", dialog.selection_panel.source_status.text()
+            )
+            self.assertTrue(dialog.selection_panel.source_status.isVisibleTo(dialog))
 
     def test_reimport_remembers_selection_after_closing_and_reopening(self):
         for changed in (False, True):
@@ -964,7 +1007,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                         thread_pool=ManualThreadPool(),
                     )
                     self.addCleanup(dialog.deleteLater)
-                    dialog.story_selection_header.checkbox.click()
+                    dialog.selection_panel.header.checkbox.click()
                     selected = dialog.selected_story_ids()
                     if already_saved:
                         self.assertTrue(dialog._save_story_selection_drafts())
@@ -1008,7 +1051,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                     return_value=(str(path), ""),
                 ):
                     dialog.browse()
-                dialog.story_selection_header.checkbox.click()
+                dialog.selection_panel.header.checkbox.click()
                 selected = dialog.selected_story_ids()
                 self.assertTrue(selected)
                 original_checksum = dialog.current_content().story_index_sha256
@@ -1058,10 +1101,11 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             ):
                 dialog.browse()
 
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             self.assertTrue(dialog.selected_story_ids())
             self.assertIn(
-                "Unable to remember this source: read only", dialog.source_status.text()
+                "Unable to remember this source: read only",
+                dialog.selection_panel.source_status.text(),
             )
             dialog.reject()
 
@@ -1093,9 +1137,11 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 dialog.show()
                 self.application.processEvents()
 
-                self.assertTrue(dialog.game_source_button.isVisibleTo(dialog))
+                self.assertTrue(
+                    dialog.selection_panel.game_source_button.isVisibleTo(dialog)
+                )
                 self.assertEqual(len(pool.tasks), 1)
-                dialog.import_game_folder_action.trigger()
+                dialog.selection_panel.import_game_folder_action.trigger()
 
             self.assertFalse(dialog.discovery_runner.active)
             self.assertIs(dialog.workflow.stage, PreparationStage.IMPORTING)
@@ -1131,62 +1177,73 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 job_store=store,
             )
             self.addCleanup(dialog.deleteLater)
-            dialog.story_search.setText("MAIN STORY")
-            self.assertFalse(dialog.stories.item(0).isHidden())
-            self.assertTrue(dialog.stories.item(1).isHidden())
+            dialog.selection_panel.search.setText("MAIN STORY")
+            self.assertFalse(dialog.selection_panel.stories.item(0).isHidden())
+            self.assertTrue(dialog.selection_panel.stories.item(1).isHidden())
             self.assertIn(
-                "1 selected story is hidden", dialog.hidden_story_notice.text()
+                "1 selected story is hidden",
+                dialog.selection_panel.hidden_story_notice.text(),
             )
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             self.assertEqual(dialog.selected_story_ids(), ("main-1", "rhiannon"))
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             self.assertEqual(dialog.selected_story_ids(), ("rhiannon",))
-            dialog.story_search.clear()
-            dialog.story_filter.setCurrentIndex(dialog.story_filter.findData("ready"))
-            self.assertTrue(dialog.stories.item(0).isHidden())
-            self.assertFalse(dialog.stories.item(1).isHidden())
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.search.clear()
+            dialog.selection_panel.status_filter.setCurrentIndex(
+                dialog.selection_panel.status_filter.findData("ready")
+            )
+            self.assertTrue(dialog.selection_panel.stories.item(0).isHidden())
+            self.assertFalse(dialog.selection_panel.stories.item(1).isHidden())
+            dialog.selection_panel.header.checkbox.click()
             self.assertEqual(dialog.selected_story_ids(), ())
-            dialog.refresh_sources.click()
+            dialog.selection_panel.refresh_sources.click()
             self.assertEqual(dialog.selected_story_ids(), ())
             self.assertFalse(dialog.continue_button.isEnabled())
             self.assertIn(
-                "Stories: No stories selected.", plain_label_text(dialog.story_context)
+                "Stories: No stories selected.",
+                plain_label_text(dialog.progress_panel.story_context),
             )
 
             self._source_actions(dialog)[1].trigger()
-            dialog.story_filter.setCurrentIndex(dialog.story_filter.findData(None))
-            dialog.story_selection_header.checkbox.click()
-            dialog.story_filter.setCurrentIndex(dialog.story_filter.findData("ready"))
+            dialog.selection_panel.status_filter.setCurrentIndex(
+                dialog.selection_panel.status_filter.findData(None)
+            )
+            dialog.selection_panel.header.checkbox.click()
+            dialog.selection_panel.status_filter.setCurrentIndex(
+                dialog.selection_panel.status_filter.findData("ready")
+            )
             self.assertEqual(dialog.selected_story_ids(), ("main-1", "rhiannon"))
-            self.assertIn("0/2 shown", dialog.story_filter_status.text())
+            self.assertIn("0/2 shown", dialog.selection_panel.filter_status.text())
             self.assertIn(
-                "2 selected stories are hidden", dialog.hidden_story_notice.text()
+                "2 selected stories are hidden",
+                dialog.selection_panel.hidden_story_notice.text(),
             )
             self._source_actions(dialog)[0].trigger()
             self.assertEqual(dialog.selected_story_ids(), ())
-            dialog.story_filter.setCurrentIndex(
-                dialog.story_filter.findData("not_started")
+            dialog.selection_panel.status_filter.setCurrentIndex(
+                dialog.selection_panel.status_filter.findData("not_started")
             )
-            self.assertFalse(dialog.stories.item(0).isHidden())
-            self.assertTrue(dialog.stories.item(1).isHidden())
-            dialog.story_selection_header.checkbox.click()
-            dialog.refresh_sources.click()
+            self.assertFalse(dialog.selection_panel.stories.item(0).isHidden())
+            self.assertTrue(dialog.selection_panel.stories.item(1).isHidden())
+            dialog.selection_panel.header.checkbox.click()
+            dialog.selection_panel.refresh_sources.click()
             self.assertEqual(dialog.selected_story_ids(), ("main-1",))
-            self.assertIn("1/2 shown · 1 selected", dialog.story_filter_status.text())
-            dialog.story_search.setText("missing story")
-            self.assertFalse(dialog.no_matching_stories.isHidden())
-            self.assertFalse(dialog.clear_story_filters.isHidden())
-            self.assertFalse(dialog.hidden_story_notice.isHidden())
+            self.assertIn(
+                "1/2 shown · 1 selected", dialog.selection_panel.filter_status.text()
+            )
+            dialog.selection_panel.search.setText("missing story")
+            self.assertFalse(dialog.selection_panel.no_matching_stories.isHidden())
+            self.assertFalse(dialog.selection_panel.clear_filters.isHidden())
+            self.assertFalse(dialog.selection_panel.hidden_story_notice.isHidden())
             self.assertEqual(dialog.selected_story_ids(), ("main-1",))
-            dialog.clear_story_filters.click()
-            self.assertTrue(dialog.no_matching_stories.isHidden())
-            self.assertTrue(dialog.clear_story_filters.isHidden())
-            self.assertTrue(dialog.hidden_story_notice.isHidden())
-            self.assertEqual(dialog.story_search.text(), "")
-            self.assertIsNone(dialog.story_filter.currentData())
-            self.assertFalse(dialog.stories.item(0).isHidden())
-            self.assertFalse(dialog.stories.item(1).isHidden())
+            dialog.selection_panel.clear_filters.click()
+            self.assertTrue(dialog.selection_panel.no_matching_stories.isHidden())
+            self.assertTrue(dialog.selection_panel.clear_filters.isHidden())
+            self.assertTrue(dialog.selection_panel.hidden_story_notice.isHidden())
+            self.assertEqual(dialog.selection_panel.search.text(), "")
+            self.assertIsNone(dialog.selection_panel.status_filter.currentData())
+            self.assertFalse(dialog.selection_panel.stories.item(0).isHidden())
+            self.assertFalse(dialog.selection_panel.stories.item(1).isHidden())
             self.assertEqual(dialog.selected_story_ids(), ("main-1",))
 
     def test_story_header_selection_is_tristate_keyboard_and_filter_aware(self):
@@ -1200,26 +1257,28 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 thread_pool=ManualThreadPool(),
             )
             self.addCleanup(dialog.deleteLater)
-            checkbox = dialog.story_selection_header.checkbox
+            checkbox = dialog.selection_panel.header.checkbox
             self.assertEqual(checkbox.checkState(), Qt.CheckState.Unchecked)
-            self.assertFalse(dialog.clear_story_selection_button.isEnabled())
-            dialog.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
+            self.assertFalse(dialog.selection_panel.clear_selection.isEnabled())
+            dialog.selection_panel.stories.item(0).setCheckState(
+                0, Qt.CheckState.Checked
+            )
             self.assertEqual(checkbox.checkState(), Qt.CheckState.PartiallyChecked)
             QTest.keyClick(checkbox, Qt.Key.Key_Space)
             self.assertEqual(checkbox.checkState(), Qt.CheckState.Checked)
             self.assertEqual(dialog.selected_story_ids(), ("main-1", "rhiannon"))
-            dialog.story_search.setText("Main Story")
+            dialog.selection_panel.search.setText("Main Story")
             self.assertEqual(checkbox.checkState(), Qt.CheckState.Checked)
             QTest.keyClick(checkbox, Qt.Key.Key_Space)
             self.assertEqual(dialog.selected_story_ids(), ("rhiannon",))
             self.assertEqual(checkbox.checkState(), Qt.CheckState.Unchecked)
-            dialog.story_search.setText("no such story")
+            dialog.selection_panel.search.setText("no such story")
             self.assertFalse(checkbox.isEnabled())
-            self.assertFalse(dialog.expand_stories_button.isEnabled())
-            self.assertTrue(dialog.clear_story_selection_button.isEnabled())
-            dialog.clear_story_selection_button.click()
+            self.assertFalse(dialog.selection_panel.expand_stories_button.isEnabled())
+            self.assertTrue(dialog.selection_panel.clear_selection.isEnabled())
+            dialog.selection_panel.clear_selection.click()
             self.assertEqual(dialog.selected_story_ids(), ())
-            dialog.story_search.clear()
+            dialog.selection_panel.search.clear()
             self.assertTrue(checkbox.isEnabled())
             self.assertEqual(checkbox.checkState(), Qt.CheckState.Unchecked)
 
@@ -1227,9 +1286,40 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
     def _source_actions(dialog):
         return [
             action
-            for action in dialog.game_source_menu.actions()
+            for action in dialog.selection_panel.game_source_menu.actions()
             if action.data() is not None
         ]
+
+    def test_switching_games_restores_new_selection_before_audio_import_can_fail(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = inspect_story_index(write_story_index(root / "first"))
+            other = inspect_story_index(write_story_episodes(root, ("A", "B")))
+            selected = (other.selections[-1].selection_id,)
+            store = PregenerationJobStore(root / "jobs")
+            store.save_selection(other, selected)
+            pool = ManualThreadPool()
+            dialog = OfflineAudioPreparationDialog(
+                AppSettings(game_pack=str(root / "external.json")),
+                discovery=lambda: ContentDiscovery((first, other)),
+                job_store=store,
+                thread_pool=pool,
+            )
+            self.addCleanup(dialog.deleteLater)
+            self.addCleanup(dialog.close)
+            dialog.show()
+            self.application.processEvents()
+            self.assertEqual(dialog.current_content(), first)
+            with (
+                patch.object(pool, "start", side_effect=RuntimeError("pool closed")),
+                self.assertLogs("vntts", level="WARNING"),
+            ):
+                self._source_actions(dialog)[1].trigger()
+            self.assertEqual(dialog.current_content(), other)
+            self.assertEqual(dialog.selected_story_ids(), selected)
+            self.assertFalse(dialog.audio_index_runner.active)
+            self.assertTrue(dialog.selection_panel.status.isVisibleTo(dialog))
+            self.assertIn("pool closed", dialog.selection_panel.status.text())
 
     def test_source_menu_preserves_story_selection_and_switches_sources(self):
         with TemporaryDirectory() as directory:
@@ -1255,8 +1345,10 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertEqual([action.data() for action in actions], [content, other])
             self.assertTrue(actions[0].isChecked())
             self.assertFalse(actions[1].isChecked())
-            self.assertIn(content.display_name, dialog.game_source_button.text())
-            self.assertFalse(dialog.game_source_menu.isVisible())
+            self.assertIn(
+                content.display_name, dialog.selection_panel.game_source_button.text()
+            )
+            self.assertFalse(dialog.selection_panel.game_source_menu.isVisible())
 
             with patch.object(
                 dialog, "_populate_stories", wraps=dialog._populate_stories
@@ -1266,9 +1358,11 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 self.assertEqual(dialog.selected_story_ids(), ("rhiannon",))
                 populate.assert_not_called()
 
-                menu = dialog.game_source_menu
+                menu = dialog.selection_panel.game_source_menu
                 search = menu.search
-                menu.popup(dialog.game_source_button.mapToGlobal(QPoint(0, 0)))
+                menu.popup(
+                    dialog.selection_panel.game_source_button.mapToGlobal(QPoint(0, 0))
+                )
                 self.application.processEvents()
                 QTest.keyClicks(search, "oThEr")
                 self.assertFalse(actions[0].isVisible())
@@ -1278,7 +1372,9 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 self.assertEqual(dialog.current_content(), content)
                 self.assertEqual(dialog.selected_story_ids(), ("rhiannon",))
 
-                menu.popup(dialog.game_source_button.mapToGlobal(QPoint(0, 0)))
+                menu.popup(
+                    dialog.selection_panel.game_source_button.mapToGlobal(QPoint(0, 0))
+                )
                 self.application.processEvents()
                 self.assertEqual(search.text(), "")
                 QTest.keyClicks(search, "missing")
@@ -1290,8 +1386,10 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 self.assertEqual(dialog.current_content(), other)
                 self.assertTrue(actions[1].isChecked())
                 self.assertFalse(actions[0].isChecked())
-                self.assertIn(other.display_name, dialog.game_source_button.text())
-                dialog.story_selection_header.checkbox.click()
+                self.assertIn(
+                    other.display_name, dialog.selection_panel.game_source_button.text()
+                )
+                dialog.selection_panel.header.checkbox.click()
                 actions[0].trigger()
                 self.assertEqual(dialog.current_content(), content)
                 self.assertEqual(dialog.selected_story_ids(), ("rhiannon",))
@@ -1308,10 +1406,12 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 thread_pool=ManualThreadPool(),
             )
             self.addCleanup(dialog.deleteLater)
-            dialog.story_filter.setCurrentIndex(
-                dialog.story_filter.findData("not_started")
+            dialog.selection_panel.status_filter.setCurrentIndex(
+                dialog.selection_panel.status_filter.findData("not_started")
             )
-            dialog.stories.setCurrentItem(dialog.stories.item(0))
+            dialog.selection_panel.stories.setCurrentItem(
+                dialog.selection_panel.stories.item(0)
+            )
             job = jobs.mark_prepared(jobs.create_or_resume(content, ("main-1",)))
             jobs.catalog.save_story_audio(
                 content.catalog_story_index_sha256,
@@ -1320,10 +1420,10 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 [("main-1", 1, 1, 0, 0, 0, 0, False)],
             )
 
-            dialog.refresh_sources.click()
+            dialog.selection_panel.refresh_sources.click()
 
-            self.assertTrue(dialog.stories.item(0).isHidden())
-            self.assertIsNone(dialog.stories.current_story_item())
+            self.assertTrue(dialog.selection_panel.stories.item(0).isHidden())
+            self.assertIsNone(dialog.selection_panel.stories.current_story_item())
             self.assertEqual(dialog.selected_story_ids(), ())
 
     def test_story_types_are_collapsible_selectable_groups(self):
@@ -1339,46 +1439,67 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
             self.addCleanup(dialog.deleteLater)
 
-            groups = [dialog.stories.topLevelItem(row) for row in range(3)]
+            groups = [
+                dialog.selection_panel.stories.topLevelItem(row) for row in range(3)
+            ]
             self.assertEqual(
                 [group.text(0) for group in groups],
                 ["Main story", "Anecdotes", "Character stories"],
             )
             self.assertEqual([group.childCount() for group in groups], [1, 1, 1])
-            self.assertEqual(dialog.stories.columnCount(), 2)
-            self.assertEqual(dialog.story_selection_header.checkbox.text(), "Story")
-            self.assertEqual(dialog.stories.headerItem().text(1), "Audio status")
-            self.assertEqual(dialog.stories.item(0).text(0), "Main Story 1: The Storm")
-            self.assertIn("Main Story 1", dialog.stories.item(0).toolTip(0))
-            self.assertIn("The Storm", dialog.stories.item(0).toolTip(0))
+            self.assertEqual(dialog.selection_panel.stories.columnCount(), 2)
+            self.assertEqual(dialog.selection_panel.header.checkbox.text(), "Story")
+            self.assertEqual(
+                dialog.selection_panel.stories.headerItem().text(1), "Audio status"
+            )
+            self.assertEqual(
+                dialog.selection_panel.stories.item(0).text(0),
+                "Main Story 1: The Storm",
+            )
+            self.assertIn(
+                "Main Story 1", dialog.selection_panel.stories.item(0).toolTip(0)
+            )
+            self.assertIn(
+                "The Storm", dialog.selection_panel.stories.item(0).toolTip(0)
+            )
             self.assertNotEqual(groups[0].child(0).text(0), groups[1].child(0).text(0))
-            self.assertEqual(dialog.stories.item(0).text(1), "Audio needed")
-            dialog.stories.setCurrentItem(dialog.stories.item(0))
+            self.assertEqual(
+                dialog.selection_panel.stories.item(0).text(1), "Audio needed"
+            )
+            dialog.selection_panel.stories.setCurrentItem(
+                dialog.selection_panel.stories.item(0)
+            )
             dialog._story_audio_changed()
-            self.assertTrue(dialog.story_audio_status.isHidden())
-            dialog.story_selection_header.checkbox.click()
+            self.assertTrue(dialog.selection_panel.story_audio_status.isHidden())
+            dialog.selection_panel.header.checkbox.click()
             self.assertEqual(
                 dialog.selected_story_ids(), ("main-1", "anecdote-1", "character-1")
             )
             groups[2].setExpanded(False)
             self.assertFalse(groups[2].isExpanded())
             self.assertEqual(len(dialog.selected_story_ids()), 3)
-            dialog.story_search.setText("Rhiannon's Story")
+            dialog.selection_panel.search.setText("Rhiannon's Story")
             self.assertEqual(
-                [dialog.stories.item(row).isHidden() for row in range(3)],
+                [
+                    dialog.selection_panel.stories.item(row).isHidden()
+                    for row in range(3)
+                ],
                 [True, True, False],
             )
             self.assertTrue(groups[2].isExpanded())
             self.assertTrue(groups[0].isHidden())
             self.assertFalse(groups[2].child(0).isHidden())
-            dialog.story_search.clear()
+            dialog.selection_panel.search.clear()
             self.assertFalse(
-                any(dialog.stories.item(row).isHidden() for row in range(3))
+                any(
+                    dialog.selection_panel.stories.item(row).isHidden()
+                    for row in range(3)
+                )
             )
             self.assertFalse(groups[2].isExpanded())
             groups[2].setCheckState(0, Qt.CheckState.Unchecked)
             self.assertEqual(dialog.selected_story_ids(), ("main-1", "anecdote-1"))
-            dialog.stories.setCurrentItem(groups[2])
+            dialog.selection_panel.stories.setCurrentItem(groups[2])
 
     def _nested_stage_dialog(self, root, *, thread_pool=None):
         content = inspect_story_index(write_story_index(root / "content"))
@@ -1409,21 +1530,25 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         content, dialog = self._nested_stage_dialog(
             root, thread_pool=ManualThreadPool()
         )
-        parent = dialog.stories.topLevelItem(0).child(0)
+        parent = dialog.selection_panel.stories.topLevelItem(0).child(0)
         parent.setCheckState(0, Qt.CheckState.Checked)
         dialog._job = dialog.job_store.create_or_resume(
             content, dialog.selected_story_ids()
         )
         dialog._show_voice_confirmation(empty_voice_plan())
-        self.assertEqual(dialog.voice_scope.accessibleName(), "A Story · 2 episodes")
-        self.assertEqual(dialog.voice_scope.toolTip(), "A Story · 2 episodes")
+        self.assertEqual(
+            dialog.voice_confirmation.scope.accessibleName(), "A Story · 2 episodes"
+        )
+        self.assertEqual(
+            dialog.voice_confirmation.scope.toolTip(), "A Story · 2 episodes"
+        )
 
     def test_story_title_toggles_expansion_without_changing_checked_episodes(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         _, dialog = self._nested_stage_dialog(root)
         dialog.show()
         self.application.processEvents()
-        tree = dialog.stories
+        tree = dialog.selection_panel.stories
         story = tree.topLevelItem(0).child(0)
         self.assertFalse(story.isExpanded())
         QTest.mouseClick(
@@ -1448,8 +1573,8 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         with TemporaryDirectory() as temporary_directory:
             _content, dialog = self._nested_stage_dialog(Path(temporary_directory))
 
-            category = dialog.stories.topLevelItem(0)
-            self.assertIn("1 story", dialog.source_summary.text())
+            category = dialog.selection_panel.stories.topLevelItem(0)
+            self.assertIn("1 story", dialog.selection_panel.source_summary.text())
             story = category.child(0)
             first, second = story.child(0), story.child(1)
             self.assertEqual(category.childCount(), 1)
@@ -1458,8 +1583,8 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 [first.text(0), second.text(0)],
                 ["Episode 1: The Storm", "Episode 2: The Wandering Child"],
             )
-            self.assertEqual(dialog.stories.count(), 2)
-            dialog.stories.setCurrentItem(story)
+            self.assertEqual(dialog.selection_panel.stories.count(), 2)
+            dialog.selection_panel.stories.setCurrentItem(story)
 
             story.setCheckState(0, Qt.CheckState.Checked)
             self.assertEqual(
@@ -1468,11 +1593,11 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             first.setCheckState(0, Qt.CheckState.Unchecked)
             self.assertEqual(story.checkState(0), Qt.CheckState.PartiallyChecked)
             first.setData(0, Qt.ItemDataRole.UserRole + 2, "ready")
-            dialog._filter_stories()
+            dialog.selection_panel.filter_stories()
             self.assertEqual(story.text(1), "1/2 ready")
             self.assertEqual(category.text(1), "1/2 ready")
 
-            dialog.story_search.setText("Episode 2")
+            dialog.selection_panel.search.setText("Episode 2")
             self.assertTrue(first.isHidden())
             self.assertFalse(story.isHidden())
             self.assertFalse(category.isHidden())
@@ -1481,9 +1606,9 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertEqual(
                 dialog.selected_story_ids(), ("story:stage:1", "story:stage:2")
             )
-            dialog.stories.setCurrentItem(second)
+            dialog.selection_panel.stories.setCurrentItem(second)
             story.setExpanded(False)
-            self.assertIs(dialog.stories.currentItem(), story)
+            self.assertIs(dialog.selection_panel.stories.currentItem(), story)
 
     def test_episode_titles_label_stages_search_refresh_tooltip_and_readiness(self):
         with TemporaryDirectory() as directory:
@@ -1521,7 +1646,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
             self.addCleanup(dialog.deleteLater)
 
-            stage = dialog.stories.topLevelItem(0).child(0).child(0)
+            stage = dialog.selection_panel.stories.topLevelItem(0).child(0).child(0)
             self.assertEqual(
                 stage.text(0),
                 "Stage 1: A Hundred Thousand Billion Sketches; The Final Sketch",
@@ -1529,19 +1654,30 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertIn("A Story - Stage 1", stage.toolTip(0))
             self.assertIn("A Hundred Thousand Billion Sketches", stage.toolTip(0))
             self.assertEqual(
-                dialog.stories.topLevelItem(0).child(0).child(1).text(0),
+                dialog.selection_panel.stories.topLevelItem(0)
+                .child(0)
+                .child(1)
+                .text(0),
                 "Stage 2",
             )
 
-            dialog.story_search.setText("Sketches")
+            dialog.selection_panel.search.setText("Sketches")
             self.assertFalse(stage.isHidden())
-            self.assertTrue(dialog.stories.topLevelItem(0).child(0).child(1).isHidden())
+            self.assertTrue(
+                dialog.selection_panel.stories.topLevelItem(0)
+                .child(0)
+                .child(1)
+                .isHidden()
+            )
             stage.setCheckState(0, Qt.CheckState.Checked)
             self.assertEqual(dialog.selected_story_ids(), (first.selection_id,))
-            self.assertIn("A Story - Stage 1", plain_label_text(dialog.story_context))
+            self.assertIn(
+                "A Story - Stage 1",
+                plain_label_text(dialog.progress_panel.story_context),
+            )
             self.assertIn(
                 "A Hundred Thousand Billion Sketches; The Final Sketch",
-                plain_label_text(dialog.story_context),
+                plain_label_text(dialog.progress_panel.story_context),
             )
             long_title_label = stage.text(0)
             dialog._stories_with_jobs.add(first.selection_id)
@@ -1549,10 +1685,12 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertEqual(stage.text(0), long_title_label)
             self.assertEqual(stage.text(1), "Audio needed")
             self.assertIn("A Hundred Thousand Billion Sketches", stage.toolTip(0))
-            dialog.story_search.clear()
+            dialog.selection_panel.search.clear()
 
-            dialog.refresh_sources.click()
-            refreshed_stage = dialog.stories.topLevelItem(0).child(0).child(0)
+            dialog.selection_panel.refresh_sources.click()
+            refreshed_stage = (
+                dialog.selection_panel.stories.topLevelItem(0).child(0).child(0)
+            )
             self.assertEqual(refreshed_stage.text(0), long_title_label)
             self.assertEqual(dialog.selected_story_ids(), (first.selection_id,))
 
@@ -1565,7 +1703,9 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
             dialog._progress_snapshot = OfflineGenerationProgress()
             dialog._render_progress_story_readiness()
-            progress_stage = dialog.progress_story_readiness.topLevelItem(0).child(0)
+            progress_stage = dialog.progress_panel.story_readiness.topLevelItem(
+                0
+            ).child(0)
             self.assertEqual(progress_stage.text(0), refreshed_stage.text(0))
             self.assertIn("A Story - Stage 1", progress_stage.toolTip(0))
             dialog.workflow.finish()
@@ -1575,43 +1715,53 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         with TemporaryDirectory() as temporary_directory:
             content, dialog = self._nested_stage_dialog(Path(temporary_directory))
 
-            category = dialog.stories.topLevelItem(0)
+            category = dialog.selection_panel.stories.topLevelItem(0)
             story = category.child(0)
             self.assertTrue(category.isExpanded())
             self.assertFalse(story.isExpanded())
-            self.assertEqual(dialog.expand_stories_button.text(), "Expand all")
-            dialog.expand_stories_button.click()
-            self.assertEqual(dialog.expand_stories_button.text(), "Collapse all")
+            self.assertEqual(
+                dialog.selection_panel.expand_stories_button.text(), "Expand all"
+            )
+            dialog.selection_panel.expand_stories_button.click()
+            self.assertEqual(
+                dialog.selection_panel.expand_stories_button.text(), "Collapse all"
+            )
             self.assertTrue(category.isExpanded())
             self.assertTrue(story.isExpanded())
-            dialog.expand_stories_button.click()
+            dialog.selection_panel.expand_stories_button.click()
             self.assertFalse(category.isExpanded())
             self.assertFalse(story.isExpanded())
 
             story.setCheckState(0, Qt.CheckState.Checked)
             selected = ("story:stage:1", "story:stage:2")
             self.assertEqual(dialog.selected_story_ids(), selected)
-            dialog.expand_stories_button.click()
+            dialog.selection_panel.expand_stories_button.click()
             self.assertEqual(dialog.selected_story_ids(), selected)
 
-            dialog.expand_stories_button.click()
-            dialog.story_search.setText("Episode 2")
+            dialog.selection_panel.expand_stories_button.click()
+            dialog.selection_panel.search.setText("Episode 2")
             self.assertTrue(story.isExpanded())
-            self.assertEqual(dialog.expand_stories_button.text(), "Collapse all")
-            dialog.expand_stories_button.click()
+            self.assertEqual(
+                dialog.selection_panel.expand_stories_button.text(), "Collapse all"
+            )
+            dialog.selection_panel.expand_stories_button.click()
             self.assertFalse(story.isExpanded())
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             self.assertFalse(category.isExpanded())
             self.assertFalse(story.isExpanded())
             dialog._refresh_story_statuses()
             self.assertFalse(story.isExpanded())
-            dialog.story_search.clear()
+            dialog.selection_panel.search.clear()
             self.assertFalse(story.isExpanded())
             dialog._populate_stories(content)
-            self.assertFalse(dialog.stories.topLevelItem(0).child(0).isExpanded())
-            dialog.expand_stories_button.click()
+            self.assertFalse(
+                dialog.selection_panel.stories.topLevelItem(0).child(0).isExpanded()
+            )
+            dialog.selection_panel.expand_stories_button.click()
             dialog._populate_stories(content)
-            self.assertTrue(dialog.stories.topLevelItem(0).child(0).isExpanded())
+            self.assertTrue(
+                dialog.selection_panel.stories.topLevelItem(0).child(0).isExpanded()
+            )
 
     def test_restored_stages_are_revealed_without_resetting_later_navigation(self):
         for asynchronous, catalog_error in (
@@ -1678,15 +1828,15 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                         )
                         self.assertEqual(dialog.selected_story_ids(), ())
                         latest.side_effect = None
-                        dialog.refresh_sources.click()
+                        dialog.selection_panel.refresh_sources.click()
                         self.application.processEvents()
 
-                tree = dialog.stories
+                tree = dialog.selection_panel.stories
                 category = tree.topLevelItem(0)
                 story = category.child(0)
                 selected = story.child(25)
                 self.assertEqual(dialog.selected_story_ids(), selected_ids)
-                self.assertTrue(dialog.story_selection_header.checkbox.isVisible())
+                self.assertTrue(dialog.selection_panel.header.checkbox.isVisible())
                 self.assertIs(tree.currentItem(), selected)
                 self.assertTrue(category.isExpanded())
                 self.assertTrue(story.isExpanded())
@@ -1718,7 +1868,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                                 )
                                 self.assertGreater(tree.verticalScrollBar().value(), 0)
                             scroll_position = tree.verticalScrollBar().value()
-                            dialog.refresh_sources.click()
+                            dialog.selection_panel.refresh_sources.click()
                             if asynchronous:
                                 self.run_next_task(pool)
                             else:
@@ -1745,9 +1895,12 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.addCleanup(dialog.deleteLater)
 
             for query in ("Aderyn", "Wandering Child"):
-                dialog.story_search.setText(query)
+                dialog.selection_panel.search.setText(query)
                 self.assertEqual(
-                    [not dialog.stories.item(row).isHidden() for row in range(2)],
+                    [
+                        not dialog.selection_panel.stories.item(row).isHidden()
+                        for row in range(2)
+                    ],
                     [False, True],
                 )
 
@@ -1772,7 +1925,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 job_store=PregenerationJobStore(root / "jobs"),
             )
             self.addCleanup(dialog.deleteLater)
-            group = dialog.stories.topLevelItem(2)
+            group = dialog.selection_panel.stories.topLevelItem(2)
 
             with patch.object(
                 dialog, "_selection_changed", wraps=dialog._selection_changed
@@ -1782,27 +1935,27 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertEqual(
                 dialog.selected_story_ids(), ("character-1", "character-2")
             )
-            dialog.story_search.setText("A Second Character Story")
+            dialog.selection_panel.search.setText("A Second Character Story")
             self.assertEqual(
-                dialog.clear_story_selection_button.text(), "Clear selection"
+                dialog.selection_panel.clear_selection.text(), "Clear selection"
             )
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             self.assertEqual(dialog.selected_story_ids(), ("character-1",))
             self.assertEqual(group.checkState(0), Qt.CheckState.Unchecked)
             group.setCheckState(0, Qt.CheckState.Checked)
             self.assertEqual(group.checkState(0), Qt.CheckState.Checked)
             group.setCheckState(0, Qt.CheckState.Unchecked)
             self.assertEqual(dialog.selected_story_ids(), ("character-1",))
-            dialog.clear_story_selection_button.click()
+            dialog.selection_panel.clear_selection.click()
             group.setCheckState(0, Qt.CheckState.Checked)
             self.assertEqual(dialog.selected_story_ids(), ("character-2",))
-            dialog.story_search.clear()
+            dialog.selection_panel.search.clear()
             self.assertEqual(group.checkState(0), Qt.CheckState.PartiallyChecked)
             group.setCheckState(0, Qt.CheckState.Checked)
             self.assertEqual(
                 dialog.selected_story_ids(), ("character-1", "character-2")
             )
-            dialog.story_search.clear()
+            dialog.selection_panel.search.clear()
             self.assertEqual(group.checkState(0), Qt.CheckState.Checked)
 
     def test_story_group_keyboard_and_refresh_preserve_expansion(self):
@@ -1818,18 +1971,20 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
             self.addCleanup(dialog.deleteLater)
             dialog.show()
-            group = dialog.stories.topLevelItem(2)
-            dialog.stories.setCurrentItem(group)
-            dialog.stories.setFocus()
-            QTest.keyClick(dialog.stories, Qt.Key.Key_Left)
+            group = dialog.selection_panel.stories.topLevelItem(2)
+            dialog.selection_panel.stories.setCurrentItem(group)
+            dialog.selection_panel.stories.setFocus()
+            QTest.keyClick(dialog.selection_panel.stories, Qt.Key.Key_Left)
             self.assertFalse(group.isExpanded())
-            QTest.keyClick(dialog.stories, Qt.Key.Key_Right)
+            QTest.keyClick(dialog.selection_panel.stories, Qt.Key.Key_Right)
             self.assertTrue(group.isExpanded())
-            QTest.keyClick(dialog.stories, Qt.Key.Key_Space)
+            QTest.keyClick(dialog.selection_panel.stories, Qt.Key.Key_Space)
             self.assertEqual(dialog.selected_story_ids(), ("character-1",))
             group.setExpanded(False)
             dialog._populate_stories(content)
-            self.assertFalse(dialog.stories.topLevelItem(2).isExpanded())
+            self.assertFalse(
+                dialog.selection_panel.stories.topLevelItem(2).isExpanded()
+            )
             self.assertEqual(dialog.selected_story_ids(), ("character-1",))
 
     def _open_story_library(self, *, prepared=False):
@@ -1865,9 +2020,9 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         content, dialog = self._nested_stage_dialog(
             root, thread_pool=ManualThreadPool()
         )
-        category = dialog.stories.topLevelItem(0)
+        category = dialog.selection_panel.stories.topLevelItem(0)
         story = category.child(0)
-        dialog.story_search.setText("Wandering Child")
+        dialog.selection_panel.search.setText("Wandering Child")
         self.assertTrue(story.child(0).isHidden())
         category.setCheckState(0, Qt.CheckState.Checked)
         self.assertEqual(category.checkState(0), Qt.CheckState.Checked)
@@ -1879,7 +2034,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         )
         category.setCheckState(0, Qt.CheckState.Unchecked)
         self.assertEqual(dialog.selected_story_ids(), ("story:stage:1",))
-        dialog.clear_story_selection_button.click()
+        dialog.selection_panel.clear_selection.click()
         category.setCheckState(0, Qt.CheckState.Checked)
         dialog.continue_button.click()
         self.assertEqual(dialog.job().selected_story_ids, ("story:stage:2",))
@@ -1894,7 +2049,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         )
         dialog.show()
         self.application.processEvents()
-        tree = dialog.stories
+        tree = dialog.selection_panel.stories
         story = tree.topLevelItem(0).child(0)
         cell = tree.visualRect(tree.indexFromItem(story, 0))
         QTest.mouseClick(
@@ -1904,12 +2059,17 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         )
         self.assertFalse(story.isExpanded())
         self.assertEqual(story.checkState(0), Qt.CheckState.Checked)
-        self.assertEqual(dialog.story_filter_status.text(), "2 of 2 episodes selected")
-        dialog.story_search.setText("Wandering Child")
+        self.assertEqual(
+            dialog.selection_panel.filter_status.text(), "2 of 2 episodes selected"
+        )
+        dialog.selection_panel.search.setText("Wandering Child")
         self.assertTrue(story.child(0).isHidden())
-        self.assertIn("1 selected episode is hidden", dialog.hidden_story_notice.text())
-        dialog.hidden_story_notice.click()
-        self.assertEqual(dialog.story_filter.currentData(), "selected")
+        self.assertIn(
+            "1 selected episode is hidden",
+            dialog.selection_panel.hidden_story_notice.text(),
+        )
+        dialog.selection_panel.hidden_story_notice.click()
+        self.assertEqual(dialog.selection_panel.status_filter.currentData(), "selected")
         self.assertFalse(story.child(0).isHidden())
         self.assertFalse(story.child(1).isHidden())
         dialog.continue_button.click()
@@ -1925,10 +2085,10 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         )
         dialog.show()
         self.application.processEvents()
-        tree = dialog.stories
+        tree = dialog.selection_panel.stories
         story = tree.topLevelItem(0).child(0)
         first, second = story.child(0), story.child(1)
-        self.assertTrue(dialog.story_selection_header.checkbox.isVisible())
+        self.assertTrue(dialog.selection_panel.header.checkbox.isVisible())
         self.assertTrue(first.flags() & Qt.ItemFlag.ItemIsUserCheckable)
         self.assertTrue(second.flags() & Qt.ItemFlag.ItemIsUserCheckable)
         QTest.mouseClick(
@@ -1947,10 +2107,12 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         tree.setCurrentItem(first)
         QTest.keyClick(tree, Qt.Key.Key_Space)
         self.assertEqual(dialog.selected_story_ids(), ("story:stage:2",))
-        self.assertEqual(dialog.story_filter_status.text(), "1 of 2 episodes selected")
+        self.assertEqual(
+            dialog.selection_panel.filter_status.text(), "1 of 2 episodes selected"
+        )
         self.assertEqual(story.checkState(0), Qt.CheckState.PartiallyChecked)
         self.assertEqual(
-            dialog.story_selection_header.checkbox.checkState(),
+            dialog.selection_panel.header.checkbox.checkState(),
             Qt.CheckState.PartiallyChecked,
         )
 
@@ -1961,8 +2123,10 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 pos=tree.visualRect(tree.indexFromItem(item, column)).center(),
             )
             self.assertEqual(dialog.selected_story_ids(), ("story:stage:2",))
-            self.assertEqual(dialog.viewed_story.toolTip(), item.toolTip(0))
-        self.assertEqual(dialog.viewed_selection.text(), "Not selected")
+            self.assertEqual(
+                dialog.selection_panel.viewed_story.toolTip(), item.toolTip(0)
+            )
+        self.assertEqual(dialog.selection_panel.viewed_selection.text(), "Not selected")
         self.assertIsNone(dialog.job())
         self.assertTrue(dialog.continue_button.isEnabled())
         dialog.continue_button.click()
@@ -1979,21 +2143,22 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         dashboard.show()
         dashboard.activateWindow()
         self.application.processEvents()
-        dialog.stories.setCurrentRow(0)
-        QTest.keyClick(dialog.stories, Qt.Key.Key_Space)
+        dialog.selection_panel.stories.setCurrentRow(0)
+        QTest.keyClick(dialog.selection_panel.stories, Qt.Key.Key_Space)
         self.assertTrue(dialog.continue_button.isEnabled())
         dialog.continue_button.setDefault(True)
         pressed = Mock()
         dialog.continue_button.pressed.connect(pressed)
-        search = dialog.story_search
+        search = dialog.selection_panel.search
         # Rhiannon also speaks in the first story, so that search has two matches.
         for query, expected_row in (("Wandering Child", 1), ("Rhiannon", 0)):
             search.setFocus()
             search.setText(query)
             QTest.keyClick(search, Qt.Key.Key_Return)
-            self.assertTrue(dialog.stories.hasFocus())
+            self.assertTrue(dialog.selection_panel.stories.hasFocus())
             self.assertIs(
-                dialog.stories.current_story_item(), dialog.stories.item(expected_row)
+                dialog.selection_panel.stories.current_story_item(),
+                dialog.selection_panel.stories.item(expected_row),
             )
             self.assertEqual(dialog.selected_story_ids(), ("main-1",))
             self.assertIsNone(dialog.job())
@@ -2010,12 +2175,14 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         dialog, pool = self._open_story_library(prepared=True)
         self.assertEqual(pool.tasks, [])
         self.assertEqual(dialog.continue_button.text(), "Start reading")
-        dialog.story_filter.setCurrentIndex(dialog.story_filter.findData("not_started"))
-        item = dialog.stories.item(0)
+        dialog.selection_panel.status_filter.setCurrentIndex(
+            dialog.selection_panel.status_filter.findData("not_started")
+        )
+        item = dialog.selection_panel.stories.item(0)
         self.assertTrue(item.isHidden())
-        self.assertTrue(dialog.hidden_story_notice.isVisible())
+        self.assertTrue(dialog.selection_panel.hidden_story_notice.isVisible())
         self.assertEqual(dialog.selected_story_ids(), ("main-1",))
-        self.assertTrue(dialog.story_details.isHidden())
+        self.assertTrue(dialog.selection_panel.story_details.isHidden())
         self.assertTrue(dialog.continue_button.isEnabled())
         self.assertEqual(dialog.continue_button.text(), "Start reading")
 
@@ -2034,7 +2201,8 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertFalse(dialog.continue_button.isEnabled())
             self.assertTrue(dialog.edit_story_voices.isHidden())
             self.assertIn(
-                "Stories: No stories selected.", plain_label_text(dialog.story_context)
+                "Stories: No stories selected.",
+                plain_label_text(dialog.progress_panel.story_context),
             )
 
     def test_preparing_one_story_creates_job_for_only_that_story(self):
@@ -2051,7 +2219,9 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
 
             self.assertIsNone(dialog.job())
             self.assertFalse(dialog.has_pending_work())
-            dialog.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
+            dialog.selection_panel.stories.item(0).setCheckState(
+                0, Qt.CheckState.Checked
+            )
             self.assertEqual(dialog.continue_button.text(), "Choose voices")
             self.assertTrue(dialog.edit_story_voices.isHidden())
             self.assertEqual(
@@ -2079,30 +2249,31 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                     self.application.processEvents(
                         QEventLoop.ProcessEventsFlag.AllEvents, 1000
                     )
-                    row_height = dialog.stories.visualItemRect(
-                        dialog.stories.topLevelItem(0)
+                    row_height = dialog.selection_panel.stories.visualItemRect(
+                        dialog.selection_panel.stories.topLevelItem(0)
                     ).height()
                     self.assertGreaterEqual(
-                        dialog.stories.viewport().height(), 5 * row_height
+                        dialog.selection_panel.stories.viewport().height(),
+                        5 * row_height,
                     )
                     self.assertLess(
-                        dialog.stories.geometry().bottom(),
-                        dialog.story_details.geometry().top(),
+                        dialog.selection_panel.stories.geometry().bottom(),
+                        dialog.selection_panel.story_details.geometry().top(),
                     )
                     self.assertGreaterEqual(
-                        dialog.story_filter_status.width(),
-                        dialog.story_filter_status.minimumSizeHint().width(),
+                        dialog.selection_panel.filter_status.width(),
+                        dialog.selection_panel.filter_status.minimumSizeHint().width(),
                     )
                     for widget in (
-                        dialog.engine_choice,
-                        dialog.viewed_story,
-                        dialog.viewed_selection,
-                        dialog.story_audio_status,
-                        dialog.selection_line_count,
-                        dialog.stories,
-                        dialog.story_selection_header.checkbox,
-                        dialog.story_filter_status,
-                        dialog.clear_story_selection_button,
+                        dialog.selection_panel.engine_choice,
+                        dialog.selection_panel.viewed_story,
+                        dialog.selection_panel.viewed_selection,
+                        dialog.selection_panel.story_audio_status,
+                        dialog.selection_panel.line_count,
+                        dialog.selection_panel.stories,
+                        dialog.selection_panel.header.checkbox,
+                        dialog.selection_panel.filter_status,
+                        dialog.selection_panel.clear_selection,
                         dialog.buttons,
                     ):
                         self.assertTrue(widget.isVisibleTo(dashboard))
@@ -2129,8 +2300,10 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 job_store=PregenerationJobStore(Path(temporary_directory) / "jobs"),
                 thread_pool=ManualThreadPool(),
             )
-            dialog.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
-            dialog.stories.setCurrentRow(0)
+            dialog.selection_panel.stories.item(0).setCheckState(
+                0, Qt.CheckState.Checked
+            )
+            dialog.selection_panel.stories.setCurrentRow(0)
             coverage = StoryAudioCoverage("Main story", None, missing=2)
             dialog._audio_index.entries["main-1"] = (
                 coverage,
@@ -2145,66 +2318,82 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dashboard.show()
             self.application.processEvents()
 
-            self.assertFalse(dialog.game_source_menu.isVisible())
-            self.assertTrue(dialog.selection_notice_scroll.isHidden())
+            self.assertFalse(dialog.selection_panel.game_source_menu.isVisible())
+            self.assertTrue(dialog.selection_panel.notice_scroll.isHidden())
             for widget in (
-                dialog.model_label,
-                dialog.engine_choice,
-                dialog.models_button,
-                dialog.story_audio_status,
+                dialog.selection_panel.model_label,
+                dialog.selection_panel.engine_choice,
+                dialog.selection_panel.models_button,
+                dialog.selection_panel.story_audio_status,
             ):
                 self.assertTrue(widget.isVisibleTo(dashboard))
-                self.assertFalse(dialog.selection_notice_scroll.isAncestorOf(widget))
+                self.assertFalse(
+                    dialog.selection_panel.notice_scroll.isAncestorOf(widget)
+                )
             self.assertEqual(
-                dialog.model_label.mapTo(dashboard, QPoint(0, 0)).x(),
-                dialog.game_source_button.mapTo(dashboard, QPoint(0, 0)).x(),
+                dialog.selection_panel.model_label.mapTo(dashboard, QPoint(0, 0)).x(),
+                dialog.selection_panel.game_source_button.mapTo(
+                    dashboard, QPoint(0, 0)
+                ).x(),
             )
             self.assertGreaterEqual(
-                dialog.story_audio_status.mapTo(dialog, QPoint(0, 0)).y(),
-                dialog.stories.mapTo(dialog, QPoint(0, 0)).y()
-                + dialog.stories.height(),
+                dialog.selection_panel.story_audio_status.mapTo(
+                    dialog, QPoint(0, 0)
+                ).y(),
+                dialog.selection_panel.stories.mapTo(dialog, QPoint(0, 0)).y()
+                + dialog.selection_panel.stories.height(),
             )
-            self.assertTrue(dialog.engine_choice.currentText())
-            self.assertFalse(dialog.narrator_panel.isVisibleTo(dashboard))
+            self.assertTrue(dialog.selection_panel.engine_choice.currentText())
+            self.assertFalse(
+                dialog.voice_confirmation.narrator_panel.isVisibleTo(dashboard)
+            )
             self.assertFalse(dialog.content_scroll.isVisibleTo(dashboard))
-            row_height = dialog.stories.visualItemRect(
-                dialog.stories.topLevelItem(0)
+            row_height = dialog.selection_panel.stories.visualItemRect(
+                dialog.selection_panel.stories.topLevelItem(0)
             ).height()
             self.assertGreater(row_height, 0)
-            self.assertGreaterEqual(dialog.stories.viewport().height(), 5 * row_height)
-            self.assertNotIn("story-index", dialog.source_summary.text())
-            dialog.story_selection_header.checkbox.click()
+            self.assertGreaterEqual(
+                dialog.selection_panel.stories.viewport().height(), 5 * row_height
+            )
+            self.assertNotIn(
+                "story-index", dialog.selection_panel.source_summary.text()
+            )
+            dialog.selection_panel.header.checkbox.click()
             self.application.processEvents()
-            self.assertTrue(dialog.selection_line_count.isVisibleTo(dashboard))
-            self.assertFalse(dialog.rematch_voices.isVisibleTo(dashboard))
-            self.assertTrue(dialog.engine_choice.isVisibleTo(dashboard))
+            self.assertTrue(dialog.selection_panel.line_count.isVisibleTo(dashboard))
+            self.assertFalse(
+                dialog.voice_confirmation.rematch_voices.isVisibleTo(dashboard)
+            )
+            self.assertTrue(dialog.selection_panel.engine_choice.isVisibleTo(dashboard))
             self.assertTrue(
-                dialog.story_filter_status.textInteractionFlags()
+                dialog.selection_panel.filter_status.textInteractionFlags()
                 & Qt.TextInteractionFlag.TextSelectableByKeyboard
             )
             self.assertTrue(
-                dialog.story_audio_status.textInteractionFlags()
+                dialog.selection_panel.story_audio_status.textInteractionFlags()
                 & Qt.TextInteractionFlag.TextSelectableByMouse
             )
             self.assertTrue(
                 all(
-                    "Audio needed" in dialog.stories.item(row).text(1)
-                    for row in range(dialog.stories.count())
+                    "Audio needed" in dialog.selection_panel.stories.item(row).text(1)
+                    for row in range(dialog.selection_panel.stories.count())
                 )
             )
             error = "unbroken-error-" * 12
             dialog._set_resume_error("Unable to save preparation", error)
             self.application.processEvents()
-            self.assertTrue(dialog.selection_notice_scroll.isVisibleTo(dashboard))
-            error_origin = dialog.selection_status.mapTo(
-                dialog.selection_notice_scroll.viewport(), QPoint(0, 0)
+            self.assertTrue(dialog.selection_panel.notice_scroll.isVisibleTo(dashboard))
+            error_origin = dialog.selection_panel.status.mapTo(
+                dialog.selection_panel.notice_scroll.viewport(), QPoint(0, 0)
             )
             self.assertGreaterEqual(error_origin.y(), 0)
             self.assertLess(
-                error_origin.y(), dialog.selection_notice_scroll.viewport().height()
+                error_origin.y(),
+                dialog.selection_panel.notice_scroll.viewport().height(),
             )
             self.assertEqual(
-                dialog.resume_status.text(), f"Unable to save preparation: {error}"
+                dialog.progress_panel.resume_status.text(),
+                f"Unable to save preparation: {error}",
             )
             dialog.copy_resume_error.click()
             self.assertEqual(
@@ -2227,8 +2416,10 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 thread_pool=ManualThreadPool(),
             )
             self.addCleanup(dialog.deleteLater)
-            dialog.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
-            dialog.stories.setCurrentRow(0)
+            dialog.selection_panel.stories.item(0).setCheckState(
+                0, Qt.CheckState.Checked
+            )
+            dialog.selection_panel.stories.setCurrentRow(0)
             coverage = StoryAudioCoverage("Main story", None, missing=2)
             dialog._audio_index.entries["main-1"] = (
                 coverage,
@@ -2237,7 +2428,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
             dialog._story_audio_changed()
             default_font = dialog.font()
-            dialog.stories.expandAll()
+            dialog.selection_panel.stories.expandAll()
             dialog.show()
 
             def assert_fixed_controls_visible():
@@ -2245,12 +2436,12 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                     QEventLoop.ProcessEventsFlag.AllEvents, 1000
                 )
                 for widget in (
-                    dialog.engine_choice,
-                    dialog.story_audio_status,
-                    dialog.selection_line_count,
-                    dialog.stories.viewport(),
-                    dialog.story_selection_header.checkbox,
-                    dialog.clear_story_selection_button,
+                    dialog.selection_panel.engine_choice,
+                    dialog.selection_panel.story_audio_status,
+                    dialog.selection_panel.line_count,
+                    dialog.selection_panel.stories.viewport(),
+                    dialog.selection_panel.header.checkbox,
+                    dialog.selection_panel.clear_selection,
                     dialog.continue_button,
                     dialog.cancel_button,
                 ):
@@ -2267,19 +2458,20 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                         self.assertLessEqual(
                             origin.y() + widget.height(), dialog.height()
                         )
-                index = dialog.stories.model().index(0, 0)
+                index = dialog.selection_panel.stories.model().index(0, 0)
                 row_heights = []
                 for _ in range(5):
                     self.assertTrue(index.isValid())
-                    rectangle = dialog.stories.visualRect(index)
+                    rectangle = dialog.selection_panel.stories.visualRect(index)
                     self.assertGreater(rectangle.height(), 0)
                     row_heights.append(rectangle.height())
                     self.assertLess(
-                        rectangle.bottom(), dialog.stories.viewport().height()
+                        rectangle.bottom(),
+                        dialog.selection_panel.stories.viewport().height(),
                     )
-                    index = dialog.stories.indexBelow(index)
+                    index = dialog.selection_panel.stories.indexBelow(index)
                 self.assertGreaterEqual(
-                    dialog.stories.viewport().height(), sum(row_heights)
+                    dialog.selection_panel.stories.viewport().height(), sum(row_heights)
                 )
 
             for width, height, large_text in (
@@ -2293,7 +2485,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                     font.setPointSize(22 if large_text else default_font.pointSize())
                     dialog.setFont(font)
                     dialog.resize(width, height)
-                    dialog.stories.verticalScrollBar().setValue(0)
+                    dialog.selection_panel.stories.verticalScrollBar().setValue(0)
                     self.application.processEvents()
                     assert_fixed_controls_visible()
 
@@ -2301,26 +2493,28 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                         "Unable to save preparation", "Preparation details\n" * 24
                     )
                     self.application.processEvents()
-                    self.assertTrue(dialog.selection_notice_scroll.isVisibleTo(dialog))
+                    self.assertTrue(
+                        dialog.selection_panel.notice_scroll.isVisibleTo(dialog)
+                    )
                     assert_fixed_controls_visible()
-                    scroll = dialog.selection_notice_scroll.verticalScrollBar()
+                    scroll = dialog.selection_panel.notice_scroll.verticalScrollBar()
                     self.assertGreater(scroll.maximum(), 0)
                     self.assertLessEqual(
-                        dialog.selection_notice_scroll.height(),
-                        dialog.selection_notice_scroll.maximumHeight(),
+                        dialog.selection_panel.notice_scroll.height(),
+                        dialog.selection_panel.notice_scroll.maximumHeight(),
                     )
                     scroll.setValue(scroll.maximum())
                     self.application.processEvents()
                     self.assertEqual(scroll.value(), scroll.maximum())
                     self.assertFalse(
-                        dialog.selection_notice_scroll.isAncestorOf(
-                            dialog.story_audio_status
+                        dialog.selection_panel.notice_scroll.isAncestorOf(
+                            dialog.selection_panel.story_audio_status
                         )
                     )
                     assert_fixed_controls_visible()
                     dialog._clear_resume_error()
                     self.application.processEvents()
-                    self.assertTrue(dialog.selection_notice_scroll.isHidden())
+                    self.assertTrue(dialog.selection_panel.notice_scroll.isHidden())
 
     def test_unstarted_story_selection_survives_close_without_creating_jobs(self):
         with TemporaryDirectory() as temporary_directory:
@@ -2339,10 +2533,14 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 return dialog
 
             first = reopen()
-            first.clear_story_selection_button.click()
+            first.selection_panel.clear_selection.click()
             self._source_actions(first)[1].trigger()
-            first.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
-            first.stories.item(1).setCheckState(0, Qt.CheckState.Unchecked)
+            first.selection_panel.stories.item(0).setCheckState(
+                0, Qt.CheckState.Checked
+            )
+            first.selection_panel.stories.item(1).setCheckState(
+                0, Qt.CheckState.Unchecked
+            )
             first.close()
             second = reopen()
             self.assertEqual(second.selected_story_ids(), ())
@@ -2367,7 +2565,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
             self.addCleanup(dialog.deleteLater)
             dialog.show()
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             self.assertTrue(dialog.continue_button.isEnabled())
             with patch.object(
                 store, "save_selection", side_effect=OSError("Disk is full")
@@ -2375,11 +2573,11 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 dialog.continue_button.click()
             self.application.processEvents()
             self.assertIsNone(dialog.job())
-            self.assertTrue(dialog.selection_status.isVisibleTo(dialog))
-            self.assertIn("Disk is full", dialog.selection_status.text())
+            self.assertTrue(dialog.selection_panel.status.isVisibleTo(dialog))
+            self.assertIn("Disk is full", dialog.selection_panel.status.text())
             dialog.continue_button.click()
             self.assertIsNotNone(dialog.job())
-            self.assertFalse(dialog.selection_status.isVisibleTo(dialog))
+            self.assertFalse(dialog.selection_panel.status.isVisibleTo(dialog))
             dialog.voice_runner.cancel()
             dialog.workflow.finish()
             dialog.close()
@@ -2393,7 +2591,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 AppSettings(), discovery=lambda: ContentDiscovery((content,))
             )
             self.addCleanup(dialog.deleteLater)
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             dialog.workflow.stage = PreparationStage.PLANNING_VOICES
             dialog._show_waiting_phase(
                 "Matching voices", "Please wait", "Nothing has been generated."
@@ -2407,9 +2605,9 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             ):
                 dialog._show_voice_confirmation(empty_voice_plan())
             self.application.processEvents()
-            self.assertTrue(dialog.selection_status.isVisibleTo(dialog))
+            self.assertTrue(dialog.selection_panel.status.isVisibleTo(dialog))
             self.assertIn(
-                "Voice data could not be read", dialog.selection_status.text()
+                "Voice data could not be read", dialog.selection_panel.status.text()
             )
             self.assertEqual(dialog.continue_button.text(), "Retry voice matching")
             self.assertEqual(
@@ -2434,14 +2632,14 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
             self.addCleanup(dialog.deleteLater)
             dialog.show()
-            dialog.clear_story_selection_button.click()
+            dialog.selection_panel.clear_selection.click()
             with patch.object(
                 store, "save_selection", side_effect=PermissionError("read only")
             ):
                 dialog._continue_requested()
                 self.assertIsNone(dialog.job())
-                self.assertIn("Unable to save", dialog.selection_status.text())
-                self.assertTrue(dialog.selection_status.isVisibleTo(dialog))
+                self.assertIn("Unable to save", dialog.selection_panel.status.text())
+                self.assertTrue(dialog.selection_panel.status.isVisibleTo(dialog))
                 with patch(
                     "vntts.pregeneration.ui.dialog.QMessageBox.question",
                     return_value=QMessageBox.StandardButton.Cancel,
@@ -2454,7 +2652,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertFalse(dialog.isVisible())
             self.assertEqual(store.selection_for_content(content), ())
             dialog.show()
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             with (
                 patch.object(
                     store, "save_selection", side_effect=PermissionError("read only")
@@ -2485,9 +2683,11 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
             self.addCleanup(dialog.deleteLater)
             self.assertEqual(dialog.selected_story_ids(), ())
-            self.assertEqual(dialog.stories.count(), len(content.selections))
-            self.assertIn("Unable to restore", dialog.selection_status.text())
-            self.assertIn("back up", dialog.selection_status.text())
+            self.assertEqual(
+                dialog.selection_panel.stories.count(), len(content.selections)
+            )
+            self.assertIn("Unable to restore", dialog.selection_panel.status.text())
+            self.assertIn("back up", dialog.selection_panel.status.text())
             self.assertFalse(dialog.continue_button.isEnabled())
             self.assertFalse(dialog.edit_story_voices.isEnabled())
             dialog._continue_requested()
@@ -2513,7 +2713,10 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
             self.addCleanup(dialog.deleteLater)
             dialog.show()
-            main, other = dialog.stories.item(0), dialog.stories.item(1)
+            main, other = (
+                dialog.selection_panel.stories.item(0),
+                dialog.selection_panel.stories.item(1),
+            )
             main.setCheckState(0, Qt.CheckState.Checked)
             dialog._audio_index.entries["rhiannon"] = (
                 StoryAudioCoverage("Rhiannon", None, generated=1),
@@ -2522,36 +2725,45 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
             dialog._refresh_story_statuses()
             action = dialog.continue_button.text()
-            lines = dialog.selection_line_count.text()
-            dialog.stories.setCurrentItem(other, 1)
+            lines = dialog.selection_panel.line_count.text()
+            dialog.selection_panel.stories.setCurrentItem(other, 1)
             self.application.processEvents()
-            self.assertTrue(dialog.story_details.isVisible())
-            self.assertIn(other.text(0), dialog.viewed_story.accessibleName())
-            self.assertIn(title, dialog.viewed_story.toolTip())
-            self.assertNotIn(title, dialog.viewed_story.text())
-            self.assertEqual(dialog.viewed_selection.text(), "Not selected")
-            self.assertIn("1 saved recording", dialog.story_audio_status.text())
+            self.assertTrue(dialog.selection_panel.story_details.isVisible())
+            self.assertIn(
+                other.text(0), dialog.selection_panel.viewed_story.accessibleName()
+            )
+            self.assertIn(title, dialog.selection_panel.viewed_story.toolTip())
+            self.assertNotIn(title, dialog.selection_panel.viewed_story.text())
+            self.assertEqual(
+                dialog.selection_panel.viewed_selection.text(), "Not selected"
+            )
+            self.assertIn(
+                "1 saved recording", dialog.selection_panel.story_audio_status.text()
+            )
             self.assertEqual(dialog.selected_story_ids(), ("main-1",))
-            self.assertEqual(dialog.selection_line_count.text(), lines)
+            self.assertEqual(dialog.selection_panel.line_count.text(), lines)
             self.assertEqual(dialog.continue_button.text(), action)
 
-            QTest.keyClick(dialog.stories, Qt.Key.Key_Space)
-            self.assertEqual(dialog.viewed_selection.text(), "Selected")
+            QTest.keyClick(dialog.selection_panel.stories, Qt.Key.Key_Space)
+            self.assertEqual(dialog.selection_panel.viewed_selection.text(), "Selected")
             self.assertEqual(dialog.selected_story_ids(), ("main-1", "rhiannon"))
-            dialog.story_search.setText("MAIN STORY")
-            self.assertTrue(dialog.story_details.isHidden())
+            dialog.selection_panel.search.setText("MAIN STORY")
+            self.assertTrue(dialog.selection_panel.story_details.isHidden())
             self.assertIn(
-                "1 selected story is hidden", dialog.hidden_story_notice.text()
+                "1 selected story is hidden",
+                dialog.selection_panel.hidden_story_notice.text(),
             )
-            dialog.stories.setCurrentItem(main)
-            dialog.story_selection_header.checkbox.click()
-            self.assertEqual(dialog.viewed_selection.text(), "Not selected")
+            dialog.selection_panel.stories.setCurrentItem(main)
+            dialog.selection_panel.header.checkbox.click()
+            self.assertEqual(
+                dialog.selection_panel.viewed_selection.text(), "Not selected"
+            )
             self.assertEqual(dialog.selected_story_ids(), ("rhiannon",))
-            dialog.clear_story_selection_button.click()
+            dialog.selection_panel.clear_selection.click()
             self.assertEqual(dialog.selected_story_ids(), ())
             self.assertFalse(dialog.continue_button.isEnabled())
-            dialog.stories.setCurrentItem(main.parent())
-            self.assertTrue(dialog.story_details.isHidden())
+            dialog.selection_panel.stories.setCurrentItem(main.parent())
+            self.assertTrue(dialog.selection_panel.story_details.isHidden())
 
     def test_highlighting_unchecked_stories_does_not_queue_audio_checks(self):
         with TemporaryDirectory() as directory:
@@ -2566,12 +2778,12 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
             self.addCleanup(dialog.deleteLater)
             dialog.show()
-            for row in range(dialog.stories.count()):
-                dialog.stories.setCurrentRow(row)
+            for row in range(dialog.selection_panel.stories.count()):
+                dialog.selection_panel.stories.setCurrentRow(row)
                 QTest.qWait(1)
                 self.assertEqual(pool.tasks, [])
                 self.assertFalse(dialog.audio_index_runner.active)
-                self.assertTrue(dialog.story_audio_status.isHidden())
+                self.assertTrue(dialog.selection_panel.story_audio_status.isHidden())
             self.assertEqual(dialog.selected_story_ids(), ())
             self.assertFalse(dialog.continue_button.isEnabled())
             self.assertIsNone(dialog.job())
@@ -2586,15 +2798,17 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 job_store=PregenerationJobStore(root / "jobs"),
             )
             self.addCleanup(dialog.deleteLater)
-            dialog.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
+            dialog.selection_panel.stories.item(0).setCheckState(
+                0, Qt.CheckState.Checked
+            )
             dialog._job = dialog.job_store.create_or_resume(content, ("main-1",))
             error = RuntimeError("Qwen could not prepare the reference")
             dialog._set_resume_error("Unable to prepare", error)
             dialog._preparation_paused("Preparation paused", error)
             self.assertEqual(dialog._audio_index.entries, {})
-            self.assertIn(str(error), dialog.resume_status.text())
+            self.assertIn(str(error), dialog.progress_panel.resume_status.text())
             self.assertNotIn(
-                "Saved audio needs attention", dialog.selection_status.text()
+                "Saved audio needs attention", dialog.selection_panel.status.text()
             )
 
     def test_ready_filter_and_actions_use_catalog_even_without_a_previous_selection(
@@ -2628,8 +2842,13 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
             self.addCleanup(dialog.deleteLater)
             self.assertEqual(dialog.selected_story_ids(), ())
-            dialog.story_filter.setCurrentIndex(dialog.story_filter.findData("ready"))
-            first, second = dialog.stories.item(0), dialog.stories.item(1)
+            dialog.selection_panel.status_filter.setCurrentIndex(
+                dialog.selection_panel.status_filter.findData("ready")
+            )
+            first, second = (
+                dialog.selection_panel.stories.item(0),
+                dialog.selection_panel.stories.item(1),
+            )
             self.assertFalse(first.isHidden())
             self.assertFalse(second.isHidden())
             self.assertEqual(second.text(1), "Ready with live speech")
@@ -2638,11 +2857,12 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 "story_audio",
                 side_effect=AssertionError("selection query"),
             ):
-                dialog.stories.setCurrentItem(second)
+                dialog.selection_panel.stories.setCurrentItem(second)
                 self.assertIn(
-                    "1 line uses live speech", dialog.story_audio_status.text()
+                    "1 line uses live speech",
+                    dialog.selection_panel.story_audio_status.text(),
                 )
-                dialog.story_selection_header.checkbox.click()
+                dialog.selection_panel.header.checkbox.click()
                 self.assertEqual(dialog.continue_button.text(), "View results")
                 first.setCheckState(0, Qt.CheckState.Unchecked)
                 first.setCheckState(0, Qt.CheckState.Checked)
@@ -2693,7 +2913,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         jobs.catalog.mark_audio_cleared({other.job_id})
         dialog.refresh()
         self.assertEqual(dialog.continue_button.text(), "Choose voices")
-        self.assertEqual(dialog.stories.item(0).text(1), "Audio needed")
+        self.assertEqual(dialog.selection_panel.stories.item(0).text(1), "Audio needed")
 
     def test_incomplete_recordings_offer_resume_even_if_every_line_has_a_take(self):
         root = Path(self.enterContext(TemporaryDirectory()))
@@ -2707,7 +2927,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             thread_pool=ManualThreadPool(),
         )
         self.addCleanup(dialog.deleteLater)
-        self.assertEqual(dialog.stories.item(0).text(1), "Audio needed")
+        self.assertEqual(dialog.selection_panel.stories.item(0).text(1), "Audio needed")
         jobs.catalog.save_story_audio(
             content.catalog_story_index_sha256,
             job.job_id,
@@ -2715,7 +2935,9 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             [("main-1", 1, 1, 0, 0, 0, 0, False)],
         )
         dialog.refresh()
-        self.assertEqual(dialog.stories.item(0).text(1), "Some audio saved")
+        self.assertEqual(
+            dialog.selection_panel.stories.item(0).text(1), "Some audio saved"
+        )
         self.assertEqual(dialog.continue_button.text(), "Resume generation")
 
     def test_active_preparation_and_shared_progress_report_saved_counts_and_failure(
@@ -2732,14 +2954,17 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 thread_pool=pool,
             )
             self.addCleanup(dialog.deleteLater)
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             self.assertEqual(dialog.continue_button.text(), "Choose voices")
             updates = []
             dialog.phaseChanged.connect(updates.append)
             dialog.continue_button.click()
             self.assertTrue(dialog.continue_button.isHidden())
             self.assertTrue(
-                all("Preparing" in dialog.stories.item(row).text(1) for row in range(2))
+                all(
+                    "Preparing" in dialog.selection_panel.stories.item(row).text(1)
+                    for row in range(2)
+                )
             )
             dialog._generation_input = SimpleNamespace(progress_items=3)
             dialog._render_generation_progress(
@@ -2747,15 +2972,19 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
             self.assertIn("2 of 3 lines processed", updates[-1])
             self.assertIn("Failed: 1", updates[-1])
-            self.assertEqual(dialog.progress_story_readiness.topLevelItemCount(), 2)
             self.assertEqual(
-                dialog.progress_story_readiness.topLevelItem(0).text(1), "-"
+                dialog.progress_panel.story_readiness.topLevelItemCount(), 2
+            )
+            self.assertEqual(
+                dialog.progress_panel.story_readiness.topLevelItem(0).text(1), "-"
             )
             dialog._voice_plan_finished(
                 None, ValueError("No character references. Import the game again.")
             )
             self.application.processEvents()
-            self.assertIn("Audio needed", dialog.stories.item(0).text(1))
+            self.assertIn(
+                "Audio needed", dialog.selection_panel.stories.item(0).text(1)
+            )
             self.assertIn("No character references", updates[-1])
             self.assertEqual(dialog.continue_button.text(), "Resume generation")
             self.assertEqual(
@@ -2786,11 +3015,11 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
 
             self.assertIn(
                 "all remaining lines are playable from the current line",
-                dialog.progress_story_readiness.topLevelItem(0).toolTip(1),
+                dialog.progress_panel.story_readiness.topLevelItem(0).toolTip(1),
             )
             self.assertIn(
                 "all remaining lines are playable from the current line",
-                dialog.progress_story_readiness.topLevelItem(0).toolTip(1),
+                dialog.progress_panel.story_readiness.topLevelItem(0).toolTip(1),
             )
 
     def test_unreported_readiness_uses_placeholders_for_stories_and_chapters(self):
@@ -2803,15 +3032,16 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog._show_phase(
                 "Generating offline audio", "", "Finished lines are saved."
             )
-            parent = dialog.progress_story_readiness.topLevelItem(0)
+            parent = dialog.progress_panel.story_readiness.topLevelItem(0)
             self.assertEqual(parent.text(1), "-")
             self.assertEqual(parent.child(0).text(1), "-")
             self.assertEqual(parent.child(0).text(2), "")
             self.assertIn("not been reported", parent.toolTip(1))
             self.assertEqual(
-                dialog.progress_story_readiness_label.text(), "Reading availability"
+                dialog.progress_panel.story_readiness_label.text(),
+                "Reading availability",
             )
-            self.assertTrue(dialog.progress_read_hint.isHidden())
+            self.assertTrue(dialog.progress_panel.read_hint.isHidden())
             dialog.workflow.finish()
             dialog.close()
 
@@ -2830,7 +3060,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 ready_line_ids=(first.line_ids[0], second.line_ids[0])
             )
             dialog._render_progress_story_readiness()
-            tree = dialog.progress_story_readiness
+            tree = dialog.progress_panel.story_readiness
             self.assertEqual(tree.topLevelItemCount(), 1)
             parent = tree.topLevelItem(0)
             self.assertEqual(parent.text(0), "A Story")
@@ -2842,11 +3072,16 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertEqual(parent.child(1).text(1), "1/1")
             self.assertTrue(parent.isExpanded())
             self.assertEqual(
-                dialog.progress_story_readiness_label.text(), "1 of 2 chapters ready"
+                dialog.progress_panel.story_readiness_label.text(),
+                "1 of 2 chapters ready",
             )
-            self.assertEqual(dialog.progress_game_title.text(), content.display_name)
-            self.assertEqual(dialog.progress_selected_stories.text(), "1 story")
-            self.assertEqual(dialog.progress_selected_chapters.text(), "2 chapters")
+            self.assertEqual(
+                dialog.progress_panel.game_title.text(), content.display_name
+            )
+            self.assertEqual(dialog.progress_panel.selected_stories.text(), "1 story")
+            self.assertEqual(
+                dialog.progress_panel.selected_chapters.text(), "2 chapters"
+            )
             dialog.show()
             tree.setFocus()
             tree.setCurrentItem(parent)
@@ -2893,7 +3128,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             root, thread_pool=ManualThreadPool()
         )
         first, second = content.selections
-        parent = dialog.stories.topLevelItem(0).child(0)
+        parent = dialog.selection_panel.stories.topLevelItem(0).child(0)
         parent.setCheckState(0, Qt.CheckState.Checked)
         selected = dialog.selected_story_ids()
         dialog._job = dialog.job_store.create_or_resume(content, selected)
@@ -2912,21 +3147,21 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             OfflineGenerationProgress(generated=2, ready_line_ids=first.line_ids[1:]),
             None,
         )
-        tree = dialog.progress_story_readiness
+        tree = dialog.progress_panel.story_readiness
         story = tree.topLevelItem(0)
         self.assertEqual(
-            dialog.progress_story_readiness_label.text(), "0 of 2 chapters ready"
+            dialog.progress_panel.story_readiness_label.text(), "0 of 2 chapters ready"
         )
         self.assertEqual(story.child(0).text(2), "Waiting at start")
-        self.assertIn("may pause", dialog.progress_read_hint.text())
+        self.assertIn("may pause", dialog.progress_panel.read_hint.text())
         self.assertTrue(dialog.play_ready_button.isEnabled())
         dialog._progress_finished(
             OfflineGenerationProgress(generated=2, ready_line_ids=second.line_ids), None
         )
         self.assertEqual(
-            dialog.progress_story_readiness_label.text(), "1 of 2 chapters ready"
+            dialog.progress_panel.story_readiness_label.text(), "1 of 2 chapters ready"
         )
-        self.assertIn("generation continues", dialog.progress_read_hint.text())
+        self.assertIn("generation continues", dialog.progress_panel.read_hint.text())
         self.assertEqual(story.text(2), "Waiting at selected start")
         self.assertEqual(story.child(1).text(2), "All lines")
         self.assertFalse(story.child(1).icon(1).isNull())
@@ -2938,11 +3173,11 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         dialog.readingLineObserved.emit(second.line_ids[0], "digest")
         self.application.processEvents()
         self.assertEqual(story.text(2), "1 from current line")
-        self.assertIn("Reading in progress", dialog.progress_read_hint.text())
+        self.assertIn("Reading in progress", dialog.progress_panel.read_hint.text())
         dialog._progress_finished(OfflineGenerationProgress(available=False), None)
         self.assertEqual(story.text(1), "-")
         self.assertFalse(dialog.play_ready_button.isEnabled())
-        self.assertTrue(dialog.progress_read_hint.isHidden())
+        self.assertTrue(dialog.progress_panel.read_hint.isHidden())
         dialog.workflow.finish()
         dialog._stop_generation_progress()
 
@@ -2981,7 +3216,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 dialog.readingRequested.connect(reading)
                 dialog._show_generation_results(pack)
 
-                parent = dialog.progress_story_readiness.topLevelItem(0)
+                parent = dialog.progress_panel.story_readiness.topLevelItem(0)
                 reading.assert_not_called()
                 self.assertTrue(dialog.play_ready_button.isVisibleTo(dialog))
                 self.assertNotIn(
@@ -2991,10 +3226,10 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 reading.assert_called_once_with(False)
                 self.assertEqual(parent.text(1), f"{len(ready)}/3")
                 self.assertEqual(
-                    dialog.progress_story_readiness_label.text(),
+                    dialog.progress_panel.story_readiness_label.text(),
                     f"{2 - live} of 2 chapters ready",
                 )
-                self.assertTrue(dialog.progress_read_hint.isHidden())
+                self.assertTrue(dialog.progress_panel.read_hint.isHidden())
                 self.assertEqual(
                     parent.text(2),
                     "1 from selected start" if live else "All selected lines",
@@ -3027,7 +3262,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 thread_pool=ManualThreadPool(),
             )
             self.addCleanup(dialog.deleteLater)
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             dialog._job = dialog.job_store.create_or_resume(
                 content, dialog.selected_story_ids()
             )
@@ -3041,26 +3276,26 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.application.processEvents()
             self.assertFalse(dialog.selection_panel.isVisibleTo(dialog))
             self.assertTrue(dialog.progress_panel.isVisibleTo(dialog))
-            self.assertTrue(dialog.resume_status.isVisibleTo(dialog))
-            self.assertIn("Disk is full", dialog.resume_status.text())
+            self.assertTrue(dialog.progress_panel.resume_status.isVisibleTo(dialog))
+            self.assertIn("Disk is full", dialog.progress_panel.resume_status.text())
             self.assertTrue(
                 dialog.content_scroll.viewport()
                 .rect()
                 .contains(
-                    dialog.resume_status.mapTo(
+                    dialog.progress_panel.resume_status.mapTo(
                         dialog.content_scroll.viewport(),
-                        dialog.resume_status.rect().bottomRight(),
+                        dialog.progress_panel.resume_status.rect().bottomRight(),
                     )
                 )
             )
             self.assertTrue(dialog.copy_resume_error.isVisibleTo(dialog))
-            self.assertTrue(dialog.progress_change_selection.isVisibleTo(dialog))
+            self.assertTrue(dialog.progress_panel.change_selection.isVisibleTo(dialog))
             self.assertEqual(dialog.continue_button.text(), "Resume generation")
             self.assertEqual(
                 dialog.continue_button.property("vnttsActionIcon"), "wand-sparkles"
             )
             saved_job = dialog.job().job_id
-            dialog.progress_change_selection.click()
+            dialog.progress_panel.change_selection.click()
             self.assertTrue(dialog.selection_panel.isVisibleTo(dialog))
             self.assertFalse(dialog.progress_panel.isVisibleTo(dialog))
             self.assertIsNone(dialog.generation_input())
@@ -3079,7 +3314,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 ready_line_ids=second.line_ids
             )
             dialog._render_progress_story_readiness()
-            parent = dialog.progress_story_readiness.topLevelItem(0)
+            parent = dialog.progress_panel.story_readiness.topLevelItem(0)
             self.assertEqual(parent.text(1), "1/1")
             self.assertEqual(parent.childCount(), 1)
             self.assertEqual(parent.child(0).text(0), "Episode 2: The Wandering Child")
@@ -3103,8 +3338,12 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 thread_pool=pool,
             )
             self.addCleanup(dialog.deleteLater)
-            dialog.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
-            dialog.stories.item(1).setCheckState(0, Qt.CheckState.Unchecked)
+            dialog.selection_panel.stories.item(0).setCheckState(
+                0, Qt.CheckState.Checked
+            )
+            dialog.selection_panel.stories.item(1).setCheckState(
+                0, Qt.CheckState.Unchecked
+            )
             ready = StoryAudioCoverage(
                 "Main Story 1", jobs.root / "active.json", original=1, generated=1
             )
@@ -3124,10 +3363,14 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertTrue(dialog.edit_story_voices.isHidden())
             dialog._set_discovery_loading(False)
             self.assertTrue(dialog.edit_story_voices.isVisibleTo(dialog))
-            dialog.stories.item(1).setCheckState(0, Qt.CheckState.Checked)
+            dialog.selection_panel.stories.item(1).setCheckState(
+                0, Qt.CheckState.Checked
+            )
             self.assertEqual(dialog.continue_button.text(), "Resume generation")
             self.assertTrue(dialog.edit_story_voices.isVisibleTo(dialog))
-            dialog.stories.item(1).setCheckState(0, Qt.CheckState.Unchecked)
+            dialog.selection_panel.stories.item(1).setCheckState(
+                0, Qt.CheckState.Unchecked
+            )
             key = "main-1"
             dialog._audio_index.entries[key] = (ready, None, None)
             dialog._selection_changed()
@@ -3187,9 +3430,13 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 thread_pool=pool,
             )
             self.addCleanup(dialog.deleteLater)
-            dialog.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
-            dialog.stories.item(1).setCheckState(0, Qt.CheckState.Unchecked)
-            dialog.stories.setCurrentRow(0)
+            dialog.selection_panel.stories.item(0).setCheckState(
+                0, Qt.CheckState.Checked
+            )
+            dialog.selection_panel.stories.item(1).setCheckState(
+                0, Qt.CheckState.Unchecked
+            )
+            dialog.selection_panel.stories.setCurrentRow(0)
             key = "main-1"
             ready = dialog._audio_index.entries[key][1]
             library = VoiceLibrary(root / "voice-library")
@@ -3220,12 +3467,15 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                     self.assertIs(dialog.settings, generation)
                     self.assertEqual(dialog._can_start_reading(), not blocked)
                     self.assertEqual(
-                        dialog.stories.item(0).data(0, Qt.ItemDataRole.UserRole + 2),
+                        dialog.selection_panel.stories.item(0).data(
+                            0, Qt.ItemDataRole.UserRole + 2
+                        ),
                         "attention" if blocked else "ready",
                     )
                     if blocked:
                         self.assertNotIn(
-                            "No live speech needed", dialog.story_audio_status.text()
+                            "No live speech needed",
+                            dialog.selection_panel.story_audio_status.text(),
                         )
                         if changed.get("audio_source_policy") == "live-tts-only":
                             warning = 'Select "Prepared audio, then live TTS"'
@@ -3233,14 +3483,16 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                             warning = "Set speech speed to 100%"
                         else:
                             warning = "live speech for the narrator"
-                        self.assertIn(warning, dialog.story_audio_status.text())
+                        self.assertIn(
+                            warning, dialog.selection_panel.story_audio_status.text()
+                        )
                     self.assertIs(dialog._audio_index.entries[key][1], ready)
                     self.assertEqual(
-                        dialog.use_prepared_narrator.isHidden(),
+                        dialog.selection_panel.use_prepared_narrator.isHidden(),
                         not changed.get("force_live_narrator"),
                     )
                     if changed.get("force_live_narrator"):
-                        dialog.use_prepared_narrator.click()
+                        dialog.selection_panel.use_prepared_narrator.click()
                         recover.assert_called_once_with()
             dialog.apply_playback_settings(
                 settings.updated(audio_source_policy="live-tts-only")
@@ -3254,7 +3506,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog._render_story_audio(
                 generated_for_other_roles, generated_for_other_roles, None
             )
-            self.assertTrue(dialog.use_prepared_narrator.isHidden())
+            self.assertTrue(dialog.selection_panel.use_prepared_narrator.isHidden())
             dialog.close()
 
     def test_changed_character_default_prepares_new_inputs_only_for_selected_story(
@@ -3337,7 +3589,9 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 thread_pool=pool,
             )
             self.addCleanup(dialog.deleteLater)
-            dialog.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
+            dialog.selection_panel.stories.item(0).setCheckState(
+                0, Qt.CheckState.Checked
+            )
             dialog.edit_story_voices.click()
             self.run_next_task(pool)
             self.run_next_task(pool)
@@ -3403,7 +3657,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 job_store=PregenerationJobStore(root / "jobs"),
             )
             self.addCleanup(dialog.deleteLater)
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             plan = SimpleNamespace(
                 synthesis_backend="pocket-tts", synthesis_model="pocket-tts"
             )
@@ -3445,7 +3699,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog._voice_plan = plan
             dialog.workflow.stage = PreparationStage.GENERATING
             with pocket_model_readiness(True):
-                dialog.pocket_setup.refresh()
+                dialog.selection_panel.pocket_setup.refresh()
             self.assertIs(dialog.voice_plan(), plan)
             dialog.workflow.finish()
 
@@ -3501,9 +3755,13 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
             self.addCleanup(preparation.deleteLater)
             self.assertIs(preparation.playback_settings, original)
-            preparation.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
-            preparation.stories.item(1).setCheckState(0, Qt.CheckState.Unchecked)
-            preparation.stories.setCurrentRow(0)
+            preparation.selection_panel.stories.item(0).setCheckState(
+                0, Qt.CheckState.Checked
+            )
+            preparation.selection_panel.stories.item(1).setCheckState(
+                0, Qt.CheckState.Unchecked
+            )
+            preparation.selection_panel.stories.setCurrentRow(0)
             ready = StoryAudioCoverage(
                 "Main Story 1", root / "active.json", original=1, generated=1
             )
@@ -3547,7 +3805,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 preparation._story_audio_changed()
                 self.assertIn(
                     'Select "Prepared audio, then live TTS"',
-                    preparation.story_audio_status.text(),
+                    preparation.selection_panel.story_audio_status.text(),
                 )
                 self.run_next_task(pool)
                 plan = SimpleNamespace(
@@ -3666,12 +3924,14 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertEqual(
                 dialog.current_content().story_index, source_path.resolve()
             )
-            self.assertIn("2 stories", dialog.source_summary.text())
-            self.assertEqual(dialog.stories.count(), 2)
-            self.assertIn("Audio needed", dialog.stories.item(0).text(1))
+            self.assertIn("2 stories", dialog.selection_panel.source_summary.text())
+            self.assertEqual(dialog.selection_panel.stories.count(), 2)
+            self.assertIn(
+                "Audio needed", dialog.selection_panel.stories.item(0).text(1)
+            )
             self.assertIn(
                 "Audio needed",
-                dialog.stories.item(1).text(1),
+                dialog.selection_panel.stories.item(1).text(1),
             )
             dialog.close()
             dialog.deleteLater()
@@ -3722,23 +3982,24 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog.show()
             self.application.processEvents()
 
-            self.assertEqual(dialog.stories.count(), 2)
-            dialog.story_selection_header.checkbox.click()
+            self.assertEqual(dialog.selection_panel.stories.count(), 2)
+            dialog.selection_panel.header.checkbox.click()
             self.assertTrue(
                 all(
-                    dialog.stories.item(row).checkState(0) == Qt.CheckState.Checked
-                    for row in range(dialog.stories.count())
+                    dialog.selection_panel.stories.item(row).checkState(0)
+                    == Qt.CheckState.Checked
+                    for row in range(dialog.selection_panel.stories.count())
                 )
             )
-            self.assertEqual(dialog.selection_line_count.text(), "3 lines")
-            self.assertTrue(dialog.selection_notice_scroll.isHidden())
+            self.assertEqual(dialog.selection_panel.line_count.text(), "3 lines")
+            self.assertTrue(dialog.selection_panel.notice_scroll.isHidden())
 
             dialog.continue_button.click()
             self.assertTrue(dialog.workflow.matching_voices)
-            self.assertFalse(dialog.stories.isEnabled())
+            self.assertFalse(dialog.selection_panel.stories.isEnabled())
             self.assertEqual(dialog.cancel_button.text(), "Cancel voice matching")
             self.assertEqual(
-                dialog.progress_phase.text(), "Checking generation progress"
+                dialog.progress_panel.phase.text(), "Checking generation progress"
             )
             self.run_next_task(pool)
 
@@ -3750,7 +4011,8 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertIsNot(dialog.workflow.stage, PreparationStage.PREPARING_INPUTS)
             self.assertTrue(dialog.workflow.awaiting_confirmation)
             self.assertEqual(
-                dialog._generation_values["To generate"][1].text(), "2 lines"
+                dialog.voice_confirmation._generation_values["To generate"][1].text(),
+                "2 lines",
             )
             generator.generate.assert_not_called()
             with patch.object(
@@ -3760,7 +4022,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertTrue(dialog.workflow.awaiting_confirmation)
             self.assertIsNot(dialog.workflow.stage, PreparationStage.GENERATING)
             self.assertIn(
-                "Disk is full", dialog.voice_confirmation_status.toPlainText()
+                "Disk is full", dialog.voice_confirmation.status.toPlainText()
             )
             dialog.continue_button.click()
             self.assertIs(dialog.workflow.stage, PreparationStage.GENERATING)
@@ -3814,8 +4076,8 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 thread_pool=pool,
             )
             self.addCleanup(dialog.deleteLater)
-            for index in range(dialog.stories.count()):
-                dialog.stories.item(index).setCheckState(
+            for index in range(dialog.selection_panel.stories.count()):
+                dialog.selection_panel.stories.item(index).setCheckState(
                     0,
                     Qt.CheckState.Checked
                     if index + 1 in chapters
@@ -3826,7 +4088,8 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 self.run_next_task(pool)
                 self.run_next_task(pool)
                 self.assertIsNotNone(
-                    dialog.generation_input(), dialog.resume_status.text()
+                    dialog.generation_input(),
+                    dialog.progress_panel.resume_status.text(),
                 )
                 if not dialog.workflow.awaiting_confirmation:
                     previews.assert_not_called()
@@ -3844,34 +4107,37 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         subset.close()
         expanded, pool = open_chapters(1, 2, 3)
         self.assertTrue(expanded.workflow.awaiting_confirmation)
-        self.assertEqual(expanded.voice_routes.count(), 1)
+        self.assertEqual(expanded.voice_confirmation.routes.count(), 1)
         self.assertEqual(
-            expanded.voice_routes.item(0).data(Qt.ItemDataRole.UserRole), "Guest"
+            expanded.voice_confirmation.routes.item(0).data(Qt.ItemDataRole.UserRole),
+            "Guest",
         )
-        self.assertTrue(expanded.narrator_panel.isHidden())
+        self.assertTrue(expanded.voice_confirmation.narrator_panel.isHidden())
         self._voice_library.select("Guest", route="voice", source_id="preset:marius")
         with patch.object(expanded.summary_voice_preview, "prepare"):
             expanded.apply_narrator_settings(expanded.settings, voice_changed=True)
             self.run_next_task(pool)
             self.run_next_task(pool)
         self.assertTrue(expanded.workflow.awaiting_confirmation)
-        self.assertEqual(expanded.voice_routes.count(), 1)
+        self.assertEqual(expanded.voice_confirmation.routes.count(), 1)
         self.assertEqual(
-            expanded.voice_routes.item(0).data(Qt.ItemDataRole.UserRole), "Guest"
+            expanded.voice_confirmation.routes.item(0).data(Qt.ItemDataRole.UserRole),
+            "Guest",
         )
         expanded.input_store.confirm(expanded.generation_input())
         expanded.close()
         self._voice_library.select("Rhiannon", route="voice", source_id="preset:alba")
         changed, _ = open_chapters(1, 3)
         self.assertTrue(changed.workflow.awaiting_confirmation)
-        self.assertEqual(changed.voice_routes.count(), 1)
+        self.assertEqual(changed.voice_confirmation.routes.count(), 1)
         self.assertEqual(
-            changed.voice_routes.item(0).data(Qt.ItemDataRole.UserRole), "Rhiannon"
+            changed.voice_confirmation.routes.item(0).data(Qt.ItemDataRole.UserRole),
+            "Rhiannon",
         )
         changed.close()
         editor, _ = open_chapters(1, 3, edit=True)
-        self.assertEqual(editor.voice_routes.count(), 2)
-        self.assertFalse(editor.narrator_panel.isHidden())
+        self.assertEqual(editor.voice_confirmation.routes.count(), 2)
+        self.assertFalse(editor.voice_confirmation.narrator_panel.isHidden())
         editor.close()
 
     def test_reopened_preparation_reuses_only_confirmed_unchanged_inputs(self):
@@ -3907,8 +4173,12 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                         thread_pool=pool,
                     )
                     self.addCleanup(dialog.deleteLater)
-                    dialog.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
-                    dialog.stories.item(1).setCheckState(0, Qt.CheckState.Unchecked)
+                    dialog.selection_panel.stories.item(0).setCheckState(
+                        0, Qt.CheckState.Checked
+                    )
+                    dialog.selection_panel.stories.item(1).setCheckState(
+                        0, Qt.CheckState.Unchecked
+                    )
                     with patch.object(dialog.summary_voice_preview, "prepare"):
                         if rematch:
                             ready = StoryAudioCoverage(
@@ -3933,12 +4203,12 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                         self.run_next_task(pool)
                         self.run_next_task(pool)
                         if rematch:
-                            dialog.more_voice_actions_toggle.click()
+                            dialog.voice_confirmation.more_voice_actions_toggle.click()
                             with patch(
                                 "vntts.pregeneration.ui.dialog.QMessageBox.question",
                                 return_value=QMessageBox.StandardButton.Yes,
                             ):
-                                dialog.rematch_voices.click()
+                                dialog.voice_confirmation.rematch_voices.click()
                             self.run_next_task(pool)
                             self.run_next_task(pool)
                     return dialog, pool
@@ -3981,7 +4251,10 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 if reason == "edit-voices":
                     self.assertEqual(second.step.text(), "Choose voices")
                     self.assertEqual(
-                        second._generation_values["To generate"][1].text(), "1 line"
+                        second.voice_confirmation._generation_values["To generate"][
+                            1
+                        ].text(),
+                        "1 line",
                     )
                     second.generation.recovery.generate_and_recover.assert_not_called()
                     second.continue_button.click()
@@ -4018,7 +4291,9 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
 
             self.assertEqual(len(self._source_actions(dialog)), 1)
             self.assertEqual(dialog.selected_story_ids(), ("rhiannon",))
-            self.assertIn("Audio needed", dialog.stories.item(1).text(1))
+            self.assertIn(
+                "Audio needed", dialog.selection_panel.stories.item(1).text(1)
+            )
             dialog.deleteLater()
 
     def test_progress_card_polls_durable_counts_during_slow_generation(self):
@@ -4059,22 +4334,22 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
 
             dialog._start_generation_progress()
             generator.inspect_progress.assert_not_called()
-            self.assertFalse(dialog.progress_counts.isVisibleTo(dialog))
-            self.assertFalse(dialog.progress_counts.text())
-            self.assertIn("Waiting for progress", dialog.progress_timing.text())
-            self.assertEqual(dialog.progress_bar.maximum(), 0)
+            self.assertFalse(dialog.progress_panel.counts.isVisibleTo(dialog))
+            self.assertFalse(dialog.progress_panel.counts.text())
+            self.assertIn("Waiting for progress", dialog.progress_panel.timing.text())
+            self.assertEqual(dialog.progress_panel.bar.maximum(), 0)
             dialog._poll_generation_progress()
             self.assertEqual(len(pool.tasks), 1)
             self.run_next_task(pool)
-            self.assertEqual(dialog.results_summary.counts["Queued"], 4)
-            self.assertIn("0 of 4", plain_label_text(dialog.progress_counts))
+            self.assertEqual(dialog.progress_panel.results_summary.counts["Queued"], 4)
+            self.assertIn("0 of 4", plain_label_text(dialog.progress_panel.counts))
             self.assertIn("saved", dialog.progress_cancel_consequence.text())
-            self.assertIn("RTX 2070 SUPER", dialog.progress_runtime.text())
-            self.assertFalse(dialog.progress_runtime.isVisible())
-            dialog.progress_details_toggle.click()
-            self.assertTrue(dialog.progress_runtime.isVisible())
-            dialog.progress_details_toggle.click()
-            self.assertFalse(dialog.progress_runtime.isVisible())
+            self.assertIn("RTX 2070 SUPER", dialog.progress_panel.runtime.text())
+            self.assertFalse(dialog.progress_panel.runtime.isVisible())
+            dialog.progress_panel.details_toggle.click()
+            self.assertTrue(dialog.progress_panel.runtime.isVisible())
+            dialog.progress_panel.details_toggle.click()
+            self.assertFalse(dialog.progress_panel.runtime.isVisible())
             self.assertEqual(dialog.play_ready_button.text(), "Read")
             self.assertEqual(
                 dialog.play_ready_button.accessibleName(),
@@ -4089,14 +4364,18 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog._poll_generation_progress()
             self.run_next_task(pool)
 
-            self.assertEqual(dialog.results_summary.counts["Queued"], 1)
-            self.assertEqual(dialog.progress_phase.text(), "Checking generated audio")
+            self.assertEqual(dialog.progress_panel.results_summary.counts["Queued"], 1)
+            self.assertEqual(
+                dialog.progress_panel.phase.text(), "Checking generated audio"
+            )
             self.assertIn(
                 "Last confirmed compute: GPU: RTX 2070 SUPER",
-                dialog.progress_runtime.text(),
+                dialog.progress_panel.runtime.text(),
             )
-            self.assertEqual(dialog.results_summary.counts["Generated audio"], 2)
-            self.assertEqual(dialog.results_summary.counts["Failed"], 1)
+            self.assertEqual(
+                dialog.progress_panel.results_summary.counts["Generated audio"], 2
+            )
+            self.assertEqual(dialog.progress_panel.results_summary.counts["Failed"], 1)
             self.assertIn(
                 "only unfinished lines", dialog.progress_cancel_consequence.text()
             )
@@ -4194,7 +4473,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
 
         report()
-        self.assertIn("confirm CPU/GPU", dialog.progress_runtime.text())
+        self.assertIn("confirm CPU/GPU", dialog.progress_panel.runtime.text())
         for unconfirmed in (
             "Loading MOSS Local v1.5: GPU backbone; audio model/codec on CPU.",
             "Compute device: unknown (not reported by the engine yet).",
@@ -4203,43 +4482,46 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         ):
             with self.subTest(unconfirmed=unconfirmed):
                 report(unconfirmed)
-                self.assertEqual(dialog.progress_runtime.text(), unconfirmed)
+                self.assertEqual(dialog.progress_panel.runtime.text(), unconfirmed)
                 report()
-                self.assertIn("confirm CPU/GPU", dialog.progress_runtime.text())
+                self.assertIn("confirm CPU/GPU", dialog.progress_panel.runtime.text())
 
         # Real Qwen state alternates METAL, active=None, then a new worker PID.
         report("Compute: METAL", phase="generating")
         expected = "Last confirmed compute: METAL"
-        self.assertEqual(dialog.progress_runtime.text(), expected)
+        self.assertEqual(dialog.progress_panel.runtime.text(), expected)
         report()
-        self.assertEqual(dialog.progress_runtime.text(), expected)
+        self.assertEqual(dialog.progress_panel.runtime.text(), expected)
         report(phase="generating")
-        self.assertEqual(dialog.progress_runtime.text(), expected)
+        self.assertEqual(dialog.progress_panel.runtime.text(), expected)
         report("Compute: CPU (fallback: GPU allocation failed)")
         self.assertEqual(
-            dialog.progress_runtime.text(),
+            dialog.progress_panel.runtime.text(),
             "Last confirmed compute: CPU (fallback: GPU allocation failed)",
         )
         report()
-        self.assertIn("fallback: GPU allocation failed", dialog.progress_runtime.text())
+        self.assertIn(
+            "fallback: GPU allocation failed", dialog.progress_panel.runtime.text()
+        )
         dialog._progress_finished(None, OSError("cannot read current progress"))
         self.assertEqual(
-            dialog.progress_runtime.text(), "Generation device: report unavailable."
+            dialog.progress_panel.runtime.text(),
+            "Generation device: report unavailable.",
         )
         report()
-        self.assertIn("confirm CPU/GPU", dialog.progress_runtime.text())
+        self.assertIn("confirm CPU/GPU", dialog.progress_panel.runtime.text())
 
         report("GPU: RTX test (37 GPU layers); auxiliary: CPU")
-        self.assertNotIn("37 GPU layers", dialog.progress_runtime.text())
-        self.assertIn("37 GPU layers", dialog.progress_runtime.toolTip())
+        self.assertNotIn("37 GPU layers", dialog.progress_panel.runtime.text())
+        self.assertIn("37 GPU layers", dialog.progress_panel.runtime.toolTip())
         dialog._stop_generation_progress()
-        self.assertFalse(dialog.progress_runtime.text())
+        self.assertFalse(dialog.progress_panel.runtime.text())
         dialog._generation_input = SimpleNamespace(progress_items=4)
         dialog._start_generation_progress()
         dialog.progress_timer.stop()
         report()
-        self.assertIn("confirm CPU/GPU", dialog.progress_runtime.text())
-        self.assertNotIn("RTX test", dialog.progress_runtime.text())
+        self.assertIn("confirm CPU/GPU", dialog.progress_panel.runtime.text())
+        self.assertNotIn("RTX test", dialog.progress_panel.runtime.text())
         dialog.workflow.finish()
         dialog._stop_generation_progress()
         dialog.close()
@@ -4268,7 +4550,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 generator=Mock(),
             )
             self.addCleanup(dialog.deleteLater)
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             dialog._job = dialog.job_store.create_or_resume(
                 content, tuple(s.selection_id for s in selections)
             )
@@ -4289,19 +4571,23 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog.resize(620, 440)
             dialog.show()
             self.application.processEvents()
-            self.assertEqual(dialog.progress_story_readiness.topLevelItemCount(), 8)
-            self.assertGreater(dialog.progress_counts.width(), 0)
-            self.assertGreater(dialog.progress_game_title.width(), 0)
-            self.assertTrue(
-                dialog.results_summary.labels["Fallback to live TTS"].isHidden()
-            )
-            self.assertTrue(dialog.progress_bar.isHidden())
             self.assertEqual(
-                plain_label_text(dialog.progress_counts).count("12 of 80"), 1
+                dialog.progress_panel.story_readiness.topLevelItemCount(), 8
             )
-            self.assertFalse(dialog.results_summary.isHidden())
-            self.assertFalse(dialog.resume_status.isVisibleTo(dialog))
-            self.assertFalse(dialog.progress_configuration.isVisibleTo(dialog))
+            self.assertGreater(dialog.progress_panel.counts.width(), 0)
+            self.assertGreater(dialog.progress_panel.game_title.width(), 0)
+            self.assertTrue(
+                dialog.progress_panel.results_summary.labels[
+                    "Fallback to live TTS"
+                ].isHidden()
+            )
+            self.assertTrue(dialog.progress_panel.bar.isHidden())
+            self.assertEqual(
+                plain_label_text(dialog.progress_panel.counts).count("12 of 80"), 1
+            )
+            self.assertFalse(dialog.progress_panel.results_summary.isHidden())
+            self.assertFalse(dialog.progress_panel.resume_status.isVisibleTo(dialog))
+            self.assertFalse(dialog.progress_panel.configuration.isVisibleTo(dialog))
             self.assertTrue(dialog.play_ready_button.isVisibleTo(dialog))
             self.assertTrue(dialog.play_ready_button.isEnabled())
             for action in (dialog.play_ready_button, dialog.cancel_button):
@@ -4314,13 +4600,13 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertFalse(
                 dialog.content_scroll.isAncestorOf(dialog.progress_cancel_consequence)
             )
-            row = dialog.progress_story_readiness.topLevelItem(4)
-            dialog.progress_story_readiness.setCurrentItem(row)
+            row = dialog.progress_panel.story_readiness.topLevelItem(4)
+            dialog.progress_panel.story_readiness.setCurrentItem(row)
             dialog._render_generation_progress(progress)
-            self.assertIs(dialog.progress_story_readiness.currentItem(), row)
-            dialog.progress_details_toggle.click()
+            self.assertIs(dialog.progress_panel.story_readiness.currentItem(), row)
+            dialog.progress_panel.details_toggle.click()
             self.application.processEvents()
-            self.assertTrue(dialog.progress_configuration.isVisibleTo(dialog))
+            self.assertTrue(dialog.progress_panel.configuration.isVisibleTo(dialog))
             dialog.workflow.finish()
             dialog._return_to_story_selection()
             self.assertFalse(dialog.progress_cancel_consequence.isVisibleTo(dialog))
@@ -4352,15 +4638,15 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 None,
             )
             self.assertIn("37 GPU layers", dialog._full_generation_details())
-            self.assertNotIn("37 GPU layers", dialog.progress_runtime.text())
+            self.assertNotIn("37 GPU layers", dialog.progress_panel.runtime.text())
             dialog._progress_finished(None, ValueError("temporary report failure"))
             self.assertNotIn("RTX test", dialog._full_generation_details())
             dialog._cancel_or_reject()
             dialog.show()
             self.application.processEvents()
-            self.assertFalse(dialog.resume_status.isVisibleTo(dialog))
-            self.assertIn("Cancelling generation", dialog.progress_phase.text())
-            self.assertEqual(dialog.progress_bar.maximum(), 0)
+            self.assertFalse(dialog.progress_panel.resume_status.isVisibleTo(dialog))
+            self.assertIn("Cancelling generation", dialog.progress_panel.phase.text())
+            self.assertEqual(dialog.progress_panel.bar.maximum(), 0)
             self.assertFalse(dialog.cancel_button.isEnabled())
             self.assertNotIn("RTX test", dialog._full_generation_details())
             dialog.workflow.finish()
@@ -4381,28 +4667,38 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 root / "output", root / "state.json", 2, 1, 0
             )
             dialog._generation_finished(result, None)
-            self.assertEqual(dialog.progress_phase.text(), "Recovering failed lines")
-            self.assertTrue(dialog.progress_bar.isHidden())
-            self.assertEqual(dialog.progress_counts.text(), "3 of 3 lines processed")
-            self.assertEqual(dialog.results_summary.counts["Failed"], 1)
+            self.assertEqual(
+                dialog.progress_panel.phase.text(), "Recovering failed lines"
+            )
+            self.assertTrue(dialog.progress_panel.bar.isHidden())
+            self.assertEqual(
+                dialog.progress_panel.counts.text(), "3 of 3 lines processed"
+            )
+            self.assertEqual(dialog.progress_panel.results_summary.counts["Failed"], 1)
 
             dialog._progress_finished(
                 OfflineGenerationProgress(generated=2, failed=1), None
             )
 
-            self.assertTrue(dialog.progress_bar.isHidden())
-            self.assertIn("3 of 3 lines processed", dialog.progress_counts.text())
-            self.assertEqual(dialog.results_summary.counts["Failed"], 1)
-            self.assertNotIn("final checks", plain_label_text(dialog.progress_timing))
+            self.assertTrue(dialog.progress_panel.bar.isHidden())
+            self.assertIn("3 of 3 lines processed", dialog.progress_panel.counts.text())
+            self.assertEqual(dialog.progress_panel.results_summary.counts["Failed"], 1)
+            self.assertNotIn(
+                "final checks", plain_label_text(dialog.progress_panel.timing)
+            )
 
             dialog._progress_finished(OfflineGenerationProgress(generated=3), None)
 
-            self.assertTrue(dialog.progress_bar.isHidden())
+            self.assertTrue(dialog.progress_panel.bar.isHidden())
             self.assertEqual(
-                plain_label_text(dialog.progress_counts), "3 of 3 lines processed"
+                plain_label_text(dialog.progress_panel.counts), "3 of 3 lines processed"
             )
-            self.assertTrue(dialog.results_summary.labels["Failed"].isHidden())
-            self.assertNotIn("final checks", plain_label_text(dialog.progress_timing))
+            self.assertTrue(
+                dialog.progress_panel.results_summary.labels["Failed"].isHidden()
+            )
+            self.assertNotIn(
+                "final checks", plain_label_text(dialog.progress_panel.timing)
+            )
             dialog.workflow.finish()
             dialog.close()
 
@@ -4421,7 +4717,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 publisher=publisher,
             )
             self.addCleanup(dialog.deleteLater)
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             dialog._job = dialog.job_store.create_or_resume(
                 content, dialog.selected_story_ids()
             )
@@ -4437,7 +4733,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 generated=3, ready_line_ids=("reverse1999:1",)
             )
             dialog._render_generation_progress(dialog._progress_snapshot)
-            dialog._set_progress_timing(
+            dialog.progress_panel.set_timing(
                 "Generation processed; final checks may still be needed."
             )
             result = OfflineGenerationResult(
@@ -4447,22 +4743,26 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
 
             dialog._generation_finished(result, None)
 
-            self.assertEqual(dialog.progress_phase.text(), "Saving generated audio")
-            self.assertEqual(dialog.progress_bar.maximum(), 0)
-            self.assertTrue(dialog.progress_bar.isVisibleTo(dialog))
+            self.assertEqual(
+                dialog.progress_panel.phase.text(), "Saving generated audio"
+            )
+            self.assertEqual(dialog.progress_panel.bar.maximum(), 0)
+            self.assertTrue(dialog.progress_panel.bar.isVisibleTo(dialog))
             for label in (
-                dialog.progress_counts,
-                dialog.progress_timing,
+                dialog.progress_panel.counts,
+                dialog.progress_panel.timing,
             ):
                 self.assertFalse(label.isVisibleTo(dialog))
                 self.assertFalse(label.text())
             self.assertTrue(dialog.play_ready_button.isEnabled())
-            self.assertIn("1/", dialog.progress_story_readiness.topLevelItem(0).text(1))
+            self.assertIn(
+                "1/", dialog.progress_panel.story_readiness.topLevelItem(0).text(1)
+            )
             self.run_next_task(pool)
 
-            self.assertEqual(dialog.progress_phase.text(), "Final save paused")
-            self.assertFalse(dialog.progress_bar.isVisibleTo(dialog))
-            self.assertIn("Disk is full", dialog.resume_status.text())
+            self.assertEqual(dialog.progress_panel.phase.text(), "Final save paused")
+            self.assertFalse(dialog.progress_panel.bar.isVisibleTo(dialog))
+            self.assertIn("Disk is full", dialog.progress_panel.resume_status.text())
             self.assertIn(
                 "retry the final save", dialog.progress_cancel_consequence.text()
             )
@@ -4498,9 +4798,9 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         )
         self.assertTrue(dialog.continue_button.isHidden())
         self.assertEqual(dialog.cancel_button.text(), "Close")
-        self.assertEqual(dialog.results_summary.total.text(), "5 lines")
+        self.assertEqual(dialog.progress_panel.results_summary.total.text(), "5 lines")
         self.assertEqual(
-            list(dialog.results_summary.counts.items()),
+            list(dialog.progress_panel.results_summary.counts.items()),
             [
                 ("Game audio", 1),
                 ("Skipped audio events", 1),
@@ -4510,10 +4810,14 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         )
         self.assertIn(
             "Sound-only events",
-            dialog.results_summary.labels["Skipped audio events"].toolTip(),
+            dialog.progress_panel.results_summary.labels[
+                "Skipped audio events"
+            ].toolTip(),
         )
-        self.assertFalse(dialog.results_summary.isHidden())
-        self.assertTrue(dialog.results_summary.labels["Queued"].isHidden())
+        self.assertFalse(dialog.progress_panel.results_summary.isHidden())
+        self.assertTrue(
+            dialog.progress_panel.results_summary.labels["Queued"].isHidden()
+        )
         dialog.close()
 
     def test_progress_eta_errors_and_stale_results_do_not_mislead(self):
@@ -4544,36 +4848,42 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog.workflow.stage = PreparationStage.GENERATING
             dialog._start_generation_progress()
             self.run_next_task(pool)
-            self.assertTrue(dialog.progress_timing.isHidden())
+            self.assertTrue(dialog.progress_panel.timing.isHidden())
             self.assertNotIn(
-                "Last progress change", plain_label_text(dialog.progress_timing)
+                "Last progress change", plain_label_text(dialog.progress_panel.timing)
             )
             clock.return_value = 31
             dialog._refresh_progress_timing()
-            self.assertIn("31s ago", plain_label_text(dialog.progress_timing))
-            self.assertFalse(dialog.progress_timing.isHidden())
+            self.assertIn("31s ago", plain_label_text(dialog.progress_panel.timing))
+            self.assertFalse(dialog.progress_panel.timing.isHidden())
             clock.return_value = 60
             dialog._poll_generation_progress()
             self.run_next_task(pool)
-            self.assertIn("4 min", plain_label_text(dialog.progress_timing))
+            self.assertIn("4 min", plain_label_text(dialog.progress_panel.timing))
             dialog._poll_generation_progress()
             self.run_next_task(pool)
             self.assertIn(
-                "Progress unavailable", plain_label_text(dialog.progress_timing)
+                "Progress unavailable", plain_label_text(dialog.progress_panel.timing)
             )
-            self.assertEqual(dialog.results_summary.counts["Generated audio"], 52)
+            self.assertEqual(
+                dialog.progress_panel.results_summary.counts["Generated audio"], 52
+            )
             dialog._poll_generation_progress()
             self.run_next_task(pool)
             self.assertIn(
-                "Waiting for progress", plain_label_text(dialog.progress_timing)
+                "Waiting for progress", plain_label_text(dialog.progress_panel.timing)
             )
-            self.assertEqual(dialog.results_summary.counts["Generated audio"], 52)
+            self.assertEqual(
+                dialog.progress_panel.results_summary.counts["Generated audio"], 52
+            )
             dialog._poll_generation_progress()
             dialog._stop_generation_progress()
             dialog.workflow.finish()
             self.run_next_task(pool)
-            self.assertEqual(dialog.results_summary.counts["Generated audio"], 52)
-            self.assertEqual(plain_label_text(dialog.progress_timing), "")
+            self.assertEqual(
+                dialog.progress_panel.results_summary.counts["Generated audio"], 52
+            )
+            self.assertEqual(plain_label_text(dialog.progress_panel.timing), "")
             dialog.deleteLater()
 
     def test_reused_lines_keep_one_overall_counter_and_eta_starts_at_first_poll(self):
@@ -4600,25 +4910,35 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             clock.return_value = 120
             self.run_next_task(pool)
 
-            self.assertEqual(dialog.results_summary.counts["Queued"], 305)
-            self.assertEqual(dialog.results_summary.counts["Generated audio"], 192)
             self.assertEqual(
-                plain_label_text(dialog.progress_counts), "192 of 497 lines processed"
+                dialog.progress_panel.results_summary.counts["Queued"], 305
             )
-            self.assertNotIn("reused", plain_label_text(dialog.progress_counts).lower())
-            self.assertNotIn("About", plain_label_text(dialog.progress_timing))
+            self.assertEqual(
+                dialog.progress_panel.results_summary.counts["Generated audio"], 192
+            )
+            self.assertEqual(
+                plain_label_text(dialog.progress_panel.counts),
+                "192 of 497 lines processed",
+            )
+            self.assertNotIn(
+                "reused", plain_label_text(dialog.progress_panel.counts).lower()
+            )
+            self.assertNotIn("About", plain_label_text(dialog.progress_panel.timing))
 
             clock.return_value = 180
             dialog._poll_generation_progress()
             self.run_next_task(pool)
 
-            self.assertEqual(dialog.results_summary.counts["Generated audio"], 290)
             self.assertEqual(
-                plain_label_text(dialog.progress_counts), "290 of 497 lines processed"
+                dialog.progress_panel.results_summary.counts["Generated audio"], 290
+            )
+            self.assertEqual(
+                plain_label_text(dialog.progress_panel.counts),
+                "290 of 497 lines processed",
             )
             self.assertIn(
                 "About 2 min of generation left",
-                plain_label_text(dialog.progress_timing),
+                plain_label_text(dialog.progress_panel.timing),
             )
             dialog.workflow.finish()
             dialog._stop_generation_progress()
@@ -4641,22 +4961,24 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             OfflineGenerationProgress(generated=2, other_terminal=1), None
         )
 
-        self.assertEqual(dialog.results_summary.counts["Queued"], 1)
+        self.assertEqual(dialog.progress_panel.results_summary.counts["Queued"], 1)
         self.assertIn(
-            "3 of 4 lines processed", plain_label_text(dialog.progress_counts)
+            "3 of 4 lines processed", plain_label_text(dialog.progress_panel.counts)
         )
-        self.assertNotIn("final checks", plain_label_text(dialog.progress_timing))
+        self.assertNotIn("final checks", plain_label_text(dialog.progress_panel.timing))
 
         dialog._progress_finished(
             OfflineGenerationProgress(generated=3, other_terminal=1), None
         )
 
-        self.assertEqual(dialog.results_summary.counts["Queued"], 0)
+        self.assertEqual(dialog.progress_panel.results_summary.counts["Queued"], 0)
         self.assertIn(
-            "4 of 4 lines processed", plain_label_text(dialog.progress_counts)
+            "4 of 4 lines processed", plain_label_text(dialog.progress_panel.counts)
         )
-        self.assertEqual(dialog.results_summary.counts["Skipped audio events"], 1)
-        self.assertIn("final checks", plain_label_text(dialog.progress_timing))
+        self.assertEqual(
+            dialog.progress_panel.results_summary.counts["Skipped audio events"], 1
+        )
+        self.assertIn("final checks", plain_label_text(dialog.progress_panel.timing))
         dialog.workflow.finish()
         dialog._stop_generation_progress()
         dialog.close()
@@ -4683,7 +5005,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         dialog.workflow.stage = PreparationStage.GENERATING
         dialog._start_generation_progress()
         dialog.progress_timer.stop()
-        summary = dialog.results_summary
+        summary = dialog.progress_panel.results_summary
         dialog.resize(620, 440)
         dialog.show()
         self.application.processEvents()
@@ -4691,8 +5013,8 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertGreaterEqual(
                 caption.height(), caption.heightForWidth(caption.width())
             )
-        self.assertTrue(dialog.progress_bar.isHidden())
-        self.assertEqual(dialog.progress_counts.text(), "8 of 10 lines processed")
+        self.assertTrue(dialog.progress_panel.bar.isHidden())
+        self.assertEqual(dialog.progress_panel.counts.text(), "8 of 10 lines processed")
         self.assertEqual(
             summary.counts,
             {
@@ -4731,7 +5053,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             None,
         )
 
-        self.assertEqual(dialog.progress_counts.text(), "9 of 10 lines processed")
+        self.assertEqual(dialog.progress_panel.counts.text(), "9 of 10 lines processed")
         self.assertEqual(summary.counts["Skipped audio events"], 1)
         self.assertEqual(summary.counts["Fallback to live TTS"], 2)
         self.assertEqual(summary.counts["Generated audio"], 3)
@@ -4802,9 +5124,11 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertEqual(dialog.selected_story_ids(), ("rhiannon",))
             self.assertIn(
                 "Audio needed",
-                dialog.stories.item(1).text(1),
+                dialog.selection_panel.stories.item(1).text(1),
             )
-            self.assertIn("Audio needed", dialog.stories.item(0).text(1))
+            self.assertIn(
+                "Audio needed", dialog.selection_panel.stories.item(0).text(1)
+            )
             dialog.deleteLater()
 
     def test_each_dialogue_is_recovered_before_pack_publication(self):
@@ -4853,7 +5177,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 thread_pool=pool,
             )
 
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             dialog.continue_button.click()
             self.run_next_task(pool)
             self.run_next_task(pool)
@@ -4872,23 +5196,31 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertEqual(dialog.job().status, "prepared")
             self.assertTrue(
                 all(
-                    "Audio needed" in dialog.stories.item(row).text(1)
-                    for row in range(dialog.stories.count())
+                    "Audio needed" in dialog.selection_panel.stories.item(row).text(1)
+                    for row in range(dialog.selection_panel.stories.count())
                 )
             )
             self.assertTrue(dialog.selection_panel.isHidden())
             self.assertEqual(dialog.step.text(), "Generation results")
             self.assertEqual(
-                dialog.progress_phase.text(),
+                dialog.progress_panel.phase.text(),
                 "Audio saved",
             )
-            self.assertEqual(dialog.results_summary.counts["Game audio"], 1)
-            self.assertEqual(dialog.results_summary.counts["Generated audio"], 2)
-            self.assertEqual(dialog.results_summary.counts["Fallback to live TTS"], 1)
-            self.assertTrue(dialog.results_summary.labels["Queued"].isHidden())
+            self.assertEqual(
+                dialog.progress_panel.results_summary.counts["Game audio"], 1
+            )
+            self.assertEqual(
+                dialog.progress_panel.results_summary.counts["Generated audio"], 2
+            )
+            self.assertEqual(
+                dialog.progress_panel.results_summary.counts["Fallback to live TTS"], 1
+            )
+            self.assertTrue(
+                dialog.progress_panel.results_summary.labels["Queued"].isHidden()
+            )
             self.assertTrue(dialog.continue_button.isHidden())
-            self.assertFalse(dialog.progress_counts.text())
-            self.assertFalse(dialog.progress_runtime.toolTip())
+            self.assertFalse(dialog.progress_panel.counts.text())
+            self.assertFalse(dialog.progress_panel.runtime.toolTip())
             dialog.cancel_button.click()
             self.assertEqual(dialog.result(), QDialog.DialogCode.Rejected)
             dialog.deleteLater()
@@ -4904,7 +5236,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 thread_pool=ManualThreadPool(),
                 generator=Mock(),
             )
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             dialog._job = dialog.job_store.create_or_resume(
                 content, dialog.selected_story_ids()
             )
@@ -4941,9 +5273,13 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
 
             dialog._recovery_finished(result, None)
 
-            self.assertEqual(dialog.progress_phase.text(), "Automatic recovery paused")
-            self.assertIn("not complete", dialog.resume_status.text())
-            self.assertEqual(dialog.results_summary.counts["Generated audio"], 2)
+            self.assertEqual(
+                dialog.progress_panel.phase.text(), "Automatic recovery paused"
+            )
+            self.assertIn("not complete", dialog.progress_panel.resume_status.text())
+            self.assertEqual(
+                dialog.progress_panel.results_summary.counts["Generated audio"], 2
+            )
             self.assertIsNot(dialog.workflow.stage, PreparationStage.PUBLISHING_PACK)
             self.assertTrue(dialog.play_ready_button.isEnabled())
             reading = Mock()
@@ -4960,19 +5296,21 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         )
         self.addCleanup(dialog.deleteLater)
 
-        self.assertTrue(dialog.game_source_button.isVisibleTo(dialog))
+        self.assertTrue(dialog.selection_panel.game_source_button.isVisibleTo(dialog))
         self.assertEqual(self._source_actions(dialog), [])
         for action in (
-            dialog.detect_game_action,
-            dialog.import_game_folder_action,
-            dialog.import_index_action,
+            dialog.selection_panel.detect_game_action,
+            dialog.selection_panel.import_game_folder_action,
+            dialog.selection_panel.import_index_action,
         ):
-            self.assertIn(action, dialog.game_source_menu.actions())
+            self.assertIn(action, dialog.selection_panel.game_source_menu.actions())
             self.assertTrue(action.isVisible())
-        self.assertTrue(dialog.source_status.isVisibleTo(dialog))
-        self.assertIn("Importer is not installed", dialog.source_status.text())
+        self.assertTrue(dialog.selection_panel.source_status.isVisibleTo(dialog))
+        self.assertIn(
+            "Importer is not installed", dialog.selection_panel.source_status.text()
+        )
         self.assertFalse(dialog.continue_button.isEnabled())
-        self.assertTrue(dialog.import_index_action.isEnabled())
+        self.assertTrue(dialog.selection_panel.import_index_action.isEnabled())
 
     def test_installed_game_import_runs_off_ui_thread_and_adds_content(self):
         with TemporaryDirectory() as temporary_directory:
@@ -4998,9 +5336,9 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 dialog.voice_planner.cached = PreparedCandidates(
                     "stale-job", Path("stale-voices.json")
                 )
-                dialog.import_game_folder_action.trigger()
+                dialog.selection_panel.import_game_folder_action.trigger()
             self.assertIs(dialog.workflow.stage, PreparationStage.IMPORTING)
-            self.assertFalse(dialog.game_source_button.isEnabled())
+            self.assertFalse(dialog.selection_panel.game_source_button.isEnabled())
             self.assertEqual(dialog.cancel_button.text(), "Cancel import")
             self.assertEqual(len(pool.tasks), 1)
 
@@ -5013,8 +5351,8 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertIsNot(dialog.workflow.stage, PreparationStage.IMPORTING)
             self.assertIsNone(dialog.voice_planner.cached)
             self.assertEqual(len(self._source_actions(dialog)), 1)
-            self.assertEqual(dialog.stories.count(), 2)
-            self.assertIn("successfully", dialog.source_status.text())
+            self.assertEqual(dialog.selection_panel.stories.count(), 2)
+            self.assertIn("successfully", dialog.selection_panel.source_status.text())
             dialog.deleteLater()
 
     def test_import_cancel_waits_for_worker_terminal_result(self):
@@ -5036,15 +5374,17 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             thread_pool=pool,
         )
 
-        dialog.detect_game_action.trigger()
+        dialog.selection_panel.detect_game_action.trigger()
         dialog.cancel_button.click()
 
         self.assertIs(dialog.workflow.stage, PreparationStage.IMPORTING)
-        self.assertIn("Cancelling", dialog.source_status.text())
+        self.assertIn("Cancelling", dialog.selection_panel.source_status.text())
         self.run_next_task(pool)
 
         self.assertIsNot(dialog.workflow.stage, PreparationStage.IMPORTING)
-        self.assertEqual(dialog.source_status.text(), "Game import cancelled.")
+        self.assertEqual(
+            dialog.selection_panel.source_status.text(), "Game import cancelled."
+        )
         dialog.deleteLater()
 
     def test_voice_matching_cancel_waits_for_worker_and_closes_cleanly(self):
@@ -5070,12 +5410,12 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 thread_pool=pool,
             )
 
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             dialog.continue_button.click()
             dialog.cancel_button.click()
 
             self.assertTrue(dialog.workflow.matching_voices)
-            self.assertIn("Cancelling voice", dialog.progress_phase.text())
+            self.assertIn("Cancelling voice", dialog.progress_panel.phase.text())
             self.run_next_task(pool)
 
             self.assertFalse(dialog.workflow.matching_voices)
@@ -5102,7 +5442,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
 
                 scan_progress(SourceAudioProgress("portraits", 1, 1, "publishing"))
                 self.assertEqual(
-                    dialog.progress_phase.text(), "Finding character portraits"
+                    dialog.progress_panel.phase.text(), "Finding character portraits"
                 )
                 return manifest
 
@@ -5123,7 +5463,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             def match_voices(*_args, **_kwargs):
                 dialog.decoderProgress.emit("Checking preview speech for Tennant...")
                 self.assertEqual(
-                    dialog.progress_phase.text(),
+                    dialog.progress_panel.phase.text(),
                     "Checking preview speech for Tennant...",
                 )
                 return voice_plan
@@ -5182,38 +5522,38 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             updates = []
             dialog.phaseChanged.connect(updates.append)
             with patch("vntts.pregeneration.ui.dialog.monotonic", return_value=100):
-                dialog.story_selection_header.checkbox.click()
+                dialog.selection_panel.header.checkbox.click()
                 dialog.continue_button.click()
             self.assertTrue(dialog.progress_timer.isActive())
-            self.assertFalse(dialog.progress_timing.isHidden())
+            self.assertFalse(dialog.progress_panel.timing.isHidden())
             message = (
                 "Checking voice 2 of 17: Tennant. Reference 1 of 3: "
                 "Starting the preview model. First use also loads its weights..."
             )
             with patch("vntts.pregeneration.ui.dialog.monotonic", return_value=120):
                 dialog.decoderProgress.emit(message)
-            self.assertEqual(dialog.progress_phase.text(), message)
+            self.assertEqual(dialog.progress_panel.phase.text(), message)
             self.assertEqual(updates[-1], message)
-            self.assertIn("20s elapsed", dialog.progress_timing.text())
-            self.assertIn("Last update 0s ago", dialog.progress_timing.text())
-            self.assertEqual(dialog.progress_bar.maximum(), 0)
-            self.assertTrue(dialog.progress_phase.wordWrap())
+            self.assertIn("20s elapsed", dialog.progress_panel.timing.text())
+            self.assertIn("Last update 0s ago", dialog.progress_panel.timing.text())
+            self.assertEqual(dialog.progress_panel.bar.maximum(), 0)
+            self.assertTrue(dialog.progress_panel.phase.wordWrap())
             with patch("vntts.pregeneration.ui.dialog.monotonic", return_value=190):
                 dialog._poll_generation_progress()
-            self.assertIn("90s elapsed", dialog.progress_timing.text())
-            self.assertIn("Last update 70s ago", dialog.progress_timing.text())
+            self.assertIn("90s elapsed", dialog.progress_panel.timing.text())
+            self.assertIn("Last update 70s ago", dialog.progress_panel.timing.text())
             with patch("vntts.pregeneration.ui.dialog.monotonic", return_value=195):
                 dialog.decoderProgress.emit(
                     "Checking voice 2 of 17: Tennant. Generating preview audio..."
                 )
-            self.assertIn("Last update 0s ago", dialog.progress_timing.text())
+            self.assertIn("Last update 0s ago", dialog.progress_panel.timing.text())
             dialog._cancel_or_reject()
-            phase = dialog.progress_phase.text()
+            phase = dialog.progress_panel.phase.text()
             dialog.decoderProgress.emit("Late progress after cancel")
-            self.assertEqual(dialog.progress_phase.text(), phase)
+            self.assertEqual(dialog.progress_panel.phase.text(), phase)
             dialog._voice_plan_finished(None, PregenerationVoiceCancelled("cancelled"))
             self.assertFalse(dialog.progress_timer.isActive())
-            self.assertTrue(dialog.progress_timing.isHidden())
+            self.assertTrue(dialog.progress_panel.timing.isHidden())
             dialog.voice_runner.cancel()
 
     def test_semantic_successor_replaces_job_only_after_voice_plan_succeeds(self):
@@ -5293,7 +5633,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 thread_pool=pool,
             )
 
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             dialog.continue_button.click()
             self.run_next_task(pool)
             dialog.continue_button.click()
@@ -5318,23 +5658,31 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 thread_pool=pool,
             )
             self.addCleanup(dialog.deleteLater)
-            dialog.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
+            dialog.selection_panel.stories.item(0).setCheckState(
+                0, Qt.CheckState.Checked
+            )
             selected = dialog.selected_story_ids()
-            self.assertFalse(dialog.rematch_voices.isVisibleTo(dialog))
+            self.assertFalse(
+                dialog.voice_confirmation.rematch_voices.isVisibleTo(dialog)
+            )
             dialog.continue_button.click()
             self.run_next_task(pool)
             self.run_next_task(pool)
             self.assertTrue(dialog.workflow.awaiting_confirmation)
-            self.assertFalse(dialog.rematch_voices.isVisibleTo(dialog))
-            dialog.more_voice_actions_toggle.click()
-            self.assertTrue(dialog.rematch_voices.isVisibleTo(dialog))
+            self.assertFalse(
+                dialog.voice_confirmation.rematch_voices.isVisibleTo(dialog)
+            )
+            dialog.voice_confirmation.more_voice_actions_toggle.click()
+            self.assertTrue(
+                dialog.voice_confirmation.rematch_voices.isVisibleTo(dialog)
+            )
             plan = dialog.voice_plan()
 
             with patch(
                 "vntts.pregeneration.ui.dialog.QMessageBox.question",
                 return_value=QMessageBox.StandardButton.No,
             ):
-                dialog.rematch_voices.click()
+                dialog.voice_confirmation.rematch_voices.click()
             self.assertIs(dialog.voice_plan(), plan)
             self.assertEqual(pool.tasks, [])
             self.assertIsNone(dialog.voice_planner.prepared_manifest)
@@ -5351,7 +5699,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 ) as create,
                 patch.object(dialog.importer, "prepare_voice_candidates") as prepare,
             ):
-                dialog.rematch_voices.click()
+                dialog.voice_confirmation.rematch_voices.click()
                 self.run_next_task(pool)
                 self.run_next_task(pool)
             prepare.assert_not_called()
@@ -5373,7 +5721,9 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 thread_pool=pool,
             )
             self.addCleanup(dialog.deleteLater)
-            dialog.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
+            dialog.selection_panel.stories.item(0).setCheckState(
+                0, Qt.CheckState.Checked
+            )
             selected = dialog.selected_story_ids()
             dialog.continue_button.click()
             self.run_next_task(pool)
@@ -5389,12 +5739,14 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                     side_effect=ValueError("candidate import failed"),
                 ),
             ):
-                dialog.more_voice_actions_toggle.click()
-                dialog.rematch_voices.click()
+                dialog.voice_confirmation.more_voice_actions_toggle.click()
+                dialog.voice_confirmation.rematch_voices.click()
                 self.run_next_task(pool)
             self.assertFalse(dialog.workflow.rematch)
             self.assertEqual(dialog.selected_story_ids(), selected)
-            self.assertIn("candidate import failed", dialog.resume_status.text())
+            self.assertIn(
+                "candidate import failed", dialog.progress_panel.resume_status.text()
+            )
             with patch.object(
                 dialog.voice_plan_store,
                 "create",
@@ -5452,11 +5804,17 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog._show_voice_confirmation(plan)
 
             self.assertTrue(dialog.voice_confirmation.isVisible())
-            self.assertIn("Centurion", dialog.confirmed_narrator.text())
-            self.assertIn("Qwen", dialog.confirmed_narrator.toolTip())
-            self.assertIsNotNone(dialog.narrator_choice.currentData())
-            self.assertGreater(dialog.voice_routes.count(), 0)
-            self.assertTrue(dialog.voice_routes.isVisible())
+            self.assertIn(
+                "Centurion", dialog.voice_confirmation.confirmed_narrator.text()
+            )
+            self.assertIn(
+                "Qwen", dialog.voice_confirmation.confirmed_narrator.toolTip()
+            )
+            self.assertIsNotNone(
+                dialog.voice_confirmation.narrator_choice.currentData()
+            )
+            self.assertGreater(dialog.voice_confirmation.routes.count(), 0)
+            self.assertTrue(dialog.voice_confirmation.routes.isVisible())
             self.assertFalse(dialog._voice_plan_needs_update())
             self.assertTrue(dialog.continue_button.isEnabled())
             self.assertEqual(dialog.continue_button.text(), "Generate audio")
@@ -5501,15 +5859,17 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog._voice_plan = plan
             dialog._show_voice_confirmation(plan)
 
-            marius = dialog.narrator_choice.findData("preset:marius")
+            marius = dialog.voice_confirmation.narrator_choice.findData("preset:marius")
             self.assertGreaterEqual(marius, 0)
-            dialog.narrator_choice.setCurrentIndex(marius)
-            self.assertIn("Marius", dialog.confirmed_narrator.text())
+            dialog.voice_confirmation.narrator_choice.setCurrentIndex(marius)
+            self.assertIn("Marius", dialog.voice_confirmation.confirmed_narrator.text())
             readiness.return_value = False
-            dialog.pocket_setup.refresh()
-            self.assertEqual(dialog.narrator_choice.currentData(), "preset:marius")
+            dialog.selection_panel.pocket_setup.refresh()
+            self.assertEqual(
+                dialog.voice_confirmation.narrator_choice.currentData(), "preset:marius"
+            )
             readiness.return_value = True
-            dialog.pocket_setup.refresh()
+            dialog.selection_panel.pocket_setup.refresh()
             with patch(
                 "vntts.pregeneration.ui.dialog.CharacterVoiceRegistry.from_file"
             ) as load:
@@ -5520,7 +5880,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.run_next_task(pool)
 
             self.assertEqual(library.binding("Narrator").source_id, "preset:alba")
-            self.assertIn("replan failed", dialog.resume_status.text())
+            self.assertIn("replan failed", dialog.progress_panel.resume_status.text())
             dialog.deleteLater()
 
     @pocket_model_readiness(True)
@@ -5629,15 +5989,17 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog._show_voice_confirmation(plan)
             write_story_index(root / "content", generated_text="Updated game dialogue.")
             missing_story = True
-            marius = dialog.narrator_choice.findData("preset:marius")
+            marius = dialog.voice_confirmation.narrator_choice.findData("preset:marius")
             self.assertGreaterEqual(marius, 0)
-            dialog.narrator_choice.setCurrentIndex(marius)
+            dialog.voice_confirmation.narrator_choice.setCurrentIndex(marius)
             dialog.continue_button.click()
             self.run_next_task(pool)
             self.run_next_task(pool)
 
             self.assertEqual(dialog.job().job_id, job.job_id)
-            self.assertIn("no longer contains", dialog.resume_status.text())
+            self.assertIn(
+                "no longer contains", dialog.progress_panel.resume_status.text()
+            )
             self.assertFalse(dialog.workflow.matching_voices)
             self.assertEqual(library.binding("Narrator").source_id, "preset:marius")
             dialog.deleteLater()
@@ -5704,7 +6066,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 thread_pool=pool,
             )
 
-            dialog.story_selection_header.checkbox.click()
+            dialog.selection_panel.header.checkbox.click()
             dialog.continue_button.click()
             self.run_next_task(pool)
             self.run_next_task(pool)
@@ -5712,7 +6074,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertIs(dialog.workflow.stage, PreparationStage.GENERATING)
 
             dialog.cancel_button.click()
-            self.assertIn("Cancelling generation", dialog.progress_phase.text())
+            self.assertIn("Cancelling generation", dialog.progress_panel.phase.text())
             self.run_next_task(pool)
 
             self.assertIsNot(dialog.workflow.stage, PreparationStage.GENERATING)

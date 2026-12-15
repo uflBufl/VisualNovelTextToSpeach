@@ -4835,7 +4835,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.pregeneration_dialog = dialog
         if self.narrator_dialog is not None:
             dialog.set_voice_editor_open(True)
-        dialog.failures_panel.before_playback = partial(
+        dialog.progress_panel.failures.before_playback = partial(
             self._prepare_failure_playback, dialog
         )
         dialog.offlinePreferencesChanged.connect(self._save_offline_preferences)
@@ -4865,7 +4865,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             dialog is not self.pregeneration_dialog
             or not self.lifecycle.accepting_actions
         ):
-            dialog.failures_panel.stop()
+            dialog.progress_panel.failures.stop()
             return
         if self.live_scope.pending:
             self.live_scope.cancel()
@@ -4874,8 +4874,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 play,
                 "Stopping reading before diagnostic audio...",
                 on_failure=lambda _error: (
-                    dialog.failures_panel.stop()
-                    if isValid(dialog.failures_panel)
+                    dialog.progress_panel.failures.stop()
+                    if isValid(dialog.progress_panel.failures)
                     else None
                 ),
             )
