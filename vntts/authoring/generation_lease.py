@@ -118,11 +118,33 @@ def _inspect_windows_process(pid: int) -> Literal["live", "dead", "unknown"]:
         kernel32.CloseHandle(handle)
 
 
+_own_start: tuple[int, tuple[str | None, ...], str] | None = None
+
+
 def process_started_at(pid: object, *, timeout: float | None = None) -> str | None:
     """Return the operating-system process start identity when inspectable."""
+    global _own_start
     process_id = _process_id(pid)
     if process_id is None:
         return None
+    if process_id != os.getpid() or timeout is not None:
+        return _probe_process_start(process_id, timeout)
+    # A fork inherits memory but gets a new PID. ps formats lstart in local
+    # time, so a change of time zone or locale must invalidate its text too.
+    context = (
+        datetime.now().astimezone().tzname(),
+        *(os.environ.get(name) for name in ("TZ", "LC_ALL", "LC_TIME", "LANG", "PATH")),
+    )
+    cached = _own_start
+    if cached is not None and cached[0] == process_id and cached[1] == context:
+        return cached[2]
+    started = _probe_process_start(process_id, timeout)
+    if started is not None:
+        _own_start = process_id, context, started
+    return started
+
+
+def _probe_process_start(process_id: int, timeout: float | None) -> str | None:
     try:
         completed = run_process(
             ("ps", "-o", "lstart=", "-p", str(process_id)),

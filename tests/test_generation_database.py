@@ -704,6 +704,62 @@ class GenerationDatabaseTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "invalid item status"):
                 database.read_state(path, selected_line_ids=frozenset({"line:one"}))
 
+    def test_generation_batch_retains_whole_state_for_recovery_and_publication(self):
+        for marker in (
+            "active",
+            "reviewed_waveform_publication",
+            "terminal_conflict_resolution",
+            "config_rebase",
+        ):
+            with self.subTest(marker=marker), TemporaryDirectory() as directory:
+                path = database.state_path(Path(directory))
+                value = state()
+                if marker in {"active", "reviewed_waveform_publication"}:
+                    value[marker] = {"queue_id": "two"}
+                else:
+                    value["items"]["two"][marker] = None
+                database.write_state(path, value)
+                batch = database.read_generation_batch(
+                    path,
+                    selected_queue_ids=frozenset({"one"}),
+                    allowed_queue_ids=frozenset(value["items"]),
+                    include_progress=True,
+                )
+                self.assertEqual(batch.state, value)
+                self.assertIsNone(batch.initial_progress)
+
+    def test_generation_batch_without_observer_still_accounts_for_other_failures(self):
+        with TemporaryDirectory() as directory:
+            path = database.state_path(Path(directory))
+            value = state()
+            value["items"].update(
+                {
+                    "retry": {"status": "failed"},
+                    "other": {"status": "failed"},
+                    "stop": {
+                        "status": "failed",
+                        "failure": {"kind": "cancelled", "attempt_counted": False},
+                    },
+                }
+            )
+            database.write_state(path, value)
+            batch = database.read_generation_batch(
+                path,
+                selected_queue_ids=frozenset({"retry"}),
+                allowed_queue_ids=frozenset(value["items"]),
+                include_progress=False,
+            )
+            self.assertEqual(set(batch.state["items"]), {"retry"})
+            self.assertIsNone(batch.initial_progress)
+            self.assertEqual(batch.unselected_failures, 1)
+            with self.assertRaisesRegex(ValueError, "item-level writes"):
+                database.write_state(path, batch.state)
+            self.assertEqual(database.read_state(path), value)
+            missing = path.with_name("missing.sqlite3")
+            with self.assertRaises(ValueError):
+                database.write_state(missing, batch.state, changed_items=("retry",))
+            self.assertFalse(missing.exists())
+
     def test_waveform_publication_requires_full_item_evidence_and_large_selection_is_supported(
         self,
     ):

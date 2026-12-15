@@ -129,6 +129,22 @@ def measure_generation_run() -> Iterator[None]:
 
 
 @dataclass(frozen=True)
+class GenerationProgressItem:
+    queue_id: str
+    status: str | None
+    line_id: str | None
+
+
+@dataclass(frozen=True)
+class GenerationBatch:
+    """Evidence needed by a run, plus progress for the complete queue."""
+
+    state: dict[str, object]
+    initial_progress: tuple[GenerationProgressItem, ...] | None = None
+    unselected_failures: int = 0
+
+
+@dataclass(frozen=True)
 class GenerationProgress:
     queue_sha256: str
     generated: int
@@ -290,9 +306,13 @@ def _item_index(item: dict[str, object]) -> tuple[object, ...]:
 def _validate_item_headers(
     connection: sqlite3.Connection,
     allowed_queue_ids: frozenset[str] | None,
-) -> None:
-    for key, status, review in connection.execute(
-        "SELECT queue_id,status,review_status FROM items"
+    *,
+    cancelled_ids: set[str] | None = None,
+) -> tuple[GenerationProgressItem, ...] | None:
+    progress = []
+    line = "line_id" if cancelled_ids is not None else "NULL"
+    for key, status, review, line_id in connection.execute(
+        f"SELECT queue_id,status,review_status,{line} FROM items"
     ):
         if (
             (allowed_queue_ids is not None and key not in allowed_queue_ids)
@@ -302,6 +322,19 @@ def _validate_item_headers(
             raise ValueError(
                 "Generation database contains unknown queue IDs or invalid item status"
             )
+        if cancelled_ids is not None:
+            progress.append(
+                GenerationProgressItem(
+                    key,
+                    "cancelled" if key in cancelled_ids else status,
+                    line_id or None,
+                )
+            )
+    return tuple(progress) if cancelled_ids is not None else None
+
+
+class _SelectedItems(dict[str, object]):
+    """Missing IDs are outside the read scope, never implicit deletions."""
 
 
 def _read_items(
@@ -310,9 +343,10 @@ def _read_items(
     selected_queue_ids: frozenset[str] | None,
     failures_only: bool,
 ) -> dict[str, object]:
-    items: dict[str, object] = {}
+    items: dict[str, object]
     queries: list[tuple[str, tuple[str, ...]]]
     if failures_only:
+        items = _SelectedItems()
         queries = [
             (
                 f"SELECT {_ITEM_COLUMNS} FROM items WHERE status IN ('failed','live_fallback')",
@@ -320,8 +354,10 @@ def _read_items(
             )
         ]
     elif selected_line_ids is None and selected_queue_ids is None:
+        items = {}
         queries = [(f"SELECT {_ITEM_COLUMNS} FROM items", ())]
     else:
+        items = _SelectedItems()
         if selected_queue_ids is not None:
             column = "queue_id"
             queries = []
@@ -351,14 +387,7 @@ def _read_items(
     return items
 
 
-def _read(
-    connection: sqlite3.Connection,
-    *,
-    selected_line_ids: frozenset[str] | None = None,
-    selected_queue_ids: frozenset[str] | None = None,
-    failures_only: bool = False,
-    allowed_queue_ids: frozenset[str] | None = None,
-) -> dict[str, object]:
+def _read_metadata(connection: sqlite3.Connection) -> dict[str, object]:
     row = connection.execute(
         "SELECT queue_sha256, metadata, controls_kind FROM run WHERE id=1"
     ).fetchone()
@@ -371,14 +400,6 @@ def _read(
         or "synthesis_controls" in state
     ):
         raise ValueError("Generation database metadata differs from its indexes")
-    _validate_item_headers(connection, allowed_queue_ids)
-    if "reviewed_waveform_publication" in state:
-        # A publication ledger binds recordings across the whole state.
-        selected_line_ids = selected_queue_ids = None
-        failures_only = False
-    state["items"] = _read_items(
-        connection, selected_line_ids, selected_queue_ids, failures_only
-    )
     controls = {
         key: decode_json(payload)
         for key, payload in connection.execute("SELECT identity,payload FROM controls")
@@ -389,6 +410,26 @@ def _read(
         raise ValueError("Generation database controls differ from their metadata")
     elif row[2] == "null":
         state["synthesis_controls"] = None
+    return state
+
+
+def _read(
+    connection: sqlite3.Connection,
+    *,
+    selected_line_ids: frozenset[str] | None = None,
+    selected_queue_ids: frozenset[str] | None = None,
+    failures_only: bool = False,
+    allowed_queue_ids: frozenset[str] | None = None,
+) -> dict[str, object]:
+    state = _read_metadata(connection)
+    _validate_item_headers(connection, allowed_queue_ids)
+    if "reviewed_waveform_publication" in state:
+        # A publication ledger binds recordings across the whole state.
+        selected_line_ids = selected_queue_ids = None
+        failures_only = False
+    state["items"] = _read_items(
+        connection, selected_line_ids, selected_queue_ids, failures_only
+    )
     return state
 
 
@@ -416,6 +457,45 @@ def read_state(
             failures_only=failures_only,
             allowed_queue_ids=allowed_queue_ids,
         )
+
+
+def read_generation_batch(
+    path: Path,
+    *,
+    selected_queue_ids: frozenset[str],
+    allowed_queue_ids: frozenset[str],
+    include_progress: bool,
+) -> GenerationBatch:
+    """Keep resume evidence and the initial progress event in one read transaction."""
+    with _connection(path) as connection:
+        state = _read_metadata(connection)
+        # Recovery can modify a different item. Both authoring extensions bind
+        # the complete state, even when only an unselected item carries one.
+        if (
+            state.get("active") is not None
+            or "reviewed_waveform_publication" in state
+            or connection.execute(
+                "SELECT 1 FROM items WHERE json_type(payload,'$.config_rebase') IS NOT NULL "
+                "OR json_type(payload,'$.terminal_conflict_resolution') IS NOT NULL LIMIT 1"
+            ).fetchone()
+        ):
+            _validate_item_headers(connection, allowed_queue_ids)
+            state["items"] = _read_items(connection, None, None, False)
+            return GenerationBatch(state)
+
+        cancelled_ids: set[str] | None = set() if include_progress else None
+        unselected_failures = 0
+        for key, cancelled in _failed_queue_items(connection):
+            if cancelled:
+                if cancelled_ids is not None:
+                    cancelled_ids.add(key)
+            elif key not in selected_queue_ids:
+                unselected_failures += 1
+        progress = _validate_item_headers(
+            connection, allowed_queue_ids, cancelled_ids=cancelled_ids
+        )
+        state["items"] = _read_items(connection, None, selected_queue_ids, False)
+        return GenerationBatch(state, progress, unselected_failures)
 
 
 def read_audio_paths(path: Path) -> tuple[str, ...]:
@@ -535,6 +615,14 @@ def _progress_failures(
     connection: sqlite3.Connection, queue_ids: set[str] | None = None
 ) -> int:
     cancelled = 0
+    for queue_id, is_cancelled in _failed_queue_items(connection):
+        cancelled += is_cancelled
+        if queue_ids is not None:
+            queue_ids.add(queue_id)
+    return cancelled
+
+
+def _failed_queue_items(connection: sqlite3.Connection) -> Iterator[tuple[str, bool]]:
     for queue_id, kind, status, review, failure, marker in connection.execute(
         "SELECT queue_id, json_type(payload), json_extract(payload, '$.status'), "
         "json_extract(payload, '$.review_status'), json_extract(payload, '$.failure.kind'), "
@@ -549,10 +637,7 @@ def _progress_failures(
             raise ValueError(
                 "Invalid cancellation attempt count; clear saved preparation data"
             )
-        cancelled += failure == "cancelled"
-        if queue_ids is not None:
-            queue_ids.add(queue_id)
-    return cancelled
+        yield queue_id, failure == "cancelled"
 
 
 @measure_generation_phase("database-snapshot-read")
@@ -767,7 +852,10 @@ def write_state(
     """Save state; skip controls only when the caller guarantees they are unchanged."""
     path = _path(path)
     validate_database_path(path)
-    if not path.exists() and _initialize(path, state):
+    if isinstance(state.get("items"), _SelectedItems):
+        if changed_items is None:
+            raise ValueError("Selected generation state requires item-level writes")
+    elif not path.exists() and _initialize(path, state):
         return
     with _connection(path, write=True) as connection:
         _write(connection, state, changed_items, controls_unchanged=controls_unchanged)

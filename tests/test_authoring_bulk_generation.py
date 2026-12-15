@@ -494,6 +494,71 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                     [control.resolve()],
                 )
 
+    def test_exact_retry_reads_selected_evidence_and_resets_whole_story_progress(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            items = [queue_item(name) for name in ("ready", "failed", "retry", "stop")]
+            queue = write_queue(root / "queue.jsonl", items)
+            output = root / "output"
+            initial = self.run_generation(
+                queue,
+                output,
+                SyntheticRenderer(
+                    [
+                        SynthesisCompletion.COMPLETE,
+                        RuntimeError("unselected failure"),
+                        RuntimeError("selected failure"),
+                        SynthesisCompletion.CANCELLED,
+                    ]
+                ),
+                retries=0,
+            )
+            before = load_generation_state(initial.state, queue)
+            selected = items[2]["queue_id"]
+            control = root / "reference.wav"
+            control.write_bytes(b"new reference")
+            events = []
+            renderer = SyntheticRenderer([RuntimeError("retry failed")])
+            with patch.object(
+                generation_database, "_object", wraps=generation_database._object
+            ) as decoded:
+                result = self.run_generation(
+                    queue,
+                    output,
+                    renderer,
+                    include_queue_ids=[selected],
+                    control_files={"voice_reference": control},
+                    retries=1,
+                    progress_observer=events.append,
+                )
+            records = [json.loads(call.args[0]) for call in decoded.call_args_list]
+            self.assertEqual(
+                [record for record in records if "status" in record],
+                [before["items"][selected]],
+            )
+            self.assertTrue(events[0].reset)
+            self.assertCountEqual(
+                [(p.queue_id, p.line_id, p.status) for p in events[0].items],
+                [
+                    (key, item["line_id"], bulk_module.generation_item_status(item))
+                    for key, item in before["items"].items()
+                ],
+            )
+            self.assertFalse(any(event.reset for event in events[1:]))
+            self.assertEqual(
+                [(p.queue_id, p.status) for event in events[1:] for p in event.items],
+                [(selected, "failed"), (selected, "generated")],
+            )
+            self.assertEqual([request.seed for request in renderer.requests], [1, 2])
+            self.assertEqual(result.failed, 1)
+            after = load_generation_state(result.state, queue)
+            generated = after["items"].pop(selected)
+            self.assertNotIn(
+                generated["synthesis_provenance_sha256"], before["synthesis_controls"]
+            )
+            before["items"].pop(selected)
+            self.assertEqual(after["items"], before["items"])
+
     def test_progress_observer_receives_detached_active_and_committed_retry_deltas(
         self,
     ):
@@ -560,10 +625,13 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
     def test_progress_callback_replacement_items_are_used_for_later_writes(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            queue = write_queue(root / "queue.jsonl", [queue_item()])
+            first, second = queue_item("first"), queue_item("second")
+            queue = write_queue(root / "queue.jsonl", [first, second])
+            self.run_generation(queue, root / "output", SyntheticRenderer(), limit=1)
             replacements = []
 
             def replace_items(state):
+                self.assertIn(first["queue_id"], state["items"])
                 if state["active"] and state["active"]["phase"] == "publishing":
                     state["items"] = dict(state["items"])
                     replacements.append(state["items"])
@@ -573,12 +641,15 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                 queue,
                 root / "output",
                 SyntheticRenderer(),
+                include_queue_ids=[second["queue_id"]],
                 progress_callback=replace_items,
             )
             persisted = generation_database.read_state(result.state)
             self.assertEqual(len(replacements), 1)
             self.assertEqual(replacements[0], persisted["items"])
-            self.assertEqual(len(replacements[0]), 1)
+            self.assertEqual(
+                set(replacements[0]), {first["queue_id"], second["queue_id"]}
+            )
             self.assertIn("f" * 64, persisted["synthesis_controls"])
 
     def test_progress_callback_replacement_is_retained_when_callback_fails(self):
@@ -2378,14 +2449,20 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
     def test_crash_leaves_active_and_resume_does_not_repeat_seed(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            item = queue_item()
-            queue = write_queue(root / "queue.jsonl", [item])
+            ready, item, next_item = (
+                queue_item("ready"),
+                queue_item(),
+                queue_item("next"),
+            )
+            queue = write_queue(root / "queue.jsonl", [ready, item, next_item])
             output = root / "output"
             with self.assertRaises(KeyboardInterrupt):
                 self.run_generation(
                     queue,
                     output,
-                    SyntheticRenderer([KeyboardInterrupt()]),
+                    SyntheticRenderer(
+                        [SynthesisCompletion.COMPLETE, KeyboardInterrupt()]
+                    ),
                     retries=0,
                     seed=4,
                 )
@@ -2394,6 +2471,30 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             )
             self.assertEqual(crashed["active"]["seed"], 4)
             self.assertFalse((output / ".generation-lease.json").exists())
+
+            with patch.object(
+                generation_database,
+                "_write_items",
+                wraps=generation_database._write_items,
+            ) as writes:
+                selected = self.run_generation(
+                    queue,
+                    output,
+                    SyntheticRenderer(),
+                    include_queue_ids=[next_item["queue_id"]],
+                )
+            self.assertEqual(
+                [call.args[2] for call in writes.call_args_list if call.args[2] != ()],
+                [(item["queue_id"],), (next_item["queue_id"],)],
+            )
+            self.assertEqual(selected.failed, 1)
+            recovered = load_generation_state(selected.state, queue)["items"]
+            self.assertEqual(
+                recovered[ready["queue_id"]], crashed["items"][ready["queue_id"]]
+            )
+            self.assertEqual(
+                recovered[item["queue_id"]]["failure"]["kind"], "interrupted"
+            )
 
             renderer = SyntheticRenderer()
             self.run_generation(queue, output, renderer, retries=0, seed=4)
@@ -5810,6 +5911,54 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             self.assertEqual(item["failure"]["kind"], "speech_content")
             self.assertEqual(item["attempts"], 2)
             self.assertEqual([r.seed for r in renderer.requests], [0, 0, 0, 1, 1])
+
+    def test_fish_prefetch_uses_saved_attempts_outside_the_current_group(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            items = [queue_item(str(i)) for i in range(5)]
+            queue = write_queue(root / "queue.jsonl", items)
+            ids = tuple(item["queue_id"] for item in items)
+            renderer = SyntheticRenderer(
+                [SynthesisCompletion.LIMITED], diagnostics_backend="fish-s2-pro"
+            )
+            renderer.name = "fish-s2-pro"
+            renderer.render_batch = lambda requests: [
+                renderer.render(request).collect() for request in requests
+            ]
+            options = dict(
+                provider=renderer.name,
+                model=renderer.model_name,
+                batch_render=True,
+                transcribe_fish_batch=lambda _: "Exact text",
+                retries=0,
+            )
+            run_bulk_generation(
+                queue, root / "fish", renderer, include_queue_ids=ids[2:3], **options
+            )
+            prefetch = bulk_module.FishBatchPrefetch(next_queue_ids=ids[2:4])
+            result = run_bulk_generation(
+                queue,
+                root / "fish",
+                renderer,
+                include_queue_ids=ids[:2],
+                fish_prefetch=prefetch,
+                **options,
+            )
+            self.assertEqual(result.failed, 1)
+            self.assertEqual(
+                [request.seed for request in prefetch.ready.requests], [1, 0]
+            )
+            prefetch.next_queue_ids = ()
+            resumed = run_bulk_generation(
+                queue,
+                root / "fish",
+                renderer,
+                include_queue_ids=ids[2:4],
+                fish_prefetch=prefetch,
+                **options,
+            )
+            self.assertEqual(resumed.failed, 0)
+            self.assertEqual(len(renderer.requests), 5)
 
     def test_fish_prefetch_miss_or_failure_renders_the_actual_group(self):
         for scenario in ("changed-seed", "changed-group", "error"):

@@ -302,8 +302,11 @@ from vntts.fish_context import (
 )
 from vntts.fish_model import fish_gguf_requested
 from vntts.generation_database import (
+    GenerationBatch,
+    GenerationProgressItem,
     measure_generation_phase,
     measure_generation_run,
+    read_generation_batch,
     require_registered_output,
 )
 from vntts.generation_database import state_path as generation_state_path
@@ -555,13 +558,6 @@ class _GenerationAttempt:
     partial: Path
     request: SynthesisRequest
     rendered: SynthesisResult | None = None
-
-
-@dataclass(frozen=True)
-class GenerationProgressItem:
-    queue_id: str
-    status: str | None
-    line_id: str | None
 
 
 @dataclass(frozen=True)
@@ -2753,7 +2749,7 @@ def _finalize_generation_run(
     workspace_output_identity: object,
     output_argument: Path,
     lease: GenerationLease,
-    state: JsonDocument,
+    batch: GenerationBatch,
     state_path: Path,
     evidence_directory: Path | None,
     provenance_sha256: str,
@@ -2789,9 +2785,9 @@ def _finalize_generation_run(
             )
         except (SilenceFailureEvidenceError, OSError) as error:
             raise BulkGenerationError(str(error)) from error
-    failed = sum(
+    failed = batch.unselected_failures + sum(
         generation_item_status(value) == "failed"
-        for value in _state_items(state).values()
+        for value in _state_items(batch.state).values()
     )
     return BulkGenerationResult(
         generated=execution.generated,
@@ -3323,7 +3319,24 @@ def _run_generation_execution(
         )
         lease.assert_owned()
         interrupted_job = lease.interrupted_process
-        state = _load_or_create_state(state_path, output_directory, queue, queue_sha256)
+        # Fish builds requests for the next group using its saved attempts.
+        next_ids = fish_prefetch.next_queue_ids if fish_prefetch is not None else ()
+        evidence_ids = None
+        if (
+            selected_queue_ids is not None
+            and progress_callback is None
+            and interrupted_job is None
+        ):
+            evidence_ids = frozenset(selected_queue_ids).union(next_ids)
+        batch = _load_or_create_state(
+            state_path,
+            output_directory,
+            queue,
+            queue_sha256,
+            evidence_ids=evidence_ids,
+            include_progress=progress_observer is not None,
+        )
+        state = batch.state
         _validate_failure_repair_selection(
             repair_policy, selected_queue_ids, state, queue, provider=provider
         )
@@ -3338,6 +3351,10 @@ def _run_generation_execution(
             if progress_observer is not None:
                 progress_observer(
                     _generation_progress_event(state, _state_items(state), None)
+                    if batch.initial_progress is None
+                    else GenerationProgressEvent(
+                        queue_sha256, None, batch.initial_progress, reset=True
+                    )
                 )
         state.setdefault("game", queue.metadata.get("game"))
         state.setdefault("language", queue.metadata.get("language"))
@@ -3354,8 +3371,7 @@ def _run_generation_execution(
             )
         )
         upcoming: list[VoiceGenerationQueueItem] = []
-        if fish_prefetch is not None and fish_prefetch.next_queue_ids:
-            next_ids = fish_prefetch.next_queue_ids
+        if next_ids:
             upcoming = [
                 item
                 for item in queue.items
@@ -3420,7 +3436,7 @@ def _run_generation_execution(
             workspace_output_identity=workspace_output_identity,
             output_argument=output_argument,
             lease=lease,
-            state=state,
+            batch=batch,
             state_path=state_path,
             evidence_directory=evidence_directory,
             provenance_sha256=provenance_sha256,
@@ -3474,7 +3490,7 @@ def _record_generation_controls(
             )
     if existing is None:
         registry[provenance_sha256] = controls
-        write_generation_state(state_path, state)
+        write_generation_state(state_path, state, changed_items=())
 
 
 def _record_interrupted_generation_job(
@@ -3496,7 +3512,9 @@ def _record_interrupted_generation_job(
         for item in processes
     ):
         processes.append(interrupted_job)
-        write_generation_state(state_path, state)
+        write_generation_state(
+            state_path, state, changed_items=(), controls_unchanged=True
+        )
 
 
 def validate_generation_output(state_path: str | Path) -> JsonDocument:
@@ -3728,17 +3746,33 @@ def _load_or_create_state(
     output_directory: Path,
     queue: VoiceGenerationQueue,
     queue_sha256: str,
-) -> JsonDocument:
+    *,
+    evidence_ids: frozenset[str] | None = None,
+    include_progress: bool = False,
+) -> GenerationBatch:
     try:
         require_registered_output(output_directory)
+        saved = state_path.is_file()
+        batch = None
+        if saved and evidence_ids is not None and len(evidence_ids) < len(queue.items):
+            batch = read_generation_batch(
+                state_path,
+                selected_queue_ids=evidence_ids,
+                allowed_queue_ids=frozenset(item.queue_id for item in queue.items),
+                include_progress=include_progress,
+            )
     except (OSError, ValueError) as error:
         raise BulkGenerationError(str(error)) from error
-    if state_path.is_file():
+    if saved:
         state = load_generation_state_from_snapshot(
-            state_path, queue, queue_sha256, validate_files=False
+            state_path,
+            queue,
+            queue_sha256,
+            state_document=batch.state if batch is not None else None,
+            validate_files=False,
         )
         validate_authoring_publication_authority(state_path, state)
-        return state
+        return batch if batch is not None else GenerationBatch(state)
     state = {
         "schema": STATE_SCHEMA,
         "schema_version": STATE_VERSION,
@@ -3750,7 +3784,7 @@ def _load_or_create_state(
         "synthesis_controls": {},
     }
     write_generation_state(state_path, state)
-    return state
+    return GenerationBatch(state)
 
 
 def recover_unavailable_generation_audio(
@@ -3766,7 +3800,7 @@ def recover_unavailable_generation_audio(
     with _GenerationLease(
         output, queue_sha256, process_checker=process_is_alive
     ) as lease:
-        state = _load_or_create_state(state_path, output, queue, queue_sha256)
+        state = _load_or_create_state(state_path, output, queue, queue_sha256).state
         items = _state_items(state)
         changed: list[str] = []
         for item in queue.items:
@@ -3802,7 +3836,9 @@ def recover_unavailable_generation_audio(
         _record_interrupted_generation_job(state, state_path, lease.interrupted_process)
         if changed or unavailable:
             lease.assert_owned()
-            write_generation_state(state_path, state, changed_items=tuple(changed))
+            write_generation_state(
+                state_path, state, changed_items=tuple(changed), controls_unchanged=True
+            )
         return state
 
 
@@ -3940,6 +3976,7 @@ def _reconcile_interrupted_attempt(
         raise BulkGenerationError("Generation state items are malformed")
     existing_value = items.get(queue_id, {})
     existing = existing_value if _is_json_document(existing_value) else {}
+    changed_items: tuple[str, ...] = ()
     if existing.get("status") not in {
         "generated",
         "approved",
@@ -3950,6 +3987,7 @@ def _reconcile_interrupted_attempt(
             items[queue_id] = _interrupted_generation_result(
                 active, existing, cancellation
             )
+            changed_items = (queue_id,)
         elif (
             generation_item_status(existing) != "failed"
             or existing.get("attempts") != active.get("total_attempts")
@@ -3968,7 +4006,9 @@ def _reconcile_interrupted_attempt(
                 "Interrupted retry has no matching completed failure"
             )
     state["active"] = None
-    write_generation_state(state_path, state)
+    write_generation_state(
+        state_path, state, changed_items=changed_items, controls_unchanged=True
+    )
 
 
 def _runtime_worker_pid(backend: object) -> int | None:

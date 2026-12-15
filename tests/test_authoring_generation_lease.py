@@ -32,6 +32,51 @@ class LegacyPid:
 
 
 class ProcessInspectionTests(unittest.TestCase):
+    def test_only_successful_own_start_is_reused_and_fork_invalidates_it(self):
+        with (
+            patch.object(lease_module, "_own_start", None),
+            patch.object(lease_module.os, "getpid", return_value=123) as pid,
+            patch.object(
+                lease_module,
+                "run_process",
+                side_effect=[
+                    subprocess.TimeoutExpired("ps", 1),
+                    Mock(stdout="parent"),
+                    Mock(stdout="other"),
+                    Mock(stdout="replacement"),
+                    Mock(stdout="child"),
+                ],
+            ) as probe,
+        ):
+            self.assertIsNone(process_started_at(123))
+            self.assertEqual(process_started_at(123), "parent")
+            self.assertEqual(process_started_at(456), "other")
+            self.assertEqual(process_started_at(456), "replacement")
+            self.assertEqual(process_started_at(123), "parent")
+            pid.return_value = 789
+            self.assertEqual(process_started_at(789), "child")
+            self.assertEqual(process_started_at(789), "child")
+            self.assertEqual(
+                [c.args[0][-1] for c in probe.call_args_list],
+                ["123", "123", "456", "456", "789"],
+            )
+
+    def test_local_start_format_change_and_timed_probes_require_fresh_identity(self):
+        with (
+            patch.object(lease_module, "_own_start", None),
+            patch.dict(os.environ, TZ="UTC"),
+            patch.object(
+                lease_module,
+                "run_process",
+                side_effect=[Mock(stdout=value) for value in ("UTC", "local", "timed")],
+            ),
+        ):
+            self.assertEqual(process_started_at(os.getpid()), "UTC")
+            os.environ["TZ"] = "Europe/Paris"
+            self.assertEqual(process_started_at(os.getpid()), "local")
+            self.assertEqual(process_started_at(os.getpid(), timeout=0.5), "timed")
+            self.assertEqual(process_started_at(os.getpid()), "local")
+
     def test_portable_and_native_pid_rules_reject_coercion_and_preserve_platform_bounds(
         self,
     ):
