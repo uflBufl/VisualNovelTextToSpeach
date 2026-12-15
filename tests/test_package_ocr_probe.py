@@ -2,9 +2,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from vntts.ocr import DialogRegion, OCRResult
+from vntts.ocr.detection import ScreenTextDetection, TextLine
+from vntts.ocr.regions import DialogRegion
+from vntts.ocr.result import OCRResult
 from vntts.package_ocr_probe import probe_caption_ocr, probe_dialogue_ocr
-from vntts.text_detection import ScreenTextDetection, TextLine
 
 
 class PackageOCRProbeTests(unittest.TestCase):

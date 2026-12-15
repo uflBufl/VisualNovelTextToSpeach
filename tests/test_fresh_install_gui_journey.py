@@ -36,7 +36,7 @@ from vntts.generated_audio import (  # noqa: E402
     PlaybackStatus,
 )
 from vntts.huggingface_assets import SnapshotSize  # noqa: E402
-from vntts.ocr import DialogRegion  # noqa: E402
+from vntts.ocr.regions import DialogRegion  # noqa: E402
 from vntts.onboarding_ui import OnboardingWizard  # noqa: E402
 from vntts.pocket_model import PocketPublicAssetsStatus  # noqa: E402
 from vntts.pregeneration_queue import PregenerationInputStore  # noqa: E402

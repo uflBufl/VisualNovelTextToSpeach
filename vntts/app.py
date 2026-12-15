@@ -160,17 +160,17 @@ from vntts.model_download_ui import (
 from vntts.model_picker_ui import InstalledModelPicker
 from vntts.moss_cpp_installation import MossCppInstallRequired
 from vntts.moss_runtime import RetainedMossRuntime
-from vntts.ocr import (
+from vntts.ocr.assets import RecognitionFilesUnavailable
+from vntts.ocr.corrections import OCRCorrectionStore
+from vntts.ocr.regions import (
     CaptureRegionNeedsCalibration,
     DialogRegion,
     get_dialog_region_file,
     load_dialog_region,
 )
-from vntts.ocr_assets import RecognitionFilesUnavailable
-from vntts.ocr_corrections import OCRCorrectionStore
-from vntts.ocr_corrections_ui import OCRCorrectionsDialog
-from vntts.ocr_language_ui import OcrLanguagePicker
-from vntts.ocr_review_ui import OCRReviewDialog
+from vntts.ocr.ui.corrections import OCRCorrectionsDialog
+from vntts.ocr.ui.language import OcrLanguagePicker
+from vntts.ocr.ui.review import OCRReviewDialog
 from vntts.onboarding import OnboardingDiagnostics, capture_timed_out
 from vntts.onboarding_ui import OnboardingWizard, ReadingTestPhase
 from vntts.package_self_test import run_package_ocr_self_test, run_package_self_test

@@ -18,7 +18,7 @@ from vntts.generated_audio import (
     GeneratedAudioRoute,
     LiveTTSRoute,
 )
-from vntts.ocr import OCRResult
+from vntts.ocr.result import OCRResult
 from vntts.playback import PreparedPlayback
 from vntts.reading.content.catalog import ReadingCatalog
 from vntts.reading.content.discovery import (

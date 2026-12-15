@@ -19,7 +19,7 @@ from vntts.game_content_importer import (
     GameContentImportError,
 )
 from vntts.generated_audio import LiveTTSRoute, SourceAudioRoute
-from vntts.ocr import OCRResult
+from vntts.ocr.result import OCRResult
 from vntts.reading.content.discovery import (
     PreparedAudioSnapshot,
     discover_prepared_audio,

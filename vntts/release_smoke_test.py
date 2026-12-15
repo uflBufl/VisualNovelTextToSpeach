@@ -11,12 +11,9 @@ from PIL import Image
 
 from vntts.cleanup import cleanup_on_exit
 from vntts.cli import CLIReportResult
-from vntts.ocr import (
-    default_dialog_region,
-    default_minimum_ocr_confidence,
-    format_ocr_confidence,
-)
-from vntts.ocr_worker import recognize_dialog_image_result
+from vntts.ocr.regions import default_dialog_region
+from vntts.ocr.result import default_minimum_ocr_confidence, format_ocr_confidence
+from vntts.ocr.worker import recognize_dialog_image_result
 from vntts.path_safety import ensure_separate_output, open_regular_binary
 from vntts.services.tts_engine import TTSEngine
 from vntts.settings import get_local_data_directory

@@ -4,11 +4,12 @@ from PIL import Image, ImageDraw, ImageFont
 
 from vntts.caption_layout import select_caption
 from vntts.dialog_capture import CapturedDialogFrame
-from vntts.ocr import DialogRegion, OCRRegions, OCRResult
-from vntts.ocr_worker import PersistentOCR
+from vntts.ocr.detection import cached_text_detection_models
+from vntts.ocr.detection_worker import TextDetectionWorker
+from vntts.ocr.regions import DialogRegion, OCRRegions
+from vntts.ocr.result import OCRResult
+from vntts.ocr.worker import PersistentOCR
 from vntts.runtime_paths import get_bundle_root, is_bundled_path
-from vntts.text_detection import cached_text_detection_models
-from vntts.text_detection_worker import TextDetectionWorker
 
 _TEXT = "The package is ready."
 

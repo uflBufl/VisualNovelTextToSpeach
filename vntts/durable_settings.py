@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Protocol, TypeVar
 from PySide6.QtWidgets import QDialog
 
 from vntts.authoring.advisory_lock import exclusive_advisory_lock
-from vntts.ocr import (
+from vntts.ocr.regions import (
     CAPTURE_COORDINATE_SPACE,
     DialogRegion,
     default_dialog_region,

@@ -1,0 +1,500 @@
+"""Preprocess a dialogue image and coordinate recognition and fallback attempts."""
+
+from collections.abc import Callable
+from dataclasses import replace
+from typing import TypeVar
+
+import numpy as np
+import pytesseract
+from PIL import Image, ImageEnhance, ImageOps
+
+from vntts.ocr.layout import (
+    detect_standalone_ellipsis_frame,
+    resolve_ocr_regions,
+    speaker_glyphs_visible,
+    visible_speaker_span,
+)
+from vntts.ocr.parsing import (
+    VoiceRegistry,
+    calculate_ocr_confidence,
+    clean_dialog_lines,
+    clean_dialog_lines_from_data,
+    crop_dialog_text,
+    has_ocr_geometry,
+    is_speaker_ocr_noise,
+    normalize_dialogue_ocr_text,
+    normalize_recognized_speaker,
+    parse_recognized_dialog,
+    recognize_speaker_from_data,
+    recognized_words,
+)
+from vntts.ocr.regions import OCRRegions
+from vntts.ocr.result import OcrData, OCRResult, default_minimum_ocr_confidence
+from vntts.ocr.tesseract_config import tesseract_config
+from vntts.ocr.timeout import ocr_budget
+
+OcrTextRecognizer = Callable[..., str]
+OcrDataRecognizer = Callable[..., OcrData]
+OcrCombinedRecognizer = Callable[
+    [Image.Image, str, Callable[[], float | None]], tuple[str, OcrData]
+]
+OcrSparseRecognizer = Callable[
+    [Image.Image, Callable[[], float | None]], tuple[str, float]
+]
+_OcrValue = TypeVar("_OcrValue")
+
+
+def _call_ocr(
+    recognizer: Callable[..., _OcrValue],
+    image: Image.Image,
+    remaining_timeout: Callable[[], float | None],
+    **options: object,
+) -> _OcrValue:
+    timeout = remaining_timeout()
+    if timeout is not None:
+        options["timeout"] = timeout
+    return recognizer(image, **options)
+
+
+def preprocess_dialog_image(image: Image.Image, *, enhance: bool = True) -> Image.Image:
+    image = ImageOps.grayscale(image)
+    if enhance:
+        # A short line can occupy less than 1% of the crop; clipping loses its glyphs.
+        image = ImageOps.autocontrast(image)
+        image = ImageEnhance.Contrast(image).enhance(1.8)
+        scale = max(1.0, min(2.0, 600 / max(1, image.height)))
+        if scale > 1:
+            image = image.resize(
+                (round(image.width * scale), round(image.height * scale)),
+                Image.Resampling.LANCZOS,
+            )
+    return ImageOps.invert(image) if np.median(np.asarray(image)) < 128 else image
+
+
+def recognize_dialog_image(
+    image: Image.Image,
+    voice_registry: VoiceRegistry | None = None,
+    recognize_text: OcrTextRecognizer | None = None,
+    recognize_data: OcrDataRecognizer | None = None,
+    language: str = "eng",
+    *,
+    recognize_combined: OcrCombinedRecognizer | None = None,
+) -> tuple[str, str]:
+    result = recognize_dialog_image_result(
+        image,
+        voice_registry,
+        recognize_text,
+        recognize_data,
+        language=language,
+        recognize_combined=recognize_combined,
+    )
+    return result.character, result.text
+
+
+def recognize_dialog_image_result(
+    image: Image.Image,
+    voice_registry: VoiceRegistry | None = None,
+    recognize_text: OcrTextRecognizer | None = None,
+    recognize_data: OcrDataRecognizer | None = None,
+    *,
+    minimum_confidence: float = default_minimum_ocr_confidence,
+    language: str = "eng",
+    timeout: float | None = None,
+    cancelled: Callable[[], bool] | None = None,
+    ocr_regions: OCRRegions | None = None,
+    recognize_combined: OcrCombinedRecognizer | None = None,
+    recognize_sparse: OcrSparseRecognizer | None = None,
+    diagnose_missing_sparse_model: bool = False,
+) -> OCRResult:
+    remaining_timeout = ocr_budget(timeout, cancelled)
+    if recognize_data is None or (
+        recognize_combined is None and recognize_text is None
+    ):
+        from vntts.ocr.worker import recognize_dialog_image_result as recognize_native
+
+        return recognize_native(
+            image,
+            voice_registry,
+            recognize_text=recognize_text,
+            recognize_data=recognize_data,
+            recognize_combined=recognize_combined,
+            recognize_sparse=recognize_sparse,
+            minimum_confidence=minimum_confidence,
+            language=language,
+            timeout=remaining_timeout(),
+            cancelled=cancelled,
+            ocr_regions=ocr_regions,
+            diagnose_missing_sparse_model=diagnose_missing_sparse_model,
+        )
+
+    ocr_regions = resolve_ocr_regions(image, ocr_regions)
+    if ocr_regions is not None:
+        speaker_image = ocr_regions.speaker.crop(image)
+        speaker = _recognize_isolated_region(
+            speaker_image,
+            recognize_text,
+            recognize_data,
+            language,
+            remaining_timeout,
+            speaker=True,
+            recognize_combined=recognize_combined,
+        )
+        dialogue = _recognize_isolated_region(
+            ocr_regions.dialogue.crop(image),
+            recognize_text,
+            recognize_data,
+            language,
+            remaining_timeout,
+            speaker=False,
+            minimum_confidence=minimum_confidence,
+            recognize_combined=recognize_combined,
+            recognize_sparse=recognize_sparse,
+            diagnose_missing_sparse_model=diagnose_missing_sparse_model,
+        )
+        speaker_noise = is_speaker_ocr_noise(
+            speaker.text, speaker.confidence, minimum_confidence
+        )
+        character = normalize_recognized_speaker(
+            "" if speaker_noise else speaker.text, voice_registry
+        )
+        return OCRResult(
+            character,
+            dialogue.text,
+            min(speaker.confidence, dialogue.confidence)
+            if not speaker_noise and speaker.text.strip()
+            else dialogue.confidence,
+            dialogue.profile,
+            max(speaker.attempts, dialogue.attempts),
+            processed_image=dialogue.processed_image,
+            speaker_image=speaker.processed_image,
+            speaker_confidence=speaker.confidence if speaker.text.strip() else None,
+            dialogue_confidence=dialogue.confidence,
+            speaker_note=(
+                f"Name OCR noise ignored: {speaker.text}" if speaker_noise else ""
+            ),
+            sparse_model_needed=dialogue.sparse_model_needed,
+        )
+
+    remaining_timeout()
+    return _recognize_preprocessed_dialog(
+        preprocess_dialog_image(image),
+        voice_registry,
+        recognize_text,
+        recognize_data,
+        language,
+        recognize_combined,
+        remaining_timeout,
+        recognize_sparse,
+        diagnose_missing_sparse_model,
+        minimum_confidence=minimum_confidence,
+    )
+
+
+def _recognize_isolated_region(
+    image: Image.Image,
+    recognize_text: OcrTextRecognizer | None,
+    recognize_data: OcrDataRecognizer,
+    language: str,
+    remaining_timeout: Callable[[], float | None],
+    *,
+    speaker: bool,
+    recognize_combined: OcrCombinedRecognizer | None,
+    minimum_confidence: float = default_minimum_ocr_confidence,
+    recognize_sparse: OcrSparseRecognizer | None = None,
+    diagnose_missing_sparse_model: bool = False,
+) -> OCRResult:
+    remaining_timeout()
+    processed = preprocess_dialog_image(image)
+    if speaker:
+        # Preprocessing already normalizes the background to light polarity.
+        border = 10
+        scale_x = processed.width / image.width
+        scale_y = processed.height / image.height
+        processed = ImageOps.expand(processed, border=border, fill=255)
+        data = _call_ocr(
+            recognize_data,
+            processed,
+            remaining_timeout,
+            config=tesseract_config(7),
+            output_type=pytesseract.Output.DICT,
+            lang=language,
+        )
+        data = _visible_speaker_data(data, image, scale_x, scale_y, border)
+        text = " ".join(word for word, _confidence in recognized_words(data))
+    else:
+        if recognize_combined is not None:
+            text, data = recognize_combined(processed, language, remaining_timeout)
+        else:
+            assert recognize_text is not None
+            text = _call_ocr(
+                recognize_text,
+                processed,
+                remaining_timeout,
+                config=tesseract_config(6),
+                lang=language,
+            )
+            data = _call_ocr(
+                recognize_data,
+                processed,
+                remaining_timeout,
+                config=tesseract_config(6),
+                output_type=pytesseract.Output.DICT,
+                lang=language,
+            )
+        text = normalize_dialogue_ocr_text(text, data)
+    result = OCRResult(
+        "Narrator",
+        text,
+        calculate_ocr_confidence(data),
+        "sauvola",
+        1,
+        processed_image=processed,
+    )
+    if (
+        not speaker
+        and not text
+        and detect_standalone_ellipsis_frame(image, dialogue_only=True)
+    ):
+        return replace(result, text="...")
+    return (
+        _recover_sparse_dialogue(
+            result,
+            image,
+            language,
+            remaining_timeout,
+            recognize_sparse,
+            diagnose_missing_sparse_model,
+            minimum_confidence=minimum_confidence,
+        )
+        if not speaker
+        else result
+    )
+
+
+def _recover_sparse_dialogue(
+    result: OCRResult,
+    image: Image.Image,
+    language: str,
+    remaining_timeout: Callable[[], float | None],
+    recognize_sparse: OcrSparseRecognizer | None,
+    diagnose_missing_sparse_model: bool = False,
+    *,
+    minimum_confidence: float,
+) -> OCRResult:
+    if (
+        recognize_sparse is None and not diagnose_missing_sparse_model
+    ) or language.casefold() not in {"eng", "en"}:
+        return result
+    # A short utterance can be misread as a single low-confidence word.
+    # Never substitute a compact fragment for a sentence or a silent cue.
+    has_text = bool(result.text.strip())
+    if has_text and (
+        recognize_sparse is None
+        or result.confidence >= minimum_confidence
+        or sum(any(c.isalnum() for c in word) for word in result.text.split()) != 1
+    ):
+        return result
+    from vntts.ocr.sparse import isolate_sparse_line
+
+    remaining_timeout()
+    crop = isolate_sparse_line(image)
+    remaining_timeout()
+    if crop is None:
+        return result
+    if recognize_sparse is None:
+        return replace(result, sparse_model_needed=True)
+    text, confidence = recognize_sparse(crop, remaining_timeout)
+    remaining_timeout()
+    if has_text and (
+        confidence < minimum_confidence or not any(c.isalnum() for c in text)
+    ):
+        return replace(result, attempts=result.attempts + 1)
+    return replace(
+        result,
+        text=text.strip(),
+        confidence=confidence,
+        dialogue_confidence=confidence,
+        profile="ppocrv5-sparse",
+        attempts=result.attempts + 1,
+        processed_image=crop,
+    )
+
+
+def _recognize_preprocessed_dialog(
+    image: Image.Image,
+    voice_registry: VoiceRegistry | None,
+    recognize_text: OcrTextRecognizer | None,
+    recognize_data: OcrDataRecognizer,
+    language: str,
+    recognize_combined: OcrCombinedRecognizer | None,
+    remaining_timeout: Callable[[], float | None],
+    recognize_sparse: OcrSparseRecognizer | None = None,
+    diagnose_missing_sparse_model: bool = False,
+    *,
+    minimum_confidence: float = default_minimum_ocr_confidence,
+) -> OCRResult:
+    if recognize_combined is not None:
+        recognized_text, data = recognize_combined(image, language, remaining_timeout)
+    else:
+        recognized_text = None
+        data = _call_ocr(
+            recognize_data,
+            image,
+            remaining_timeout,
+            config=tesseract_config(6),
+            output_type=pytesseract.Output.DICT,
+            lang=language,
+        )
+
+    speaker = recognize_speaker_from_data(
+        data,
+        voice_registry,
+        image_width=image.width,
+        image_height=image.height,
+    )
+    if speaker is None and has_ocr_geometry(data):
+        # PSM 6 is reliable for paragraph text but can merge a long decorative
+        # separator into the short nameplate above it. Sparse-layout analysis
+        # keeps those regions independent and recovers names such as Fatutu.
+        sparse_data = _call_ocr(
+            recognize_data,
+            image,
+            remaining_timeout,
+            config=tesseract_config(11),
+            output_type=pytesseract.Output.DICT,
+            lang=language,
+        )
+        speaker = recognize_speaker_from_data(
+            sparse_data,
+            voice_registry,
+            image_width=image.width,
+            image_height=image.height,
+        )
+    dialog_image = None
+    if speaker is not None:
+        character, speaker_line = speaker
+        dialog_image = crop_dialog_text(image, speaker_line)
+        if recognize_combined is not None:
+            dialog_text, dialog_data = recognize_combined(
+                dialog_image, language, remaining_timeout
+            )
+        else:
+            assert recognize_text is not None
+            dialog_text = _call_ocr(
+                recognize_text,
+                dialog_image,
+                remaining_timeout,
+                config=tesseract_config(6),
+                lang=language,
+            )
+            dialog_data = None
+        dialog_lines = clean_dialog_lines(dialog_text)
+        if dialog_lines:
+            if dialog_data is None:
+                dialog_data = _call_ocr(
+                    recognize_data,
+                    dialog_image,
+                    remaining_timeout,
+                    config=tesseract_config(6),
+                    output_type=pytesseract.Output.DICT,
+                    lang=language,
+                )
+            dialog_lines = clean_dialog_lines_from_data(dialog_data, dialog_lines)
+            confidence = calculate_ocr_confidence(dialog_data)
+            result = OCRResult(
+                character,
+                " ".join(dialog_lines),
+                confidence,
+                "sauvola",
+                1,
+                processed_image=dialog_image,
+                speaker_image=image,
+                dialogue_confidence=confidence,
+            )
+            return _recover_sparse_dialogue(
+                result,
+                dialog_image,
+                language,
+                remaining_timeout,
+                recognize_sparse,
+                diagnose_missing_sparse_model,
+                minimum_confidence=minimum_confidence,
+            )
+
+    if recognized_text is None:
+        assert recognize_text is not None
+        recognized_text = _call_ocr(
+            recognize_text,
+            image,
+            remaining_timeout,
+            config=tesseract_config(6),
+            lang=language,
+        )
+    character, text = parse_recognized_dialog(recognized_text, voice_registry)
+    result = OCRResult(
+        character,
+        text,
+        calculate_ocr_confidence(data),
+        "sauvola",
+        1,
+        processed_image=image,
+    )
+    if dialog_image is None:
+        return result
+    recovered = _recover_sparse_dialogue(
+        result,
+        dialog_image,
+        language,
+        remaining_timeout,
+        recognize_sparse,
+        diagnose_missing_sparse_model,
+        minimum_confidence=minimum_confidence,
+    )
+    if recovered.sparse_model_needed or recovered.profile != result.profile:
+        return replace(
+            recovered,
+            character=speaker[0] if speaker else character,
+            speaker_image=image,
+            dialogue_confidence=recovered.confidence,
+        )
+    return recovered
+
+
+def _visible_speaker_data(
+    data: OcrData, image: Image.Image, scale_x: float, scale_y: float, border: int
+) -> OcrData:
+    if not all(key in data for key in ("left", "top", "width", "height")):
+        return data if speaker_glyphs_visible(image) else {}
+    boxes = []
+    words = []
+    confidences = []
+    for word, conf, x, y, w, h in zip(
+        *(
+            data.get(key, ())
+            for key in ("text", "conf", "left", "top", "width", "height")
+        ),
+        strict=False,
+    ):
+        if not isinstance(word, str) or not word.strip():
+            continue
+        if not (
+            isinstance(x, int)
+            and isinstance(y, int)
+            and isinstance(w, int)
+            and isinstance(h, int)
+            and w > 0
+            and h > 0
+        ):
+            continue
+        boxes.append(
+            (
+                (x - border) / scale_x,
+                (y - border) / scale_y,
+                (x + w - border) / scale_x,
+                (y + h - border) / scale_y,
+            )
+        )
+        words.append(word)
+        confidences.append(conf)
+    span = visible_speaker_span(image, boxes)
+    return {"text": words[span], "conf": confidences[span]}

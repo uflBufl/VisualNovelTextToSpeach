@@ -49,18 +49,17 @@ from shiboken6 import isValid
 from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
 from vntts.diagnostics_ui import DiagnosticsDialog
-from vntts.ocr import (
+from vntts.ocr.assets import RecognitionFilesUnavailable
+from vntts.ocr.regions import (
     CaptureRegionNeedsCalibration,
     DialogRegion,
-    OCRResult,
     default_dialog_region,
-    default_minimum_ocr_confidence,
     get_dialog_region,
     get_dialog_region_file,
     save_dialog_region,
 )
-from vntts.ocr_assets import RecognitionFilesUnavailable
-from vntts.ocr_worker import recognize_dialog_image_result
+from vntts.ocr.result import OCRResult, default_minimum_ocr_confidence
+from vntts.ocr.worker import recognize_dialog_image_result
 from vntts.qt_images import pixmap_from_pil
 from vntts.reading.ui.area_canvas import ReadingAreaCanvas
 from vntts.reading.ui.areas import ReadingAreas

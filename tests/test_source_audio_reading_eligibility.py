@@ -19,7 +19,7 @@ from vntts.generated_audio import (
     PreparedGeneratedAudio,
     SourceAudioRoute,
 )
-from vntts.ocr import OCRResult
+from vntts.ocr.result import OCRResult
 from vntts.playback import PreparedPlayback
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 from vntts.settings import AppSettings

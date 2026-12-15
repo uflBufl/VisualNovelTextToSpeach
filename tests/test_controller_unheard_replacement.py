@@ -17,7 +17,7 @@ from vntts.generated_audio import (
     PendingGeneratedAudioRoute,
     SourceAudioRoute,
 )
-from vntts.ocr import OCRResult
+from vntts.ocr.result import OCRResult
 from vntts.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.reading.live import RecognizedDialog
 from vntts.reading.tracking import SpeechChunk

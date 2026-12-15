@@ -44,7 +44,7 @@ from vntts.game_pack import (  # noqa: E402
 from vntts.model_assets import ModelAssetManager  # noqa: E402
 from vntts.moss_cpp_installation import MossCppInstallRequired  # noqa: E402
 from vntts.native_capture import CaptureError  # noqa: E402
-from vntts.ocr import DialogRegion  # noqa: E402
+from vntts.ocr.regions import DialogRegion  # noqa: E402
 from vntts.onboarding import DiagnosticResult, OnboardingDiagnostics  # noqa: E402
 from vntts.onboarding_ui import OnboardingWizard, ReadingTestPhase  # noqa: E402
 from vntts.profiles import GameProfile, GameProfileStore  # noqa: E402
@@ -181,7 +181,7 @@ class OnboardingDiagnosticsTest(unittest.TestCase):
         failure = RuntimeError("Missing language data: jpn")
         with (
             patch(
-                "vntts.ocr_worker.probe_native_ocr", side_effect=failure
+                "vntts.ocr.worker.probe_native_ocr", side_effect=failure
             ) as recognize,
             self.assertLogs("vntts.onboarding", level="ERROR"),
         ):
@@ -195,7 +195,7 @@ class OnboardingDiagnosticsTest(unittest.TestCase):
             patch(
                 "pytesseract.get_tesseract_version", side_effect=FileNotFoundError
             ) as cli,
-            patch("vntts.ocr_worker.probe_native_ocr", return_value="5.5.1") as native,
+            patch("vntts.ocr.worker.probe_native_ocr", return_value="5.5.1") as native,
         ):
             result = OnboardingDiagnostics()._check_tesseract(
                 AppSettings(ocr_language="eng+rus")

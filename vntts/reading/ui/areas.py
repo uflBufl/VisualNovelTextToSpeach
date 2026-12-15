@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from vntts.action_icons import set_action_icon
-from vntts.ocr import DialogRegion
+from vntts.ocr.regions import DialogRegion
 
 
 @dataclass(frozen=True)

@@ -43,12 +43,12 @@ from vntts.document_identity import is_lowercase_sha256, sha256_file
 from vntts.fatal_crashes import fatal_crash_report
 from vntts.json_types import decode_json, has_schema_version
 from vntts.numeric_values import optional_finite_number
-from vntts.ocr import (
+from vntts.ocr.regions import (
     CAPTURE_COORDINATE_SPACE,
     CaptureRegionNeedsCalibration,
     get_dialog_region,
 )
-from vntts.ocr_review import OCR_REVIEW_SCHEMA_VERSION, OCRReviewMetadata
+from vntts.ocr.review import OCR_REVIEW_SCHEMA_VERSION, OCRReviewMetadata
 from vntts.onboarding import probe_audio_output, probe_tesseract
 from vntts.path_safety import open_regular_binary
 from vntts.profiles import GameProfileStore, resolve_story_region

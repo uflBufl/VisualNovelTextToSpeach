@@ -10,14 +10,10 @@ from PIL import Image
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.model_assets import ModelDownloadCancelled
-from vntts.ocr import (
-    CaptureRegionNeedsCalibration,
-    DialogRegion,
-    OCRPreviewCancelled,
-    OCRRegions,
-)
+from vntts.ocr.detection import ScreenTextDetection, ScreenTextDetector, TextLine
+from vntts.ocr.regions import CaptureRegionNeedsCalibration, DialogRegion, OCRRegions
+from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.settings import AppSettings
-from vntts.text_detection import ScreenTextDetection, ScreenTextDetector, TextLine
 
 
 class StoryAreaPreviewTest(unittest.TestCase):

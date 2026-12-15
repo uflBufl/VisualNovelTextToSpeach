@@ -1,0 +1,364 @@
+"""Screen coordinates, calibration and per-profile region settings."""
+
+import math
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Self
+
+from durable_file import atomic_write_json
+from PIL import Image
+
+from vntts.json_types import decode_json
+from vntts.path_safety import read_regular_text
+
+default_dialog_region_file = Path("~/.config/vntts/dialog-region.json").expanduser()
+
+
+@dataclass(frozen=True)
+class DialogRegion:
+    left: float
+    top: float
+    width: float
+    height: float
+
+    def __post_init__(self) -> None:
+        values = (self.left, self.top, self.width, self.height)
+        if not all(
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and (not isinstance(value, float) or math.isfinite(value))
+            for value in values
+        ):
+            raise ValueError("Dialog region values must be finite numbers")
+        if self.left < 0 or self.top < 0 or self.width <= 0 or self.height <= 0:
+            raise ValueError("Dialog region values must be positive and normalized")
+        if self.left + self.width > 1 or self.top + self.height > 1:
+            raise ValueError("Dialog region must fit inside the screen")
+
+    @classmethod
+    def from_mapping(cls, value: object) -> Self:
+        if not isinstance(value, Mapping):
+            raise ValueError("dialog_region must be an object")
+        coordinates: list[float] = []
+        for name in ("left", "top", "width", "height"):
+            coordinate = value.get(name)
+            if not isinstance(coordinate, (int, float)):
+                raise ValueError(f"dialog_region {name} must be a number")
+            coordinates.append(coordinate)
+        return cls(*coordinates)
+
+    def crop(self, image: Image.Image) -> Image.Image:
+        return image.crop(self._pixel_box(*image.size))
+
+    def contains(self, other: "DialogRegion") -> bool:
+        # Normalized edge sums can differ by roundoff even at the same pixel.
+        tolerance = 1e-12
+        return (
+            self.left <= other.left + tolerance
+            and self.top <= other.top + tolerance
+            and other.left + other.width <= self.left + self.width + tolerance
+            and other.top + other.height <= self.top + self.height + tolerance
+        )
+
+    def capture_box(self, monitor: Mapping[str, int]) -> dict[str, int]:
+        monitor_left = monitor.get("left", 0)
+        monitor_top = monitor.get("top", 0)
+        monitor_width = monitor["width"]
+        monitor_height = monitor["height"]
+        left, top, right, bottom = self._pixel_box(monitor_width, monitor_height)
+        return {
+            "left": monitor_left + left,
+            "top": monitor_top + top,
+            "width": right - left,
+            "height": bottom - top,
+        }
+
+    def _pixel_box(self, width: int, height: int) -> tuple[int, int, int, int]:
+        if width <= 0 or height <= 0:
+            raise ValueError("Capture dimensions must be positive")
+        left = min(width - 1, round(self.left * width))
+        top = min(height - 1, round(self.top * height))
+        right = min(width, max(left + 1, round((self.left + self.width) * width)))
+        bottom = min(height, max(top + 1, round((self.top + self.height) * height)))
+        return left, top, right, bottom
+
+    def to_json(self) -> dict[str, float]:
+        return {
+            "left": self.left,
+            "top": self.top,
+            "width": self.width,
+            "height": self.height,
+        }
+
+
+default_dialog_region = DialogRegion(0.0, 0.68, 1.0, 0.32)
+
+
+@dataclass(frozen=True)
+class OCRRegions:
+    """Independent OCR rectangles normalized inside one captured image."""
+
+    speaker: DialogRegion
+    dialogue: DialogRegion
+    _resolved: bool = field(default=False, kw_only=True, compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.speaker, DialogRegion) or not isinstance(
+            self.dialogue, DialogRegion
+        ):
+            raise ValueError("OCR regions must contain speaker and dialogue rectangles")
+        if max(self.speaker.left, self.dialogue.left) < min(
+            self.speaker.left + self.speaker.width,
+            self.dialogue.left + self.dialogue.width,
+        ) and max(self.speaker.top, self.dialogue.top) < min(
+            self.speaker.top + self.speaker.height,
+            self.dialogue.top + self.dialogue.height,
+        ):
+            raise ValueError("Speaker and dialogue OCR regions must not overlap")
+
+    @classmethod
+    def from_mapping(cls, value: object) -> "OCRRegions":
+        if not isinstance(value, Mapping):
+            raise ValueError("ocr_regions must be an object")
+
+        return cls(
+            DialogRegion.from_mapping(value.get("speaker")),
+            DialogRegion.from_mapping(value.get("dialogue")),
+        )
+
+    def to_json(self) -> dict[str, dict[str, float]]:
+        return {"speaker": self.speaker.to_json(), "dialogue": self.dialogue.to_json()}
+
+
+def combine_ocr_regions(
+    speaker: DialogRegion,
+    dialogue: DialogRegion,
+    capture_region: DialogRegion | None = None,
+) -> tuple[DialogRegion, OCRRegions]:
+    """Combine screen selections into one capture and two relative crops."""
+    OCRRegions(speaker, dialogue)
+    regions = (
+        (speaker, dialogue)
+        if capture_region is None
+        else (speaker, dialogue, capture_region)
+    )
+    left = min(region.left for region in regions)
+    top = min(region.top for region in regions)
+    right = max(region.left + region.width for region in regions)
+    bottom = max(region.top + region.height for region in regions)
+    capture = DialogRegion(left, top, right - left, bottom - top)
+
+    def relative(region: DialogRegion) -> DialogRegion:
+        x = (region.left - left) / capture.width
+        y = (region.top - top) / capture.height
+        return DialogRegion(
+            x,
+            y,
+            min(1 - x, region.width / capture.width),
+            min(1 - y, region.height / capture.height),
+        )
+
+    return capture, OCRRegions(relative(speaker), relative(dialogue))
+
+
+def parse_dialog_region(value: str) -> DialogRegion:
+    try:
+        values = [float(part.strip()) for part in value.split(",")]
+    except (AttributeError, ValueError) as error:
+        raise ValueError(
+            "Dialog region must be left,top,width,height normalized to 0..1"
+        ) from error
+    if len(values) != 4:
+        raise ValueError(
+            "Dialog region must be left,top,width,height normalized to 0..1"
+        )
+    return DialogRegion(*values)
+
+
+def get_dialog_region_file() -> Path:
+    configured_path = os.environ.get("VNTTS_DIALOG_REGION_FILE")
+    return (
+        Path(configured_path).expanduser()
+        if configured_path
+        else default_dialog_region_file
+    )
+
+
+CAPTURE_COORDINATE_SPACE = "normalized_capture_content_v1"
+
+
+class CaptureRegionNeedsCalibration(ValueError):
+    pass
+
+
+def validate_capture_coordinate_space(value: object) -> None:
+    # Previous captures used the same client extent (full window without shadows on macOS).
+    if value not in (None, CAPTURE_COORDINATE_SPACE):
+        raise CaptureRegionNeedsCalibration(
+            "This saved capture area uses an unknown coordinate space. Recalibrate it before reading."
+        )
+
+
+def load_dialog_region(path: str | Path) -> DialogRegion:
+    path = Path(path).expanduser()
+    try:
+        value = decode_json(read_regular_text(path, encoding="utf-8"))
+        if isinstance(value, Mapping):
+            validate_capture_coordinate_space(value.get("coordinate_space"))
+        return DialogRegion.from_mapping(value)
+    except CaptureRegionNeedsCalibration:
+        raise
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"Unable to load dialog region {path}: {error}") from error
+
+
+def save_dialog_region(
+    region: DialogRegion, path: str | Path, *, ocr_regions: OCRRegions | None = None
+) -> None:
+    path = Path(path).expanduser()
+    value: dict[str, object] = dict(region.to_json())
+    value["coordinate_space"] = CAPTURE_COORDINATE_SPACE
+    if path.is_file():
+        try:
+            previous = decode_json(read_regular_text(path, encoding="utf-8"))
+        except ValueError:
+            previous = None
+        if isinstance(previous, Mapping) and previous.get("coordinate_space") in (
+            None,
+            CAPTURE_COORDINATE_SPACE,
+        ):
+            for key in ("story_region", "story_binding"):
+                if key in previous:
+                    value[key] = previous[key]
+    if ocr_regions is not None:
+        value["ocr_regions"] = ocr_regions.to_json()
+    atomic_write_json(path, value)
+
+
+def save_story_region(
+    region: DialogRegion | None,
+    path: str | Path,
+    *,
+    capture_mode: str,
+    game_window_title: str | None,
+) -> None:
+    path = Path(path).expanduser()
+    if path.is_file():
+        try:
+            value = decode_json(read_regular_text(path, encoding="utf-8"))
+        except ValueError:
+            if region is None:
+                return
+            raise
+        if not isinstance(value, dict):
+            if region is None:
+                return
+            raise ValueError("Dialog region configuration must be an object")
+    elif region is None:
+        return
+    else:
+        value = {
+            **default_dialog_region.to_json(),
+            "coordinate_space": CAPTURE_COORDINATE_SPACE,
+        }
+    if region is None:
+        if "story_region" not in value and "story_binding" not in value:
+            return
+        value.pop("story_region", None)
+        value.pop("story_binding", None)
+    else:
+        validate_capture_coordinate_space(value.get("coordinate_space"))
+        value["story_region"] = region.to_json()
+        value["story_binding"] = {
+            "capture_mode": capture_mode,
+            "game_window_title": game_window_title,
+        }
+    atomic_write_json(path, value)
+
+
+def get_story_region(
+    *,
+    profile_region: DialogRegion | None = None,
+    coordinate_space: str | None = None,
+    capture_mode: str,
+    game_window_title: str | None,
+    use_profile: bool = False,
+) -> DialogRegion | None:
+    if use_profile:
+        if profile_region is not None:
+            validate_capture_coordinate_space(coordinate_space)
+        return profile_region
+    try:
+        value = decode_json(
+            read_regular_text(get_dialog_region_file(), encoding="utf-8")
+        )
+        if not isinstance(value, dict) or value.get("story_region") is None:
+            return None
+        if value.get("story_binding") != {
+            "capture_mode": capture_mode,
+            "game_window_title": game_window_title,
+        }:
+            return None
+        validate_capture_coordinate_space(value.get("coordinate_space"))
+        return DialogRegion.from_mapping(value["story_region"])
+    except CaptureRegionNeedsCalibration:
+        raise
+    except OSError, TypeError, ValueError:
+        return None
+
+
+def load_ocr_regions(path: str | Path) -> OCRRegions | None:
+    value = decode_json(read_regular_text(Path(path).expanduser(), encoding="utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError("Dialog region configuration must be an object")
+    regions = value.get("ocr_regions")
+    return None if regions is None else OCRRegions.from_mapping(regions)
+
+
+def get_ocr_regions(
+    capture_region: DialogRegion,
+    profile_region: DialogRegion | None = None,
+    profile_regions: OCRRegions | None = None,
+) -> OCRRegions | None:
+    if profile_region is not None:
+        if capture_region != profile_region:
+            return None
+        return (
+            replace(profile_regions, _resolved=False)
+            if profile_regions is not None and profile_regions._resolved
+            else profile_regions
+        )
+    path = get_dialog_region_file()
+    try:
+        if not path.is_file() or capture_region != load_dialog_region(path):
+            return None
+        return load_ocr_regions(path)
+    except OSError, TypeError, ValueError:
+        return None
+
+
+def get_dialog_region(
+    profile_region: DialogRegion | None = None, *, coordinate_space: str | None = None
+) -> DialogRegion:
+    configured_region = os.environ.get("VNTTS_DIALOG_REGION")
+    if configured_region:
+        try:
+            return parse_dialog_region(configured_region)
+        except ValueError as error:
+            print(f"Invalid VNTTS_DIALOG_REGION: {error}; using saved/default region")
+
+    if profile_region is not None:
+        validate_capture_coordinate_space(coordinate_space)
+        return profile_region
+
+    region_file = get_dialog_region_file()
+    if region_file.is_file():
+        try:
+            return load_dialog_region(region_file)
+        except CaptureRegionNeedsCalibration:
+            raise
+        except ValueError as error:
+            print(f"{error}; using default region")
+    return default_dialog_region

@@ -6,8 +6,8 @@ import unittest
 
 
 def report_worker_environment(connection):
-    importlib.import_module("vntts.ocr_worker")
-    importlib.import_module("vntts.text_detection_worker")
+    importlib.import_module("vntts.ocr.worker")
+    importlib.import_module("vntts.ocr.detection_worker")
 
     connection.send(
         (os.environ.get("ORT_DISABLE_TELEMETRY"), "onnxruntime" in sys.modules)
@@ -43,6 +43,23 @@ assert "rapidocr" not in sys.modules
 """,
                     initial,
                 )
+
+    def test_ocr_settings_and_workers_load_without_the_desktop(self):
+        self.run_fresh(
+            """
+import importlib, pkgutil, sys
+import vntts.ocr.regions
+
+assert "vntts.ocr.pipeline" not in sys.modules
+for module in pkgutil.walk_packages(vntts.ocr.__path__, "vntts.ocr."):
+    if not module.name.startswith("vntts.ocr.ui."):
+        importlib.import_module(module.name)
+
+for name in ("PySide6", "pynput", "vntts.app", "vntts.controller", "vntts.controller_components"):
+    if name in sys.modules:
+        raise AssertionError(f"OCR loaded {name} without a desktop caller")
+"""
+        )
 
     def test_spawned_ocr_imports_apply_bootstrap_before_native_loading(self):
         self.run_fresh(

@@ -10,9 +10,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PIL import Image
 from PySide6.QtWidgets import QApplication
 
-from tests import test_adaptive_ocr
+from tests.ocr import test_adaptive as test_adaptive_ocr
 from vntts.controller import AppController
-from vntts.ocr import (
+from vntts.ocr.regions import (
     DialogRegion,
     OCRRegions,
     get_dialog_region,

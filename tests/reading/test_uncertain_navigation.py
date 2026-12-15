@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from tests.reading.test_live import AutoAdvanceFakeFrameHarness
 from vntts.dialog_capture import OCRUncertainError
-from vntts.ocr import OCRResult
+from vntts.ocr.result import OCRResult
 from vntts.reading.live import RecognizedDialog
 
 

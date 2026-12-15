@@ -7,7 +7,7 @@ from vntts_artifacts.generated_audio import text_sha256
 
 from tests import test_controller_transition_observation as transitions
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
-from vntts.ocr import OCRResult
+from vntts.ocr.result import OCRResult
 from vntts.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 
 

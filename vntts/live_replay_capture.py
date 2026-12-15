@@ -34,13 +34,13 @@ from vntts.dialog_capture import (
 )
 from vntts.document_identity import sha256_file
 from vntts.numeric_values import optional_finite_scalar, optional_milliseconds_seconds
-from vntts.ocr import OCRRegions, get_dialog_region, get_ocr_regions
-from vntts.ocr_corrections import OCRCorrectionStore
+from vntts.ocr.corrections import OCRCorrectionStore
+from vntts.ocr.detection import cached_text_detection_models
+from vntts.ocr.detection_worker import TextDetectionWorker
+from vntts.ocr.regions import OCRRegions, get_dialog_region, get_ocr_regions
 from vntts.path_safety import read_regular_bytes
 from vntts.profiles import GameProfileStore, resolve_story_region
 from vntts.settings import load_app_settings
-from vntts.text_detection import cached_text_detection_models
-from vntts.text_detection_worker import TextDetectionWorker
 from vntts.window_capture import DisplayCaptureTarget, WindowCaptureTarget
 
 LIVE_REPLAY_CAPTURE_VERSION = 1

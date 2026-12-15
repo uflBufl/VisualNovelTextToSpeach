@@ -9,7 +9,7 @@ import numpy as np
 from PIL import Image
 from vntts_artifacts.generated_audio import text_sha256
 
-from tests.native_ocr_fixtures import requires_native_tesseract
+from tests.ocr.native_fixtures import requires_native_tesseract
 from tests.reading.test_live import AutoAdvanceFakeFrameHarness
 from vntts.chapter_voice_preload import (
     ChapterDialogue,
@@ -29,8 +29,8 @@ from vntts.generated_audio import (
     PreparedGeneratedAudio,
     SourceAudioRoute,
 )
-from vntts.ocr import OCRResult
-from vntts.ocr_worker import PersistentOCR
+from vntts.ocr.result import OCRResult
+from vntts.ocr.worker import PersistentOCR
 from vntts.reading.live import RecognizedDialog
 from vntts.reading.sequence.cursor import StoryCursorState
 from vntts.reading.snapshot import read_live_snapshot

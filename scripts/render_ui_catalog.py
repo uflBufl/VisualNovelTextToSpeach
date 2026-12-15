@@ -37,8 +37,8 @@ if TYPE_CHECKING:
     from vntts.authoring.workbench_ui import AuthoringWorkbenchDialog
     from vntts.calibration import DialogRegionOverlay
     from vntts.game_narrator_ui import GameNarratorDialog
-    from vntts.ocr import OCRResult
-    from vntts.ocr_review_ui import OCRReviewDialog
+    from vntts.ocr.result import OCRResult
+    from vntts.ocr.ui.review import OCRReviewDialog
     from vntts.onboarding_ui import OnboardingWizard
     from vntts.pregeneration_audition_ui import VoiceAuditionPanel
     from vntts.pregeneration_queue import PregenerationInput
@@ -849,7 +849,8 @@ def _calibration_overlay_story(
     from PySide6.QtTest import QTest
 
     from vntts.calibration import DialogRegionOverlay
-    from vntts.ocr import DialogRegion, OCRResult
+    from vntts.ocr.regions import DialogRegion
+    from vntts.ocr.result import OCRResult
 
     dialogue = DialogRegion(0.1, 0.62, 0.82, 0.32)
     story = DialogRegion(0.04, 0.28, 0.92, 0.68)
@@ -901,7 +902,8 @@ def _calibration_review_story(
     from PIL import Image, ImageDraw
 
     from vntts.calibration import DialogRegionOverlay
-    from vntts.ocr import DialogRegion, OCRResult
+    from vntts.ocr.regions import DialogRegion
+    from vntts.ocr.result import OCRResult
 
     long_review = state.startswith("review-long-")
     scene_review = state == "review-scene-recognized"
@@ -1007,7 +1009,7 @@ def _settings_story(resources: ExitStack, state: str) -> SettingsDialog:
     from PySide6.QtWidgets import QApplication
 
     from vntts.app import SettingsDialog
-    from vntts.ocr import DialogRegion
+    from vntts.ocr.regions import DialogRegion
     from vntts.settings import AppSettings
 
     root = Path(
@@ -1266,7 +1268,7 @@ def _close_catalog_widget(widget: QWidget) -> None:
     from PySide6.QtWidgets import QApplication
 
     from vntts.authoring.workbench_ui import AuthoringWorkbenchDialog
-    from vntts.ocr_corrections_ui import OCRCorrectionsDialog
+    from vntts.ocr.ui.corrections import OCRCorrectionsDialog
 
     for timer in widget.findChildren(QTimer):
         timer.stop()
@@ -1785,7 +1787,8 @@ def _ocr_review_samples(directory: Path, state: str) -> None:
 
     from PIL import Image, ImageDraw, ImageFont
 
-    from vntts.ocr import OCRResult, UncertainFrameRecorder
+    from vntts.ocr.result import OCRResult
+    from vntts.ocr.review import UncertainFrameRecorder
 
     long_text = (
         "<b>Stay here</b> & wait for the keeper of the northern library. "
@@ -1838,7 +1841,7 @@ def _ocr_review_samples(directory: Path, state: str) -> None:
 
 
 def _ocr_review_failure(dialog: OCRReviewDialog, state: str) -> None:
-    from vntts.ocr_corrections import OCRCorrectionStore
+    from vntts.ocr.corrections import OCRCorrectionStore
     from vntts.versioned_json import StaleDocumentError
 
     compact = state.startswith("compact-")
@@ -1955,8 +1958,8 @@ def _ocr_review_story(
     thread_pool: QThreadPool,
     finish_write: Callable[[], None],
 ) -> QWidget:
-    from vntts.ocr_corrections import OCRCorrectionStore
-    from vntts.ocr_review_ui import OCRReviewDialog
+    from vntts.ocr.corrections import OCRCorrectionStore
+    from vntts.ocr.ui.review import OCRReviewDialog
 
     directory = Path(resources.enter_context(temporary_directory()))
     _ocr_review_samples(directory, state)
@@ -1999,7 +2002,7 @@ def _ocr_review_story(
 def _prepare_ocr_review_screenshot(
     widget: QWidget, story_id: str, app: QApplication
 ) -> None:
-    from vntts.ocr_review_ui import OCRReviewDialog
+    from vntts.ocr.ui.review import OCRReviewDialog
 
     if not story_id.startswith("ocr-review."):
         return
@@ -2019,8 +2022,8 @@ def _prepare_ocr_review_screenshot(
 
 
 def _ocr_corrections_story(resources: ExitStack, state: str) -> QWidget:
-    from vntts.ocr_corrections import OCRCorrectionStore
-    from vntts.ocr_corrections_ui import OCRCorrectionsDialog
+    from vntts.ocr.corrections import OCRCorrectionStore
+    from vntts.ocr.ui.corrections import OCRCorrectionsDialog
     from vntts.versioned_json import StaleDocumentError
 
     temporary = resources.enter_context(temporary_directory())
@@ -2374,7 +2377,7 @@ def _onboarding_test_story(
 
 
 def _onboarding_story(state: str) -> QWidget:
-    from vntts.ocr import DialogRegion
+    from vntts.ocr.regions import DialogRegion
     from vntts.onboarding_ui import OnboardingWizard
     from vntts.reading.ui.areas import ReadingAreas
     from vntts.settings import AppSettings
@@ -2543,7 +2546,7 @@ def _render_stories(
     from vntts.game_content_importer import ImporterAvailability
     from vntts.history import DialogueHistory
     from vntts.history_ui import DialogueHistoryDialog
-    from vntts.ocr import DialogRegion
+    from vntts.ocr.regions import DialogRegion
     from vntts.onboarding import DiagnosticResult, OnboardingDiagnostics
     from vntts.pregeneration_generation import OfflineGenerationProgress
     from vntts.pregeneration_pack import OfflinePackResult, OfflinePreparationChanges

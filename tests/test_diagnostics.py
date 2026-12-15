@@ -21,7 +21,7 @@ from vntts.diagnostics import (  # noqa: E402
 from vntts.diagnostics_ui import DiagnosticsDialog  # noqa: E402
 from vntts.dialog_capture import CapturedDialogFrame, recognize_live_frame  # noqa: E402
 from vntts.main import AppController, analyze_dialog_snapshot  # noqa: E402
-from vntts.ocr import OCRResult  # noqa: E402
+from vntts.ocr.result import OCRResult  # noqa: E402
 from vntts.voices import CharacterVoice  # noqa: E402
 
 

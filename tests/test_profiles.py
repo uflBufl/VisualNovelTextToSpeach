@@ -13,7 +13,8 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton  # noqa: E402
 
 from tests.story_fixtures import write_synthetic_game_pack  # noqa: E402
-from vntts.ocr import (  # noqa: E402
+from vntts.ocr.corrections import OCRCorrectionStore  # noqa: E402
+from vntts.ocr.regions import (  # noqa: E402
     CAPTURE_COORDINATE_SPACE,
     CaptureRegionNeedsCalibration,
     DialogRegion,
@@ -22,7 +23,6 @@ from vntts.ocr import (  # noqa: E402
     save_dialog_region,
     save_story_region,
 )
-from vntts.ocr_corrections import OCRCorrectionStore  # noqa: E402
 from vntts.profiles import (  # noqa: E402
     GameProfile,
     GameProfileStore,
@@ -921,7 +921,9 @@ class GameProfilesDialogTest(unittest.TestCase):
             save_story_region(
                 story, region_file, capture_mode="screen", game_window_title=None
             )
-            with patch("vntts.ocr.get_dialog_region_file", return_value=region_file):
+            with patch(
+                "vntts.ocr.regions.get_dialog_region_file", return_value=region_file
+            ):
                 for settings, expected in (
                     (AppSettings(), story),
                     (
@@ -1239,7 +1241,7 @@ class GameProfilesDialogTest(unittest.TestCase):
             QTimer.singleShot(0, confirm_removal)
             with (
                 patch(
-                    "vntts.ocr_corrections.write_versioned_json_if_unchanged",
+                    "vntts.ocr.corrections.write_versioned_json_if_unchanged",
                     side_effect=OSError("disk full"),
                 ),
                 patch.object(QMessageBox, "warning") as warning,

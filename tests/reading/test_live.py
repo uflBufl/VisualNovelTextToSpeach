@@ -19,7 +19,7 @@ from vntts.generated_audio import (
     GeneratedAudioRoute,
     PreparedGeneratedAudio,
 )
-from vntts.ocr import OCRPreviewCancelled
+from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.live import (
     AdaptiveCapturePolicy,
     AdaptiveSpeechBackpressure,
@@ -577,7 +577,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
 
     def test_uncertain_ocr_controls_require_current_run_owner_epoch_and_focus(self):
         from vntts.dialog_capture import OCRUncertainError
-        from vntts.ocr import OCRResult
+        from vntts.ocr.result import OCRResult
 
         for barrier in (
             "current",

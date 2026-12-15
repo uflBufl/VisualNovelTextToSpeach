@@ -5,8 +5,8 @@ from dataclasses import replace
 
 from vntts.chapter_voice_preload import StoryObservationMatch
 from vntts.dialog_capture import CapturedDialogFrame
-from vntts.ocr import OCRResult
-from vntts.text_detection import ScreenTextDetection, center_in_region, group_text_lines
+from vntts.ocr.detection import ScreenTextDetection, center_in_region, group_text_lines
+from vntts.ocr.result import OCRResult
 
 
 def select_caption(

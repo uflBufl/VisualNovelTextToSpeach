@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Self, TypeAlias
 from uuid import uuid4
 
-from vntts.ocr import (
+from vntts.ocr.regions import (
     CAPTURE_COORDINATE_SPACE,
     DialogRegion,
     OCRRegions,

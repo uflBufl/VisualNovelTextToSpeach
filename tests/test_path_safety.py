@@ -21,7 +21,6 @@ from vntts import (
     game_audio_decoder,
     game_content_importer,
     model_assets,
-    ocr_benchmark,
     pregeneration_audition,
     pregeneration_audition_ui,
     pregeneration_setup,
@@ -46,6 +45,7 @@ from vntts.authoring.generation_manifest import (
 )
 from vntts.live_replay import _read_contained_file
 from vntts.live_replay_sequence_seal import SequenceReplaySealError, _read_regular_file
+from vntts.ocr import benchmark as ocr_benchmark
 from vntts.path_safety import (
     contained_no_replace_destination,
     contained_regular_file,

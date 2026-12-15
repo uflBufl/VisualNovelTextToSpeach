@@ -8,11 +8,13 @@ from PIL import Image
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame, recognize_live_frame
-from vntts.ocr import DialogRegion, OCRPreviewCancelled, OCRResult
-from vntts.ocr_corrections import OCRCorrectionDictionary
+from vntts.ocr.corrections import OCRCorrectionDictionary
+from vntts.ocr.detection import ScreenTextDetection, TextLine
+from vntts.ocr.regions import DialogRegion
+from vntts.ocr.result import OCRResult
+from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.live import LiveDialogReader
 from vntts.settings import AppSettings
-from vntts.text_detection import ScreenTextDetection, TextLine
 
 
 def row(line_id, text, *, speaker="Hedone", sequence=0, chapter="chapter"):

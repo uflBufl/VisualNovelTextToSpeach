@@ -22,7 +22,7 @@ from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.dialog import ocr_texts_equivalent
 from vntts.dialog_capture import OCRUncertainError
 from vntts.numeric_values import optional_finite_number
-from vntts.ocr import OCRPreviewCancelled
+from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.playback_observer import observe_playback_start
 from vntts.reading.session import ReadingSession
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk

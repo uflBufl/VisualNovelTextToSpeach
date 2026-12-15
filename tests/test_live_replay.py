@@ -17,7 +17,7 @@ from vntts_artifacts.file_integrity import sha256_file
 from vntts_artifacts.generated_audio import text_sha256, write_generated_audio_manifest
 from vntts_artifacts.live_sequence import write_live_sequence_plan
 
-from tests import test_adaptive_ocr as ocr_fixtures
+from tests.ocr import test_adaptive as ocr_fixtures
 from tests.replay_fixtures import write_sequence_replay_corpus
 from tests.story_fixtures import write_verified_source_story
 from tests.symlink_support import symlink_or_skip

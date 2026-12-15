@@ -70,8 +70,8 @@ from vntts.macos_ui import MacOSPermissionsDialog
 from vntts.model_download_ui import POCKET_BACKEND, ModelSetup, ReadingModelDialog
 from vntts.model_picker_ui import InstalledModelPicker, ModelPickerRow
 from vntts.native_capture import CaptureError
-from vntts.ocr import DialogRegion
-from vntts.ocr_language_ui import OcrLanguagePicker
+from vntts.ocr.regions import DialogRegion
+from vntts.ocr.ui.language import OcrLanguagePicker
 from vntts.onboarding import (
     DiagnosticResult,
     OnboardingDiagnostics,

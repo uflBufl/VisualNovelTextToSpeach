@@ -16,8 +16,8 @@ from vntts.dialog_capture import (
     DialogFrameEquivalence,
     OCRUncertainError,
 )
-from vntts.ocr import OCRResult
-from vntts.ocr_corrections import OCRCorrectionDictionary
+from vntts.ocr.corrections import OCRCorrectionDictionary
+from vntts.ocr.result import OCRResult
 from vntts.reading.live import RecognizedDialog, SilentDialogRoute
 from vntts.reading.tracking import IncrementalDialogTracker
 from vntts.settings import AppSettings

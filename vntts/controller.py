@@ -84,21 +84,28 @@ from vntts.history import DialogueHistory, DialogueHistoryEntry
 from vntts.history_playback import HistoryAudioPlayer
 from vntts.model_assets import ModelAssetManager, ModelDownloadCancelled
 from vntts.numeric_values import optional_finite_number
-from vntts.ocr import (
+from vntts.ocr.assets import RecognitionFilesUnavailable
+from vntts.ocr.corrections import OCRCorrectionDictionary, OCRCorrectionStore
+from vntts.ocr.detection import (
+    ScreenTextDetection,
+    cached_text_detection_models,
+)
+from vntts.ocr.detection_worker import TextDetectionWorker
+from vntts.ocr.regions import (
     CaptureRegionNeedsCalibration,
     DialogRegion,
-    OCRPreviewCancelled,
     OCRRegions,
-    OCRResult,
-    UncertainFrameRecorder,
-    default_minimum_ocr_confidence,
-    format_ocr_confidence,
     get_dialog_region,
     get_ocr_regions,
 )
-from vntts.ocr_assets import RecognitionFilesUnavailable
-from vntts.ocr_corrections import OCRCorrectionDictionary, OCRCorrectionStore
-from vntts.ocr_worker import (
+from vntts.ocr.result import (
+    OCRResult,
+    default_minimum_ocr_confidence,
+    format_ocr_confidence,
+)
+from vntts.ocr.review import UncertainFrameRecorder
+from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.ocr.worker import (
     probe_native_ocr,
     recognize_dialogue_band,
     recognize_native_dialogue,
@@ -203,11 +210,6 @@ from vntts.speech_worker import (
     create_zonos_worker_backend,
 )
 from vntts.story_text_matching import compare_text, prepare_text
-from vntts.text_detection import (
-    ScreenTextDetection,
-    cached_text_detection_models,
-)
-from vntts.text_detection_worker import TextDetectionWorker
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import (
     CharacterVoice,

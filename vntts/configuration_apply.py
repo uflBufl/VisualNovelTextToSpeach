@@ -26,7 +26,7 @@ from vntts.window_capture import WindowInfo
 if TYPE_CHECKING:
     from vntts.app import SettingsDialog
     from vntts.durable_settings import CaptureAreaEdits
-    from vntts.ocr import DialogRegion
+    from vntts.ocr.regions import DialogRegion
     from vntts.pregeneration_ui import OfflineAudioPreparationDialog
 
 

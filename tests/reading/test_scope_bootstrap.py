@@ -8,7 +8,7 @@ from vntts_artifacts.hashing import text_sha256
 from tests.native_capture_fixtures import native_frame
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.controller import AppController
-from vntts.ocr import OCRResult
+from vntts.ocr.result import OCRResult
 from vntts.reading.snapshot import read_live_snapshot
 from vntts.settings import AppSettings
 from vntts.window_capture import DisplayCaptureTarget, WindowCaptureTarget

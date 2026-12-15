@@ -11,7 +11,7 @@ from PIL import Image
 
 from vntts.capture_provenance import CaptureProvenance
 from vntts.dialog_capture import CapturedDialogFrame
-from vntts.ocr import DialogRegion, OCRRegions
+from vntts.ocr.regions import DialogRegion, OCRRegions
 from vntts.reading_diagnostics import (
     ReadingDiagnosticSession,
     retain_visual_wait_frames,

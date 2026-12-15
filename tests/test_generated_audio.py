@@ -49,7 +49,7 @@ from vntts.generated_audio import (
     _narrator_fallback_role,
     recorded_voice_identity,
 )
-from vntts.ocr import OCRResult
+from vntts.ocr.result import OCRResult
 from vntts.playback import PreparedPlayback, SilentPlayback, outcome_for_prepared
 from vntts.reading.live import RecognizedDialog
 from vntts.reading.tracking import IncrementalDialogTracker

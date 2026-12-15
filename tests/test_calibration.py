@@ -33,7 +33,8 @@ from vntts.calibration import (  # noqa: E402
 from vntts.diagnostics import DiagnosticSnapshot  # noqa: E402
 from vntts.diagnostics_ui import DiagnosticsDialog  # noqa: E402
 from vntts.native_capture import CaptureError  # noqa: E402
-from vntts.ocr import DialogRegion, OCRResult  # noqa: E402
+from vntts.ocr.regions import DialogRegion  # noqa: E402
+from vntts.ocr.result import OCRResult  # noqa: E402
 from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
 from vntts.window_capture import (  # noqa: E402
     DisplayCaptureTarget,
@@ -554,8 +555,8 @@ class DialogRegionOverlayTest(CalibrationEditorCase):
                 save.assert_not_called()
 
     def test_cancelled_editor_releases_stalled_ocr_worker(self):
-        from tests.test_ocr_worker import hanging_worker
-        from vntts import ocr_worker
+        from tests.ocr.test_worker import hanging_worker
+        from vntts.ocr import worker as ocr_worker
 
         ocr_worker.close_ocr_worker()
         ocr_worker.open_ocr_worker()

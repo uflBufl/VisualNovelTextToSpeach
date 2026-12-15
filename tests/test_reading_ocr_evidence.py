@@ -14,8 +14,8 @@ from vntts.capture_provenance import CaptureProvenance
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame, recognize_screenshot_result
-from vntts.ocr import OCRResult
-from vntts.ocr_corrections import OCRCorrectionDictionary
+from vntts.ocr.corrections import OCRCorrectionDictionary
+from vntts.ocr.result import OCRResult
 from vntts.reading.live import RecognizedDialog
 from vntts.reading_diagnostics import retain_ocr_resolution
 from vntts.settings import AppSettings

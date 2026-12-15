@@ -27,10 +27,11 @@ from vntts.live_replay_capture import (
     LiveReplayCaptureSession,
     capture_replay_session,
 )
-from vntts.ocr import DialogRegion, OCRRegions, OCRResult
+from vntts.ocr.detection import ScreenTextDetection, TextLine
+from vntts.ocr.regions import DialogRegion, OCRRegions
+from vntts.ocr.result import OCRResult
 from vntts.profiles import GameProfile
 from vntts.settings import AppSettings
-from vntts.text_detection import ScreenTextDetection, TextLine
 
 
 class FakeStoryResolver:

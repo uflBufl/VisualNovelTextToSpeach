@@ -11,7 +11,7 @@ from vntts.chapter_voice_preload import (
     ChapterVoicePreloader,
     StoryMatchingCancelled,
 )
-from vntts.ocr import OCRResult
+from vntts.ocr.result import OCRResult
 from vntts.story_text_matching import compare_text
 
 

@@ -19,7 +19,7 @@ from vntts.native_capture import (
     CaptureError,
     probe_capture_worker,
 )
-from vntts.ocr import CaptureRegionNeedsCalibration
+from vntts.ocr.regions import CaptureRegionNeedsCalibration
 from vntts.profiles import GameProfileStore, resolve_story_region
 from vntts.reading.auto_advance_policy import auto_advance_allowed
 from vntts.release_backends import (
@@ -586,7 +586,7 @@ class OnboardingDiagnostics:
 
 
 def probe_tesseract(*, language: str = "eng", cancellation: Cancellation = None) -> str:
-    from vntts.ocr_worker import probe_native_ocr
+    from vntts.ocr.worker import probe_native_ocr
 
     check_runtime_cancelled(cancellation)
     cancelled = (

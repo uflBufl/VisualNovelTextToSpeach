@@ -14,8 +14,9 @@ from PySide6.QtWidgets import QDialog, QScrollArea  # noqa: E402
 from tests.qt_task_fixtures import release_and_wait_for_pool  # noqa: E402
 from tests.test_calibration import CalibrationEditorCase  # noqa: E402
 from vntts.dialog_capture import ShortDialogueModelRequired  # noqa: E402
-from vntts.ocr import DialogRegion, OCRResult  # noqa: E402
-from vntts.text_detection import StoryTextModelRequired  # noqa: E402
+from vntts.ocr.detection import StoryTextModelRequired  # noqa: E402
+from vntts.ocr.regions import DialogRegion  # noqa: E402
+from vntts.ocr.result import OCRResult  # noqa: E402
 
 
 class CalibrationPreviewTest(CalibrationEditorCase):

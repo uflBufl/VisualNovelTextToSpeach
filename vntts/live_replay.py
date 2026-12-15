@@ -52,7 +52,8 @@ from vntts.generated_audio import (
 )
 from vntts.json_types import decode_json
 from vntts.numeric_values import optional_finite_number
-from vntts.ocr import DialogRegion, OCRResult
+from vntts.ocr.regions import DialogRegion
+from vntts.ocr.result import OCRResult
 from vntts.path_safety import ensure_separate_output, open_regular_candidate
 from vntts.playback import PlaybackOutcome, PreparedPlayback, outcome_for_prepared
 from vntts.reading.live import LiveDialogReader

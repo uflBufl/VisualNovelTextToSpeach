@@ -7,7 +7,7 @@ from vntts.dialog_capture import (
     dialog_completion_cue_visible,
     dialog_glyphs_visible,
 )
-from vntts.ocr import DialogRegion, OCRRegions
+from vntts.ocr.regions import DialogRegion, OCRRegions
 
 
 class SplitCompletionCueTest(unittest.TestCase):

@@ -4,7 +4,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from vntts.dialog_capture import OCRUncertainError
-from vntts.ocr import OCRPreviewCancelled, OCRResult
+from vntts.ocr.result import OCRResult
+from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.live import (
     LiveDialogReader,
     RecognizedDialog,

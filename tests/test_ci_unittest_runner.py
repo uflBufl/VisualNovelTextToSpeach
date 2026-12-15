@@ -103,7 +103,7 @@ class CiUnitTestRunnerTest(unittest.TestCase):
             "tests.test_zed.ZedTest.test_two",
         ]
         values.insert(1, "tests.test_asset_ui.AssetTest.test_dialog")
-        values.insert(2, "tests.test_ocr_review.OCRReviewDialogTest.test_dialog")
+        values.insert(2, "tests.ocr.test_review.OCRReviewDialogTest.test_dialog")
         app, assets, ocr, remainder = partition_ui_test_ids(values)
         self.assertEqual(app, (values[0],))
         self.assertEqual(assets, (values[1],))
@@ -138,7 +138,7 @@ class CiUnitTestRunnerTest(unittest.TestCase):
         inventory = [
             "tests.test_app.App.test_ui",
             "tests.test_asset_ui.Assets.test_ui",
-            "tests.test_ocr_review.Review.test_ui",
+            "tests.ocr.test_review.Review.test_ui",
             *grouped,
         ]
         ran = {}
@@ -183,7 +183,7 @@ class CiUnitTestRunnerTest(unittest.TestCase):
         test_ids = (
             "tests.test_app.AppTest.test_ui",
             "tests.test_asset_ui.AssetTest.test_ui",
-            "tests.test_ocr_review.OcrTest.test_ui",
+            "tests.ocr.test_review.OcrTest.test_ui",
             "tests.test_self_service_pregeneration.JourneyTest.test_ui",
             "tests.test_settings.SettingsTest.test_value",
         )
@@ -636,7 +636,7 @@ class CiUnitTestRunnerTest(unittest.TestCase):
         test_ids = (
             "tests.test_app.AppTest.test_ui",
             "tests.test_asset_ui.AssetTest.test_ui",
-            "tests.test_ocr_review.OcrTest.test_ui",
+            "tests.ocr.test_review.OcrTest.test_ui",
             "tests.test_settings.SettingsTest.test_value",
         )
         for system in ("Darwin", "Windows"):

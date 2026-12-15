@@ -41,7 +41,7 @@ from PySide6.QtWidgets import (
 
 from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
-from vntts.ocr_language_ui import LANGUAGE_NAMES
+from vntts.ocr.ui.language import LANGUAGE_NAMES
 from vntts.onboarding import (
     DiagnosticResult,
     OnboardingDiagnostics,

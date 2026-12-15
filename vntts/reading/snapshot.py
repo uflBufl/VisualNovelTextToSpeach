@@ -4,15 +4,11 @@ from collections.abc import Callable
 
 from vntts.diagnostics import DiagnosticSnapshot
 from vntts.dialog_capture import CapturedDialogFrame, PathInput, analyze_dialog_snapshot
-from vntts.ocr import (
-    DialogRegion,
-    OCRRegions,
-    OCRResult,
-    UncertainFrameRecorder,
-    VoiceRegistry,
-    default_minimum_ocr_confidence,
-)
-from vntts.ocr_corrections import OCRCorrectionDictionary
+from vntts.ocr.corrections import OCRCorrectionDictionary
+from vntts.ocr.parsing import VoiceRegistry
+from vntts.ocr.regions import DialogRegion, OCRRegions
+from vntts.ocr.result import OCRResult, default_minimum_ocr_confidence
+from vntts.ocr.review import UncertainFrameRecorder
 
 
 def read_live_snapshot(

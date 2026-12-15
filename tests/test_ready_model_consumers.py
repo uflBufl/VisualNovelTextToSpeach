@@ -22,7 +22,7 @@ from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from tests.story_fixtures import write_story_index  # noqa: E402
 from vntts.model_download_ui import ModelSetup, ReadingModelDialog  # noqa: E402
 from vntts.model_picker_ui import InstalledModelPicker, ModelPickerRow  # noqa: E402
-from vntts.ocr import DialogRegion  # noqa: E402
+from vntts.ocr.regions import DialogRegion  # noqa: E402
 from vntts.onboarding_ui import OnboardingWizard  # noqa: E402
 from vntts.pregeneration_setup import (  # noqa: E402
     ContentDiscovery,

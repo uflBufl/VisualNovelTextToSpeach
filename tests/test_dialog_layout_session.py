@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from PIL import Image, ImageDraw
 
-from tests import test_adaptive_ocr
+from tests.ocr import test_adaptive as test_adaptive_ocr
 from vntts.capture_provenance import CaptureProvenance
 from vntts.dialog_capture import (
     CapturedDialogFrame,
@@ -15,7 +15,7 @@ from vntts.dialog_capture import (
     dialog_glyphs_visible,
     fingerprint_dialog_frame,
 )
-from vntts.ocr import DialogRegion, OCRRegions
+from vntts.ocr.regions import DialogRegion, OCRRegions
 
 
 class DialogLayoutSessionTest(unittest.TestCase):

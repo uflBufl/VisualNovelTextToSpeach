@@ -17,7 +17,7 @@ from vntts.controller_components import (
 from vntts.game_audio_decoder import DecoderSetupCancelled
 from vntts.generated_audio import GeneratedAudioFallbackBackend, GeneratedAudioLibrary
 from vntts.moss_cpp_installation import MossCppInstallRequired
-from vntts.ocr_corrections import OCRCorrectionStore
+from vntts.ocr.corrections import OCRCorrectionStore
 from vntts.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.playback_observer import observe_playback_start, playback_started_context
 from vntts.reading.content.game_voice import LiveGameVoiceReferences

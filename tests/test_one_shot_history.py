@@ -20,7 +20,7 @@ from vntts.generated_audio import (
     LiveTTSRoute,
     PreparedGeneratedAudio,
 )
-from vntts.ocr import OCRResult
+from vntts.ocr.result import OCRResult
 from vntts.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.reading.live import LiveDialogReader
 from vntts.settings import AppSettings

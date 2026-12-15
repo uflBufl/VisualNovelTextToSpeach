@@ -23,7 +23,9 @@ from vntts.dialog_capture import (
     recognize_screenshot_result,
 )
 from vntts.native_capture import CaptureError
-from vntts.ocr import DialogRegion, OCRPreviewCancelled, OCRRegions, OCRResult
+from vntts.ocr.regions import DialogRegion, OCRRegions
+from vntts.ocr.result import OCRResult
+from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.window_capture import (
     WindowCaptureError,
     WindowCaptureTarget,

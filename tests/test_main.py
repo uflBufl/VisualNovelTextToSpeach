@@ -68,7 +68,9 @@ from vntts.main import (
     speak_live_chunk,
 )
 from vntts.native_capture import CaptureError
-from vntts.ocr import DialogRegion, OCRResult, detect_standalone_ellipsis_frame
+from vntts.ocr.layout import detect_standalone_ellipsis_frame
+from vntts.ocr.regions import DialogRegion
+from vntts.ocr.result import OCRResult
 from vntts.playback import PreparedPlayback, SilentPlayback
 from vntts.reading.live import (
     AdaptiveSpeechBackpressure,

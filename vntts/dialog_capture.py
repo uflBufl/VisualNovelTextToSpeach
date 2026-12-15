@@ -32,24 +32,24 @@ from vntts.dialog import (
     symbol_text_key,
 )
 from vntts.native_capture import NativeFrame
-from vntts.ocr import (
-    DialogRegion,
-    OCRPreviewCancelled,
-    OCRRegions,
-    OCRResult,
-    UncertainFrameRecorder,
-    VoiceRegistry,
-    default_minimum_ocr_confidence,
+from vntts.ocr.assets import RecognitionFilesUnavailable, recognition_repair_hint
+from vntts.ocr.backend import OCRBackend
+from vntts.ocr.corrections import OCRCorrectionDictionary
+from vntts.ocr.layout import (
     detect_standalone_ellipsis_frame,
-    format_ocr_confidence,
-    get_dialog_region,
     has_dialogue_pixels,
     resolve_ocr_regions,
 )
-from vntts.ocr_assets import RecognitionFilesUnavailable, recognition_repair_hint
-from vntts.ocr_backend import OCRBackend
-from vntts.ocr_corrections import OCRCorrectionDictionary
-from vntts.ocr_worker import recognize_dialog_image_result
+from vntts.ocr.parsing import VoiceRegistry
+from vntts.ocr.regions import DialogRegion, OCRRegions, get_dialog_region
+from vntts.ocr.result import (
+    OCRResult,
+    default_minimum_ocr_confidence,
+    format_ocr_confidence,
+)
+from vntts.ocr.review import UncertainFrameRecorder
+from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.ocr.worker import recognize_dialog_image_result
 from vntts.playback import spoken_text_for_backend
 from vntts.services.tts_engine import AudioPlaybackError, TTSError
 from vntts.voices import VoiceManifestError

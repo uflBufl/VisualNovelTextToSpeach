@@ -86,17 +86,18 @@ from vntts.history import DialogueHistory  # noqa: E402
 from vntts.hotkey_ui import HotkeyRecorder  # noqa: E402
 from vntts.moss_cpp_installation import MossCppInstallRequired  # noqa: E402
 from vntts.native_capture import CaptureError  # noqa: E402
-from vntts.ocr import (  # noqa: E402
+from vntts.ocr.corrections import OCRCorrectionStore  # noqa: E402
+from vntts.ocr.detection import StoryTextModelRequired  # noqa: E402
+from vntts.ocr.regions import (  # noqa: E402
     CaptureRegionNeedsCalibration,
     DialogRegion,
     OCRRegions,
-    OCRResult,
     load_dialog_region,
     load_ocr_regions,
     save_dialog_region,
 )
-from vntts.ocr_corrections import OCRCorrectionStore  # noqa: E402
-from vntts.ocr_corrections_ui import OCRCorrectionsDialog  # noqa: E402
+from vntts.ocr.result import OCRResult  # noqa: E402
+from vntts.ocr.ui.corrections import OCRCorrectionsDialog  # noqa: E402
 from vntts.onboarding import DiagnosticResult  # noqa: E402
 from vntts.onboarding_ui import OnboardingWizard, ReadingTestPhase  # noqa: E402
 from vntts.playback_observer import playback_started_context  # noqa: E402
@@ -129,7 +130,6 @@ from vntts.settings import (  # noqa: E402
 )
 from vntts.speaker_mapping_ui import SpeakerPrompt  # noqa: E402
 from vntts.storage_ui import StorageDialog  # noqa: E402
-from vntts.text_detection import StoryTextModelRequired  # noqa: E402
 from vntts.versioned_json import (  # noqa: E402
     StaleDocumentError,
     read_versioned_json_snapshot,
@@ -3913,7 +3913,7 @@ class TrayApplicationTest(unittest.TestCase):
     def test_reading_status_explains_missing_story_permission_and_clears_after_selection(
         self,
     ):
-        from vntts.ocr import save_story_region
+        from vntts.ocr.regions import save_story_region
 
         tray = TrayApplication(
             self.application,
@@ -10608,7 +10608,7 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertIn("updating", tray.status_action.text())
 
     def test_window_choice_preserves_old_profile_and_clears_global_story_binding(self):
-        from vntts.ocr import save_story_region
+        from vntts.ocr.regions import save_story_region
         from vntts.profiles import resolve_story_region
 
         original = AppSettings(capture_mode="window", game_window_title="Original")
@@ -10696,7 +10696,7 @@ class TrayApplicationTest(unittest.TestCase):
                     start.assert_not_called()
 
     def test_same_target_rebinding_keeps_completed_dialogue_setup(self):
-        from vntts.ocr import save_story_region
+        from vntts.ocr.regions import save_story_region
         from vntts.profiles import resolve_story_region
 
         for use_profile in (False, True):
@@ -12828,7 +12828,7 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertFalse(tray.settings.discover_text_layouts)
             self.assertFalse(tray._last_saved_settings.discover_text_layouts)
             apply.assert_called_once()
-            from vntts.ocr import get_story_region
+            from vntts.ocr.regions import get_story_region
 
             self.assertEqual(
                 get_story_region(

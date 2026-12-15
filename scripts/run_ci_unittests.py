@@ -108,7 +108,7 @@ def partition_ui_test_ids(
     ocr = tuple(
         value
         for value in values
-        if value.startswith(("tests.test_ocr_corrections.", "tests.test_ocr_review."))
+        if value.startswith(("tests.ocr.test_corrections.", "tests.ocr.test_review."))
     )
     isolated = set((*app, *assets, *ocr))
     remainder = tuple(value for value in values if value not in isolated)

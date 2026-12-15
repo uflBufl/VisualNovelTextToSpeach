@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QApplication, QDialog  # noqa: E402
 from tests.pocket_model_fixtures import pocket_model_readiness  # noqa: E402
 from vntts.app import SettingsDialog, TrayApplication  # noqa: E402
 from vntts.configuration_apply import EDIT_READING_AREAS  # noqa: E402
-from vntts.ocr import DialogRegion, save_dialog_region  # noqa: E402
+from vntts.ocr.regions import DialogRegion, save_dialog_region  # noqa: E402
 from vntts.profiles import GameProfileStore  # noqa: E402
 from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402

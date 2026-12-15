@@ -55,8 +55,10 @@ from vntts.generated_audio import (
     _narrator_fallback_role,
 )
 from vntts.moss_cpp_installation import MossCppInstallRequired
-from vntts.ocr import DialogRegion, OCRResult
-from vntts.ocr_worker import (
+from vntts.ocr.regions import DialogRegion
+from vntts.ocr.result import OCRResult
+from vntts.ocr.sparse import cached_sparse_ocr_model
+from vntts.ocr.worker import (
     cancel_pending_ocr,
     close_ocr_worker,
     configure_sparse_ocr,
@@ -77,7 +79,6 @@ from vntts.runtime_config import (
 )
 from vntts.services.tts_engine import SpeechRuntimeError
 from vntts.settings import AppSettings, preserve_loaded_runtime_settings
-from vntts.sparse_ocr import cached_sparse_ocr_model
 from vntts.speaker_announcements import announcement_label
 from vntts.speech_backend import XTTSVoiceRouterBackend
 from vntts.speech_backend_contract import SpeechBackendCapabilities

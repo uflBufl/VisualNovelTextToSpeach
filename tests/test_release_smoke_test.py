@@ -8,11 +8,11 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
-from tests.native_ocr_fixtures import requires_native_tesseract
+from tests.ocr.native_fixtures import requires_native_tesseract
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
 from tests.symlink_support import symlink_or_skip
 from vntts import release_smoke_test
-from vntts.ocr import OCRResult
+from vntts.ocr.result import OCRResult
 from vntts.release_smoke_test import run_release_smoke_test
 from vntts.window_capture import WindowCaptureTarget
 
@@ -48,7 +48,7 @@ class ReleaseSmokeTest(unittest.TestCase):
 
     @requires_native_tesseract
     def test_real_sample_reaches_speech_stage(self):
-        from vntts.ocr_worker import close_ocr_worker, open_ocr_worker
+        from vntts.ocr.worker import close_ocr_worker, open_ocr_worker
 
         open_ocr_worker()
         self.addCleanup(open_ocr_worker)

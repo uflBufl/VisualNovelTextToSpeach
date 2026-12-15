@@ -14,13 +14,13 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from vntts.calibration import DialogRegionOverlay  # noqa: E402
 from vntts.durable_settings import DurableSettingsMixin  # noqa: E402
-from vntts.ocr import (
+from vntts.ocr.regions import (
     DialogRegion,
-    OCRResult,
     get_story_region,
     save_dialog_region,
     save_story_region,
-)  # noqa: E402
+)
+from vntts.ocr.result import OCRResult
 from vntts.onboarding import DiagnosticResult  # noqa: E402
 from vntts.onboarding_ui import OnboardingWizard  # noqa: E402
 from vntts.profiles import (  # noqa: E402

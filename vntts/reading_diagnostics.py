@@ -74,7 +74,7 @@ def retain_ocr_resolution(
             return
         from vntts.capture_provenance import CaptureProvenance
         from vntts.dialog_capture import CapturedDialogFrame
-        from vntts.ocr import OCRResult
+        from vntts.ocr.result import OCRResult
 
         if not isinstance(frame, CapturedDialogFrame) or not isinstance(raw, OCRResult):
             return

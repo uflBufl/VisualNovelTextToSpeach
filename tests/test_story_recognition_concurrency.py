@@ -13,7 +13,7 @@ from tests.reading.test_live import AutoAdvanceFakeFrameHarness
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame
-from vntts.ocr import OCRResult
+from vntts.ocr.result import OCRResult
 from vntts.reading.live import RecognizedDialog
 from vntts.reading.sequence.cursor import (
     LiveSequenceChapter,

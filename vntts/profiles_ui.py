@@ -21,8 +21,12 @@ from PySide6.QtWidgets import (
 from vntts_artifacts.game_pack import GamePackError
 
 from vntts.action_icons import set_action_icon
-from vntts.ocr import CAPTURE_COORDINATE_SPACE, get_dialog_region, get_ocr_regions
-from vntts.ocr_corrections import OCRCorrectionStore
+from vntts.ocr.corrections import OCRCorrectionStore
+from vntts.ocr.regions import (
+    CAPTURE_COORDINATE_SPACE,
+    get_dialog_region,
+    get_ocr_regions,
+)
 from vntts.profiles import GameProfile, GameProfileStore, resolve_story_region
 from vntts.searchable_combo import SearchableComboBox
 from vntts.settings import AppSettings, audio_source_policy_labels

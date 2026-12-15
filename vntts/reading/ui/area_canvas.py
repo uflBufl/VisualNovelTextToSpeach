@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from vntts.ocr import DialogRegion
+from vntts.ocr.regions import DialogRegion
 from vntts.qt_images import pixmap_from_pil
 from vntts.reading.ui.areas import ReadingAreas
 

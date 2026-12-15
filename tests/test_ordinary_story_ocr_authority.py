@@ -16,7 +16,7 @@ from vntts.generated_audio import (
     PreparedGeneratedAudio,
     SourceAudioRoute,
 )
-from vntts.ocr import DialogRegion, OCRRegions
+from vntts.ocr.regions import DialogRegion, OCRRegions
 from vntts.reading.live import RecognizedDialog
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 

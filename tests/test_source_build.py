@@ -59,7 +59,7 @@ class SourceBuildTest(unittest.TestCase):
                             "-m",
                             "scripts.sync_speech_runtimes",
                         ],
-                        ["uv", "run", "--frozen", "python", "-m", "vntts.ocr_assets"],
+                        ["uv", "run", "--frozen", "python", "-m", "vntts.ocr.assets"],
                     ],
                 )
                 self.assertEqual(

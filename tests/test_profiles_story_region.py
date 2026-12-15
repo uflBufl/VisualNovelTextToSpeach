@@ -8,7 +8,7 @@ from threading import Lock
 from unittest.mock import patch
 
 from vntts.durable_settings import DurableSettingsMixin
-from vntts.ocr import (
+from vntts.ocr.regions import (
     CAPTURE_COORDINATE_SPACE,
     CaptureRegionNeedsCalibration,
     DialogRegion,

@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from vntts.ocr import DialogRegion, save_dialog_region, save_story_region
+from vntts.ocr.regions import DialogRegion, save_dialog_region, save_story_region
 from vntts.onboarding import DiagnosticResult, OnboardingDiagnostics
 from vntts.profiles import GameProfile, GameProfileStore
 from vntts.settings import AppSettings

@@ -45,7 +45,7 @@ def build() -> None:
     host = _host_target()
     _run(["uv", "sync", "--frozen"])
     _run(["uv", "run", "--no-sync", "python", "-m", "scripts.sync_speech_runtimes"])
-    _run(["uv", "run", "--frozen", "python", "-m", "vntts.ocr_assets"])
+    _run(["uv", "run", "--frozen", "python", "-m", "vntts.ocr.assets"])
     _run(
         [
             "cargo",

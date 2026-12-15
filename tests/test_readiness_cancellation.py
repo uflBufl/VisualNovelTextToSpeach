@@ -120,10 +120,10 @@ class ReadinessCancellationTest(unittest.TestCase):
                 diagnostics = self.diagnostics(tesseract_probe=None)
                 with (
                     patch(
-                        "vntts.ocr_worker.probe_native_ocr",
+                        "vntts.ocr.worker.probe_native_ocr",
                         side_effect=recognize,
                     ) as native,
-                    patch("vntts.ocr_worker.open_ocr_worker") as reopen,
+                    patch("vntts.ocr.worker.open_ocr_worker") as reopen,
                     self.assertNoLogs("vntts.onboarding", level="ERROR"),
                     self.assertRaises(RuntimePreparationCancelled),
                 ):
@@ -136,7 +136,7 @@ class ReadinessCancellationTest(unittest.TestCase):
         cancelled = Event()
         cancelled.set()
         with (
-            patch("vntts.ocr_worker.probe_native_ocr") as native,
+            patch("vntts.ocr.worker.probe_native_ocr") as native,
             self.assertRaises(RuntimePreparationCancelled),
         ):
             probe_tesseract(cancellation=cancelled)
