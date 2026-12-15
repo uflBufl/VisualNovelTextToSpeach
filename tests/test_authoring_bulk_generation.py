@@ -3174,9 +3174,11 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             before = load_generation_state(repaired.state, queue)
             (output / before["items"][item["queue_id"]]["path"]).unlink()
 
+            snapshot = bulk_module.GenerationQueueSnapshot.capture(queue)
             recover_unavailable_generation_audio(
                 repaired.state,
-                *state_module.load_stable_generation_queue(queue),
+                snapshot.index,
+                snapshot.sha256,
                 check_cancelled=lambda: None,
             )
 
@@ -3242,6 +3244,63 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                     generation_failure_report(result.state, queue)
                     bulk_module.validate_generation_output(result.state)
             self.assertEqual(renderer.requests, [])
+
+    def test_exact_selection_preserves_queue_order_and_counts_before_limit(self):
+        filtered = queue_item("filtered")
+        first = queue_item("zulu")
+        source = queue_item("source", action="prefer_source_audio")
+        second = queue_item("alpha")
+        last = queue_item("last")
+        selected = [
+            filtered,
+            queue_item("other", character="Other"),
+            first,
+            source,
+            second,
+            last,
+        ]
+        unselected = [
+            queue_item("manual", action="manual_review"),
+            queue_item("unselected"),
+        ]
+        for prefer_source, skipped_actions, eligible in (
+            (False, 2, [first, second, last]),
+            (True, 1, [first, source, second, last]),
+        ):
+            with (
+                self.subTest(prefer_source=prefer_source),
+                TemporaryDirectory() as directory,
+            ):
+                root = Path(directory)
+                queue = write_queue(root / "queue.jsonl", unselected + selected)
+                renderer = SyntheticRenderer()
+                examined = []
+
+                def item_filter(item):
+                    examined.append(item.queue_id)
+                    return item.queue_id != filtered["queue_id"]
+
+                result = self.run_generation(
+                    queue,
+                    root / "output",
+                    renderer,
+                    include_queue_ids=[item["queue_id"] for item in reversed(selected)],
+                    include_prefer_source=prefer_source,
+                    include_characters=["Hero"],
+                    item_filter=item_filter,
+                    limit=2,
+                )
+
+                self.assertEqual(
+                    [request.text for request in renderer.requests],
+                    [item["text"] for item in eligible[:2]],
+                )
+                self.assertEqual(
+                    examined, [item["queue_id"] for item in [filtered, *eligible]]
+                )
+                self.assertEqual(result.skipped_actions, skipped_actions)
+                self.assertEqual(result.skipped_characters, 1)
+                self.assertEqual(result.skipped_items, 2)
 
     def test_skip_filters_and_limit_apply_before_existing_skip(self):
         with TemporaryDirectory() as directory:
@@ -6130,19 +6189,29 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             root = Path(directory)
             item = queue_item("bad-fish-context")
             item["vntts.fish_context_instruction"] = {"text": "not a string"}
-            queue = write_queue(root / "queue.jsonl", [item])
-            renderer = SyntheticRenderer()
-            renderer.name = "fish-s2-pro"
-            with self.assertRaisesRegex(BulkGenerationError, "Invalid Fish context"):
-                run_bulk_generation(
-                    queue,
-                    root / "output",
-                    renderer,
-                    provider="fish-s2-pro",
-                    model="synthetic-v1",
-                    retries=0,
-                )
-            self.assertFalse(renderer.requests)
+            valid = queue_item("selected")
+            queue = write_queue(root / "queue.jsonl", [valid, item])
+            for provider, selected in (
+                ("fish-s2-pro", None),
+                ("fish-s2-pro", [valid["queue_id"]]),
+                ("moss-tts", [valid["queue_id"]]),
+            ):
+                with self.subTest(provider=provider, selected=selected):
+                    renderer = SyntheticRenderer()
+                    renderer.name = provider
+                    with self.assertRaisesRegex(
+                        BulkGenerationError, "Invalid Fish context"
+                    ):
+                        run_bulk_generation(
+                            queue,
+                            root / "output",
+                            renderer,
+                            provider=provider,
+                            model="synthetic-v1",
+                            retries=0,
+                            include_queue_ids=selected,
+                        )
+                    self.assertFalse(renderer.requests)
 
     def test_state_game_and_language_must_match_bound_queue(self):
         with TemporaryDirectory() as directory:

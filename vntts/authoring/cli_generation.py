@@ -45,6 +45,7 @@ from vntts.authoring.generation_fallback import (
 )
 from vntts.authoring.generation_lease import BulkGenerationError
 from vntts.authoring.generation_manifest import GenerationVoiceManifest
+from vntts.authoring.generation_queue import GenerationQueueIndex
 from vntts.authoring.generation_review import review_generation_item
 from vntts.authoring.generation_state import LIVE_FALLBACK_REASONS
 from vntts.authoring.missing_voice_policy import (
@@ -386,13 +387,13 @@ def _generation_voices(
 
 def _queue_voice_overrides(
     manifest: GenerationVoiceManifest,
-    policy_queue: VoiceGenerationQueue,
+    index: GenerationQueueIndex,
     runtime_binding: FailureReferenceRuntimeBinding | None,
 ) -> dict[str, str]:
     try:
         overrides = queue_voice_overrides_from_manifest(
             manifest.document,
-            queue_ids=(item.queue_id for item in policy_queue.items),
+            queue_ids=index.ids,
             voices=manifest.entries,
         )
     except SourceReferenceBindingError as error:
@@ -619,10 +620,8 @@ def _run_bulk_generation(
     ):
         items = [
             item
-            for item in snapshot.queue.items
-            if item.queue_id in arguments.queue_ids
-            and item.action == "generate"
-            and ready(item)
+            for item in snapshot.index.ordered(arguments.queue_ids)
+            if item.action == "generate" and ready(item)
         ]
         fish_prefetch.prepare_speech_check(items, cancellation=cancellation)
     cache_context = (
@@ -724,7 +723,8 @@ def _preflight_generation_output(output: Path) -> str | None:
 def run_generation(
     arguments: argparse.Namespace,
     *,
-    checked_queue: Callable[[], VoiceGenerationQueue] | None = None,
+    checked_queue: Callable[[], VoiceGenerationQueue | GenerationQueueIndex]
+    | None = None,
     backend_factory: Callable[..., object] | None = None,
     cancellation: SynthesisCancellation = None,
     startup_progress: object = None,
@@ -753,7 +753,7 @@ def run_generation(
         arguments, missing_policy, repair_policy, voice_manifest, projection_ids
     )
     registry, manifest, runtime_binding = _generation_voices(arguments, voice_manifest)
-    queue_overrides = _queue_voice_overrides(manifest, snapshot.queue, runtime_binding)
+    queue_overrides = _queue_voice_overrides(manifest, snapshot.index, runtime_binding)
     control_files, reference_checksums = _generation_control_files(
         arguments,
         registry,
@@ -765,7 +765,7 @@ def run_generation(
         arguments, registry, control_files, reference_checksums
     )
     synthesis_overrides = narrator_fallback_overrides(
-        snapshot.queue,
+        snapshot.index,
         registry,
         registry.resolve(arguments.narrator_character),
         missing_policy,

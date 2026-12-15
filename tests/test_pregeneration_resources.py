@@ -35,6 +35,7 @@ from vntts.pregeneration_setup import (
     PreparationEstimate,
     estimate_generation_resources,
     estimate_preparation,
+    generation_resources_from_snapshot,
     inspect_story_index,
 )
 from vntts.pregeneration_voices import VoicePlan
@@ -213,6 +214,15 @@ class PregenerationResourcesTest(unittest.TestCase):
 
             with without_full_generation_reads():
                 estimate = estimate_generation_resources(inputs)
+                for source in (inputs.checked_queue(), inputs.checked_queue_index()):
+                    self.assertEqual(
+                        generation_resources_from_snapshot(
+                            source,
+                            state["items"],
+                            inputs.audio_event_omission_queue_ids,
+                        ),
+                        estimate,
+                    )
 
         self.assertEqual((estimate.total_items, estimate.remaining_items), (3, 1))
         self.assertEqual(estimate.remaining_text_characters, len(unfinished["text"]))

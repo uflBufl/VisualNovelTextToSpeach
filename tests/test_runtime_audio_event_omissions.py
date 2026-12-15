@@ -5,8 +5,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from vntts_artifacts.voice_generation_queue import VoiceGenerationQueue
-
 from tests.bulk_generation_fixtures import SyntheticRenderer
 from tests.pregeneration_fixtures import fixture
 from vntts.authoring.bulk_generation import (
@@ -67,7 +65,7 @@ class RuntimeAudioEventOmissionsTest(unittest.TestCase):
             )
             original = load_generation_state(result.state, inputs.queue)
             queue_id = items[-1]["queue_id"]
-            queue = VoiceGenerationQueue.load(inputs.queue)
+            known_ids = inputs.checked_queue_index().ids
             for phase, cancellation in (
                 ("generating", None),
                 ("retrying", {"requested": True}),
@@ -80,7 +78,7 @@ class RuntimeAudioEventOmissionsTest(unittest.TestCase):
                     state = load_generation_state(result.state, inputs.queue)
                     self.assertEqual(state["active"]["queue_id"], queue_id)
                     _reconcile_interrupted_attempt(
-                        result.state, state, queue, cancellation=cancellation
+                        result.state, state, known_ids, cancellation=cancellation
                     )
                     resumed = load_generation_state(result.state, inputs.queue)
                     self.assertEqual(resumed["items"], original["items"])

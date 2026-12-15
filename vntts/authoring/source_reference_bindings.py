@@ -53,17 +53,27 @@ def queue_voice_overrides_from_manifest(
     voices: Iterable[VoiceManifestEntry] = (),
 ) -> dict[str, str]:
     """Return all validated exact queue overrides from a voice manifest."""
-    # Callers commonly pass a generator over the queue. Both independent
-    # binding layers must validate against the same complete identity set.
-    queue_ids = None if queue_ids is None else tuple(queue_ids)
+    if all(
+        document.get(field) is None
+        for field in (
+            SOURCE_REFERENCE_BINDINGS_FIELD,
+            MISSING_VOICE_REUSE_BINDING_FIELD,
+            KNOWN_ROLE_REUSE_BINDING_FIELD,
+        )
+    ):
+        return {}
+    # Both inputs may be single-pass iterators. Share the same identities
+    # across all binding layers.
+    known_ids = None if queue_ids is None else frozenset(queue_ids)
+    known_voices = {normalize_character_name(voice.character) for voice in voices}
     source_overrides = _source_reference_overrides_from_manifest(
-        document, queue_ids=queue_ids, voices=voices
+        document, queue_ids=known_ids, known_voices=known_voices
     )
     reuse_overrides = _missing_voice_reuse_overrides_from_manifest(
-        document, queue_ids=queue_ids, voices=voices
+        document, queue_ids=known_ids, known_voices=known_voices
     )
     known_role_overrides = _known_role_reuse_overrides_from_manifest(
-        document, queue_ids=queue_ids, voices=voices
+        document, queue_ids=known_ids, known_voices=known_voices
     )
     overlap = set(source_overrides).intersection(reuse_overrides)
     if overlap:
@@ -127,8 +137,8 @@ def queue_voice_overrides_from_manifest(
 def _known_role_reuse_overrides_from_manifest(
     document: JsonObject,
     *,
-    queue_ids: Iterable[str] | None = None,
-    voices: Iterable[VoiceManifestEntry] = (),
+    queue_ids: frozenset[str] | None,
+    known_voices: set[str],
 ) -> dict[str, str]:
     value = document.get(KNOWN_ROLE_REUSE_BINDING_FIELD)
     if value is None:
@@ -163,14 +173,10 @@ def _known_role_reuse_overrides_from_manifest(
             "Known-role preserved-approved scope is malformed"
         )
     overrides = _known_role_reuse_overrides(value, target_ids, reuse_character)
-    known_queue_ids = None if queue_ids is None else set(queue_ids)
-    if known_queue_ids is not None and not set(target_ids).issubset(known_queue_ids):
+    if queue_ids is not None and not set(target_ids).issubset(queue_ids):
         raise SourceReferenceBindingError(
             "Known-role reuse queue ID is absent from the queue"
         )
-    known_voices = {
-        normalize_character_name(voice.character): voice.character for voice in voices
-    }
     if known_voices and normalize_character_name(reuse_character) not in known_voices:
         raise SourceReferenceBindingError(
             "Known-role selected voice is absent from the manifest"
@@ -421,8 +427,8 @@ def _known_role_reuse_overrides(
 def _source_reference_overrides_from_manifest(
     document: JsonObject,
     *,
-    queue_ids: Iterable[str] | None = None,
-    voices: Iterable[VoiceManifestEntry] = (),
+    queue_ids: frozenset[str] | None,
+    known_voices: set[str],
 ) -> dict[str, str]:
     value = document.get(SOURCE_REFERENCE_BINDINGS_FIELD)
     if value is None:
@@ -434,12 +440,8 @@ def _source_reference_overrides_from_manifest(
         raise SourceReferenceBindingError("Source-reference binding version is invalid")
     plan_sha256s = _source_reference_plan_sha256s(value, version)
     selected_voices = _source_reference_selected_voices(value, version, plan_sha256s)
-    known_queue_ids = None if queue_ids is None else set(queue_ids)
-    known_voices = {
-        normalize_character_name(voice.character): voice.character for voice in voices
-    }
     parsed = _source_reference_queue_overrides(
-        value, known_queue_ids, known_voices, selected_voices
+        value, queue_ids, known_voices, selected_voices
     )
     if version == SOURCE_REFERENCE_BINDINGS_RETIREMENT_VERSION:
         _validate_active_source_reference_retirements(
@@ -567,8 +569,8 @@ def _source_reference_selected_voices(
 
 def _source_reference_queue_overrides(
     value: JsonObject,
-    known_queue_ids: set[str] | None,
-    known_voices: dict[str, str],
+    known_queue_ids: frozenset[str] | None,
+    known_voices: set[str],
     selected_voices: set[str],
 ) -> dict[str, str]:
     overrides = value.get("queue_voice_overrides")
@@ -611,7 +613,7 @@ def _source_reference_queue_overrides(
 
 def _validate_active_source_reference_retirements(
     value: JsonObject,
-    known_voices: dict[str, str],
+    known_voices: set[str],
     selected_voices: set[str],
     parsed: dict[str, str],
 ) -> None:
@@ -648,8 +650,8 @@ def _validate_active_source_reference_retirements(
 def _missing_voice_reuse_overrides_from_manifest(
     document: JsonObject,
     *,
-    queue_ids: Iterable[str] | None = None,
-    voices: Iterable[VoiceManifestEntry] = (),
+    queue_ids: frozenset[str] | None,
+    known_voices: set[str],
 ) -> dict[str, str]:
     value = document.get(MISSING_VOICE_REUSE_BINDING_FIELD)
     if value is None:
@@ -697,17 +699,11 @@ def _missing_voice_reuse_overrides_from_manifest(
         raise SourceReferenceBindingError(
             "Missing-voice reuse cohort IDs are not canonical"
         )
-    known_queue_ids = None if queue_ids is None else set(queue_ids)
-    known_voices = {
-        normalize_character_name(voice.character): voice.character for voice in voices
-    }
     if known_voices and not set(candidates).issubset(known_voices):
         raise SourceReferenceBindingError(
             "A selected missing-voice reuse candidate is absent from the manifest"
         )
-    parsed = _missing_voice_reuse_queue_overrides(
-        value, mode, candidates, known_queue_ids
-    )
+    parsed = _missing_voice_reuse_queue_overrides(value, mode, candidates, queue_ids)
     _validate_missing_voice_reuse_authority(value, mode)
     return parsed
 
@@ -734,7 +730,7 @@ def _missing_voice_reuse_queue_overrides(
     value: JsonObject,
     mode: object,
     candidates: dict[str, str],
-    known_queue_ids: set[str] | None,
+    known_queue_ids: frozenset[str] | None,
 ) -> dict[str, str]:
     overrides = value.get("queue_voice_overrides")
     if not isinstance(overrides, dict) or (

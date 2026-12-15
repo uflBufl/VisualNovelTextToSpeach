@@ -126,6 +126,7 @@ from vntts.authoring.generation_manifest import RecordedVoice as RecordedVoice
 from vntts.authoring.generation_manifest import (
     inspect_generated_wav as inspect_generated_wav,
 )
+from vntts.authoring.generation_queue import GenerationQueueIndex, scene_instruction
 from vntts.authoring.generation_review import ReviewAuthority as ReviewAuthority
 from vntts.authoring.generation_review import ReviewCommit as ReviewCommit
 from vntts.authoring.generation_review import assert_review_authorities
@@ -297,10 +298,6 @@ from vntts.fish_batch import (
     FISH_BASE_BATCH_SIZE,
     FISH_MAX_BATCH_SIZE,
     fish_batch_capacity,
-)
-from vntts.fish_context import (
-    FISH_CONTEXT_INSTRUCTION_FIELD,
-    validate_fish_instruction,
 )
 from vntts.fish_model import fish_gguf_requested
 from vntts.generation_database import (
@@ -691,9 +688,13 @@ class GenerationQueueSnapshot:
     """Bind the policy and renderer to the same admitted queue rows."""
 
     source: Path
-    queue: VoiceGenerationQueue
+    index: GenerationQueueIndex
     sha256: str
     _stamp: SourceSignature | None
+
+    @property
+    def queue(self) -> VoiceGenerationQueue:
+        return self.index.queue
 
     @classmethod
     def capture(
@@ -701,7 +702,8 @@ class GenerationQueueSnapshot:
         path: str | Path,
         *,
         expected_sha256: str | None = None,
-        checked_queue: Callable[[], VoiceGenerationQueue] | None = None,
+        checked_queue: Callable[[], VoiceGenerationQueue | GenerationQueueIndex]
+        | None = None,
     ) -> GenerationQueueSnapshot:
         source = Path(path).expanduser().absolute()
         stamp = _queue_stamp(source)
@@ -709,14 +711,20 @@ class GenerationQueueSnapshot:
             queue, digest = load_stable_generation_queue(
                 source, expected_sha256=expected_sha256
             )
+            index = GenerationQueueIndex(queue)
         else:
-            queue = checked_queue()
-            if expected_sha256 is None or queue.path != source.resolve():
+            checked = checked_queue()
+            index = (
+                checked
+                if isinstance(checked, GenerationQueueIndex)
+                else GenerationQueueIndex(checked)
+            )
+            if expected_sha256 is None or index.queue.path != source.resolve():
                 raise BulkGenerationSourceChangedError(
                     "Generation queue identity changed"
                 )
             digest = expected_sha256
-        return cls(source, queue, digest, stamp)
+        return cls(source, index, digest, stamp)
 
     def assert_current(self, *, verify_digest: bool = False) -> None:
         # Backend startup can run arbitrary external code. Once admitted, avoid
@@ -835,14 +843,7 @@ def generation_item_instruction(
     item: VoiceGenerationQueueItem, provider: str
 ) -> str | None:
     """Validate bound context, applying it only to its supported Fish renderer."""
-    try:
-        instruction = validate_fish_instruction(
-            item.document.get(FISH_CONTEXT_INSTRUCTION_FIELD)
-        )
-    except ValueError as error:
-        raise BulkGenerationError(
-            f"Invalid Fish context for queue item {item.queue_id!r}: {error}"
-        ) from error
+    instruction = scene_instruction(item)
     return instruction if provider == "fish-s2-pro" else None
 
 
@@ -932,13 +933,12 @@ def _normalized_narrator_overrides(
 
 
 def _validated_queue_voice_overrides(
-    value: object, queue: VoiceGenerationQueue
+    value: object, known: frozenset[str]
 ) -> dict[str, str]:
     if value is None:
         return {}
     if not isinstance(value, dict):
         raise BulkGenerationError("Queue voice overrides must be an object")
-    known = {item.queue_id for item in queue.items}
     parsed: dict[str, str] = {}
     for queue_id, character in value.items():
         queue_id = _required_text(queue_id, "Queue voice override ID")
@@ -1049,7 +1049,7 @@ def _validate_failure_repair_selection(
     policy: FailureRepairPolicy,
     selected_queue_ids: set[str] | None,
     state: JsonDocument,
-    queue: VoiceGenerationQueue,
+    index: GenerationQueueIndex,
     *,
     provider: str,
 ) -> None:
@@ -1058,13 +1058,12 @@ def _validate_failure_repair_selection(
     expected = set(policy.queue_ids)
     if selected_queue_ids != expected:
         raise BulkGenerationError("Failure-repair selection changed unexpectedly")
-    queue_by_id = {item.queue_id: item for item in queue.items}
     for queue_id in policy.queue_ids:
         _validate_failure_repair_item(
             _generation_text(policy.strategy_for(queue_id), "Failure-repair strategy"),
             queue_id,
             _failed_repair_result(state, queue_id),
-            queue_by_id[queue_id],
+            index.by_id[queue_id],
             provider,
         )
 
@@ -1309,7 +1308,7 @@ def _offline_fallback_source(result: object) -> JsonDocument | None:
 
 
 def _select_generation_candidates(
-    queue: VoiceGenerationQueue,
+    index: GenerationQueueIndex,
     state: JsonDocument,
     *,
     include_prefer_source: bool,
@@ -1322,30 +1321,31 @@ def _select_generation_candidates(
     eligible_actions = {"generate"}
     if include_prefer_source:
         eligible_actions.add("prefer_source_audio")
-    candidates = [item for item in queue.items if item.action in eligible_actions]
-    skipped_actions = len(queue.items) - len(candidates)
+    characters = set(include_characters) if include_characters is not None else None
+    eligible = index.count(eligible_actions)
+    matching = (
+        eligible if characters is None else index.count(eligible_actions, characters)
+    )
+    skipped_actions = len(index.ids) - eligible
+    skipped_characters = eligible - matching
 
-    skipped_characters = 0
-    if include_characters is not None:
-        character_filter = set(include_characters)
-        filtered = [
-            item
-            for item in candidates
-            if synthesis_character_for_line(item.speaker, item.voice_character)
-            in character_filter
-        ]
-        skipped_characters = len(candidates) - len(filtered)
-        candidates = filtered
-
-    skipped_items = 0
-    if selected_queue_ids is not None:
-        filtered = [item for item in candidates if item.queue_id in selected_queue_ids]
-        skipped_items += len(candidates) - len(filtered)
-        candidates = filtered
-    if item_filter is not None:
-        filtered = [item for item in candidates if item_filter(item)]
-        skipped_items += len(candidates) - len(filtered)
-        candidates = filtered
+    scope = (
+        index.queue.items
+        if selected_queue_ids is None
+        else index.ordered(selected_queue_ids)
+    )
+    candidates = [
+        item
+        for item in scope
+        if item.action in eligible_actions
+        and (
+            characters is None
+            or synthesis_character_for_line(item.speaker, item.voice_character)
+            in characters
+        )
+        and (item_filter is None or item_filter(item))
+    ]
+    skipped_items = matching - len(candidates)
     if limit is not None:
         candidates = candidates[:limit]
 
@@ -2956,14 +2956,14 @@ def _prepare_generation_configuration(
 
 
 def _selected_generation_queue_ids(
-    queue: VoiceGenerationQueue, include_queue_ids: Sequence[object] | None
+    known: frozenset[str], include_queue_ids: Sequence[object] | None
 ) -> set[str] | None:
     if include_queue_ids is None:
         return None
     selected = {
         _generation_text(value, "Selected queue ID") for value in include_queue_ids
     }
-    unknown = selected - {item.queue_id for item in queue.items}
+    unknown = selected - known
     if unknown:
         raise BulkGenerationError(
             "Selected queue IDs are absent from the bound queue: "
@@ -2973,7 +2973,7 @@ def _selected_generation_queue_ids(
 
 
 def _validate_audio_event_projection(
-    queue: VoiceGenerationQueue,
+    index: GenerationQueueIndex,
     selected_queue_ids: set[str] | None,
     configuration: _GenerationConfiguration,
 ) -> None:
@@ -2990,9 +2990,8 @@ def _validate_audio_event_projection(
             "Audio-event spoken projection requires its exact queue-ID scope "
             "and canonical text transform"
         )
-    queue_by_id = {item.queue_id: item for item in queue.items}
     for queue_id in projection_queue_ids:
-        item = queue_by_id[queue_id]
+        item = index.by_id[queue_id]
         if item.action != "generate":
             raise BulkGenerationError(
                 f"Audio-event projection item is not generated: {queue_id!r}"
@@ -3056,20 +3055,18 @@ def _prepare_generation_inputs(
         snapshot.assert_current(verify_digest=True)
     else:
         snapshot = GenerationQueueSnapshot.capture(queue_path)
-    queue = snapshot.queue
-    for item in queue.items:
-        generation_item_instruction(item, configuration.provider)
+    index = snapshot.index
     queue_voice_overrides = _validated_queue_voice_overrides(
-        queue_voice_overrides, queue
+        queue_voice_overrides, index.ids
     )
-    selected_queue_ids = _selected_generation_queue_ids(queue, include_queue_ids)
+    selected_queue_ids = _selected_generation_queue_ids(index.ids, include_queue_ids)
     if not configuration.repair_policy.is_empty and selected_queue_ids != set(
         configuration.repair_policy.queue_ids
     ):
         raise BulkGenerationError(
             "Failure repair requires an exact --queue-id selection matching its policy"
         )
-    _validate_audio_event_projection(queue, selected_queue_ids, configuration)
+    _validate_audio_event_projection(index, selected_queue_ids, configuration)
     evidence_directory = _silence_failure_evidence_directory(
         silence_failure_evidence,
         output_directory,
@@ -3359,7 +3356,7 @@ def _run_generation_execution(
         batch = _load_or_create_state(
             state_path,
             output_directory,
-            queue,
+            snapshot.index,
             queue_sha256,
             evidence_ids=evidence_ids,
             include_progress=progress_observer is not None and track_items,
@@ -3369,13 +3366,13 @@ def _run_generation_execution(
         )
         state = batch.state
         _validate_failure_repair_selection(
-            repair_policy, selected_queue_ids, state, queue, provider=provider
+            repair_policy, selected_queue_ids, state, snapshot.index, provider=provider
         )
         _record_generation_controls(
             state, state_path, provenance_sha256, control_records
         )
         _record_interrupted_generation_job(state, state_path, interrupted_job)
-        _reconcile_interrupted_attempt(state_path, state, queue)
+        _reconcile_interrupted_attempt(state_path, state, snapshot.index.ids)
         with measure_generation_phase("progress-observer"):
             if progress_callback is not None:
                 progress_callback(state)
@@ -3402,7 +3399,7 @@ def _run_generation_execution(
         state.setdefault("language", queue.metadata.get("language"))
         candidates, skipped_actions, skipped_characters, skipped_items = (
             _select_generation_candidates(
-                queue,
+                snapshot.index,
                 state,
                 include_prefer_source=include_prefer_source,
                 include_characters=include_characters,
@@ -3416,9 +3413,8 @@ def _run_generation_execution(
         if next_ids:
             upcoming = [
                 item
-                for item in queue.items
-                if item.queue_id in next_ids
-                and item.action == "generate"
+                for item in snapshot.index.ordered(next_ids)
+                if item.action == "generate"
                 and (item_filter is None or item_filter(item))
             ]
             if tuple(item.queue_id for item in upcoming) != next_ids:
@@ -3731,7 +3727,7 @@ def reconcile_generation_cancellation(
         )
         state_path = generation_state_path(witness.output)
         state = load_generation_state_from_snapshot(
-            state_path, snapshot.queue, snapshot.sha256
+            state_path, snapshot.index, snapshot.sha256
         )
         lease.assert_owned()
         snapshot.assert_current(verify_digest=True)
@@ -3745,7 +3741,7 @@ def reconcile_generation_cancellation(
             _reconcile_interrupted_attempt(
                 state_path,
                 state,
-                snapshot.queue,
+                snapshot.index.ids,
                 cancellation={
                     "owner_pid": process.pid,
                     "owner_started_at": witness.lease["process_started_at"],
@@ -3786,13 +3782,14 @@ def _archive_cancelled_attempt_audio(
 def _load_or_create_state(
     state_path: Path,
     output_directory: Path,
-    queue: VoiceGenerationQueue,
+    index: GenerationQueueIndex,
     queue_sha256: str,
     *,
     evidence_ids: frozenset[str] | None = None,
     include_progress: bool = False,
     progress_cursor: GenerationProgressCursor | None = None,
 ) -> GenerationBatch:
+    queue = index.queue
     try:
         require_registered_output(output_directory)
         saved = state_path.is_file()
@@ -3801,7 +3798,7 @@ def _load_or_create_state(
             batch = read_generation_batch(
                 state_path,
                 selected_queue_ids=evidence_ids,
-                allowed_queue_ids=frozenset(item.queue_id for item in queue.items),
+                allowed_queue_ids=index.ids,
                 include_progress=include_progress,
                 progress_cursor=progress_cursor,
             )
@@ -3810,7 +3807,7 @@ def _load_or_create_state(
     if saved:
         state = load_generation_state_from_snapshot(
             state_path,
-            queue,
+            index,
             queue_sha256,
             state_document=batch.state if batch is not None else None,
             validate_files=False,
@@ -3833,7 +3830,7 @@ def _load_or_create_state(
 
 def recover_unavailable_generation_audio(
     state_path: Path,
-    queue: VoiceGenerationQueue,
+    index: GenerationQueueIndex,
     queue_sha256: str,
     *,
     check_cancelled: Callable[[], None],
@@ -3844,10 +3841,10 @@ def recover_unavailable_generation_audio(
     with _GenerationLease(
         output, queue_sha256, process_checker=process_is_alive
     ) as lease:
-        state = _load_or_create_state(state_path, output, queue, queue_sha256).state
+        state = _load_or_create_state(state_path, output, index, queue_sha256).state
         items = _state_items(state)
         changed: list[str] = []
-        for item in queue.items:
+        for item in index.queue.items:
             check_cancelled()
             existing = items.get(item.queue_id)
             if existing is None or existing.get("status") not in {
@@ -3989,7 +3986,7 @@ def _interrupted_generation_result(
 def _reconcile_interrupted_attempt(
     state_path: Path,
     state: JsonDocument,
-    queue: VoiceGenerationQueue,
+    known_ids: frozenset[str],
     *,
     cancellation: JsonDocument | None = None,
 ) -> None:
@@ -3997,9 +3994,7 @@ def _reconcile_interrupted_attempt(
     if not _is_json_document(active):
         return
     queue_id = active.get("queue_id")
-    if not isinstance(queue_id, str) or queue_id not in {
-        item.queue_id for item in queue.items
-    }:
+    if not isinstance(queue_id, str) or queue_id not in known_ids:
         raise BulkGenerationError(
             "Interrupted attempt references an unknown queue item"
         )

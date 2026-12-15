@@ -50,6 +50,7 @@ from vntts.authoring.audio_events import (
     fish_audio_event_renderable,
 )
 from vntts.authoring.generation_lease import GenerationLease, process_is_alive
+from vntts.authoring.generation_queue import GenerationQueueIndex
 from vntts.authoring.generation_state import (
     AUDIO_EVENT_OMISSION_REASON,
     AUDIO_EVENT_OMISSION_SCHEMA,
@@ -192,6 +193,7 @@ def _verify_prepared_file(path: Path, digest: str, label: str) -> None:
 @dataclass
 class _QueueCache:
     queue: VoiceGenerationQueue | None = None
+    index: GenerationQueueIndex | None = None
 
 
 @dataclass(frozen=True)
@@ -232,6 +234,14 @@ class PregenerationInput:
         self._queue_cache.queue = queue
         return queue
 
+    def checked_queue_index(self) -> GenerationQueueIndex:
+        queue = self.checked_queue()
+        index = self._queue_cache.index
+        if index is None or index.queue is not queue:
+            index = GenerationQueueIndex(queue)
+            self._queue_cache.index = index
+        return index
+
     def load_state(
         self,
         path: Path,
@@ -240,17 +250,17 @@ class PregenerationInput:
         selected_queue_ids: frozenset[str] | None = None,
     ) -> dict[str, object]:
         """Read current generation evidence against this input's admitted queue."""
-        queue = self.checked_queue()
+        index = self.checked_queue_index()
         state = None
         if selected_queue_ids is not None:
             state = read_state(
                 path,
                 selected_queue_ids=selected_queue_ids,
-                allowed_queue_ids=frozenset(item.queue_id for item in queue.items),
+                allowed_queue_ids=index.ids,
             )
         return load_generation_state_from_snapshot(
             path,
-            queue,
+            index,
             self.queue_sha256,
             state_document=state,
             validate_files=validate_files,

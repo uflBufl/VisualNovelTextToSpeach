@@ -7,6 +7,7 @@ from vntts_artifacts.voice_generation_queue import (
     VoiceGenerationQueueItem,
 )
 
+from vntts.authoring.generation_queue import GenerationQueueIndex
 from vntts.authoring.missing_voice_policy import (
     BLOCK_MISSING_VOICE,
     NARRATOR_ALL_UNRESOLVED,
@@ -81,24 +82,35 @@ class MissingVoicePolicyTest(unittest.TestCase):
                     )
                 ),
             )
+            index = GenerationQueueIndex(queue)
             self.assertEqual(
                 narrator_fallback_overrides(
-                    queue, registry, narrator, policy, "pocket-tts"
+                    index, registry, narrator, policy, "pocket-tts"
                 ),
                 {},
             )
             narrator_path.write_bytes(b"narrator")
-            self.assertEqual(
-                narrator_fallback_overrides(
-                    queue, registry, narrator, policy, "pocket-tts"
-                ),
-                {"Unknown": "Narrator"},
+            for source in (queue, index):
+                self.assertEqual(
+                    narrator_fallback_overrides(
+                        source, registry, narrator, policy, "pocket-tts"
+                    ),
+                    {"Unknown": "Narrator"},
+                )
+                self.assertEqual(
+                    narrator_fallback_overrides(
+                        source, registry, narrator, policy, "qwen-tts"
+                    ),
+                    {"Built-in": "Narrator", "Unknown": "Narrator"},
+                )
+            updated = CharacterVoiceRegistry(
+                (narrator, CharacterVoice("Unknown", "alba"))
             )
             self.assertEqual(
                 narrator_fallback_overrides(
-                    queue, registry, narrator, policy, "qwen-tts"
+                    index, updated, narrator, policy, "pocket-tts"
                 ),
-                {"Built-in": "Narrator", "Unknown": "Narrator"},
+                {"Built-in": "Narrator", "Missing WAV": "Narrator"},
             )
 
     def test_builtin_readiness_accepts_only_the_matching_backend_and_model(self):

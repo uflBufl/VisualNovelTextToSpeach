@@ -9,6 +9,7 @@ from pathlib import Path
 from vntts_artifacts import VoiceGenerationQueue
 from vntts_artifacts.voice_manifest import normalize_character_name
 
+from vntts.authoring.generation_queue import GenerationQueueIndex
 from vntts.json_types import has_schema_version
 from vntts.voices import (
     ZONOS_AUTO_SPEAKER,
@@ -143,7 +144,7 @@ def generation_voice_ready(
 
 
 def narrator_fallback_overrides(
-    queue: VoiceGenerationQueue,
+    queue: VoiceGenerationQueue | GenerationQueueIndex,
     registry: CharacterVoiceRegistry,
     narrator_voice: CharacterVoice | None,
     policy: MissingVoicePolicy,
@@ -152,6 +153,8 @@ def narrator_fallback_overrides(
     *,
     model_name: str | None = None,
 ) -> dict[str, str]:
+    if policy.mode == BLOCK_MISSING_VOICE:
+        return {}
     if not (
         backend == "zonos3-mini"
         and narrator_voice is None
@@ -160,9 +163,13 @@ def narrator_fallback_overrides(
         )
     ):
         return {}
-    requested_characters = dict.fromkeys(
-        synthesis_character_for_line(item.speaker, item.voice_character)
-        for item in queue.items
+    requested_characters = (
+        queue.characters
+        if isinstance(queue, GenerationQueueIndex)
+        else dict.fromkeys(
+            synthesis_character_for_line(item.speaker, item.voice_character)
+            for item in queue.items
+        )
     )
     overrides = {}
     for requested in requested_characters:

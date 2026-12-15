@@ -44,6 +44,7 @@ from vntts.authoring.generation_manifest import (
     safe_generation_relative_path,
     validate_success_file_with_speech_quality,
 )
+from vntts.authoring.generation_queue import GenerationQueueIndex
 from vntts.authoring.missing_voice_policy import (
     MissingVoicePolicy,
     MissingVoicePolicyError,
@@ -129,7 +130,7 @@ FAILURE_KINDS = TERMINAL_LINE_FAILURE_KINDS | {
 
 StateObject: TypeAlias = dict[str, object]
 StateItems: TypeAlias = dict[str, StateObject]
-QueueById: TypeAlias = dict[str, VoiceGenerationQueueItem]
+QueueById: TypeAlias = Mapping[str, VoiceGenerationQueueItem]
 
 
 @dataclass(frozen=True)
@@ -246,7 +247,7 @@ def load_generation_state(
 
 def load_generation_state_from_snapshot(
     state_path: str | Path,
-    queue: VoiceGenerationQueue,
+    queue: VoiceGenerationQueue | GenerationQueueIndex,
     queue_sha256: str,
     *,
     state_document: StateObject | None = None,
@@ -261,7 +262,9 @@ def load_generation_state_from_snapshot(
             state = generation_database.read_state(
                 state_path,
                 selected_line_ids=selected_line_ids,
-                allowed_queue_ids=frozenset(item.queue_id for item in queue.items),
+                allowed_queue_ids=queue.ids
+                if isinstance(queue, GenerationQueueIndex)
+                else frozenset(item.queue_id for item in queue.items),
             )
         except (OSError, ValueError) as error:
             raise BulkGenerationError(str(error)) from error
@@ -534,7 +537,7 @@ def _validate_render_review_fallback_evidence(
 def _validate_state_document(
     state: StateObject,
     output_directory: Path,
-    queue: VoiceGenerationQueue | None,
+    queue: VoiceGenerationQueue | GenerationQueueIndex | None,
     queue_sha256: str | None,
     *,
     selected_line_ids: frozenset[str] | None = None,
@@ -554,14 +557,18 @@ def _validate_state_document(
             "Generation queue changed; use a new output directory"
         )
     _required_sha256(state.get("queue_sha256"), "Generation state queue_sha256")
+    if isinstance(queue, GenerationQueueIndex):
+        queue_by_id: QueueById | None = queue.by_id
+        queue = queue.queue
+    else:
+        queue_by_id = (
+            None if queue is None else {item.queue_id: item for item in queue.items}
+        )
     _validate_state_metadata(state, queue)
     state_items = state.get("items")
     if not isinstance(state_items, dict):
         raise BulkGenerationError("Generation state items must be an object")
     _validate_synthesis_controls(state)
-    queue_by_id = (
-        None if queue is None else {item.queue_id: item for item in queue.items}
-    )
     locations = RecordingPaths(output_directory)
     for queue_id, result in state_items.items():
         item = None if queue_by_id is None else queue_by_id.get(queue_id)

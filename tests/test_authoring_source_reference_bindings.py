@@ -77,6 +77,13 @@ class AuthoringSourceReferenceBindingsTest(unittest.TestCase):
             {"queue:source": "Source variant", "queue:reuse": "Centurion"},
         )
 
+    def test_single_pass_voices_still_validate_later_reuse_bindings(self):
+        voices = iter([SimpleNamespace(character="Source variant")])
+        with self.assertRaisesRegex(
+            SourceReferenceBindingError, "absent from the manifest"
+        ):
+            queue_voice_overrides_from_manifest(self.document(), voices=voices)
+
     def test_rejects_noninteger_source_binding_version(self):
         for version in (True, 1.0):
             with self.subTest(version=version):

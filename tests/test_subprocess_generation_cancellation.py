@@ -335,8 +335,8 @@ class SubprocessGenerationCancellationTest(unittest.TestCase):
     def test_unknown_crash_keeps_existing_interrupted_accounting(self):
         self.interrupted()
         state = read_state(self.state_path)
-        queue, _digest = bulk.load_stable_generation_queue(self.queue)
-        bulk._reconcile_interrupted_attempt(self.state_path, state, queue)
+        snapshot = bulk.GenerationQueueSnapshot.capture(self.queue)
+        bulk._reconcile_interrupted_attempt(self.state_path, state, snapshot.index.ids)
         record = load_generation_state(self.state_path, self.queue)["items"][
             self.item["queue_id"]
         ]

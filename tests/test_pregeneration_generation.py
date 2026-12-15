@@ -246,6 +246,13 @@ class OfflineGenerationSessionTest(unittest.TestCase):
         self._check_worker_reuse_during_generation(self.plan)
 
     def test_retained_generation_reuses_checked_queue_and_refuses_a_replacement(self):
+        class CountingItems(tuple):
+            passes = 0
+
+            def __iter__(self):
+                self.passes += 1
+                return super().__iter__()
+
         for backend in ("moss-tts", "fish-s2-pro"):
             with self.subTest(backend=backend), TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -279,7 +286,9 @@ class OfflineGenerationSessionTest(unittest.TestCase):
                 worker = OfflineGenerationWorker(
                     backend_factory=factory, retain_isolated_backend=True
                 )
-                source.checked_queue()
+                queue = source.checked_queue()
+                rows = CountingItems(queue.items)
+                source._queue_cache.queue = replace(queue, items=rows)
                 with (
                     patch.object(
                         VoiceGenerationQueue,
@@ -296,7 +305,9 @@ class OfflineGenerationSessionTest(unittest.TestCase):
                     worker.generation_session(source, plan),
                 ):
                     worker.generate(source, plan, queue_ids=(items[0]["queue_id"],))
+                    self.assertEqual(rows.passes, 1)
                     worker.recover_unavailable_audio(source, voice_plan=plan)
+                    after_audit = rows.passes
                     first_events = []
                     with (
                         patch.object(
@@ -330,6 +341,12 @@ class OfflineGenerationSessionTest(unittest.TestCase):
                             )
                             first_events.append(progress.call_args_list[start].args[0])
                     headers.assert_called_once()
+                    source.load_state(
+                        result.state,
+                        selected_queue_ids=frozenset({items[-1]["queue_id"]}),
+                        validate_files=False,
+                    )
+                    self.assertEqual(rows.passes, after_audit)
                     # Recovery already read all failure evidence on this handle.
                     failures.assert_not_called()
                     self.assertTrue(first_events[0].reset)

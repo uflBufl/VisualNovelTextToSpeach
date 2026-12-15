@@ -23,7 +23,6 @@ from time import monotonic
 from typing import Protocol, cast
 
 from vntts_artifacts.story_index import StoryIndexError
-from vntts_artifacts.voice_generation_queue import VoiceGenerationQueue
 
 from vntts.authoring.bulk_generation import (
     FishBatchPrefetch,
@@ -40,6 +39,7 @@ from vntts.authoring.generation_failures import SpeechCheckIncomplete
 from vntts.authoring.generation_lease import (
     BulkGenerationError,
 )
+from vntts.authoring.generation_queue import GenerationQueueIndex
 from vntts.authoring.generation_state import (
     StateItems,
     generation_item_status,
@@ -359,7 +359,7 @@ class _GenerationBackendSession:
 
 @dataclass(frozen=True)
 class _SavedGeneration:
-    queue: VoiceGenerationQueue
+    index: GenerationQueueIndex
     state: dict[str, object]
     items: StateItems
     result: OfflineGenerationResult
@@ -609,7 +609,7 @@ class OfflineGenerationWorker:
             _ensure_remaining_disk_space(source)
         else:
             estimate = generation_resources_from_snapshot(
-                snapshot.queue,
+                snapshot.index,
                 snapshot.items,
                 source.audio_event_omission_queue_ids,
             )
@@ -633,7 +633,7 @@ class OfflineGenerationWorker:
                 saved = self._inspect_state(generation_input, path)
         if saved is not None and saved.result.total == generation_input.progress_items:
             missing = missing_speaker_announcements(
-                saved.queue.items,
+                saved.index.queue.items,
                 saved.items,
                 saved.state,
                 voice_plan.speaker_announcement_mode,
@@ -839,17 +839,17 @@ class OfflineGenerationWorker:
         generation_input: PregenerationInput, path: Path
     ) -> _SavedGeneration:
         try:
-            queue = generation_input.checked_queue()
+            index = generation_input.checked_queue_index()
             state = load_generation_state_from_snapshot(
                 path,
-                queue,
+                index,
                 generation_input.queue_sha256,
                 validate_files=False,
             )
             # Full state admission already validated every item against the queue.
             items = cast(StateItems, state["items"])
             return _SavedGeneration(
-                queue,
+                index,
                 state,
                 items,
                 generation_result_from_items(generation_input, items),
@@ -878,10 +878,10 @@ class OfflineGenerationWorker:
         if not path.is_file():
             return None
         try:
-            queue = generation_input.checked_queue()
+            index = generation_input.checked_queue_index()
             state = recover_unavailable_generation_audio(
                 path,
-                queue,
+                index,
                 generation_input.queue_sha256,
                 check_cancelled=check_cancelled,
             )
@@ -894,14 +894,14 @@ class OfflineGenerationWorker:
         items = cast(StateItems, state["items"])
         if requirements is not None and generation_input.identity not in requirements:
             estimate = generation_resources_from_snapshot(
-                queue,
+                index,
                 items,
                 generation_input.audio_event_omission_queue_ids,
             )
             requirements[generation_input.identity] = estimate.remaining_disk_bytes
         if voice_plan is not None and voice_plan.speaker_announcement_mode != "off":
             missing = missing_speaker_announcements(
-                queue.items,
+                index.queue.items,
                 items,
                 state,
                 voice_plan.speaker_announcement_mode,
@@ -1175,7 +1175,7 @@ class OfflineGenerationWorker:
                 try:
                     run_generation(
                         parsed,
-                        checked_queue=generation_input.checked_queue,
+                        checked_queue=generation_input.checked_queue_index,
                         backend_factory=backend_factory,
                         cancellation=cancel_event,
                         startup_progress=self._set_startup_status,

@@ -31,6 +31,7 @@ from vntts.application_directories import (
     resolve_data_reference,
 )
 from vntts.authoring.generation_lease import BulkGenerationError
+from vntts.authoring.generation_queue import GenerationQueueIndex
 from vntts.chapter_voice_preload import (
     _has_authoritative_source_audio,
     _source_audio_evidence_payload,
@@ -1041,7 +1042,7 @@ def estimate_generation_resources(
 ) -> GenerationResourceEstimate:
     """Estimate remaining PCM WAV storage from the exact private queue."""
     try:
-        queue = generation_input.checked_queue()
+        index = generation_input.checked_queue_index()
     except ValueError as error:
         raise GenerationQueueUnavailable(
             "Generation queue changed before estimating storage"
@@ -1056,7 +1057,7 @@ def estimate_generation_resources(
             read_completed_queue_ids(
                 state_path,
                 queue_sha256=generation_input.queue_sha256,
-                allowed_queue_ids=frozenset(item.queue_id for item in queue.items),
+                allowed_queue_ids=index.ids,
             )
             if state_path.exists()
             else set()
@@ -1065,31 +1066,55 @@ def estimate_generation_resources(
         raise PregenerationSetupError(
             f"Unable to estimate remaining offline audio storage: {error}"
         ) from error
-    return _generation_resources(
-        queue, completed.__contains__, generation_input.audio_event_omission_queue_ids
+    return _indexed_generation_resources(
+        index, completed, generation_input.audio_event_omission_queue_ids
+    )
+
+
+def _indexed_generation_resources(
+    index: GenerationQueueIndex,
+    completed: Iterable[str],
+    omissions: Collection[str],
+) -> GenerationResourceEstimate:
+    # The checked queue already accounts for all generated text. Only saved
+    # and explicitly omitted entries can change the remaining space.
+    total_items = index.count({"generate"})
+    total_characters = index.generation_text_characters
+    omitted = set(omissions)
+    for queue_id in omitted:
+        item = index.by_id.get(queue_id)
+        if item is not None and item.action == "generate":
+            total_items -= 1
+            total_characters -= len(item.text)
+    remaining_items = total_items
+    remaining_characters = total_characters
+    for queue_id in completed:
+        saved = index.by_id[queue_id]
+        if saved.action == "generate" and queue_id not in omitted:
+            remaining_items -= 1
+            remaining_characters -= len(saved.text)
+    return _resource_estimate(
+        total_items, total_characters, remaining_items, remaining_characters
     )
 
 
 def generation_resources_from_snapshot(
-    queue: VoiceGenerationQueue,
+    queue: VoiceGenerationQueue | GenerationQueueIndex,
     state_items: Mapping[str, Mapping[str, object]],
     omission_queue_ids: Collection[str],
 ) -> GenerationResourceEstimate:
     """Estimate remaining PCM WAV storage from a captured queue and state."""
     terminal = {"generated", "approved", "live_fallback", "omitted", "not_reproducible"}
 
-    def completed(queue_id: str) -> bool:
-        item = state_items.get(queue_id)
-        return item is not None and item.get("status") in terminal
+    if isinstance(queue, GenerationQueueIndex):
+        completed = (
+            key
+            for key, result in state_items.items()
+            if result.get("status") in terminal
+        )
+        return _indexed_generation_resources(queue, completed, omission_queue_ids)
 
-    return _generation_resources(queue, completed, omission_queue_ids)
-
-
-def _generation_resources(
-    queue: VoiceGenerationQueue,
-    completed: Callable[[str], bool],
-    omission_queue_ids: Collection[str],
-) -> GenerationResourceEstimate:
+    # A read-only pack forecast can use raw rows without building an index.
     omissions = set(omission_queue_ids)
     total_items = remaining_items = 0
     total_characters = remaining_characters = 0
@@ -1099,9 +1124,21 @@ def _generation_resources(
         length = len(item.text)
         total_items += 1
         total_characters += length
-        if not completed(item.queue_id):
+        saved = state_items.get(item.queue_id)
+        if saved is None or saved.get("status") not in terminal:
             remaining_items += 1
             remaining_characters += length
+    return _resource_estimate(
+        total_items, total_characters, remaining_items, remaining_characters
+    )
+
+
+def _resource_estimate(
+    total_items: int,
+    total_characters: int,
+    remaining_items: int,
+    remaining_characters: int,
+) -> GenerationResourceEstimate:
     total_seconds = _rough_audio_seconds(total_characters)
     remaining_seconds = _rough_audio_seconds(remaining_characters)
     return GenerationResourceEstimate(
