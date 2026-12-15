@@ -2421,6 +2421,9 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                 player=Mock(),
                 thread_pool=pool,
             )
+            self.addCleanup(panel.deleteLater)
+            self.addCleanup(panel.shutdown)
+            self.addCleanup(panel.preview_runner.cancel)
             previous = panel.preview_service
             panel.shutdown()
             panel.start(plan, group_id=plan.groups[0].group_id)
@@ -2428,8 +2431,6 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.assertIsNot(panel.preview_service, previous)
             self.assertFalse(panel.preview_service._closed)
             self.assertTrue(pool.tasks)
-            panel.preview_runner.cancel()
-            panel.shutdown()
 
     def test_multimedia_output_is_lazy_when_no_audition_is_started(self):
         with (
@@ -2440,10 +2441,10 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                 VoiceDecisionStore(Path(temporary_directory) / "decisions.json"),
                 preview_service=Mock(),
             )
+            self.addCleanup(panel.deleteLater)
 
             media_player.assert_not_called()
             panel.shutdown()
-            panel.deleteLater()
 
     def test_automatic_voice_inspector_plays_and_saves_the_selected_original(self):
         with TemporaryDirectory() as temporary_directory:
@@ -2568,6 +2569,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                 thread_pool=pool,
                 player=player,
             )
+            self.addCleanup(panel.deleteLater)
             panel.completed.connect(completed)
 
             panel.start(plan, group_id=plan.groups[0].group_id)
@@ -2605,7 +2607,6 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             preview_service.close.assert_not_called()
             panel.shutdown()
             preview_service.close.assert_called_once_with()
-            panel.deleteLater()
 
     def test_single_candidate_requires_save_and_back_waits_for_the_choice_on_disk(self):
         with TemporaryDirectory() as directory:
@@ -3209,6 +3210,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                 thread_pool=pool,
                 player=Mock(),
             )
+            self.addCleanup(panel.deleteLater)
             panel.cancelled.connect(cancelled)
             panel.start(plan, group_id=plan.groups[0].group_id)
             panel.a_play.click()
@@ -3231,7 +3233,6 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.assertNotIn("service is closed", panel.status.toPlainText())
             panel.shutdown()
             preview_service.close.assert_called_once_with()
-            panel.deleteLater()
 
 
 class OfflineAudioPreparationAuditionTest(unittest.TestCase):

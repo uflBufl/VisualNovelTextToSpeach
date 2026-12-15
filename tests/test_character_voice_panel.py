@@ -19,7 +19,10 @@ from tests.pregeneration.job_fixtures import (  # noqa: E402
     ambiguous_fixture,
     clean_wav_bytes,
 )
-from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
+from tests.qt_task_fixtures import (  # noqa: E402
+    ManualThreadPool,
+    flush_deferred_deletes,
+)
 from vntts.audio.clips import PcmClip, PlaybackSnapshot  # noqa: E402
 from vntts.audio.ui.player import QtPcmPlayer  # noqa: E402
 from vntts.document_identity import sha256_file  # noqa: E402
@@ -36,6 +39,7 @@ class CharacterVoicePanelTest(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        self.addCleanup(flush_deferred_deletes)
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.plan, self.group, _ = ambiguous_fixture(Path(directory.name))

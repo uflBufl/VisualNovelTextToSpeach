@@ -12,6 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
+from tests.qt_task_fixtures import flush_deferred_deletes  # noqa: E402
 from vntts.capture.targets import WindowCaptureTarget  # noqa: E402
 from vntts.capture.window import WindowGeometry, WindowInfo  # noqa: E402
 from vntts.reading_diagnostics import (  # noqa: E402
@@ -424,6 +425,8 @@ class ReadingDiagnosticUiTest(unittest.TestCase):
 
     def test_controls_opt_in_and_status(self):
         dialog = SupportCenterDialog(SimpleNamespace(snapshot=lambda: []))
+        self.addCleanup(flush_deferred_deletes)
+        self.addCleanup(dialog.deleteLater)
         self.addCleanup(dialog.close)
         self.assertFalse(dialog.reading_media.isChecked())
         self.assertEqual(dialog.reading_seconds.maximum(), 3600)

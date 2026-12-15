@@ -1,7 +1,7 @@
 import os
 import unittest
 from pathlib import Path
-from threading import Event
+from threading import Event, get_ident
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -20,7 +20,11 @@ from PySide6.QtWidgets import (  # noqa: E402
 )
 
 from tests.pocket_model_fixtures import pocket_model_readiness  # noqa: E402
-from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
+from tests.qt_task_fixtures import (  # noqa: E402
+    ManualThreadPool,
+    destruction_threads,
+    flush_deferred_deletes,
+)
 from vntts.huggingface_assets import AssetProgress, SnapshotSize  # noqa: E402
 from vntts.model_activity import begin_model_activity  # noqa: E402
 from vntts.model_download_ui import (  # noqa: E402
@@ -60,6 +64,7 @@ class ModelDownloadUITest(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        self.addCleanup(flush_deferred_deletes)
         self.hub_account = self.enterContext(
             patch(
                 "vntts.model_download_ui.hub_account_status", return_value="anonymous"
@@ -84,8 +89,7 @@ class ModelDownloadUITest(unittest.TestCase):
 
     def test_catalogue_hugging_face_status_is_local_and_controls_owned_login(self):
         setup = self.make_setup()
-        owner = QDialog()
-        self.addCleanup(owner.close)
+        owner = self.make_owner()
         with (
             patch("vntts.speech.catalog.speech_catalog_entries", return_value={}),
             patch("vntts.model_download_ui.sign_out_of_hub") as sign_out,
@@ -118,8 +122,7 @@ class ModelDownloadUITest(unittest.TestCase):
 
     def test_catalogue_refreshes_pocket_login_and_blocks_sign_out_during_download(self):
         setup = self.make_setup()
-        owner = QDialog()
-        self.addCleanup(owner.close)
+        owner = self.make_owner()
         with (
             patch("vntts.speech.catalog.speech_catalog_entries", return_value={}),
             patch("vntts.model_download_ui.sign_out_of_hub") as sign_out,
@@ -139,8 +142,7 @@ class ModelDownloadUITest(unittest.TestCase):
 
     def test_hugging_face_sign_in_updates_catalogue_and_close_action(self):
         setup = self.make_setup()
-        owner = QDialog()
-        self.addCleanup(owner.close)
+        owner = self.make_owner()
         pool = ManualThreadPool()
         with (
             patch("vntts.speech.catalog.speech_catalog_entries", return_value={}),
@@ -168,8 +170,7 @@ class ModelDownloadUITest(unittest.TestCase):
 
     def test_sign_in_dialog_fits_the_device_code_and_wrapped_instructions(self):
         setup = self.make_setup()
-        owner = QDialog()
-        self.addCleanup(owner.close)
+        owner = self.make_owner()
         pool = ManualThreadPool()
         with (
             patch("vntts.async_ui.QThreadPool.globalInstance", return_value=pool),
@@ -209,8 +210,7 @@ class ModelDownloadUITest(unittest.TestCase):
 
     def test_catalogue_hugging_face_sign_out_failure_keeps_retry_available(self):
         setup = self.make_setup()
-        owner = QDialog()
-        self.addCleanup(owner.close)
+        owner = self.make_owner()
         self.hub_account.return_value = "signed-in"
         with (
             patch("vntts.speech.catalog.speech_catalog_entries", return_value={}),
@@ -227,8 +227,7 @@ class ModelDownloadUITest(unittest.TestCase):
 
     def test_hugging_face_dialog_cancels_and_retains_worker_until_settlement(self):
         setup = self.make_setup()
-        owner = QDialog()
-        self.addCleanup(owner.close)
+        owner = self.make_owner()
         pool = ManualThreadPool()
         with (
             patch("vntts.async_ui.QThreadPool.globalInstance", return_value=pool),
@@ -263,8 +262,7 @@ class ModelDownloadUITest(unittest.TestCase):
 
     def test_hugging_face_sign_in_is_blocked_until_failed_pocket_flow_closes(self):
         setup = self.make_setup()
-        owner = QDialog()
-        self.addCleanup(owner.close)
+        owner = self.make_owner()
         pool = ManualThreadPool()
         with (
             pocket_model_readiness(False),
@@ -296,10 +294,7 @@ class ModelDownloadUITest(unittest.TestCase):
             self.assertEqual(inspect.call_args.kwargs["token"], "test-hub-token")
 
     def test_automatic_dialog_is_nonmodal_and_stays_closed_for_activity(self):
-        setup = ModelSetup()
-        self.addCleanup(setup.deleteLater)
-        self.addCleanup(setup.shutdown)
-        setup.runner.thread_pool = ManualThreadPool()
+        setup = self.make_setup()
         setup._checked = True
         activity = begin_model_activity(
             QWEN_BACKEND, AssetProgress("downloading", "Model", 1, 10)
@@ -345,8 +340,9 @@ class ModelDownloadUITest(unittest.TestCase):
             patch("vntts.ui_text.QApplication.clipboard")
         ).return_value
         setup = ModelSetup()
+        self.addCleanup(setup.deleteLater)
         self.addCleanup(setup.shutdown)
-        owner = QDialog()
+        owner = self.make_owner()
         control = PocketSetupControl(owner, model_setup=setup)
         attempts = []
 
@@ -399,8 +395,9 @@ class ModelDownloadUITest(unittest.TestCase):
             patch("vntts.async_ui.QThreadPool.globalInstance", return_value=pool)
         )
         setup = ModelSetup()
+        self.addCleanup(setup.deleteLater)
         self.addCleanup(setup.shutdown)
-        owner = QDialog()
+        owner = self.make_owner()
         owner.show()
         control = PocketSetupControl(owner, model_setup=setup)
         with patch("vntts.pocket_setup_ui.prepare_pocket_model") as prepare:
@@ -518,8 +515,10 @@ class ModelDownloadUITest(unittest.TestCase):
             patch("vntts.async_ui.QThreadPool.globalInstance", return_value=pool)
         )
         setup = ModelSetup()
+        self.addCleanup(setup.deleteLater)
         self.addCleanup(setup.shutdown)
         control = PocketSetupControl(model_setup=setup)
+        self.addCleanup(control.deleteLater)
         setup.open_dialog(backend=POCKET_CLONING)
         panel = setup._dialog.findChild(ModelDownloadPanel)
         with patch("vntts.pocket_setup_ui.prepare_pocket_model"):
@@ -671,12 +670,33 @@ class ModelDownloadUITest(unittest.TestCase):
             for call in download.call_args_list:
                 self.assertEqual(call.kwargs["cache_dir"], setup.cache_dir)
 
+    def make_owner(self):
+        owner = QDialog()
+        self.addCleanup(owner.deleteLater)
+        self.addCleanup(owner.close)
+        return owner
+
     def make_setup(self):
         setup = ModelSetup()
         self.addCleanup(setup.deleteLater)
         self.addCleanup(setup.shutdown)
         setup.runner.thread_pool = ManualThreadPool()
         return setup
+
+    def test_cleanup_deletes_model_windows_and_setup_on_gui_thread(self):
+        case = ModelDownloadUITest()
+        case.setUp()
+        try:
+            setup = case.make_setup()
+            owner = case.make_owner()
+            setup.open_dialog()
+            destroyed = [
+                destruction_threads(obj) for obj in (owner, setup._dialog, setup)
+            ]
+        finally:
+            case.doCleanups()
+        for threads in destroyed:
+            self.assertEqual(threads, [get_ident()])
 
     def finish_task(self, setup):
         setup.runner.thread_pool.tasks.pop(0).run()
@@ -819,7 +839,7 @@ class ModelDownloadUITest(unittest.TestCase):
 
     def test_cancel_request_only_retires_its_owner_and_closes_prompt(self):
         setup = self.make_setup()
-        owner, other = QDialog(), QDialog()
+        owner, other = self.make_owner(), self.make_owner()
         ready, cancel = Mock(), Mock()
         snapshot = SnapshotSize(setup.revision, 4096, 0, 4096, 2, 0)
         with patch("vntts.model_download_ui.inspect_snapshot", return_value=snapshot):
@@ -911,7 +931,7 @@ class ModelDownloadUITest(unittest.TestCase):
         self,
     ):
         setup = self.make_setup()
-        owner = QDialog()
+        owner = self.make_owner()
         ready, cancel = Mock(), Mock()
         with (
             patch(
@@ -995,8 +1015,7 @@ class ModelDownloadUITest(unittest.TestCase):
         self,
     ):
         setup = self.make_setup()
-        owner = QDialog()
-        self.addCleanup(owner.close)
+        owner = self.make_owner()
         settings = SimpleNamespace(
             speech_backend=COQUI_BACKEND,
             tts_model="live-xtts",
@@ -1035,8 +1054,7 @@ class ModelDownloadUITest(unittest.TestCase):
         from vntts.speech.catalog import DEFAULT_MOSS
 
         setup = self.make_setup()
-        owner = QDialog()
-        self.addCleanup(owner.close)
+        owner = self.make_owner()
         settings = AppSettings(
             speech_backend=COQUI_BACKEND,
             tts_model="custom-live-xtts",
@@ -1084,8 +1102,7 @@ class ModelDownloadUITest(unittest.TestCase):
         self,
     ):
         setup = self.make_setup()
-        owner = QDialog()
-        self.addCleanup(owner.close)
+        owner = self.make_owner()
         installed = set()
         with (
             patch(
@@ -1137,8 +1154,7 @@ class ModelDownloadUITest(unittest.TestCase):
         self,
     ):
         setup = self.make_setup()
-        owner = QDialog()
-        self.addCleanup(owner.close)
+        owner = self.make_owner()
         with (
             patch(
                 "vntts.speech.catalog.speech_catalog_entries",
@@ -1177,8 +1193,7 @@ class ModelDownloadUITest(unittest.TestCase):
 
     def test_reading_picker_cancel_does_not_select_model_or_cancel_shared_work(self):
         setup = self.make_setup()
-        owner = QDialog()
-        self.addCleanup(owner.close)
+        owner = self.make_owner()
         with (
             patch(
                 "vntts.speech.catalog.speech_catalog_entries",
@@ -1201,9 +1216,7 @@ class ModelDownloadUITest(unittest.TestCase):
             self.assertEqual(dialog.result(), QDialog.DialogCode.Rejected)
 
     def test_zonos_catalogue_filters_unverified_files_and_prepares_shared_setup(self):
-        setup = ModelSetup()
-        self.addCleanup(setup.shutdown)
-        setup.runner.thread_pool = ManualThreadPool()
+        setup = self.make_setup()
         with (
             patch(
                 "vntts.speech.catalog.speech_catalog_entries",
@@ -1224,7 +1237,7 @@ class ModelDownloadUITest(unittest.TestCase):
             ready.return_value = True
             self.assertEqual(setup.ready_models(), {"zonos3-mini": "ZONOS3-Mini"})
             ready.return_value = False
-            owner = QDialog()
+            owner = self.make_owner()
             panel = ModelCatalogPanel(setup, owner)
             self.assertIn("zonos3-mini", panel.cards)
             self.assertFalse(
@@ -1243,9 +1256,7 @@ class ModelDownloadUITest(unittest.TestCase):
     def test_fish_catalogue_prepares_shared_setup_and_checks_installed_assets(self):
         from vntts.speech.backends.fish.model import MODEL_GGUF
 
-        setup = ModelSetup()
-        self.addCleanup(setup.shutdown)
-        setup.runner.thread_pool = ManualThreadPool()
+        setup = self.make_setup()
         with (
             patch(
                 "vntts.speech.runtime.platform.sys", SimpleNamespace(platform="win32")
@@ -1267,7 +1278,7 @@ class ModelDownloadUITest(unittest.TestCase):
             ready.return_value = True
             self.assertEqual(setup.ready_models(), {MODEL_GGUF: "Fish S2 Pro"})
             ready.return_value = False
-            owner = QDialog()
+            owner = self.make_owner()
             panel = ModelCatalogPanel(setup, owner)
             card = panel.cards[MODEL_GGUF]
             labels = card.findChildren(QLabel)
@@ -1321,8 +1332,7 @@ class ModelDownloadUITest(unittest.TestCase):
             offline_speech_backend="fish-s2-pro",
             offline_tts_model=MODEL_4BIT_REPO,
         )
-        owner = QDialog()
-        self.addCleanup(owner.close)
+        owner = self.make_owner()
         with (
             patch("vntts.speech.catalog.speech_catalog_entries", return_value=entries),
             patch(
@@ -1376,8 +1386,7 @@ class ModelDownloadUITest(unittest.TestCase):
         from vntts.speech.backends.fish.model import MODEL_GGUF, MODEL_GGUF_Q8
 
         setup = self.make_setup()
-        owner = QDialog()
-        self.addCleanup(owner.close)
+        owner = self.make_owner()
         entries = {
             model: (SPEECH_MODEL_LABELS[model], model)
             for model in (MODEL_GGUF, MODEL_GGUF_Q8)
@@ -1502,8 +1511,7 @@ class ModelDownloadUITest(unittest.TestCase):
                 (MODEL_4BIT_IDENTITY, MODEL_4BIT_REPO),
             ):
                 with self.subTest(live=live, story=story):
-                    owner = QDialog()
-                    self.addCleanup(owner.close)
+                    owner = self.make_owner()
                     settings = AppSettings(
                         speech_backend="fish-s2-pro",
                         tts_model=live,
@@ -1536,8 +1544,7 @@ class ModelDownloadUITest(unittest.TestCase):
 
     def test_catalogue_cards_reflow_without_losing_options_or_details(self):
         setup = self.make_setup()
-        owner = QDialog()
-        self.addCleanup(owner.close)
+        owner = self.make_owner()
         with (
             patch(
                 "vntts.speech.catalog.speech_catalog_entries",
@@ -1661,8 +1668,7 @@ class ModelDownloadUITest(unittest.TestCase):
         self,
     ):
         setup = self.make_setup()
-        owner = QDialog()
-        self.addCleanup(owner.close)
+        owner = self.make_owner()
         entries = {
             QWEN_BACKEND: ("Qwen", None),
             POCKET_BACKEND: ("Pocket", None),
@@ -1802,8 +1808,7 @@ class ModelDownloadUITest(unittest.TestCase):
 
     def test_catalogue_filter_only_narrows_downloads_and_keeps_choices(self):
         setup = self.make_setup()
-        owner = QDialog()
-        self.addCleanup(owner.close)
+        owner = self.make_owner()
         installed = {QWEN_BACKEND}
         with (
             patch("vntts.speech.catalog.speech_model_throughput", return_value=None),
@@ -1857,8 +1862,7 @@ class ModelDownloadUITest(unittest.TestCase):
         from PySide6.QtWidgets import QMessageBox
 
         setup = self.make_setup()
-        owner = QDialog()
-        self.addCleanup(owner.close)
+        owner = self.make_owner()
         with (
             patch(
                 "vntts.speech.catalog.speech_catalog_entries",
@@ -1887,8 +1891,7 @@ class ModelDownloadUITest(unittest.TestCase):
 
     def test_catalogue_keeps_incomplete_removable_models_available_for_repair(self):
         setup = self.make_setup()
-        owner = QDialog()
-        self.addCleanup(owner.close)
+        owner = self.make_owner()
         with (
             patch(
                 "vntts.speech.catalog.speech_catalog_entries",
@@ -1929,8 +1932,7 @@ class ModelDownloadUITest(unittest.TestCase):
 
     def test_catalogue_warns_when_model_leaves_little_system_memory(self):
         setup = self.make_setup()
-        owner = QDialog()
-        self.addCleanup(owner.close)
+        owner = self.make_owner()
         with (
             patch(
                 "vntts.speech.catalog.speech_catalog_entries",
@@ -1961,8 +1963,7 @@ class ModelDownloadUITest(unittest.TestCase):
 
     def test_catalogue_download_uses_row_model_without_a_second_selection(self):
         setup = self.make_setup()
-        owner = QDialog()
-        self.addCleanup(owner.close)
+        owner = self.make_owner()
         with (
             patch(
                 "vntts.speech.catalog.speech_catalog_entries",
@@ -1981,8 +1982,7 @@ class ModelDownloadUITest(unittest.TestCase):
 
     def test_catalogue_refresh_changes_installed_state_and_gates_xtts_consent(self):
         setup = self.make_setup()
-        owner = QDialog()
-        self.addCleanup(owner.close)
+        owner = self.make_owner()
         with (
             patch(
                 "vntts.speech.catalog.speech_catalog_entries",
@@ -2007,8 +2007,7 @@ class ModelDownloadUITest(unittest.TestCase):
 
     def test_pocket_cloning_options_share_one_catalogue_row_and_download(self):
         setup = self.make_setup()
-        owner = QDialog()
-        self.addCleanup(owner.close)
+        owner = self.make_owner()
         installed = set()
         with (
             patch(
@@ -2064,8 +2063,7 @@ class ModelDownloadUITest(unittest.TestCase):
 
     def test_18m_row_prepares_only_its_own_presets_or_cloning(self):
         setup = self.make_setup()
-        owner = QDialog()
-        self.addCleanup(owner.close)
+        owner = self.make_owner()
         installed = {None}
         with (
             patch(
@@ -2491,7 +2489,7 @@ class ModelDownloadUITest(unittest.TestCase):
 
     def test_closing_owner_discards_pending_check(self):
         setup = self.make_setup()
-        owner = QDialog()
+        owner = self.make_owner()
         owner.show()
         ready, cancel = Mock(), Mock()
         with patch(
@@ -2616,7 +2614,7 @@ class ModelDownloadUITest(unittest.TestCase):
 
     def test_consumer_cancel_preserves_shared_transfer(self):
         setup = self.make_setup()
-        owner = QDialog()
+        owner = self.make_owner()
         with (
             patch.object(setup, "_model_ready", return_value=False),
             patch.object(

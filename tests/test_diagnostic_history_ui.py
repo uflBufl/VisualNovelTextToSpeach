@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (  # noqa: E402
     QMessageBox,
 )
 
+from tests.qt_task_fixtures import flush_deferred_deletes  # noqa: E402
 from vntts.app import TrayApplication  # noqa: E402
 from vntts.reading_diagnostics import (  # noqa: E402
     DiagnosticSessionEntry,
@@ -54,6 +55,7 @@ class DiagnosticHistoryUITest(unittest.TestCase):
         cls.application = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        self.addCleanup(flush_deferred_deletes)
         self.dialog = SupportCenterDialog(Mock(snapshot=Mock(return_value=[])))
         self.addCleanup(self.dialog.deleteLater)
         self.addCleanup(self.dialog.close)

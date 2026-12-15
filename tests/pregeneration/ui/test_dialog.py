@@ -3,6 +3,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import get_ident
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -29,6 +30,7 @@ from tests.pocket_model_fixtures import (  # noqa: E402
 from tests.pregeneration.job_fixtures import fixture  # noqa: E402
 from tests.qt_task_fixtures import (  # noqa: E402
     ManualThreadPool,
+    destruction_threads,
     flush_deferred_deletes,
 )
 from tests.story_fixtures import (  # noqa: E402
@@ -156,6 +158,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 generator=worker,
                 thread_pool=ManualThreadPool(),
             )
+            self.addCleanup(dialog.deleteLater)
             self.addCleanup(dialog.close)
             with patch.object(
                 service,
@@ -1212,6 +1215,18 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         self.assertEqual(dialog.current_content().story_index, path.resolve())
         self.assertTrue(dialog.selection_panel.isVisibleTo(dialog))
         importer.import_installed.assert_not_called()
+        (action,) = self._source_actions(dialog)
+        group = action.actionGroup()
+        self.assertIsNotNone(group)
+        self.assertIs(action.parent(), group)
+        self.assertEqual(action.data(), dialog.current_content())
+
+        destroyed = destruction_threads(action)
+        dialog.selection_panel.game_source_menu.set_sources(())
+        self.assertEqual(self._source_actions(dialog), [])
+        self.assertEqual(group.actions(), [])
+        flush_deferred_deletes()
+        self.assertEqual(destroyed, [get_ident()])
 
     def test_invalid_manual_index_keeps_discovered_stories_and_the_error(self):
         root = Path(self.enterContext(TemporaryDirectory()))
@@ -4162,6 +4177,10 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                     original,
                     controller_factory=Mock(return_value=controller),
                 )
+            self.addCleanup(tray.deleteLater)
+            self.addCleanup(tray.dashboard.deleteLater)
+            self.addCleanup(tray.compact_controller.deleteLater)
+            self.addCleanup(tray.shutdown)
             tray.pregeneration_dialog = preparation
             pool = ManualThreadPool()
             tray.configuration_runner.thread_pool = pool
@@ -4231,7 +4250,6 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 self.assertIs(tray.open_pregeneration(), preparation)
                 self.assertEqual(preparation.settings.speech_rate_percent, 120)
                 tray.pregeneration_dialog = None
-                tray.shutdown()
 
     def test_reopen_prefers_saved_full_source_over_active_one_story_pack(self):
         with TemporaryDirectory() as temporary_directory:

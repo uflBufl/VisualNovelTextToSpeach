@@ -18,7 +18,10 @@ from PySide6.QtWidgets import (  # noqa: E402
 )
 
 from tests.pocket_model_fixtures import pocket_model_readiness  # noqa: E402
-from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
+from tests.qt_task_fixtures import (  # noqa: E402
+    ManualThreadPool,
+    flush_deferred_deletes,
+)
 from tests.story_fixtures import write_story_index  # noqa: E402
 from vntts.model_download_ui import ModelSetup, ReadingModelDialog  # noqa: E402
 from vntts.model_picker_ui import InstalledModelPicker, ModelPickerRow  # noqa: E402
@@ -59,8 +62,12 @@ class ReadyModelConsumersTest(unittest.TestCase):
     def setUpClass(cls):
         cls.application = QApplication.instance() or QApplication([])
 
+    def setUp(self):
+        self.addCleanup(flush_deferred_deletes)
+
     def test_inline_install_handles_failure_cancel_and_retry_without_losing_game(self):
         setup = ModelSetup()
+        self.addCleanup(setup.deleteLater)
         self.addCleanup(setup.shutdown)
         setup.runner.thread_pool = pool = ManualThreadPool()
         self.enterContext(patch.object(setup, "ready_models", return_value={}))
@@ -118,6 +125,7 @@ class ReadyModelConsumersTest(unittest.TestCase):
 
     def test_manual_reading_model_keeps_the_game_and_story_draft(self):
         setup = ModelSetup()
+        self.addCleanup(setup.deleteLater)
         self.addCleanup(setup.shutdown)
         installed = {
             "pocket-tts": "Pocket TTS",

@@ -8,6 +8,7 @@ from PySide6.QtCore import QDir, QFile, QObject, QPoint, Qt, Signal
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import QApplication
 
+from tests.qt_task_fixtures import flush_deferred_deletes
 from vntts.dashboard_ui import CompactController, ControlDashboard, RuntimeControlState
 from vntts.history import DialogueHistory
 from vntts.settings import AppSettings
@@ -20,6 +21,7 @@ class NorthThemeTest(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        self.addCleanup(flush_deferred_deletes)
         propagation = Qt.ApplicationAttribute.AA_UseStyleSheetPropagationInWidgetStyles
         self.addCleanup(
             self.app.setAttribute, propagation, self.app.testAttribute(propagation)

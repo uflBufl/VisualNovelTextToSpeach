@@ -39,6 +39,8 @@ class GameSourceMenu(QMenu):
             title = source.display_name
             if names[title] > 1:
                 title = f"{title} ({source.story_index})"
+            # Let Qt construct and own the action before exposing its wrapper.
+            # PySide's QAction constructor can crash during menu refresh on macOS.
             action = self._sources.addAction(title.replace("&", "&&"))
             action.setData(source)
             action.setCheckable(True)

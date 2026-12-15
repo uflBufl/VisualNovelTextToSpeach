@@ -3,15 +3,17 @@ import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import get_ident
 from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from durable_file import atomic_write_bytes  # noqa: E402
-from PySide6.QtCore import Qt, QTimer  # noqa: E402
+from PySide6.QtCore import QEvent, Qt, QTimer  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton  # noqa: E402
 
+from tests.qt_task_fixtures import destruction_threads  # noqa: E402
 from tests.story_fixtures import write_synthetic_game_pack  # noqa: E402
 from vntts.ocr.corrections import OCRCorrectionStore  # noqa: E402
 from vntts.ocr.regions import (  # noqa: E402
@@ -752,6 +754,38 @@ class GameProfilesDialogTest(unittest.TestCase):
     def setUpClass(cls):
         cls.application = QApplication.instance() or QApplication([])
 
+    def create_dialog(self, settings, store, corrections=None):
+        dialog = GameProfilesDialog(settings, store, corrections)
+        self.addCleanup(
+            self.application.sendPostedEvents, dialog, QEvent.Type.DeferredDelete
+        )
+        self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dialog.close)
+        return dialog
+
+    def test_duplicate_failure_cleanup_destroys_dialog_on_gui_thread(self):
+        for interrupt in (False, True):
+            with self.subTest(interrupt=interrupt):
+                observed = []
+
+                class Probe(GameProfilesDialogTest):
+                    def create_dialog(self, *args):
+                        dialog = super().create_dialog(*args)
+                        observed.append((dialog, destruction_threads(dialog)))
+                        if interrupt:
+                            self.fail("interrupted after dialog creation")
+                        return dialog
+
+                case = Probe("test_failed_correction_copy_removes_incomplete_duplicate")
+                result = case.run()
+                self.assertEqual(result.errors, [])
+                self.assertEqual(len(result.failures), int(interrupt))
+                if interrupt:
+                    self.assertIn(
+                        "interrupted after dialog creation", result.failures[0][1]
+                    )
+                self.assertEqual([threads for _, threads in observed], [[get_ident()]])
+
     def test_search_selects_profile_without_applying_until_use(self):
         with TemporaryDirectory() as directory:
             store = GameProfileStore(Path(directory) / "profiles.json")
@@ -767,9 +801,7 @@ class GameProfilesDialogTest(unittest.TestCase):
                 "Third game",
                 AppSettings(capture_mode="window", game_window_title="Third window"),
             )
-            dialog = GameProfilesDialog(AppSettings(active_profile_id=active.id), store)
-            self.addCleanup(dialog.deleteLater)
-            self.addCleanup(dialog.close)
+            dialog = self.create_dialog(AppSettings(active_profile_id=active.id), store)
             dialog.show()
             dialog.profiles.setFocus()
             self.application.processEvents()
@@ -822,7 +854,7 @@ class GameProfilesDialogTest(unittest.TestCase):
             values["story_region"] = DialogRegion(0, 0, 1, 1).to_json()
             active = GameProfile.from_mapping(values)
             store = GameProfileStore(Path(directory) / "profiles.json", [active])
-            dialog = GameProfilesDialog(active.apply(AppSettings()), store)
+            dialog = self.create_dialog(active.apply(AppSettings()), store)
             with patch.object(dialog, "_ask_name", return_value="Saved setup"):
                 dialog.create_button.click()
 
@@ -840,13 +872,11 @@ class GameProfilesDialogTest(unittest.TestCase):
                         copied.dialog_region, coordinate_space=copied.coordinate_space
                     )
             self.assertIsNone(copied.story_region)
-            dialog.close()
-            dialog.deleteLater()
 
     def test_save_setup_reports_unusable_default_capture_coordinates(self):
         with TemporaryDirectory() as directory:
             store = GameProfileStore(Path(directory) / "profiles.json")
-            dialog = GameProfilesDialog(AppSettings(), store)
+            dialog = self.create_dialog(AppSettings(), store)
             with (
                 patch.object(dialog, "_ask_name", return_value="Saved setup"),
                 patch(
@@ -861,8 +891,6 @@ class GameProfilesDialogTest(unittest.TestCase):
                 dialog, "Unable to create profile", "Recalibrate the area"
             )
             self.assertFalse(store.profiles)
-            dialog.close()
-            dialog.deleteLater()
 
     def test_create_profile_copies_active_capture_layout(self):
         with TemporaryDirectory() as temporary_directory:
@@ -879,7 +907,7 @@ class GameProfilesDialogTest(unittest.TestCase):
             )
             story = DialogRegion(0, 0, 1, 1)
             active = store.update_story_region(active.id, story)
-            dialog = GameProfilesDialog(
+            dialog = self.create_dialog(
                 AppSettings(active_profile_id=active.id),
                 store,
             )
@@ -909,8 +937,6 @@ class GameProfilesDialogTest(unittest.TestCase):
         self.assertEqual(
             resolve_story_region(copied.apply(AppSettings()), reloaded), story
         )
-        dialog.close()
-        dialog.deleteLater()
 
     def test_save_setup_copies_default_story_only_for_matching_capture_target(self):
         with TemporaryDirectory() as directory:
@@ -935,7 +961,7 @@ class GameProfilesDialogTest(unittest.TestCase):
                         store = GameProfileStore(
                             Path(directory) / f"{settings.capture_mode}.json"
                         )
-                        dialog = GameProfilesDialog(settings, store)
+                        dialog = self.create_dialog(settings, store)
                         with patch.object(
                             dialog, "_ask_name", return_value="Saved setup"
                         ):
@@ -947,8 +973,6 @@ class GameProfilesDialogTest(unittest.TestCase):
                             resolve_story_region(copied.apply(settings), reloaded),
                             expected,
                         )
-                        dialog.close()
-                        dialog.deleteLater()
 
     def test_save_setup_does_not_copy_story_from_different_capture_target(self):
         with TemporaryDirectory() as directory:
@@ -960,22 +984,20 @@ class GameProfilesDialogTest(unittest.TestCase):
                 capture_mode="window",
                 game_window_title="Other",
             )
-            dialog = GameProfilesDialog(settings, store)
+            dialog = self.create_dialog(settings, store)
             with patch.object(dialog, "_ask_name", return_value="Saved setup"):
                 dialog.create_button.click()
             copied = GameProfileStore.load(store.path).get(
                 dialog.profiles.currentData()
             )
             self.assertIsNone(copied.story_region)
-            dialog.close()
-            dialog.deleteLater()
 
     def test_active_and_selected_profiles_have_distinct_actions(self):
         with TemporaryDirectory() as temporary_directory:
             store = GameProfileStore(Path(temporary_directory) / "profiles.json")
             first = store.create("Active game", AppSettings())
             second = store.create("Other game", AppSettings(ocr_language="pol"))
-            dialog = GameProfilesDialog(
+            dialog = self.create_dialog(
                 AppSettings(active_profile_id=first.id),
                 store,
             )
@@ -1010,13 +1032,11 @@ class GameProfilesDialogTest(unittest.TestCase):
             dialog.use_button.click()
             self.assertEqual(dialog.settings().active_profile_id, second.id)
             self.assertEqual(dialog.settings().ocr_language, "pol")
-            dialog.close()
-            dialog.deleteLater()
 
     def test_empty_profile_manager_explains_its_only_available_action(self):
         with TemporaryDirectory() as temporary_directory:
             store = GameProfileStore(Path(temporary_directory) / "profiles.json")
-            dialog = GameProfilesDialog(AppSettings(), store)
+            dialog = self.create_dialog(AppSettings(), store)
 
             self.assertEqual(
                 dialog.active_status.text(),
@@ -1046,8 +1066,6 @@ class GameProfilesDialogTest(unittest.TestCase):
             self.assertTrue(dialog.profile_actions.isHidden())
             self.assertTrue(dialog.summary_heading.isHidden())
             self.assertTrue(dialog.create_button.isDefault())
-            dialog.close()
-            dialog.deleteLater()
 
     def test_summary_preserves_capture_audio_and_standalone_content_meaning(self):
         with TemporaryDirectory() as temporary_directory:
@@ -1063,9 +1081,7 @@ class GameProfilesDialogTest(unittest.TestCase):
                     voice_manifest="/voices/same-name.json",
                 ),
             )
-            dialog = GameProfilesDialog(AppSettings(), store)
-            self.addCleanup(dialog.deleteLater)
-            self.addCleanup(dialog.close)
+            dialog = self.create_dialog(AppSettings(), store)
             summary = plain_label_text(dialog.summary)
             self.assertIn("Window not selected", summary)
             self.assertNotIn("Full screen", summary)
@@ -1084,9 +1100,7 @@ class GameProfilesDialogTest(unittest.TestCase):
         with TemporaryDirectory() as temporary_directory:
             store = GameProfileStore(Path(temporary_directory) / "profiles.json")
             store.create("Game", AppSettings(capture_mode="screen"))
-            dialog = GameProfilesDialog(AppSettings(), store)
-            self.addCleanup(dialog.deleteLater)
-            self.addCleanup(dialog.close)
+            dialog = self.create_dialog(AppSettings(), store)
             self.assertIn("Capture: Screen region", plain_label_text(dialog.summary))
 
     def test_pack_summary_does_not_promise_stale_loose_manifest_paths(self):
@@ -1102,9 +1116,7 @@ class GameProfilesDialogTest(unittest.TestCase):
                 ),
             )
             with patch("vntts.game_pack.import_game_pack") as load_pack:
-                dialog = GameProfilesDialog(AppSettings(), store)
-                self.addCleanup(dialog.deleteLater)
-                self.addCleanup(dialog.close)
+                dialog = self.create_dialog(AppSettings(), store)
                 summary = plain_label_text(dialog.summary)
                 self.assertIn("Character voices: From game pack", summary)
                 self.assertIn("Prepared audio: From game pack", summary)
@@ -1121,9 +1133,7 @@ class GameProfilesDialogTest(unittest.TestCase):
                     capture_mode="window", game_window_title="Game <title> " * 50
                 ),
             )
-            dialog = GameProfilesDialog(AppSettings(), store)
-            self.addCleanup(dialog.deleteLater)
-            self.addCleanup(dialog.close)
+            dialog = self.create_dialog(AppSettings(), store)
             font = dialog.font()
             font.setPointSize(font.pointSize() + 4)
             dialog.setFont(font)
@@ -1150,7 +1160,7 @@ class GameProfilesDialogTest(unittest.TestCase):
             original = store.create("Original", AppSettings())
             corrections = Mock(profile_entries={original.id: {"name": "Name"}})
             corrections.copy_profile.side_effect = OSError("disk full")
-            dialog = GameProfilesDialog(AppSettings(), store, corrections)
+            dialog = self.create_dialog(AppSettings(), store, corrections)
             with (
                 patch.object(dialog, "_ask_name", return_value="Copy"),
                 patch.object(QMessageBox, "warning") as warning,
@@ -1172,7 +1182,7 @@ class GameProfilesDialogTest(unittest.TestCase):
                 root / "corrections.json",
                 profile_entries={removable.id: {"Vertln": "Vertin"}},
             )
-            dialog = GameProfilesDialog(
+            dialog = self.create_dialog(
                 AppSettings(active_profile_id=active.id),
                 store,
                 correction_store,
@@ -1201,8 +1211,6 @@ class GameProfilesDialogTest(unittest.TestCase):
                 correction_store.profile_entries[removable.id],
                 {"Vertln": "Vertin"},
             )
-            dialog.close()
-            dialog.deleteLater()
 
     def test_remove_profile_restores_on_cleanup_failure_and_retries_only_selected_profile(
         self,
@@ -1222,10 +1230,9 @@ class GameProfilesDialogTest(unittest.TestCase):
                 profile_entries=rules,
             )
             corrections.save()
-            dialog = GameProfilesDialog(
+            dialog = self.create_dialog(
                 AppSettings(active_profile_id=active.id), store, corrections
             )
-            self.addCleanup(dialog.deleteLater)
             dialog.profiles.setCurrentIndex(dialog.profiles.findData(removable.id))
             prompts = []
 

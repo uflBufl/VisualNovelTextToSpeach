@@ -11,6 +11,7 @@ from PySide6.QtGui import QKeySequence  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QScrollArea  # noqa: E402
 
+from tests.qt_task_fixtures import flush_deferred_deletes  # noqa: E402
 from vntts.diagnostics import (  # noqa: E402
     DiagnosticSnapshot,
     diagnostic_error_guidance,
@@ -29,6 +30,14 @@ class DiagnosticsTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.application = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.addCleanup(flush_deferred_deletes)
+
+    def create_dialog(self, **kwargs):
+        dialog = DiagnosticsDialog(**kwargs)
+        self.addCleanup(dialog.deleteLater)
+        return dialog
 
     def test_snapshot_preserves_capture_ocr_and_voice_details(self):
         image = Image.new("RGB", (320, 100), "black")
@@ -95,7 +104,7 @@ class DiagnosticsTest(unittest.TestCase):
     def test_story_speaker_provenance_is_plain_text_and_clears_for_the_next_snapshot(
         self,
     ):
-        dialog = DiagnosticsDialog()
+        dialog = self.create_dialog()
         note = "Speaker from prepared story; raw OCR: <a ae Ce>"
         dialog.set_snapshot(DiagnosticSnapshot(None, speaker_note=note))
         self.assertEqual(dialog.speaker_note.text(), note)
@@ -107,7 +116,7 @@ class DiagnosticsTest(unittest.TestCase):
         dialog.close()
 
     def test_story_snapshot_labels_and_clears_dialogue_speaker_image(self):
-        dialog = DiagnosticsDialog()
+        dialog = self.create_dialog()
         image = Image.new("L", (64, 20), "white")
         dialog.set_snapshot(
             DiagnosticSnapshot(image, character="Marcus", speaker_image=image)
@@ -147,7 +156,7 @@ class DiagnosticsTest(unittest.TestCase):
         dialog.close()
 
     def test_reading_areas_action_and_pending_lifecycle(self):
-        dialog = DiagnosticsDialog(refresh_timeout_ms=60_000)
+        dialog = self.create_dialog(refresh_timeout_ms=60_000)
         edit_requested = Mock()
         dialog.calibration_requested.connect(edit_requested)
         self.assertEqual(dialog.calibrate_button.text(), "Edit reading areas…")
@@ -167,7 +176,7 @@ class DiagnosticsTest(unittest.TestCase):
         dialog.close()
 
     def test_capture_availability_preserves_refresh_and_calibration_state(self):
-        dialog = DiagnosticsDialog()
+        dialog = self.create_dialog()
         refresh_requested = Mock()
         dialog.refresh_requested.connect(refresh_requested)
         controls = (dialog.calibrate_button, dialog.refresh_button)
@@ -196,7 +205,7 @@ class DiagnosticsTest(unittest.TestCase):
         dialog.close()
 
     def test_dialog_renders_snapshot_and_latencies(self):
-        dialog = DiagnosticsDialog()
+        dialog = self.create_dialog()
         self.assertLessEqual(dialog.width(), 700)
         self.assertLessEqual(dialog.height(), 540)
         snapshot = DiagnosticSnapshot(
@@ -238,10 +247,9 @@ class DiagnosticsTest(unittest.TestCase):
             dialog.processed_pixmap.toImage().pixelColor(0, 0).name(), "#ffffff"
         )
         dialog.close()
-        dialog.deleteLater()
 
     def test_dialog_renders_independent_speaker_and_dialogue_ocr(self):
-        dialog = DiagnosticsDialog()
+        dialog = self.create_dialog()
         speaker_image = Image.new("L", (500, 80), "#aaaaaa")
         dialogue_image = Image.new("L", (600, 120), "#ffffff")
         snapshot = DiagnosticSnapshot(
@@ -267,10 +275,9 @@ class DiagnosticsTest(unittest.TestCase):
         self.assertIn("speaker OCR", speaker_zoom.windowTitle())
         speaker_zoom.close()
         dialog.close()
-        dialog.deleteLater()
 
     def test_legacy_snapshot_and_unavailable_snapshot_clear_both_ocr_images(self):
-        dialog = DiagnosticsDialog()
+        dialog = self.create_dialog()
         dialog.set_snapshot(
             DiagnosticSnapshot(
                 Image.new("RGB", (32, 10), "black"),
@@ -293,10 +300,9 @@ class DiagnosticsTest(unittest.TestCase):
             "No processed speaker OCR image", dialog.speaker_processed_preview.text()
         )
         dialog.close()
-        dialog.deleteLater()
 
     def test_dialog_can_be_concealed_during_capture_and_restored(self):
-        dialog = DiagnosticsDialog()
+        dialog = self.create_dialog()
         dialog.show()
         self.application.processEvents()
 
@@ -330,10 +336,9 @@ class DiagnosticsTest(unittest.TestCase):
             dialog.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         )
         dialog.close()
-        dialog.deleteLater()
 
     def test_opening_dialog_does_not_request_a_capture(self):
-        dialog = DiagnosticsDialog()
+        dialog = self.create_dialog()
         refresh_requested = Mock()
         dialog.refresh_requested.connect(refresh_requested)
 
@@ -344,10 +349,9 @@ class DiagnosticsTest(unittest.TestCase):
         dialog.request_refresh()
         refresh_requested.assert_called_once_with()
         dialog.close()
-        dialog.deleteLater()
 
     def test_refresh_timeout_restores_retry_and_ignores_stale_timer(self):
-        dialog = DiagnosticsDialog(refresh_timeout_ms=60_000)
+        dialog = self.create_dialog(refresh_timeout_ms=60_000)
         refresh_requested = Mock()
         dialog.refresh_requested.connect(refresh_requested)
         dialog.show()
@@ -373,10 +377,9 @@ class DiagnosticsTest(unittest.TestCase):
         self.assertIn("Refresh failed", dialog.refresh_status.text())
         self.assertEqual(refresh_requested.call_count, 2)
         dialog.close()
-        dialog.deleteLater()
 
     def test_fresh_snapshot_clears_stale_image_and_warning(self):
-        dialog = DiagnosticsDialog()
+        dialog = self.create_dialog()
         dialog.set_snapshot(
             DiagnosticSnapshot(
                 Image.new("RGB", (32, 10), "black"),
@@ -400,10 +403,9 @@ class DiagnosticsTest(unittest.TestCase):
         self.assertFalse(dialog.warning_action.isVisible())
         self.assertEqual(dialog.warning.toPlainText(), "")
         dialog.close()
-        dialog.deleteLater()
 
     def test_warning_marks_previous_capture_and_enlargement_scrolls_both_axes(self):
-        dialog = DiagnosticsDialog()
+        dialog = self.create_dialog()
         dialog.set_snapshot(
             DiagnosticSnapshot(
                 Image.new("RGB", (1200, 900), "black"),
@@ -434,12 +436,11 @@ class DiagnosticsTest(unittest.TestCase):
         dialog.close()
 
     def test_closing_dialog_cancels_pending_refresh_timeout(self):
-        dialog = DiagnosticsDialog(refresh_timeout_ms=1)
+        dialog = self.create_dialog(refresh_timeout_ms=1)
         dialog.request_refresh()
         generation = dialog.refresh_generation
 
         dialog.close()
-        dialog.deleteLater()
         self.application.processEvents()
 
         self.assertFalse(dialog.refresh_timer.isActive())
@@ -447,7 +448,7 @@ class DiagnosticsTest(unittest.TestCase):
         self.assertGreater(dialog.refresh_generation, generation)
 
     def test_cancel_refresh_does_not_reopen_or_activate_concealed_controls(self):
-        dialog = DiagnosticsDialog(refresh_timeout_ms=60_000)
+        dialog = self.create_dialog(refresh_timeout_ms=60_000)
         dialog.show()
         dialog.request_refresh()
         generation = dialog.refresh_generation
@@ -467,10 +468,9 @@ class DiagnosticsTest(unittest.TestCase):
         self.assertFalse(dialog.concealed_for_capture)
         self.assertTrue(dialog.refresh_button.isEnabled())
         dialog.close()
-        dialog.deleteLater()
 
     def test_late_snapshot_does_not_reopen_closed_concealed_dialog(self):
-        dialog = DiagnosticsDialog()
+        dialog = self.create_dialog()
         dialog.show()
         self.application.processEvents()
         dialog.conceal_for_capture()
@@ -480,12 +480,11 @@ class DiagnosticsTest(unittest.TestCase):
 
         self.assertFalse(dialog.isVisible())
         self.assertFalse(dialog.concealed_for_capture)
-        dialog.deleteLater()
 
     def test_every_dialog_exit_cancels_refresh_and_emits_closed_once(self):
         for action in ("close", "reject", "accept", "escape"):
             with self.subTest(action=action):
-                dialog = DiagnosticsDialog(refresh_timeout_ms=60_000)
+                dialog = self.create_dialog(refresh_timeout_ms=60_000)
                 closed = Mock()
                 dialog.closed.connect(closed)
                 dialog.show()
@@ -502,11 +501,9 @@ class DiagnosticsTest(unittest.TestCase):
                 closed.assert_called_once_with()
                 dialog.set_snapshot(DiagnosticSnapshot(None, text="Late"))
                 self.assertFalse(dialog.isVisible())
-                dialog.deleteLater()
 
     def test_warning_clear_and_retry_do_not_leave_stale_recovery_instructions(self):
-        dialog = DiagnosticsDialog()
-        self.addCleanup(dialog.deleteLater)
+        dialog = self.create_dialog()
         self.addCleanup(dialog.close)
         dialog.set_warning(
             "Permission missing", remediation=("settings", "Open Settings")
@@ -532,8 +529,7 @@ class DiagnosticsTest(unittest.TestCase):
         self.assertIn("Showing capture from", dialog.refresh_status.text())
 
     def test_long_warning_remains_readable_and_copyable_with_larger_text(self):
-        dialog = DiagnosticsDialog()
-        self.addCleanup(dialog.deleteLater)
+        dialog = self.create_dialog()
         self.addCleanup(dialog.close)
         font = dialog.font()
         font.setPointSize(18)
@@ -559,8 +555,7 @@ class DiagnosticsTest(unittest.TestCase):
         )
 
     def test_result_is_visible_before_optional_ocr_images_and_details_scroll(self):
-        dialog = DiagnosticsDialog()
-        self.addCleanup(dialog.deleteLater)
+        dialog = self.create_dialog()
         self.addCleanup(dialog.close)
         dialog.set_snapshot(
             DiagnosticSnapshot(
@@ -656,7 +651,7 @@ class DiagnosticsTest(unittest.TestCase):
                 )
 
     def test_warning_exposes_only_its_contextual_typed_remediation(self):
-        dialog = DiagnosticsDialog()
+        dialog = self.create_dialog()
         remediations = []
         dialog.remediation_requested.connect(remediations.append)
 
@@ -682,7 +677,6 @@ class DiagnosticsTest(unittest.TestCase):
         dialog.set_warning("Unclassified warning")
         self.assertTrue(dialog.warning_action.isHidden())
         dialog.close()
-        dialog.deleteLater()
 
     def test_diagnostic_remediation_is_typed_by_failure_context(self):
         self.assertEqual(

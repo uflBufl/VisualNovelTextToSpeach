@@ -9,6 +9,7 @@ from PySide6.QtGui import QKeySequence  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialogButtonBox, QPushButton  # noqa: E402
 
+from tests.qt_task_fixtures import flush_deferred_deletes  # noqa: E402
 from vntts.macos_ui import MacOSPermissionsDialog, privacy_urls  # noqa: E402
 
 
@@ -16,6 +17,9 @@ class MacOSPermissionsDialogTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.application = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.addCleanup(flush_deferred_deletes)
 
     def test_permissions_fit_in_two_rows_and_wrap_actions_with_large_text(self):
         provider = Mock(return_value={"screen_capture": True, "accessibility": True})

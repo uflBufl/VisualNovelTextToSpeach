@@ -30,7 +30,10 @@ from tests.pocket_model_fixtures import (  # noqa: E402
     installed_speech_models,
     pocket_model_readiness,
 )
-from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
+from tests.qt_task_fixtures import (  # noqa: E402
+    ManualThreadPool,
+    flush_deferred_deletes,
+)
 from tests.story_fixtures import write_synthetic_game_pack  # noqa: E402
 from vntts.calibration import DialogRegionOverlay  # noqa: E402
 from vntts.capture.native import CaptureError  # noqa: E402
@@ -124,6 +127,7 @@ class OnboardingDiagnosticsTest(unittest.TestCase):
             initial_window=windows[1],
             auto_discover_windows=False,
         )
+        self.addCleanup(flush_deferred_deletes)
         self.addCleanup(wizard.deleteLater)
         page = wizard.diagnostics_page
         pool = ManualThreadPool()
@@ -728,6 +732,7 @@ class OnboardingDiagnosticsTest(unittest.TestCase):
 
 class OnboardingWizardTest(unittest.TestCase):
     def setUp(self):
+        self.addCleanup(flush_deferred_deletes)
         self.enterContext(pocket_model_readiness(False))
         self.enterContext(installed_speech_models())
 
@@ -1199,6 +1204,7 @@ class OnboardingWizardTest(unittest.TestCase):
                 default_capture_mode="window",
             )
         wizard = OnboardingWizard(settings)
+        self.addCleanup(wizard.deleteLater)
 
         self.assertEqual(wizard.configuration_page.capture_mode.currentData(), "window")
         self.assertGreater(wizard.configuration_page.speech_backend.count(), 1)
@@ -1357,6 +1363,7 @@ class OnboardingWizardTest(unittest.TestCase):
 
     def test_finish_requires_successful_end_to_end_test(self):
         wizard = OnboardingWizard(AppSettings(discover_text_layouts=True))
+        self.addCleanup(wizard.deleteLater)
 
         wizard.accept()
         self.assertFalse(wizard.settings().onboarding_completed)

@@ -52,7 +52,11 @@ from tests.pregeneration.job_fixtures import (  # noqa: E402
     ambiguous_fixture,
     fixture,
 )
-from tests.qt_task_fixtures import ManualThreadPool, destruction_threads  # noqa: E402
+from tests.qt_task_fixtures import (  # noqa: E402
+    ManualThreadPool,
+    destruction_threads,
+    flush_deferred_deletes,
+)
 from tests.qt_window_fixtures import observe_window_shows  # noqa: E402
 from tests.story_fixtures import write_synthetic_game_pack  # noqa: E402
 from vntts.app import (  # noqa: E402
@@ -233,6 +237,8 @@ class TrayApplicationTest(unittest.TestCase):
 
         self.enterContext(patch.object(TrayApplication, "__init__", initialize_tray))
         self.enterContext(patch.object(SettingsDialog, "__init__", initialize_settings))
+        # Shutdown drops the macOS menu bar after posting its deletion.
+        self.addCleanup(flush_deferred_deletes)
         self.addCleanup(self._delete_qt_objects)
         self.addCleanup(self._drain_qt_workers)
         self.addCleanup(self._shutdown_trays)
@@ -518,15 +524,21 @@ class TrayApplicationTest(unittest.TestCase):
                     "test_saved_backend_retry_reloads_restored_runtime"
                 )
                 destroyed = []
-                original_delete = case._delete_qt_objects
+                original_shutdown = case._shutdown_trays
 
-                def observe_deletion():
+                def observe_shutdown():
                     for tray in case.trays:
                         for value in (tray.dashboard, tray.compact_controller, tray):
                             destroyed.append(destruction_threads(value))
-                    original_delete()
+                        bar = tray._application_menu_bar
+                        if bar is not None:
+                            destroyed.append(destruction_threads(bar))
+                            destroyed.append(
+                                destruction_threads(bar.actions()[0].menu())
+                            )
+                    original_shutdown()
 
-                case._delete_qt_objects = observe_deletion
+                case._shutdown_trays = observe_shutdown
                 if fail:
                     original_wait = case.wait_until
 
@@ -546,7 +558,9 @@ class TrayApplicationTest(unittest.TestCase):
                     )
                 )
                 self.assertTrue(case.trays)
-                self.assertEqual(destroyed, [[get_ident()]] * (3 * len(case.trays)))
+                self.assertTrue(destroyed)
+                for threads in destroyed:
+                    self.assertEqual(threads, [get_ident()])
                 self.assertTrue(
                     all(
                         not isValid(value)
