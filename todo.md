@@ -6,7 +6,9 @@
 
 ## Stories generation performance
 
-- [ ] Stop rebuilding whole-story progress per selected batch in `_validate_item_headers` and `OfflineGenerationWorker._record_progress`. Profile the initial reset through the observer. Reuse verified headers and apply committed row changes within a session. Keep the first reset and rebuild after external writes, changed queue scope or recovery. Compare readiness, failures and cancellations against fresh reads on Fish and MOSS, with and without an observer.
+- [ ] Avoid regrouping all items in `_load_result` after each selected batch. Profile `read_progress(for_recovery=True)` and reuse verified committed totals when the SQLite snapshot is still current. Compare pending reviews, cancellations, failures, recovery IDs and live fallbacks with fresh reads after retries, deletions, external commits and rollback on Fish and MOSS.
+- [ ] Reuse the checked queue index in `_load_or_create_state`, `_validate_state_document`, repair selection and `_select_generation_candidates`. Preserve original order, skip counts, filters, Fish lookahead and rejection of changed queues.
+- [ ] On Windows, profile repeated SQLite opens during selected generation. Only retain a connection if an in-place restore can be detected even when file size, mtime and the SQLite header are unchanged. Verify with a replaced cancellation record.
 - [ ] Share one manifest and failure-reference binding between registry and queue overrides in workspace carry-forward, config rebase and failed-control carry. `_workspace_generation_provenance` still parses the same manifest twice. Reuse typed entries in `workspace_inspection._load_voice_routing`. Test reference containment, exact queue overrides, legacy rejection and unchanged provenance.
 - [ ] For local model directories, measure duplicate reads in `sha256_control_path` and `_control_directory_files` within one snapshot. Derive the tree digest from a single inventory where safe. Preserve the check across engine startup and verify changes during enumeration, empty trees, Unicode and file replacement.
 

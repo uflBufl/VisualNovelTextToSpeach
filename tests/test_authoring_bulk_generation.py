@@ -601,6 +601,41 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             self.assertEqual(value["attempts"], 2)
             self.assertNotIn("observer mutation", value["synthesis_configuration"])
 
+    def test_watchdog_only_observer_tracks_phases_without_projecting_items(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            items = [queue_item("one"), queue_item("two")]
+            queue = write_queue(root / "queue.jsonl", items)
+            output = root / "output"
+            self.run_generation(
+                queue,
+                output,
+                SyntheticRenderer(),
+                include_queue_ids=[items[0]["queue_id"]],
+            )
+            events = []
+            with patch.object(
+                generation_database,
+                "_validate_item_headers",
+                wraps=generation_database._validate_item_headers,
+            ) as headers:
+                self.run_generation(
+                    queue,
+                    output,
+                    SyntheticRenderer(),
+                    include_queue_ids=[items[1]["queue_id"]],
+                    progress_observer=bulk_module.SessionProgressObserver(
+                        events.append, track_items=False
+                    ),
+                )
+            self.assertIsNone(headers.call_args.kwargs["cancelled_ids"])
+            self.assertEqual(
+                [event.active["phase"] for event in events if event.active],
+                ["generating", "validating", "publishing"],
+            )
+            self.assertFalse(any(event.items or event.reset for event in events))
+            self.assertIsNone(events[-1].active)
+
     def test_callback_path_keeps_two_item_validations_per_generated_item(self):
         counts = []
         for size in (2, 6):

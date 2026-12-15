@@ -290,19 +290,43 @@ class OfflineGenerationSessionTest(unittest.TestCase):
                         "vntts.pregeneration_generation._load_whisper",
                         return_value=lambda _: "Exact text",
                     ),
+                    patch.object(
+                        generation_database, "can_reuse_stat", return_value=True
+                    ),
                     worker.generation_session(source, plan),
                 ):
                     worker.generate(source, plan, queue_ids=(items[0]["queue_id"],))
                     worker.recover_unavailable_audio(source, voice_plan=plan)
-                    with patch.object(
-                        generation_database,
-                        "_has_publication_markers",
-                        side_effect=AssertionError("Rescanned an audited story"),
+                    first_events = []
+                    with (
+                        patch.object(
+                            generation_database,
+                            "_has_publication_markers",
+                            side_effect=AssertionError("Rescanned an audited story"),
+                        ),
+                        patch.object(
+                            generation_database,
+                            "_validate_item_headers",
+                            wraps=generation_database._validate_item_headers,
+                        ) as headers,
+                        patch.object(
+                            worker, "_record_progress", wraps=worker._record_progress
+                        ) as progress,
                     ):
                         for item in items[1:]:
+                            start = progress.call_count
                             result = worker.generate(
                                 source, plan, queue_ids=(item["queue_id"],)
                             )
+                            first_events.append(progress.call_args_list[start].args[0])
+                    headers.assert_called_once()
+                    self.assertTrue(first_events[0].reset)
+                    self.assertEqual(len(first_events[0].items), 1)
+                    self.assertFalse(first_events[1].reset)
+                    self.assertEqual(first_events[1].items, ())
+                    self.assertEqual(
+                        worker.inspect_progress(source).generated, len(items)
+                    )
                     self.assertEqual(result.generated, len(items))
                     saved = result.state.read_bytes()
                     write_queue(source.queue, list(reversed(items)))
@@ -1293,7 +1317,7 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
             story.write_bytes(story_payload + b"changed story")
             self.assertEqual(_static_ready_line_ids(story, checksum), ())
             story.unlink()
-            self.assertEqual(_static_ready_line_ids(story, checksum), ())
+            self.assertIsNone(_static_ready_line_ids(story, checksum))
             story.write_bytes(story_payload)
             self.assertEqual(
                 _static_ready_line_ids(story, checksum), ("reverse1999:1",)
@@ -1309,10 +1333,10 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
 
             captures = 0
 
-            def capture_then_remove(path):
+            def capture_then_remove(path, **kwargs):
                 nonlocal captures
                 captures += 1
-                captured = _source_audio_evidence_payload(path)
+                captured = _source_audio_evidence_payload(path, **kwargs)
                 if captures == 1:
                     evidence.unlink()
                 return captured
@@ -2026,8 +2050,8 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
                     side_effect=AssertionError("full state conversion"),
                 ),
                 patch(
-                    "vntts.pregeneration_generation.sys",
-                    SimpleNamespace(platform="darwin", executable=sys.executable),
+                    "vntts.pregeneration_generation._progress_readiness_stamp",
+                    return_value=((), True),
                 ),
                 patch(
                     "vntts.pregeneration_generation._static_ready_line_ids",
@@ -2058,10 +2082,16 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
             inputs, _plan = generation_inputs(Path(directory))
             worker = OfflineGenerationWorker(backend_factory=Mock())
             queue_sha256 = inputs.queue_sha256
-            with patch(
-                "vntts.pregeneration_generation._static_ready_line_ids",
-                return_value=("source",),
-            ) as static_ready:
+            with (
+                patch(
+                    "vntts.pregeneration_generation._progress_readiness_stamp",
+                    return_value=((), True),
+                ),
+                patch(
+                    "vntts.pregeneration_generation._static_ready_line_ids",
+                    return_value=("source",),
+                ) as static_ready,
+            ):
                 worker._record_progress(
                     GenerationProgressEvent(
                         queue_sha256,
@@ -2127,9 +2157,7 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
                 reset = worker.inspect_progress(inputs)
                 self.assertEqual(reset.completed, 0)
                 self.assertEqual(reset.ready_line_ids, ("source",))
-            self.assertEqual(
-                static_ready.call_count, 5 if sys.platform == "win32" else 2
-            )
+            self.assertEqual(static_ready.call_count, 2)
 
     def test_incremental_progress_separates_live_fallbacks_and_skipped_work(self):
         with TemporaryDirectory() as directory:
@@ -2182,6 +2210,81 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
                 )
                 self.assertEqual(worker.inspect_progress(inputs).live_fallbacks, 0)
 
+    def test_progress_retries_transient_source_errors_without_a_reset(self):
+        for failure in ("story", "evidence"):
+            with self.subTest(failure=failure), TemporaryDirectory() as directory:
+                inputs, _plan = generation_inputs(Path(directory))
+                story = write_story_index(inputs.directory)
+                inputs = replace(inputs, story_index_sha256=sha256_file(story))
+                worker = OfflineGenerationWorker(backend_factory=Mock())
+                target = (
+                    "vntts.pregeneration_generation.sha256_file"
+                    if failure == "story"
+                    else "vntts.chapter_voice_preload.read_regular_bytes"
+                )
+                with (
+                    patch(
+                        "vntts.pregeneration_generation._progress_readiness_stamp",
+                        return_value=((), True),
+                    ),
+                    patch(target, side_effect=OSError("busy")),
+                ):
+                    worker._record_progress(
+                        GenerationProgressEvent(inputs.queue_sha256, None, reset=True),
+                        inputs,
+                    )
+                    self.assertEqual(worker.inspect_progress(inputs).ready_line_ids, ())
+                with patch(
+                    "vntts.pregeneration_generation._progress_readiness_stamp",
+                    return_value=((), True),
+                ):
+                    worker._record_progress(
+                        GenerationProgressEvent(inputs.queue_sha256, None), inputs
+                    )
+                    self.assertEqual(
+                        worker.inspect_progress(inputs).ready_line_ids,
+                        ("reverse1999:1",),
+                    )
+
+    def test_interrupted_notification_reloads_committed_progress(self):
+        with TemporaryDirectory() as directory:
+            inputs, _, state = cold_progress_inputs(Path(directory))
+            _, plan = generation_inputs(
+                Path(directory) / "plan", backend="moss-tts", model="model-id"
+            )
+            worker = OfflineGenerationWorker(backend_factory=Mock())
+
+            def fail_after_commit(_parsed, **options):
+                options["progress_observer"](
+                    GenerationProgressEvent(
+                        inputs.queue_sha256, {"phase": "publishing"}, reset=True
+                    )
+                )
+                state["items"]["new"] = {
+                    "status": "generated",
+                    "review_status": "pending_review",
+                    "line_id": "new",
+                }
+                generation_database.write_state(
+                    generation_database.state_path(inputs.output_directory),
+                    state,
+                    changed_items=("new",),
+                )
+                raise BulkGenerationError("lost lease")
+
+            with (
+                patch("vntts.pregeneration_generation._ensure_remaining_disk_space"),
+                patch(
+                    "vntts.authoring.cli_generation.run_generation",
+                    side_effect=fail_after_commit,
+                ),
+                self.assertRaisesRegex(OfflineGenerationError, "lost lease"),
+            ):
+                worker.generate(inputs, plan)
+            current = worker.inspect_progress(inputs)
+            self.assertIsNone(current.active_phase)
+            self.assertEqual(current.generated, 2)
+
     def test_incremental_static_readiness_rechecks_source_changes_and_windows(self):
         for platform in ("darwin", "win32"):
             for changed in ("story-index.jsonl", "source-audio-semantic-evidence.json"):
@@ -2199,18 +2302,14 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
                     original = target.stat()
                     worker = OfflineGenerationWorker(backend_factory=Mock())
                     with (
+                        # Model both fine POSIX ctime and unreliable file signatures.
                         patch(
-                            "vntts.pregeneration_generation.sys",
-                            SimpleNamespace(
-                                platform=platform, executable=sys.executable
-                            ),
-                        ),
-                        # Model each OS independently of the host's ctime semantics.
-                        patch(
-                            "vntts.pregeneration_generation._progress_readiness_stamp",
-                            side_effect=((), (), (), ())
-                            if platform == "win32"
-                            else (((1,),), ((1,),), ((2,),), ((2,),)),
+                            "vntts.pregeneration_generation.reusable_file_signature",
+                            side_effect=(
+                                lambda path: (path.stat().st_size, path.read_bytes())
+                            )
+                            if platform == "darwin"
+                            else (lambda path: None),
                         ),
                         patch(
                             "vntts.pregeneration_generation._static_ready_line_ids",

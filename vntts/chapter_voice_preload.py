@@ -1845,13 +1845,17 @@ def _source_audio_extension(
     )
 
 
-def _source_audio_evidence_payload(path: str | Path) -> bytes:
+def _source_audio_evidence_payload(path: str | Path, *, strict: bool = False) -> bytes:
     evidence_path = Path(path).expanduser().resolve().parent / (
         "source-audio-semantic-evidence.json"
     )
     try:
         return read_regular_bytes(evidence_path)
+    except FileNotFoundError:
+        return b""
     except OSError:
+        if strict:
+            raise
         return b""
 
 

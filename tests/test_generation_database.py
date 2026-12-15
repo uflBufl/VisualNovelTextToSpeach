@@ -57,13 +57,23 @@ def state():
     }
 
 
-def read_first_batch(path):
+def read_first_batch(path, cursor=None):
     return database.read_generation_batch(
         path,
         selected_queue_ids=frozenset({"one"}),
         allowed_queue_ids=frozenset({"one", "two"}),
         include_progress=True,
+        progress_cursor=cursor,
     )
+
+
+def unselected_failures(path, selected="one", *, allowed=("one", "two")):
+    return database.read_generation_batch(
+        path,
+        selected_queue_ids=frozenset({selected}),
+        allowed_queue_ids=frozenset(allowed),
+        include_progress=False,
+    ).unselected_failures
 
 
 class GenerationDatabaseTest(unittest.TestCase):
@@ -770,6 +780,7 @@ class GenerationDatabaseTest(unittest.TestCase):
                 self.assertEqual(batch.state, value)
                 self.assertIsNone(batch.initial_progress)
 
+    @patch.object(database, "can_reuse_stat", new=lambda _: True)
     def test_batch_session_reuses_negative_marker_probe_across_ordinary_writes(self):
         with TemporaryDirectory() as directory:
             path = database.state_path(Path(directory))
@@ -801,6 +812,243 @@ class GenerationDatabaseTest(unittest.TestCase):
                     database.read_snapshot(database.snapshot_file(path)), value
                 )
 
+    @patch.object(database, "can_reuse_stat", new=lambda _: True)
+    def test_session_preflight_rechecks_metadata_but_reuses_item_validation(self):
+        with TemporaryDirectory() as directory:
+            path = database.state_path(Path(directory))
+            value = state()
+            database.write_state(path, value)
+            with (
+                database.generation_batch_session(path),
+                patch.object(
+                    database, "_progress_failures", wraps=database._progress_failures
+                ) as failures,
+                patch.object(
+                    database,
+                    "_check_progress_status",
+                    wraps=database._check_progress_status,
+                ) as statuses,
+            ):
+                check = database.read_progress_queue_sha256
+                self.assertEqual(check(path), value["queue_sha256"])
+                self.assertEqual(check(path), value["queue_sha256"])
+                value["items"]["two"] = {"status": "failed"}
+                database.write_state(path, value, changed_items=("two",))
+                self.assertEqual(check(path), value["queue_sha256"])
+                value["schema_version"] = 2
+                database.write_state(path, value, changed_items=())
+                with self.assertRaisesRegex(ValueError, "schema"):
+                    check(path)
+                failures.assert_called_once()
+                statuses.assert_called_once()
+
+    @patch.object(database, "can_reuse_stat", new=lambda _: True)
+    def test_session_preflight_rejects_bad_cancellation_after_checked_batch(self):
+        for external in (True, False):
+            with self.subTest(external=external), TemporaryDirectory() as directory:
+                path = database.state_path(Path(directory))
+                value = state()
+                database.write_state(path, value)
+                with (
+                    database.generation_batch_session(path),
+                    patch.object(database._BatchSession, "matches", return_value=True),
+                ):
+                    read_first_batch(path)
+                    with patch.object(
+                        database, "_progress_failures", side_effect=AssertionError
+                    ):
+                        self.assertEqual(
+                            database.read_progress_queue_sha256(path),
+                            value["queue_sha256"],
+                        )
+                    value["items"]["two"] = {
+                        "status": "failed",
+                        "failure": {"kind": "cancelled", "attempt_counted": True},
+                    }
+                    if external:
+                        with database.generation_batch_session(path):
+                            database.write_state(path, value, changed_items=("two",))
+                        # This local commit must not hide another connection's edit.
+                        database.write_state(path, value, changed_items=())
+                    else:
+                        database.write_state(path, value, changed_items=("two",))
+                    with self.assertRaisesRegex(ValueError, "Invalid cancellation"):
+                        database.read_progress_queue_sha256(path)
+
+    @patch.object(database, "can_reuse_stat", new=lambda _: True)
+    def test_batch_session_tracks_failures_across_selections_without_rescanning(self):
+        with TemporaryDirectory() as directory:
+            path = database.state_path(Path(directory))
+            value = state()
+            database.write_state(path, value)
+            failed = {"status": "failed"}
+            cancelled = {
+                "status": "failed",
+                "failure": {"kind": "cancelled", "attempt_counted": False},
+            }
+            with database.generation_batch_session(path):
+                self.assertEqual(unselected_failures(path), 0)
+                with patch.object(
+                    database, "_validate_item_headers", side_effect=AssertionError
+                ):
+                    self.assertEqual(unselected_failures(path), 0)
+                    for record, expected in (
+                        (failed, 1),
+                        (cancelled, 0),
+                        (failed, 1),
+                        (item("two"), 0),
+                        (failed, 1),
+                        (None, 0),
+                        (cancelled, 0),
+                    ):
+                        with self.subTest(record=record):
+                            if record is None:
+                                del value["items"]["two"]
+                            else:
+                                value["items"]["two"] = record
+                            database.write_state(path, value, changed_items=("two",))
+                            self.assertEqual(unselected_failures(path), expected)
+                            self.assertEqual(unselected_failures(path, "two"), 0)
+                self.assertCountEqual(
+                    read_first_batch(path).initial_progress,
+                    (
+                        database.GenerationProgressItem("one", "generated", "line:one"),
+                        database.GenerationProgressItem("two", "cancelled", None),
+                    ),
+                )
+
+    @patch.object(database, "can_reuse_stat", new=lambda _: True)
+    def test_batch_progress_requires_the_last_delivered_cursor(self):
+        with TemporaryDirectory() as directory:
+            path = database.state_path(Path(directory))
+            value = state()
+            database.write_state(path, value)
+            with database.generation_batch_session(path):
+                first = read_first_batch(path)
+                self.assertTrue(first.reset_progress)
+                self.assertIsNotNone(first.progress_cursor)
+                value["items"]["two"] = {
+                    "status": "failed",
+                    "failure": {"kind": "cancelled", "attempt_counted": False},
+                }
+                database.write_state(path, value, changed_items=("two",))
+                second = read_first_batch(path, first.progress_cursor)
+                self.assertFalse(second.reset_progress)
+                self.assertEqual(
+                    second.initial_progress,
+                    (database.GenerationProgressItem("two", "cancelled", None),),
+                )
+                del value["items"]["two"]
+                database.write_state(path, value, changed_items=("two",))
+                lost = read_first_batch(path, second.progress_cursor)
+                self.assertFalse(lost.reset_progress)
+                self.assertEqual(
+                    lost.initial_progress,
+                    (database.GenerationProgressItem("two", None, None),),
+                )
+                replay = read_first_batch(path, second.progress_cursor)
+                self.assertTrue(replay.reset_progress)
+                self.assertEqual(
+                    replay.initial_progress,
+                    (database.GenerationProgressItem("one", "generated", "line:one"),),
+                )
+                fresh = read_first_batch(path)
+                self.assertTrue(fresh.reset_progress)
+                self.assertEqual(fresh.initial_progress, replay.initial_progress)
+
+    @patch.object(database, "can_reuse_stat", new=lambda _: True)
+    def test_external_edit_invalidates_a_matching_progress_cursor(self):
+        with TemporaryDirectory() as directory:
+            path = database.state_path(Path(directory))
+            database.write_state(path, state())
+            with (
+                database.generation_batch_session(path),
+                patch.object(database._BatchSession, "matches", return_value=True),
+            ):
+                first = read_first_batch(path)
+                with closing(sqlite3.connect(path)) as connection, connection:
+                    connection.execute("DELETE FROM items WHERE queue_id='two'")
+                fresh = read_first_batch(path, first.progress_cursor)
+                self.assertTrue(fresh.reset_progress)
+                self.assertEqual(
+                    fresh.initial_progress,
+                    (database.GenerationProgressItem("one", "generated", "line:one"),),
+                )
+
+    @patch.object(database, "can_reuse_stat", new=lambda _: True)
+    def test_unchanged_writes_do_not_enqueue_progress(self):
+        with TemporaryDirectory() as directory:
+            path = database.state_path(Path(directory))
+            value = state()
+            database.write_state(path, value)
+            with database.generation_batch_session(path):
+                start = read_first_batch(path)
+                database.write_state(path, value, changed_items=("one", "two"))
+                current = read_first_batch(path, start.progress_cursor)
+                self.assertFalse(current.reset_progress)
+                self.assertEqual(current.initial_progress, ())
+
+    def test_session_discards_page_cache_when_change_times_are_unreliable(self):
+        with TemporaryDirectory() as directory:
+            path = database.state_path(Path(directory))
+            replacement = path.with_name("replacement.sqlite3")
+            value = state()
+            value["items"]["two"] = {
+                "status": "failed",
+                "failure": {"kind": "cancelled", "attempt_counted": False},
+            }
+            database.write_state(path, value)
+            value["items"]["two"]["failure"]["attempt_counted"] = True
+            database.write_state(replacement, value)
+            before = path.stat()
+            payload = replacement.read_bytes()
+            self.assertEqual(len(payload), before.st_size)
+            self.assertEqual(payload[:100], path.read_bytes()[:100])
+            with (
+                database.generation_batch_session(path),
+                patch.object(database, "can_reuse_stat", return_value=False),
+                patch.object(database._BatchSession, "matches", return_value=True),
+            ):
+                self.assertEqual(
+                    database.read_progress_queue_sha256(path), value["queue_sha256"]
+                )
+                path.write_bytes(payload)
+                os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+                with self.assertRaisesRegex(ValueError, "Invalid cancellation"):
+                    database.read_progress_queue_sha256(path)
+
+    def test_batch_session_rechecks_allowed_ids_after_warm_read(self):
+        with TemporaryDirectory() as directory:
+            path = database.state_path(Path(directory))
+            database.write_state(path, state())
+            with database.generation_batch_session(path):
+                self.assertEqual(unselected_failures(path), 0)
+                with self.assertRaisesRegex(ValueError, "unknown queue IDs"):
+                    unselected_failures(path, allowed=("one",))
+
+    @patch.object(database, "can_reuse_stat", new=lambda _: True)
+    def test_batch_session_refreshes_failures_after_external_commit_and_rollback(self):
+        with TemporaryDirectory() as directory:
+            path = database.state_path(Path(directory))
+            value = state()
+            database.write_state(path, value)
+            with (
+                database.generation_batch_session(path),
+                patch.object(database._BatchSession, "matches", return_value=True),
+            ):
+                self.assertEqual(unselected_failures(path), 0)
+                with closing(sqlite3.connect(path)) as connection, connection:
+                    connection.execute(
+                        "UPDATE items SET status='failed', review_status=NULL, "
+                        "payload=json_set(payload,'$.status','failed','$.review_status',NULL) "
+                        "WHERE queue_id='two'"
+                    )
+                self.assertEqual(unselected_failures(path), 1)
+                value["items"]["one"]["status"] = "invalid"
+                with self.assertRaisesRegex(ValueError, "item status"):
+                    database.write_state(path, value, changed_items=("two", "one"))
+                self.assertEqual(unselected_failures(path), 1)
+
     def test_batch_session_detects_new_markers_on_unselected_items(self):
         markers = ("config_rebase", "terminal_conflict_resolution")
         writers = ("local", "external", "external_then_local")
@@ -830,6 +1078,7 @@ class GenerationDatabaseTest(unittest.TestCase):
                     self.assertEqual(batch.state, value)
                     self.assertIsNone(batch.initial_progress)
 
+    @patch.object(database, "can_reuse_stat", new=lambda _: True)
     def test_batch_session_detects_external_commit_even_with_unchanged_file_stats(self):
         with TemporaryDirectory() as directory:
             path = database.state_path(Path(directory))

@@ -10,7 +10,7 @@ import stat
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import get_ident
@@ -18,6 +18,7 @@ from time import perf_counter, process_time
 from uuid import uuid4
 
 from vntts.audio_store import _sync_directory, _sync_regular_file
+from vntts.content_revision import can_reuse_stat
 from vntts.document_identity import canonical_document_sha256, sha256_file
 from vntts.json_types import decode_json
 from vntts.path_safety import read_regular_bytes
@@ -136,6 +137,18 @@ class GenerationProgressItem:
     line_id: str | None
 
 
+@dataclass(eq=False)
+class GenerationProgressCursor:
+    """Commits not delivered to this observer yet, including out-of-band edits."""
+
+    _pending: dict[str, GenerationProgressItem] = field(default_factory=dict)
+
+    def acknowledge(self, items: tuple[GenerationProgressItem, ...]) -> None:
+        for item in items:
+            if self._pending.get(item.queue_id) == item:
+                del self._pending[item.queue_id]
+
+
 @dataclass(frozen=True)
 class GenerationBatch:
     """Evidence needed by a run, plus progress for the complete queue."""
@@ -143,6 +156,8 @@ class GenerationBatch:
     state: dict[str, object]
     initial_progress: tuple[GenerationProgressItem, ...] | None = None
     unselected_failures: int = 0
+    progress_cursor: GenerationProgressCursor | None = None
+    reset_progress: bool = True
 
 
 @dataclass(frozen=True)
@@ -160,12 +175,66 @@ class GenerationProgress:
 
 
 @dataclass
+class _BatchProgress:
+    """Only keep failures and edits since the last observer snapshot."""
+
+    allowed: frozenset[str]
+    failed: set[str]
+    cursor: GenerationProgressCursor | None = None
+
+
+@dataclass
 class _BatchSession:
     path: Path
     owner: int | None
     connection: sqlite3.Connection | None = None
     identity: os.stat_result | None = None
-    unmarked_version: int | None = None
+    data_version: int | None = None
+    unmarked: bool = False
+    preflight_checked: bool = False
+    progress: _BatchProgress | None = None
+
+    def begin_read(self, connection: sqlite3.Connection) -> None:
+        # Compare on the same connection inside the transaction that supplies
+        # the snapshot. Other writers change data_version. Our own writes do not.
+        version = connection.execute("PRAGMA data_version").fetchone()[0]
+        if self.data_version != version:
+            self.data_version = version
+            self.unmarked = False
+            self.preflight_checked = False
+            self.progress = None
+
+    def record_change(self, key: str, item: dict[str, object] | None) -> None:
+        # _handle discards the session cache if the write rolls back.
+        if item is not None and _marked(item):
+            self.unmarked = False
+        status = item.get("status") if item else None
+        if status == "failed" and item is not None:
+            failure = item.get("failure")
+            if isinstance(failure, dict) and failure.get("kind") == "cancelled":
+                if failure.get("attempt_counted") is not False:
+                    # Let the regular read path diagnose invalid saved evidence.
+                    self.progress = None
+                    self.preflight_checked = False
+                    return
+                status = "cancelled"
+        progress = self.progress
+        if progress is None:
+            return
+        if key not in progress.allowed:
+            self.progress = None
+            return
+        if status == "failed":
+            progress.failed.add(key)
+        else:
+            progress.failed.discard(key)
+        if progress.cursor is not None:
+            line = item.get("line_id") if item else None
+            progress.cursor._pending[key] = GenerationProgressItem(
+                key,
+                status if isinstance(status, str) else None,
+                line if isinstance(line, str) and line else None,
+            )
 
     def matches(self, info: os.stat_result) -> bool:
         # Even two different SQLite images can have identical file headers.
@@ -192,7 +261,10 @@ class _BatchSession:
             self.identity = current
 
     def close(self) -> None:
-        self.unmarked_version = None
+        self.progress = None
+        self.data_version = None
+        self.unmarked = False
+        self.preflight_checked = False
         self.identity = None
         if self.connection is not None:
             self.connection.close()
@@ -329,7 +401,9 @@ def _handle(path: Path, *, write: bool, batch: bool) -> Iterator[sqlite3.Connect
         or session.owner != get_ident()
         or (session.connection is not None and session.connection.in_transaction)
         or identity is None
-        or not identity.st_ino
+        # A restore outside SQLite may preserve the size, mtime and entire
+        # SQLite header. Do not retain its page cache on unreliable filesystems.
+        or not can_reuse_stat(identity)
     ):
         with closing(_connect(path, write=write)) as connection:
             yield connection
@@ -368,6 +442,10 @@ def _connection(
                 connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
                 try:
                     _verify(connection)
+                    if batch and not write:
+                        session = _session_for(connection)
+                        if session is not None:
+                            session.begin_read(connection)
                     yield connection
                     connection.commit()
                 except BaseException:
@@ -438,8 +516,9 @@ class _SelectedItems(dict[str, object]):
     """Missing IDs are outside the read scope, never implicit deletions."""
 
 
-def _data_version(connection: sqlite3.Connection) -> int:
-    return int(connection.execute("PRAGMA data_version").fetchone()[0])
+def _session_for(connection: sqlite3.Connection) -> _BatchSession | None:
+    session = _batch_session.get()
+    return session if session is not None and session.connection is connection else None
 
 
 def _marked(item: dict[str, object]) -> bool:
@@ -485,14 +564,10 @@ def _read_items(
                     chunk,
                 )
             )
-    # The initial audio audit already decodes the complete state.
-    session = _batch_session.get()
-    if (
-        isinstance(items, _SelectedItems)
-        or session is None
-        or connection is not session.connection
-    ):
-        session = None
+    # A full read can be followed by recovery outside the ordinary batch stream.
+    session = None if isinstance(items, _SelectedItems) else _session_for(connection)
+    if session is not None:
+        session.progress = None
     for query, parameters in queries:
         for key, *values, payload in connection.execute(query, parameters):
             item = _object(payload)
@@ -502,10 +577,10 @@ def _read_items(
                 )
             items[key] = item
             if session is not None and _marked(item):
-                session.unmarked_version = None
+                session.unmarked = False
                 session = None
     if session is not None:
-        session.unmarked_version = _data_version(connection)
+        session.unmarked = True
     return items
 
 
@@ -591,55 +666,80 @@ def _has_publication_markers(connection: sqlite3.Connection) -> bool:
     )
 
 
-def _needs_publication_check(connection: sqlite3.Connection) -> bool:
-    session = _batch_session.get()
-    if session is None or connection is not session.connection:
-        return _has_publication_markers(connection)
-    # Compare only on this connection, inside the snapshot that supplies the
-    # batch. Other writers change data_version. Our own writes do not.
-    version = _data_version(connection)
-    if session.unmarked_version == version:
-        return False
-    if _has_publication_markers(connection):
-        return True
-    session.unmarked_version = version
-    return False
-
-
 def read_generation_batch(
     path: Path,
     *,
     selected_queue_ids: frozenset[str],
     allowed_queue_ids: frozenset[str],
     include_progress: bool,
+    progress_cursor: GenerationProgressCursor | None = None,
 ) -> GenerationBatch:
     """Keep resume evidence and the initial progress event in one read transaction."""
     with _connection(path, batch=True) as connection:
         state = _read_metadata(connection)
+        session = _session_for(connection)
         # Recovery can modify a different item. Both authoring extensions bind
         # the complete state, even when only an unselected item carries one.
         if (
             state.get("active") is not None
             or "reviewed_waveform_publication" in state
-            or _needs_publication_check(connection)
+            or (
+                (session is None or not session.unmarked)
+                and _has_publication_markers(connection)
+            )
         ):
             _validate_item_headers(connection, allowed_queue_ids)
             state["items"] = _read_items(connection, None, None, False)
             return GenerationBatch(state)
 
-        cancelled_ids: set[str] | None = set() if include_progress else None
-        unselected_failures = 0
-        for key, cancelled in _failed_queue_items(connection):
-            if cancelled:
-                if cancelled_ids is not None:
+        if session is not None:
+            session.unmarked = True
+        cached = session.progress if session is not None else None
+        reset = (
+            cached is None
+            or cached.allowed != allowed_queue_ids
+            or (
+                include_progress
+                and (progress_cursor is None or cached.cursor is not progress_cursor)
+            )
+        )
+        if reset:
+            failed: set[str] = set()
+            cancelled_ids: set[str] | None = set() if include_progress else None
+            for key, cancelled in _failed_queue_items(connection):
+                if not cancelled:
+                    failed.add(key)
+                elif cancelled_ids is not None:
                     cancelled_ids.add(key)
-            elif key not in selected_queue_ids:
-                unselected_failures += 1
-        progress = _validate_item_headers(
-            connection, allowed_queue_ids, cancelled_ids=cancelled_ids
+            progress = _validate_item_headers(
+                connection, allowed_queue_ids, cancelled_ids=cancelled_ids
+            )
+            cached = _BatchProgress(allowed_queue_ids, failed)
+            if session is not None:
+                session.progress = cached
+                session.preflight_checked = True
+        else:
+            assert cached is not None
+            progress = (
+                tuple(progress_cursor._pending.values())
+                if include_progress and progress_cursor is not None
+                else None
+            )
+
+        # Rotate before handing the result to the consumer. Aborted delivery
+        # leaves its old cursor behind and therefore forces a fresh reset.
+        cached.cursor = (
+            GenerationProgressCursor()
+            if session is not None and include_progress
+            else None
+        )
+        unselected_failures = len(cached.failed) - len(
+            cached.failed & selected_queue_ids
         )
         state["items"] = _read_items(connection, None, selected_queue_ids, False)
-        return GenerationBatch(state, progress, unselected_failures)
+        return GenerationBatch(
+            state, progress, unselected_failures, cached.cursor, reset
+        )
 
 
 def read_audio_paths(path: Path) -> tuple[str, ...]:
@@ -700,13 +800,18 @@ def _check_progress_status(status: str, review: str | None) -> None:
 
 def read_progress_queue_sha256(path: Path) -> str:
     """Check saved progress before starting a renderer, without building a UI snapshot."""
-    with _connection(path) as connection:
+    with _connection(path, batch=True) as connection:
         queue_sha256, _active = _progress_header(connection)
+        session = _session_for(connection)
+        if session is not None and session.preflight_checked:
+            return queue_sha256
         for status, review in connection.execute(
             "SELECT DISTINCT status, review_status FROM items"
         ):
             _check_progress_status(status, review)
         _progress_failures(connection)
+        if session is not None:
+            session.preflight_checked = True
         return queue_sha256
 
 
@@ -904,13 +1009,18 @@ def _write_items(
     items: dict[str, object],
     changed_items: tuple[str, ...] | None,
 ) -> None:
-    session = _batch_session.get()
+    session = _session_for(connection)
+    if session is not None and changed_items is None:
+        session.progress = None
+        session.preflight_checked = False
     selected = tuple(items) if changed_items is None else changed_items
     for key in selected:
         if not isinstance(key, str):
             raise ValueError("Generation database item key is malformed")
         if key not in items:
-            connection.execute("DELETE FROM items WHERE queue_id=?", (key,))
+            deleted = connection.execute("DELETE FROM items WHERE queue_id=?", (key,))
+            if session is not None and deleted.rowcount:
+                session.record_change(key, None)
             continue
         item = items[key]
         if (
@@ -927,13 +1037,13 @@ def _write_items(
             or index[3] not in _REVIEWS[index[2]]
         ):
             raise ValueError("Generation database item status is malformed")
-        if session is not None and connection is session.connection and _marked(item):
-            session.unmarked_version = None
         values = (key, *index, _encode(item))
-        connection.execute(
+        written = connection.execute(
             "INSERT INTO items VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(queue_id) DO UPDATE SET line_id=excluded.line_id,text_sha256=excluded.text_sha256,status=excluded.status,review_status=excluded.review_status,voice_character=excluded.voice_character,audio_path=excluded.audio_path,audio_sha256=excluded.audio_sha256,attempts=excluded.attempts,payload=excluded.payload WHERE items.payload<>excluded.payload",
             values,
         )
+        if session is not None and written.rowcount:
+            session.record_change(key, item)
     if changed_items is None:
         for (key,) in connection.execute("SELECT queue_id FROM items").fetchall():
             if key not in items:

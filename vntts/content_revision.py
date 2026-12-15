@@ -53,15 +53,18 @@ def reusable_directory_signature(path: Path) -> SourceSignature | None:
     return _reusable_signature(path, stat.S_IFDIR)
 
 
+def can_reuse_stat(info: os.stat_result) -> bool:
+    """Require a stable identity and fine-grained POSIX change time."""
+    return (
+        os.name == "posix" and bool(info.st_ino) and info.st_ctime_ns % 1_000_000 != 0
+    )
+
+
 def _reusable_signature(path: Path, kind: int) -> SourceSignature | None:
     if os.name != "posix":
         return None
     info = path.stat(follow_symlinks=False)
-    if (
-        stat.S_IFMT(info.st_mode) != kind
-        or not info.st_ino
-        or info.st_ctime_ns % 1_000_000 == 0
-    ):
+    if stat.S_IFMT(info.st_mode) != kind or not can_reuse_stat(info):
         return None
     return _signature(info)
 

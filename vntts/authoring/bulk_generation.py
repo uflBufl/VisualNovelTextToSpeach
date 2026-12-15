@@ -303,6 +303,7 @@ from vntts.fish_context import (
 from vntts.fish_model import fish_gguf_requested
 from vntts.generation_database import (
     GenerationBatch,
+    GenerationProgressCursor,
     GenerationProgressItem,
     measure_generation_phase,
     measure_generation_run,
@@ -568,6 +569,20 @@ class GenerationProgressEvent:
     active: object
     items: tuple[GenerationProgressItem, ...] = ()
     reset: bool = False
+
+
+@dataclass
+class SessionProgressObserver:
+    """Opt into continuing the same progress view across selected groups."""
+
+    receive: Callable[[GenerationProgressEvent], None]
+    cursor: GenerationProgressCursor | None = None
+    track_items: bool = True
+
+    def __call__(self, event: GenerationProgressEvent) -> None:
+        self.receive(event)
+        if not event.reset and self.cursor is not None and event.items:
+            self.cursor.acknowledge(event.items)
 
 
 def _generation_progress_event(
@@ -2407,8 +2422,15 @@ def _notify_progress(
 ) -> None:
     if run.progress_callback is not None:
         run.progress_callback(run.state)
-    if run.progress_observer is not None:
-        run.progress_observer(
+    observer = run.progress_observer
+    if isinstance(observer, SessionProgressObserver) and not observer.track_items:
+        observer(
+            GenerationProgressEvent(
+                run.snapshot.sha256, copy.deepcopy(run.state.get("active"))
+            )
+        )
+    elif observer is not None:
+        observer(
             _generation_progress_event(
                 run.state,
                 run.items,
@@ -3328,13 +3350,22 @@ def _run_generation_execution(
             and interrupted_job is None
         ):
             evidence_ids = frozenset(selected_queue_ids).union(next_ids)
+        session_observer = (
+            progress_observer
+            if isinstance(progress_observer, SessionProgressObserver)
+            else None
+        )
+        track_items = session_observer is None or session_observer.track_items
         batch = _load_or_create_state(
             state_path,
             output_directory,
             queue,
             queue_sha256,
             evidence_ids=evidence_ids,
-            include_progress=progress_observer is not None,
+            include_progress=progress_observer is not None and track_items,
+            progress_cursor=session_observer.cursor
+            if session_observer is not None
+            else None,
         )
         state = batch.state
         _validate_failure_repair_selection(
@@ -3349,13 +3380,24 @@ def _run_generation_execution(
             if progress_callback is not None:
                 progress_callback(state)
             if progress_observer is not None:
-                progress_observer(
-                    _generation_progress_event(state, _state_items(state), None)
-                    if batch.initial_progress is None
-                    else GenerationProgressEvent(
-                        queue_sha256, None, batch.initial_progress, reset=True
+                if not track_items:
+                    initial = GenerationProgressEvent(
+                        queue_sha256, copy.deepcopy(state.get("active"))
                     )
-                )
+                elif batch.initial_progress is None:
+                    initial = _generation_progress_event(
+                        state, _state_items(state), None
+                    )
+                else:
+                    initial = GenerationProgressEvent(
+                        queue_sha256,
+                        None,
+                        batch.initial_progress,
+                        reset=batch.reset_progress,
+                    )
+                progress_observer(initial)
+                if session_observer is not None:
+                    session_observer.cursor = batch.progress_cursor
         state.setdefault("game", queue.metadata.get("game"))
         state.setdefault("language", queue.metadata.get("language"))
         candidates, skipped_actions, skipped_characters, skipped_items = (
@@ -3749,6 +3791,7 @@ def _load_or_create_state(
     *,
     evidence_ids: frozenset[str] | None = None,
     include_progress: bool = False,
+    progress_cursor: GenerationProgressCursor | None = None,
 ) -> GenerationBatch:
     try:
         require_registered_output(output_directory)
@@ -3760,6 +3803,7 @@ def _load_or_create_state(
                 selected_queue_ids=evidence_ids,
                 allowed_queue_ids=frozenset(item.queue_id for item in queue.items),
                 include_progress=include_progress,
+                progress_cursor=progress_cursor,
             )
     except (OSError, ValueError) as error:
         raise BulkGenerationError(str(error)) from error

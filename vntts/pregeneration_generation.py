@@ -30,6 +30,7 @@ from vntts.authoring.bulk_generation import (
     GenerationCancellationWitness,
     GenerationProgressEvent,
     GenerationProgressItem,
+    SessionProgressObserver,
     capture_generation_cancellation,
     missing_speaker_announcements,
     reconcile_generation_cancellation,
@@ -51,12 +52,14 @@ from vntts.chapter_voice_preload import (
     _validated_source_audio_coverage,
 )
 from vntts.cleanup import cleanup_on_exit
+from vntts.content_revision import reusable_file_signature
 from vntts.document_identity import sha256_file
 from vntts.fish_batch import fish_batch_capacity
 from vntts.fish_model import fish_gguf_requested
 from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.generation_database import (
     GenerationProgress,
+    GenerationProgressCursor,
     generation_batch_session,
     read_progress,
     read_progress_queue_sha256,
@@ -119,6 +122,7 @@ class OfflineGenerationProgress:
 
 class _IncrementalGenerationProgress:
     def __init__(self) -> None:
+        self.cursor: GenerationProgressCursor | None = None
         self.items: dict[str, GenerationProgressItem] = {}
         self.counts: Counter[str] = Counter()
         self.static_ready: frozenset[str] = frozenset()
@@ -973,6 +977,7 @@ class OfflineGenerationWorker:
             _static_ready_line_ids(
                 generation_input.story_index, generation_input.story_index_sha256
             )
+            or ()
         )
         if snapshot.ready_lines:
             try:
@@ -1157,6 +1162,16 @@ class OfflineGenerationWorker:
                     if report_progress:
                         self._record_progress(event, generation_input)
 
+                previous = self._incremental_progress
+                observer = SessionProgressObserver(
+                    record_progress, track_items=report_progress
+                )
+                if (
+                    report_progress
+                    and previous is not None
+                    and previous[0] == generation_input.identity
+                ):
+                    observer.cursor = previous[1].cursor
                 try:
                     run_generation(
                         parsed,
@@ -1164,7 +1179,7 @@ class OfflineGenerationWorker:
                         backend_factory=backend_factory,
                         cancellation=cancel_event,
                         startup_progress=self._set_startup_status,
-                        progress_observer=record_progress,
+                        progress_observer=observer,
                         batch_render=self.generation_batch_size > 1,
                         fish_prefetch=(
                             session.fish_prefetch
@@ -1179,7 +1194,19 @@ class OfflineGenerationWorker:
                             else None
                         ),
                     )
+                    current = self._incremental_progress
+                    if (
+                        report_progress
+                        and current is not None
+                        and current[0] == generation_input.identity
+                    ):
+                        current[1].cursor = observer.cursor
                 except Exception as error:
+                    # A result may have committed just before notification failed.
+                    if report_progress:
+                        with self._progress_lock:
+                            self._live_progress = None
+                            self._incremental_progress = None
                     if cancel_event is not None and cancel_event.is_set():
                         raise OfflineGenerationCancelled(
                             "Offline speech generation was cancelled"
@@ -1308,16 +1335,19 @@ class OfflineGenerationWorker:
             raise OfflineGenerationError(
                 "Offline generation progress was not initialized"
             )
-        before = _progress_readiness_stamp(generation_input.story_index)
-        # Windows ctime is creation time; restored mtime cannot prove unchanged bytes.
-        if event.reset or sys.platform == "win32" or accumulator.source_stamp != before:
+        before, reusable = _progress_readiness_stamp(generation_input.story_index)
+        if not reusable or accumulator.source_stamp != before:
             static_ready = _static_ready_line_ids(
                 generation_input.story_index, generation_input.story_index_sha256
             )
-            if _progress_readiness_stamp(generation_input.story_index) != before:
-                static_ready = ()
-            accumulator.set_static_ready(static_ready)
-            accumulator.source_stamp = before
+            if _progress_readiness_stamp(generation_input.story_index)[0] != before:
+                static_ready = None
+            accumulator.set_static_ready(static_ready or ())
+            # A temporary read error can leave metadata unchanged. Retry at
+            # the next event even when no further full reset is expected.
+            accumulator.source_stamp = (
+                before if reusable and static_ready is not None else None
+            )
         for item in event.items:
             accumulator.update(item)
         active = event.active
@@ -1342,6 +1372,8 @@ class OfflineGenerationWorker:
         with self._progress_lock:
             if not self._memory_progress_enabled:
                 return
+            if self._incremental_progress is not None:
+                self._incremental_progress[1].cursor = None
         state_path = generation_state_path(_generation_output(generation_input))
         try:
             progress = self._read_progress(state_path, generation_input)
@@ -1416,35 +1448,48 @@ def runtime_generation_state_path(generation_input: PregenerationInput) -> Path:
     return generation_state_path(_generation_output(generation_input))
 
 
-def _progress_readiness_stamp(story_index: Path) -> tuple[tuple[int, ...] | None, ...]:
-    evidence = (
-        story_index.expanduser()
-        .resolve()
-        .with_name("source-audio-semantic-evidence.json")
-    )
+def _progress_readiness_stamp(
+    story_index: Path,
+) -> tuple[tuple[tuple[int, ...] | None, ...], bool]:
+    story = story_index.expanduser().resolve()
+    evidence = story.with_name("source-audio-semantic-evidence.json")
     stamps: list[tuple[int, ...] | None] = []
-    for path in (story_index, evidence):
+    reusable = True
+    for path in (story, evidence):
         try:
-            stamps.append(_recording_fingerprint(path.resolve()))
-        except OSError:
+            resolved = path.resolve()
+            signature = reusable_file_signature(resolved)
+            if signature is None:
+                # Coarse timestamps and Windows creation times can detect some
+                # concurrent changes but cannot prove unchanged bytes later.
+                reusable = False
+                stamps.append(_recording_fingerprint(resolved))
+            else:
+                stamps.append(signature)
+        except FileNotFoundError:
             stamps.append(None)
-    return tuple(stamps)
+        except OSError:
+            reusable = False
+            stamps.append(None)
+    return tuple(stamps), reusable
 
 
 def _static_ready_line_ids(
     story_index: Path, story_index_sha256: str
-) -> tuple[str, ...]:
-    """Reuse readiness only while both story and optional evidence still match."""
+) -> tuple[str, ...] | None:
+    """Distinguish unavailable input from a verified empty selection."""
     try:
         if sha256_file(story_index) != story_index_sha256:
             return ()
         evidence_sha256 = hashlib.sha256(
-            _source_audio_evidence_payload(story_index)
+            _source_audio_evidence_payload(story_index, strict=True)
         ).hexdigest()
         return _cached_static_ready_line_ids(
             story_index, story_index_sha256, evidence_sha256
         )
-    except OSError, StoryIndexError, TypeError, ValueError:
+    except OSError:
+        return None
+    except StoryIndexError, TypeError, ValueError:
         return ()
 
 
@@ -1453,7 +1498,7 @@ def _cached_static_ready_line_ids(
     story_index: Path, story_index_sha256: str, evidence_sha256: str
 ) -> tuple[str, ...]:
     story = load_verified_story_index_document(story_index, story_index_sha256)
-    evidence_payload = _source_audio_evidence_payload(story_index)
+    evidence_payload = _source_audio_evidence_payload(story_index, strict=True)
     if hashlib.sha256(evidence_payload).hexdigest() != evidence_sha256:
         raise ValueError("Story audio evidence changed while it was being read")
     completion = story.metadata.get("source_audio_completion")
@@ -1481,6 +1526,7 @@ def _durable_ready_line_ids(
         _static_ready_line_ids(
             generation_input.story_index, generation_input.story_index_sha256
         )
+        or ()
     )
     state_path = runtime_generation_state_path(generation_input)
     if not state_path.is_file():
