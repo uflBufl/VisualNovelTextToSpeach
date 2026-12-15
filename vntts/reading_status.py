@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -37,10 +38,26 @@ READING_STATE_MESSAGES = frozenset(
 )
 
 
+class CompactTitle(StrEnum):
+    STOPPING = "Stopping"
+    LOADING = "Loading voice"
+    NO_OUTPUT = "No audio output"
+    PAUSED = "Paused"
+    NO_WINDOW = "No game window"
+    SPEAKING = "Speaking"
+    WAITING_FOR_GAME = "Return to the game"
+    FINDING_LINE = "Finding current line"
+    STARTING = "Starting"
+    PREPARING = "Preparing line"
+    WAITING_FOR_TEXT = "Waiting for next line"
+    READY = "Ready"
+    NOT_READY = "Not ready"
+
+
 @dataclass(frozen=True)
 class ReadingStatus:
     title: str
-    compact_title: str
+    compact_title: CompactTitle
     hint: str = ""
     compact_hint: str = ""
     speaking: bool = False
@@ -55,11 +72,11 @@ def reading_status(
     speaker: str | None = None,
 ) -> ReadingStatus:
     if state.transition == "stopping":
-        return ReadingStatus("Stopping reading", "Stopping")
+        return ReadingStatus("Stopping reading", CompactTitle.STOPPING)
     if loading or state.loading_voice:
         return ReadingStatus(
             "Loading speech engine",
-            "Loading voice",
+            CompactTitle.LOADING,
             "The first load can take a moment.",
         )
     if not state.output_available:
@@ -67,33 +84,38 @@ def reading_status(
             "Audio output disconnected. Reading paused."
             if state.output_interrupted or state.paused
             else "Waiting for audio output.",
-            "No audio output",
+            CompactTitle.NO_OUTPUT,
             "Connect an audio output device.",
             "Connect an audio output device to continue.",
         )
     if state.output_interrupted:
         return ReadingStatus(
             "Output available. Resume to hear this line from the start.",
-            "Paused",
+            CompactTitle.PAUSED,
             compact_hint="Audio output is ready. Resume restarts this line.",
         )
     if state.window_hint:
         return ReadingStatus(
-            state.window_hint, "No game window", compact_hint=state.window_hint
+            state.window_hint, CompactTitle.NO_WINDOW, compact_hint=state.window_hint
         )
     if state.paused:
-        return ReadingStatus("Speech paused", "Paused", "Choose Resume to continue.")
+        return ReadingStatus(
+            "Speech paused", CompactTitle.PAUSED, "Choose Resume to continue."
+        )
     if state.waiting_for_game:
         # Losing focus stops capture, but the current line can finish playing.
         if state.speaking:
             return ReadingStatus(
-                "Speaking", "Speaking", speaking=True, show_game=can_show_game
+                "Speaking",
+                CompactTitle.SPEAKING,
+                speaking=True,
+                show_game=can_show_game,
             )
         return ReadingStatus(
             "Waiting for game"
             if can_show_game
             else "Return to the game to continue reading",
-            "Return to the game",
+            CompactTitle.WAITING_FOR_GAME,
             "The next line will play when the game is in front."
             if can_show_game
             else "",
@@ -102,13 +124,13 @@ def reading_status(
     if state.finding_current_line:
         return ReadingStatus(
             "Finding current line",
-            "Finding current line",
+            CompactTitle.FINDING_LINE,
             compact_hint="Keep the line visible in the game.",
         )
     if state.starting or state.transition == "starting":
         return ReadingStatus(
             "Starting reading" if state.transition else "Finding current line",
-            "Starting",
+            CompactTitle.STARTING,
         )
     if state.speaking:
         if state.audio_source == "Speaker announcement":
@@ -119,24 +141,24 @@ def reading_status(
             title = "Speaking"
         else:
             title = f"Speaking: {state.speaking_character}"
-        return ReadingStatus(title, "Speaking", speaking=True)
+        return ReadingStatus(title, CompactTitle.SPEAKING, speaking=True)
     if state.queued:
-        return ReadingStatus("Preparing speech", "Preparing line")
+        return ReadingStatus("Preparing speech", CompactTitle.PREPARING)
     if state.live:
         return ReadingStatus(
             "Waiting for text",
-            "Waiting for next line",
+            CompactTitle.WAITING_FOR_TEXT,
             "Keep the dialogue visible in the game.",
         )
     if state.ready or state.can_initialize:
         return ReadingStatus(
             "Ready to start" if state.can_initialize else "Reading stopped",
-            "Ready",
+            CompactTitle.READY,
             "Open a dialogue scene, then start reading.",
         )
     return ReadingStatus(
         "Not ready",
-        "Not ready",
+        CompactTitle.NOT_READY,
         ""
         if state.unavailable_reason
         else "Open a dialogue scene to set the reading areas.",

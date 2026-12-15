@@ -57,7 +57,7 @@ from vntts.auto_advance_policy import (
 from vntts.game_window_picker import GameWindowPicker
 from vntts.inline_notice import InlineNotice
 from vntts.pocket_model import pocket_model_ready
-from vntts.reading_status import READING_STATE_MESSAGES, reading_status
+from vntts.reading_status import READING_STATE_MESSAGES, CompactTitle, reading_status
 from vntts.release_backends import SPEECH_MODEL_LABELS
 from vntts.role_portrait import SpeakerPortrait, role_portrait
 from vntts.section_button import FlatButton, SectionButton
@@ -88,6 +88,8 @@ if TYPE_CHECKING:
 
 _INITIALIZE_READING_REASON = "The app prepares the speech engine, then starts reading."
 _READING_SETUP_REQUIRED = "Finish setup before reading."
+_READ_ONCE = "Read once"
+_READ_INDEXED = "Indexed line"
 
 
 @dataclass(frozen=True)
@@ -221,7 +223,7 @@ def _apply_reading_capabilities(
     pause_button: QPushButton,
     icon_only: bool = False,
 ) -> None:
-    read_button.setText("Indexed line" if state.indexed_current else "Read once")
+    read_button.setText(_READ_INDEXED if state.indexed_current else _READ_ONCE)
     read_button.setAccessibleName(state.read_label)
     read_button.setAccessibleDescription(state.read_tooltip)
     read_button.setEnabled(state.can_read)
@@ -505,7 +507,7 @@ class ControlDashboard(QMainWindow):
         return super().eventFilter(watched, event)
 
     def _build_action_buttons(self) -> None:
-        self.read_button = QPushButton("Read once")
+        self.read_button = QPushButton(_READ_ONCE)
         set_action_icon(self.read_button, "volume-2")
         self.live_button = QPushButton("")
         self.live_button.setProperty("mainAction", True)
@@ -956,10 +958,10 @@ class ControlDashboard(QMainWindow):
         self.speech_settings_button.clicked.connect(self.speech_settings_requested.emit)
         set_action_icon(self.compact_button, "shrink")
         self.compact_button.clicked.connect(self.compact_requested.emit)
-        source = QHBoxLayout()
+        source = self._capture_source_row = QHBoxLayout()
         source.addWidget(self.capture_source_label)
         source.addWidget(self.game_window, 1)
-        commands = QHBoxLayout()
+        commands = self._capture_commands = QHBoxLayout()
         commands.addWidget(self.speech_settings_button)
         commands.addWidget(self.options_button)
         commands.addStretch()
@@ -980,7 +982,13 @@ class ControlDashboard(QMainWindow):
 
     def _arrange_reading(self) -> None:
         width = self.content_scroll.width()
-        wide = width >= self.fontMetrics().averageCharWidth() * 92
+        # A narrow font can fit the text columns before the toolbar fits in one row.
+        toolbar_width = (
+            self._capture_source_row.minimumSize().width()
+            + self.capture_row.spacing()
+            + self._capture_commands.minimumSize().width()
+        )
+        wide = width >= max(toolbar_width, self.fontMetrics().averageCharWidth() * 92)
         direction = (
             QBoxLayout.Direction.LeftToRight
             if wide
@@ -2238,7 +2246,7 @@ class CompactController(QWidget):
         set_action_icon(self.live_button, "play")
         self.pause_button = QPushButton()
         set_action_icon(self.pause_button, "pause")
-        self.read_button = FlatButton("Read once")
+        self.read_button = FlatButton(_READ_ONCE)
         set_action_icon(self.read_button, "volume-2")
         self.sequence_expected_button = FlatButton("Use next line")
         set_action_icon(self.sequence_expected_button, "skip-forward")
@@ -2259,7 +2267,9 @@ class CompactController(QWidget):
         ):
             if button in (self.live_button, self.pause_button, self.full_button):
                 button.setProperty("iconOnly", True)
-            button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            policy = QSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            policy.setRetainSizeWhenHidden(button is self.read_button)
+            button.setSizePolicy(policy)
         self.read_button.clicked.connect(self.read_requested.emit)
         self.live_button.clicked.connect(self.live_requested.emit)
         self.pause_button.clicked.connect(self.pause_requested.emit)
@@ -2272,7 +2282,7 @@ class CompactController(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 8, 10, 10)
         layout.setSpacing(8)
-        header = QHBoxLayout()
+        header = self._header = QHBoxLayout()
         header.setContentsMargins(4, 0, 0, 0)
         header.setSpacing(6)
         header.addWidget(self.indicator)
@@ -2495,12 +2505,39 @@ class CompactController(QWidget):
         self._align_speaker()
         self.action_reason.setFixedHeight(field_height(self.action_reason))
         self.dialogue.setMinimumHeight(field_height(self.dialogue, 1))
-        self.setMinimumWidth(max(420, self.fontMetrics().averageCharWidth() * 52))
+        # Reserve the longest state and read action together, even before reading
+        # is available. The window stays anchored as these labels change.
+        metrics = self.mode.fontMetrics()
+        self.mode.setMinimumWidth(
+            max(
+                metrics.size(Qt.TextFlag.TextSingleLine, title).width()
+                for title in CompactTitle
+            )
+        )
+        metrics = self.read_button.fontMetrics()
+
+        def caption_width(text: str) -> int:
+            return metrics.size(Qt.TextFlag.TextShowMnemonic, text).width()
+
+        self.read_button.setMinimumWidth(
+            self.read_button.sizeHint().width()
+            - caption_width(self.read_button.text())
+            + max(caption_width(_READ_ONCE), caption_width(_READ_INDEXED))
+        )
         # A notice uses the lower lines of the card. Only the text viewport
         # shrinks, so its first line and the controls keep their positions.
         body = self.card.layout()
         layout = self.layout()
         assert body is not None and layout is not None
+        self._header.invalidate()
+        layout.invalidate()
+        self.setMinimumWidth(
+            max(
+                420,
+                self.fontMetrics().averageCharWidth() * 52,
+                layout.minimumSize().width(),
+            )
+        )
         text_height = max(
             field_height(self.dialogue),
             self.dialogue.minimumHeight()

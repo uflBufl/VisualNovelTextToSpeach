@@ -3108,16 +3108,33 @@ class ControlDashboardTest(unittest.TestCase):
                 )
                 self.assertTrue(compact.action_reason.isVisibleTo(compact))
                 width = compact.width()
-                compact.set_runtime_controls(
+                for state in (
+                    RuntimeControlState(ready=True, indexed_current=True, live=True),
+                    RuntimeControlState(
+                        ready=True, indexed_current=True, finding_current_line=True
+                    ),
                     RuntimeControlState(
                         ready=True, indexed_current=True, window_hint="Choose game"
+                    ),
+                ):
+                    compact.set_runtime_controls(state)
+                    self.application.processEvents()
+                    self.assertEqual(compact.width(), width)
+                    self.assertGreaterEqual(
+                        compact.mode.width(), compact.mode.sizeHint().width()
                     )
-                )
-                self.application.processEvents()
-                self.assertEqual(compact.width(), width)
-                self.assertGreaterEqual(
-                    compact.mode.width(), compact.mode.sizeHint().width()
-                )
+                    self.assertGreaterEqual(
+                        compact.read_button.width(),
+                        compact.read_button.sizeHint().width(),
+                    )
+                    self.assertLess(
+                        compact.mode.geometry().right(),
+                        compact.read_button.geometry().left(),
+                    )
+                    self.assertLess(
+                        compact.read_button.geometry().right(),
+                        compact.live_button.geometry().left(),
+                    )
                 self.assertLessEqual(
                     compact.full_button.geometry().right(),
                     compact.contentsRect().right(),

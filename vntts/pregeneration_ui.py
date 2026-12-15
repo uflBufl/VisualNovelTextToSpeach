@@ -294,9 +294,21 @@ class _StorySelectionHeader(QHeaderView):
         self._position_checkbox()
 
 
-class _StorySelectionPanel(QWidget):
+class _WrappingPanel(QWidget):
     """Reserve space for wrapped controls when embedded in the dashboard stack."""
 
+    def minimumSizeHint(self) -> QSize:
+        size = super().minimumSizeHint()
+        size.setHeight(max(size.height(), self.heightForWidth(self.width())))
+        return size
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self.updateGeometry()
+
+
+class _StorySelectionPanel(_WrappingPanel):
     def __init__(self, source: QWidget, models: QWidget) -> None:
         super().__init__()
         self.source_slot = QHBoxLayout()
@@ -331,16 +343,10 @@ class _StorySelectionPanel(QWidget):
             self._fit_toolbar()
         return super().event(event)
 
-    def minimumSizeHint(self) -> QSize:
-        size = super().minimumSizeHint()
-        size.setHeight(max(size.height(), self.heightForWidth(self.width())))
-        return size
-
     def resizeEvent(self, event: QResizeEvent) -> None:
-        super().resizeEvent(event)
         if event.size().width() != event.oldSize().width():
             self._fit_toolbar()
-            self.updateGeometry()
+        super().resizeEvent(event)
 
 
 class _ViewedStoryTitle(QLabel):
@@ -1498,7 +1504,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.narrator_controls.setVisible(not uses_chooser)
 
     def _build_generation_estimate(self) -> None:
-        self.generation_estimate = QWidget()
+        self.generation_estimate = _WrappingPanel()
         self.generation_estimate.setAccessibleName("Confirmed generation estimate")
         self.generation_estimate.setProperty("storyDetails", True)
         layout = QHBoxLayout(self.generation_estimate)
