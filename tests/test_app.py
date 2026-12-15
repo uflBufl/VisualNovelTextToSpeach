@@ -5303,6 +5303,8 @@ class TrayApplicationTest(unittest.TestCase):
         self.enterContext(patch("vntts.app.GameNarratorDialog", return_value=dialog))
         self.enterContext(patch.object(tray.dashboard, "embed_narrator"))
         self.enterContext(patch.object(tray.dashboard, "remove_narrator"))
+        # Close the mock editor while the dashboard still accepts it.
+        self.addCleanup(tray.shutdown)
         if character is None:
             tray.open_voice_previews()
         else:
@@ -5524,7 +5526,7 @@ class TrayApplicationTest(unittest.TestCase):
         panel = PreparationFailuresPanel(thread_pool=ManualThreadPool(), player=player)
         self.addCleanup(lambda: panel.deleteLater() if isValid(panel) else None)
         self.addCleanup(lambda: panel.stop() if isValid(panel) else None)
-        panel.generation_input = object()
+        panel.set_input(object())
         panel.failures = (
             PreparationFailure(
                 "queue", "line", "Marcus", "Hello.", "reason", "", "available", {}
@@ -8344,27 +8346,38 @@ class TrayApplicationTest(unittest.TestCase):
         font.setPointSize(22)
         self.application.setFont(font)
         self.addCleanup(self.application.setFont, original_font)
-        dialog = SettingsDialog(AppSettings())
-        dialog.resize(620, 500)
-        dialog.navigation.select("Application behavior")
-        dialog.show()
-        self.application.processEvents()
-        viewport = dialog.settings_scroll.viewport()
-        for checkbox in (
-            dialog.theme_mode,
-            dialog.warm_up_voices,
-            dialog.launch_at_login,
-            dialog.keep_running_on_close,
-        ):
-            self.assertEqual(checkbox.font().pointSize(), 22)
-            self.assertTrue(
-                viewport.rect().contains(
-                    checkbox.mapTo(viewport, checkbox.rect().bottomRight())
+        for platform in ("darwin", "win32", "linux"):
+            with (
+                self.subTest(platform=platform),
+                patch("vntts.app.sys", platform=platform),
+            ):
+                dialog = SettingsDialog(AppSettings())
+                dialog.resize(620, 500)
+                dialog.navigation.select("Application behavior")
+                dialog.show()
+                self.application.processEvents()
+                viewport = dialog.settings_scroll.viewport()
+                controls = [
+                    dialog.theme_mode,
+                    dialog.warm_up_voices,
+                    dialog.keep_running_on_close,
+                ]
+                self.assertEqual(
+                    dialog.launch_at_login.isVisible(), platform == "darwin"
                 )
-            )
-        self.assertEqual(dialog.width(), 620)
-        self.assertTrue(dialog.save_button.isVisibleTo(dialog))
-        delete_dialog(dialog)
+                if platform == "darwin":
+                    controls.append(dialog.launch_at_login)
+                for control in controls:
+                    self.assertTrue(control.isVisible())
+                    self.assertEqual(control.font().pointSize(), 22)
+                    bounds = QRect(
+                        control.mapTo(viewport, control.rect().topLeft()),
+                        control.size(),
+                    )
+                    self.assertTrue(viewport.rect().contains(bounds), bounds)
+                self.assertEqual(dialog.width(), 620)
+                self.assertTrue(dialog.save_button.isVisibleTo(dialog))
+                delete_dialog(dialog)
 
     def test_settings_advanced_paths_use_full_row_with_enlarged_text(self):
         original_font = self.application.font()

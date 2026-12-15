@@ -46,7 +46,11 @@ class SyncSpeechRuntimesTest(unittest.TestCase):
         for project in (pocket, fish, self.project("zonos3-mini")):
             (project / ".venv").mkdir()
         self.project("qwen-tts")
-        with patch.object(sync.sys, "platform", "win32"):
+        with (
+            patch.object(sync.sys, "platform", "win32"),
+            patch("platform.machine", return_value="AMD64"),
+            patch("vntts.runtime_installation.shutil.which", return_value="uv"),
+        ):
             self.assertEqual(sync.main(), 0)
         self.run.assert_called_once()
         call = self.run.call_args

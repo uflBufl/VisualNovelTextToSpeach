@@ -42,7 +42,8 @@ from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 _SERVER = r"""
 import base64, io, json, sys, time, wave
 from pathlib import Path
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
+from socketserver import TCPServer
 config=json.loads(Path(sys.argv[1]).read_bytes())
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -90,7 +91,8 @@ class Handler(BaseHTTPRequestHandler):
                 wav.setparams((1,2,44100,0,'NONE',''))
                 wav.writeframes(pcm * (body['max_tokens'] - 1 if body['input'].endswith('Limit') else 2))
             self.wfile.write(buf.getvalue())
-HTTPServer((config['host'], config['port']),Handler).serve_forever()
+# Serve HTTP on the numeric loopback address without HTTPServer's reverse DNS lookup.
+TCPServer((config['host'], config['port']), Handler).serve_forever()
 """
 
 
