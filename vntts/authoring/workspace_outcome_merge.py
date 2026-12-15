@@ -28,7 +28,6 @@ from vntts.authoring.generation_lease import (
     GenerationLease,
     process_is_alive,
 )
-from vntts.authoring.generation_manifest import approved_manifest_entries
 from vntts.authoring.generation_state import write_generation_state
 from vntts.authoring.publication import (
     AtomicPublicationError,
@@ -71,7 +70,7 @@ from vntts.authoring.workspace_creation import (
     _read_file_bytes,
     default_workspaces_root,
 )
-from vntts.authoring.workspace_foundation import copy_generation_wavs
+from vntts.authoring.workspace_foundation import StagedWavs, copy_generation_wavs
 from vntts.document_identity import sha256_file
 from vntts.path_safety import contained_no_replace_destination
 
@@ -439,7 +438,7 @@ def _outcome_merge_identity(
 
 def _stage_outcome_merge_base(
     base: _OutcomeMergeBase, staging: Path
-) -> tuple[Path, JsonDocument, dict[str, str], list[tuple[Path, str]]]:
+) -> tuple[JsonDocument, StagedWavs, list[tuple[Path, str]]]:
     base_snapshots = [
         (base.directory / "workspace.json", base.workspace_sha256),
         (
@@ -462,16 +461,15 @@ def _stage_outcome_merge_base(
     output.mkdir()
     target_state = copy.deepcopy(base.state)
     _outcome_state_items(base.state)
-    path_owners = copy_generation_wavs(
+    staged = copy_generation_wavs(
         base.directory,
         output,
         base.state,
         base_snapshots,
         "Merged base WAV",
         AuthoringWorkbenchError,
-        source_label="Base generation WAV",
     )
-    return output, target_state, path_owners, base_snapshots
+    return target_state, staged, base_snapshots
 
 
 def _outcome_json_object(value: object, label: str) -> JsonDocument:
@@ -495,33 +493,21 @@ def _is_outcome_state_items(value: object) -> TypeGuard[dict[str, JsonDocument]]
 
 
 def _overlay_outcome_merge_items(
-    output: Path,
     target_state: JsonDocument,
-    path_owners: dict[str, str],
+    staged: StagedWavs,
     sources: _OutcomeMergeSources,
 ) -> None:
     target_items = _outcome_state_items(target_state)
     for queue_id, (result, ledger) in sources.items.items():
-        previous = target_items.get(queue_id)
-        previous_path = previous.get("path") if isinstance(previous, dict) else None
-        relative = sources.audio[queue_id][2]
-        if previous_path and previous_path != relative.as_posix():
-            old_target = _within(
-                output,
-                _safe_relative(previous_path, "Replaced merge WAV"),
-                "Replaced merge WAV",
-            )
-            if old_target.is_file():
-                old_target.unlink()
-        owner = path_owners.get(relative.as_posix())
-        if owner not in {None, queue_id}:
-            raise AuthoringWorkbenchError(
-                f"Outcome merge WAV path collides with {owner!r}"
-            )
-        path_owners[relative.as_posix()] = queue_id
-        target_audio = _within(output, relative, "Merged outcome WAV")
-        target_audio.parent.mkdir(parents=True, exist_ok=True)
-        target_audio.write_bytes(sources.audio[queue_id][1])
+        _, payload, relative = sources.audio[queue_id]
+        staged.replace(
+            queue_id,
+            target_items.get(queue_id),
+            relative,
+            payload,
+            _required_text(ledger["audio_sha256"], "Outcome merge audio SHA-256"),
+            label="Outcome merge WAV",
+        )
         copied = copy.deepcopy(result)
         copied["outcome_merge"] = {
             key: value for key, value in ledger.items() if key != "queue_id"
@@ -549,10 +535,6 @@ def _write_outcome_merge_workspace(
         }
     )
     atomic_write_json(staging / "workspace.json", workspace, sort_keys=True)
-    try:
-        approved_manifest_entries(target_state, output)
-    except BulkGenerationError as error:
-        raise AuthoringWorkbenchError(str(error)) from error
     import_snapshot = _load_json(
         staging / "provenance/import.json", "merged import snapshot"
     )
@@ -666,14 +648,12 @@ def _merge_workspace_outcomes(
         error_type=AuthoringWorkbenchError,
     )
     with staged_directory(root, prefix=".merge-staging-") as staging:
-        output, target_state, path_owners, base_snapshots = _stage_outcome_merge_base(
-            base, staging
-        )
-        _overlay_outcome_merge_items(output, target_state, path_owners, sources)
+        target_state, staged, base_snapshots = _stage_outcome_merge_base(base, staging)
+        _overlay_outcome_merge_items(target_state, staged, sources)
         _write_outcome_merge_workspace(
             base,
             staging,
-            output,
+            staged.output,
             target_state,
             workspace_id,
             outcome_merge,

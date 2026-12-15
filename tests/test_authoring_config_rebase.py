@@ -3,7 +3,7 @@ import hashlib
 import json
 import os
 import unittest
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,11 +12,13 @@ from unittest.mock import patch
 
 from vntts_artifacts.file_integrity import sha256_file
 from vntts_artifacts.voice_generation_queue import (
+    VoiceGenerationQueue,
     expected_voice_generation_queue_id,
     write_voice_generation_queue,
 )
 
 import vntts.authoring.config_rebase as config_rebase_module
+import vntts.authoring.workspace_foundation as workspace_foundation
 import vntts.voices as voices
 from tests.authoring_fixtures import (
     assert_single_voice_route_load,
@@ -69,9 +71,10 @@ def _prepare(
     target_reference_payloads=None,
     source_queue_override=None,
     review_status="approved",
+    item_count=1,
 ):
     fixture, imported, source = create_carry_source_workspace(
-        root, queue_voice_override=source_queue_override
+        root, queue_voice_override=source_queue_override, item_count=item_count
     )
     review_generation_item(
         source.directory / "generated-audio" / "generation-state.sqlite3",
@@ -93,6 +96,30 @@ def _prepare(
         narrator_character="Rhiannon",
     )
     return fixture, source.directory, target.directory
+
+
+def _source_wav(source, queue_id):
+    output = source / "generated-audio"
+    state = load_generation_state(
+        output / "generation-state.sqlite3", source / "queue.jsonl"
+    )
+    return output / state["items"][queue_id]["path"]
+
+
+@contextmanager
+def _rebase_audio_fixture(root, pending):
+    status = "rejected" if pending else "approved"
+    fixture, source, target = _prepare(root, review_status=status)
+    wav = _source_wav(source, fixture["queue_id"])
+    if pending:
+        with patch.object(
+            config_rebase_module,
+            "_known_role_reuse_requeues_rejection",
+            return_value=True,
+        ):
+            yield source, target, wav
+    else:
+        yield source, target, wav
 
 
 class AuthoringConfigRebaseTest(unittest.TestCase):
@@ -781,6 +808,149 @@ class AuthoringConfigRebaseTest(unittest.TestCase):
                 )
                 digest.assert_not_called()
 
+    def test_projection_reuses_the_queue_loaded_for_state_validation(self):
+        with TemporaryDirectory() as directory:
+            fixture, source, target = _prepare(Path(directory))
+            selection = config_rebase_module._select_rebase_authorities(source, target)
+            routes = config_rebase_module._select_rebase_routes(selection, None)
+            with patch.object(
+                VoiceGenerationQueue, "load", wraps=VoiceGenerationQueue.load
+            ) as load:
+                state = config_rebase_module._load_rebase_state(selection)
+                load.assert_called_once()
+                projected, _ = config_rebase_module._project_terminal_state(
+                    selection, state, routes
+                )
+            self.assertIn(fixture["queue_id"], projected["items"])
+            load.assert_called_once()
+
+    def test_rebase_rechecks_each_queue_after_selection_even_when_identical(self):
+        for side in ("source", "target"):
+            with self.subTest(side=side), TemporaryDirectory() as directory:
+                root = Path(directory)
+                _, source, target = _prepare(root)
+                select = config_rebase_module._select_rebase_authorities
+
+                def change_queue(*args, **kwargs):
+                    selection = select(*args, **kwargs)
+                    path = (source if side == "source" else target) / "queue.jsonl"
+                    path.write_bytes(path.read_bytes() + b"\n")
+                    return selection
+
+                with (
+                    patch.object(
+                        config_rebase_module,
+                        "_select_rebase_authorities",
+                        side_effect=change_queue,
+                    ),
+                    self.assertRaisesRegex(
+                        AuthoringWorkbenchError, "queue changed during capture"
+                    ),
+                ):
+                    rebase_workspace_config(source, target, root / "rebased")
+                self.assertEqual(list((root / "rebased").iterdir()), [])
+
+    def test_rebase_reads_source_wav_once_for_carry_and_pending_history(self):
+        for pending in (False, True):
+            with self.subTest(pending=pending), TemporaryDirectory() as directory:
+                root = Path(directory)
+                with (
+                    _rebase_audio_fixture(root, pending) as (source, target, wav),
+                    patch.object(
+                        config_rebase_module,
+                        "read_workspace_file_bytes",
+                        wraps=config_rebase_module.read_workspace_file_bytes,
+                    ) as read_input,
+                    patch.object(
+                        workspace_foundation,
+                        "read_regular_file",
+                        wraps=workspace_foundation.read_regular_file,
+                    ) as read,
+                ):
+                    result = rebase_workspace_config(source, target, root / "rebased")
+                self.assertEqual(
+                    [
+                        call.args[0]
+                        for call in read.call_args_list + read_input.call_args_list
+                    ].count(wav),
+                    1,
+                )
+                destination = result.directory
+                if pending:
+                    destination /= "provenance/config-rebase/source-root"
+                copied = destination / wav.relative_to(source)
+                self.assertEqual(copied.read_bytes(), wav.read_bytes())
+
+    def test_rebase_preserves_distinct_decisions_sharing_a_recording(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture, source, target = _prepare(root, item_count=2)
+            output = source / "generated-audio"
+            database = output / "generation-state.sqlite3"
+            state = generation_database.read_state(database)
+            items = state["items"]
+            first = items[fixture["queue_id"]]
+            shared = f"audio/{first['file_sha256']}.wav"
+            (output / shared).write_bytes((output / first["path"]).read_bytes())
+            for item in items.values():
+                item["path"] = shared
+            replace_generation_state(database, state)
+            other = next(key for key in items if key != fixture["queue_id"])
+            review_generation_item(database, other, "approved")
+
+            result = rebase_workspace_config(source, target, root / "rebased")
+            workspace = load_workspace_authority(result.directory)[1]
+            ledger = workspace["config_rebase"]["items"]
+            self.assertCountEqual([row["queue_id"] for row in ledger], items)
+            published = result.directory / "generated-audio"
+            state = load_generation_state(
+                published / "generation-state.sqlite3", result.directory / "queue.jsonl"
+            )
+            self.assertEqual(
+                {key: item["path"] for key, item in state["items"].items()},
+                dict.fromkeys(items, shared),
+            )
+            self.assertEqual(list(published.rglob("*.wav")), [published / shared])
+
+    def test_rebase_reuses_only_freshly_audited_wav_digests(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture, source, target = _prepare(root)
+            output = rebase_workspace_config(source, target, root / "rebased").directory
+            workspace = load_workspace_authority(output)[1]
+            state_path = output / "generated-audio/generation-state.sqlite3"
+            state = generation_database.read_state(state_path)
+            item = state["items"][fixture["queue_id"]]
+            wav = state_path.parent / item["path"]
+            with patch.object(
+                config_rebase_module,
+                "sha256_file",
+                wraps=config_rebase_module.sha256_file,
+            ) as digest:
+                validate_config_rebase_workspace(output, workspace)
+            self.assertNotIn(wav, [call.args[0] for call in digest.call_args_list])
+
+            wav.write_bytes(b"changed")
+            with self.assertRaisesRegex(AuthoringWorkbenchError, "WAV changed"):
+                validate_config_rebase_workspace(output, workspace, state)
+            with self.assertRaises(BulkGenerationError):
+                validate_config_rebase_workspace(output, workspace)
+
+    def test_rebase_compares_the_audited_digest_with_the_ledger(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture, source, target = _prepare(root)
+            output = rebase_workspace_config(source, target, root / "rebased").directory
+            workspace = load_workspace_authority(output)[1]
+            state_path = output / "generated-audio/generation-state.sqlite3"
+            state = generation_database.read_state(state_path)
+            item = state["items"][fixture["queue_id"]]
+            workspace["config_rebase"]["items"][0]["audio_sha256"] = "0" * 64
+            item["config_rebase"]["audio_sha256"] = "0" * 64
+            replace_generation_state(state_path, state)
+            with self.assertRaisesRegex(AuthoringWorkbenchError, "WAV changed"):
+                validate_config_rebase_workspace(output, workspace)
+
     def test_rebases_exact_terminal_item_without_mutating_authorities(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1023,28 +1193,51 @@ class AuthoringConfigRebaseTest(unittest.TestCase):
                 rebase_workspace_config(source, target, root / "rebased")
             self.assertEqual(list((root / "rebased").iterdir()), [])
 
+    def test_rejects_source_wav_changed_between_projection_and_copy(self):
+        for pending in (False, True):
+            with self.subTest(pending=pending), TemporaryDirectory() as directory:
+                root = Path(directory)
+                project = config_rebase_module._project_terminal_state
+
+                def replace_wav(*args, **kwargs):
+                    result = project(*args, **kwargs)
+                    wav.write_bytes(b"changed")
+                    return result
+
+                with (
+                    _rebase_audio_fixture(root, pending) as (source, target, wav),
+                    patch.object(
+                        config_rebase_module,
+                        "_project_terminal_state",
+                        side_effect=replace_wav,
+                    ),
+                    patch.object(
+                        config_rebase_module,
+                        "write_generation_state",
+                        wraps=config_rebase_module.write_generation_state,
+                    ) as write_state,
+                    self.assertRaisesRegex(AuthoringWorkbenchError, "WAV changed"),
+                ):
+                    rebase_workspace_config(source, target, root / "rebased")
+                write_state.assert_not_called()
+                self.assertEqual(list((root / "rebased").iterdir()), [])
+
     def test_rejects_source_wav_mutation_during_staging(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             fixture, source, target = _prepare(root)
-            state = load_generation_state(
-                source / "generated-audio" / "generation-state.sqlite3",
-                source / "queue.jsonl",
-            )
-            wav = (
-                source / "generated-audio" / state["items"][fixture["queue_id"]]["path"]
-            )
-            original_projection = config_rebase_module.approved_manifest_entries
+            wav = _source_wav(source, fixture["queue_id"])
+            stage_output = config_rebase_module._stage_rebase_output
 
             def mutate_after_staging(*args, **kwargs):
-                result = original_projection(*args, **kwargs)
+                result = stage_output(*args, **kwargs)
                 wav.write_bytes(wav.read_bytes() + b"changed")
                 return result
 
             try:
                 with patch.object(
                     config_rebase_module,
-                    "approved_manifest_entries",
+                    "_stage_rebase_output",
                     side_effect=mutate_after_staging,
                 ):
                     with self.assertRaisesRegex(

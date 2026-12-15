@@ -84,7 +84,6 @@ from vntts.authoring.generation_lease import (
     process_is_alive,
 )
 from vntts.authoring.generation_manifest import (
-    approved_manifest_entries,
     inspect_generated_wav_with_samples,
 )
 from vntts.authoring.generation_state import (
@@ -172,6 +171,7 @@ from vntts.authoring.workspace_config import (
     workspace_successor_config_fingerprint,
 )
 from vntts.authoring.workspace_foundation import (
+    StagedWavs,
     copy_workspace_tree_snapshot,
     read_regular_file,
 )
@@ -1123,16 +1123,12 @@ def create_audio_event_composition_workspace(
         queue_item,
         previous,
         previous_relative,
-        previous_audio,
         previous_audio_sha256,
     ) = _audio_event_workspace_inputs(
         base_directory, queue, state, composition_directory
     )
     base_workspace_payload = _read_file_bytes(
         base_directory / "workspace.json", "audio-event base workspace"
-    )
-    previous_audio_payload = _read_file_bytes(
-        previous_audio, "rejected audio-event rendition"
     )
 
     root = Path(workspaces_root or default_workspaces_root()).expanduser().resolve()
@@ -1141,7 +1137,6 @@ def create_audio_event_composition_workspace(
         (base_directory / "workspace.json", base_workspace_sha256),
         (base_directory / "generated-audio/generation-state.sqlite3", state_sha256),
         (base_directory / "queue.jsonl", queue_sha256),
-        (previous_audio, previous_audio_sha256),
     ]
     composition_snapshots: list[WorkspaceSnapshot] = []
     with staged_directory(root, prefix=".audio-event-staging-") as staging:
@@ -1164,7 +1159,14 @@ def create_audio_event_composition_workspace(
         copied_base.mkdir(parents=True)
         (copied_base / "workspace.json").write_bytes(base_workspace_payload)
         (copied_base / "generation-state.sqlite3").write_bytes(state_payload)
-        (copied_base / "rejected.wav").write_bytes(previous_audio_payload)
+        output = staging / "generated-audio"
+        (copied_base / "rejected.wav").write_bytes(
+            _read_bound_bytes(
+                _within(output, previous_relative, "Rejected audio-event rendition"),
+                previous_audio_sha256,
+                "Rejected audio-event rendition",
+            )
+        )
         composition_config, destination, workspace = _audio_event_workspace_document(
             root,
             base_document,
@@ -1179,17 +1181,16 @@ def create_audio_event_composition_workspace(
         atomic_write_json(staging / "workspace.json", workspace, sort_keys=True)
 
         target_state = _install_audio_event_composition(
-            staging,
+            StagedWavs(output, base_snapshots, error_type=AuthoringWorkbenchError),
             state,
             previous,
-            previous_relative,
+            copied_composition / composition.audio.relative_to(composition_root),
             composition,
             composition_config,
             queue_item,
         )
         target_state_path = staging / "generated-audio/generation-state.sqlite3"
         write_generation_state(target_state_path, target_state)
-        approved_manifest_entries(target_state, staging / "generated-audio")
         try:
             validate_audio_event_composition_workspace(staging, workspace)
             load_generation_state(target_state_path, staging / "queue.jsonl")
@@ -1215,27 +1216,27 @@ def create_audio_event_composition_workspace(
 
 
 def _install_audio_event_composition(
-    staging: Path,
+    staged: StagedWavs,
     state: GenerationState,
     previous: JsonDocument,
-    previous_relative: Path,
+    staged_composition_audio: Path,
     composition: AudioEventComposition,
     config: JsonDocument,
     queue_item: VoiceGenerationQueueItem,
 ) -> GenerationState:
-    output = staging / "generated-audio"
-    obsolete = _within(output, previous_relative, "Replaced audio-event rendition")
-    if obsolete.is_file():
-        obsolete.unlink()
     relative = Path("audio/audio-events") / f"{composition.composition_id[:24]}.wav"
-    audio = _within(output, relative, "Composed audio-event WAV")
-    audio.parent.mkdir(parents=True, exist_ok=True)
-    copy_regular_file(composition.audio, audio)
-    payload = read_regular_bytes(audio)
-    if hashlib.sha256(payload).hexdigest() != composition.audio_sha256:
-        raise AuthoringWorkbenchError(
-            "Audio-event composition changed while copied into its successor"
-        )
+    payload = _read_bound_bytes(
+        staged_composition_audio, composition.audio_sha256, "Composed audio-event WAV"
+    )
+    staged.seed(_state_items(state))
+    staged.replace(
+        composition.queue_id,
+        previous,
+        relative,
+        payload,
+        composition.audio_sha256,
+        label="Composed audio-event WAV",
+    )
     attempts_value = previous.get("attempts", 0)
     if not isinstance(attempts_value, (str, bytes, bytearray, int, float)):
         raise TypeError("Audio-event attempts must be numeric")
@@ -1384,7 +1385,6 @@ def _audio_event_workspace_inputs(
     VoiceGenerationQueueItem,
     JsonDocument,
     Path,
-    Path,
     str,
 ]:
     try:
@@ -1414,16 +1414,9 @@ def _audio_event_workspace_inputs(
             "Audio-event successor can replace only an explicitly rejected rendition"
         )
     relative = _safe_relative(previous.get("path"), "Rejected audio-event rendition")
-    audio = _within(
-        directory / "generated-audio", relative, "Rejected audio-event rendition"
-    )
     digest = _require_sha256(
         previous.get("file_sha256"), "Rejected audio-event rendition SHA-256"
     )
-    if not audio.is_file() or sha256_file(audio) != digest:
-        raise AuthoringWorkbenchError(
-            "Rejected audio-event rendition changed before successor publication"
-        )
     return (
         composition,
         root,
@@ -1433,7 +1426,6 @@ def _audio_event_workspace_inputs(
         queue_item,
         previous,
         relative,
-        audio,
         digest,
     )
 
@@ -1880,11 +1872,10 @@ def _carry_forward_reviewed_items(
     source_items = source.items
     target_items = _state_items(target_state)
     target_seed_items = _state_items(target_seed)
-    target_seed_paths: dict[str, list[str]] = {}
-    for queue_id, seed_result in target_seed_items.items():
-        path = seed_result.get("path")
-        if isinstance(path, str):
-            target_seed_paths.setdefault(path, []).append(queue_id)
+    staged = StagedWavs(
+        staging / "generated-audio", snapshots, error_type=AuthoringWorkbenchError
+    )
+    staged.seed(target_seed_items)
     for queue_item in target_queue.items:
         result = source_items.get(queue_item.queue_id)
         if result is None or not _terminal_review_outcome(result):
@@ -1894,35 +1885,32 @@ def _carry_forward_reviewed_items(
         )
         if character == "Narrator" or character not in selection.characters:
             continue
-        carry_record, snapshot, source_provenance = _carry_forward_reviewed_item(
-            staging,
+        carry_record, source_provenance = _carry_forward_reviewed_item(
+            staged,
             queue_item,
             result,
             character,
             source,
             target_items,
             target_seed_items,
-            target_seed_paths,
             source_provenance,
             target_routing,
         )
         carried.append({"queue_id": queue_item.queue_id, **carry_record})
-        snapshots.append(snapshot)
     return carried, snapshots
 
 
 def _carry_forward_reviewed_item(
-    staging: Path,
+    staged: StagedWavs,
     queue_item: VoiceGenerationQueueItem,
     result: JsonDocument,
     character: str,
     source: _CarryForwardSource,
     target_items: GenerationStateItems,
     target_seed_items: GenerationStateItems,
-    target_seed_paths: Mapping[str, list[str]],
     source_provenance: str | None,
     target_routing: WorkspaceVoiceRouting,
-) -> tuple[JsonDocument, WorkspaceSnapshot, str | None]:
+) -> tuple[JsonDocument, str | None]:
     mode = "review-only"
     if not _same_seed_generation(target_seed_items.get(queue_item.queue_id), result):
         mode = "full-outcome"
@@ -1949,34 +1937,9 @@ def _carry_forward_reviewed_item(
             source.routing,
             target_routing,
         )
-    relative = _safe_relative(
-        result.get("path"), f"Carry-forward item {queue_item.queue_id!r} path"
+    audio_sha256 = staged.copy(
+        source.output, queue_item.queue_id, result, label="Carry-forward WAV"
     )
-    for other_queue_id in target_seed_paths.get(relative.as_posix(), ()):
-        if other_queue_id != queue_item.queue_id:
-            raise AuthoringWorkbenchError(
-                f"Carry-forward WAV path collides with {other_queue_id!r}"
-            )
-    source_audio = _within(source.output, relative, "Carry-forward source WAV")
-    audio_payload = _read_file_bytes(source_audio, "carry-forward source WAV")
-    audio_sha256 = hashlib.sha256(audio_payload).hexdigest()
-    if audio_sha256 != _require_sha256(
-        result.get("file_sha256"),
-        f"Carry-forward item {queue_item.queue_id!r} WAV SHA-256",
-    ):
-        raise AuthoringWorkbenchError(
-            f"Carry-forward source WAV changed for {queue_item.queue_id!r}"
-        )
-    target_audio = _within(
-        staging / "generated-audio", relative, "Carry-forward target WAV"
-    )
-    if mode == "full-outcome":
-        target_audio.parent.mkdir(parents=True, exist_ok=True)
-        target_audio.write_bytes(audio_payload)
-    elif not target_audio.is_file() or sha256_file(target_audio) != audio_sha256:
-        raise AuthoringWorkbenchError(
-            f"Carry-forward seed WAV differs for {queue_item.queue_id!r}"
-        )
     carry_record = {
         "mode": mode,
         "source_workspace_id": source.document["workspace_id"],
@@ -1988,7 +1951,7 @@ def _carry_forward_reviewed_item(
     copied_result = copy.deepcopy(result)
     copied_result["carry_forward"] = carry_record
     target_items[queue_item.queue_id] = copied_result
-    return carry_record, (source_audio, audio_sha256), source_provenance
+    return carry_record, source_provenance
 
 
 def _validate_failed_carry_forward_kind(

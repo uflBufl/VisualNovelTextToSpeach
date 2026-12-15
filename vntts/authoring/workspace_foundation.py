@@ -7,7 +7,7 @@ import json
 from collections.abc import Mapping, MutableSequence
 from pathlib import Path
 
-from vntts.document_identity import is_sha256
+from vntts.document_identity import is_lowercase_sha256, is_sha256, sha256_file
 from vntts.json_types import decode_json
 from vntts.path_safety import (
     contained_path,
@@ -144,6 +144,133 @@ def copy_workspace_tree_snapshot(
         snapshots.append((path, digest))
 
 
+class StagedWavs:
+    """Track ownership of generated files within one private output tree."""
+
+    def __init__(
+        self,
+        output: str | Path,
+        snapshots: MutableSequence[tuple[Path, str]],
+        *,
+        error_type: type[Exception],
+    ) -> None:
+        self.output = Path(output)
+        self.snapshots = snapshots
+        self.error_type = error_type
+        self._owners: dict[Path, tuple[str, set[str]]] = {}
+        self._copied: set[tuple[Path, str]] = set()
+        self._seeded: set[Path] = set()
+
+    def _claim(self, relative: Path, queue_id: str, digest: str, label: str) -> bool:
+        """Return whether this path needs writing. Only the store's digest paths are shared."""
+        previous = self._owners.get(relative)
+        if previous is not None:
+            saved_digest, owners = previous
+            if saved_digest == digest and (
+                queue_id in owners
+                or (
+                    is_lowercase_sha256(digest)
+                    and relative.as_posix() == f"audio/{digest}.wav"
+                )
+            ):
+                owners.add(queue_id)
+                return False
+            if owners != {queue_id}:
+                other = next(owner for owner in owners if owner != queue_id)
+                raise self.error_type(f"{label} path collides with {other!r}")
+        self._owners[relative] = (digest, {queue_id})
+        return True
+
+    def seed(self, items: Mapping[str, Mapping[str, object]]) -> None:
+        """Register recordings already present in the target seed."""
+        for queue_id, result in items.items():
+            if not isinstance(result.get("path"), str):
+                continue
+            relative = safe_relative_path(
+                result["path"], "Seed WAV", error_type=self.error_type
+            )
+            digest = require_sha256(
+                result.get("file_sha256"),
+                "Seed WAV SHA-256",
+                error_type=self.error_type,
+            )
+            self._claim(relative, queue_id, digest, "Seed WAV")
+            self._seeded.add(relative)
+
+    def copy(
+        self,
+        source_output: Path,
+        queue_id: str,
+        result: Mapping[str, object],
+        *,
+        label: str,
+    ) -> str:
+        relative = safe_relative_path(
+            result.get("path"), f"{label} for {queue_id!r}", error_type=self.error_type
+        )
+        digest = require_sha256(
+            result.get("file_sha256"),
+            f"{label} SHA-256 for {queue_id!r}",
+            error_type=self.error_type,
+        )
+        write = self._claim(relative, queue_id, digest, label)
+        source = contained_path(
+            source_output, relative, label, error_type=self.error_type
+        )
+        # Different workspaces can supply the same content-addressed WAV.
+        # Each distinct source must still match its own publication snapshot.
+        if not write and (source, digest) in self._copied:
+            return digest
+        payload = read_regular_file(source, label, error_type=self.error_type)
+        if hashlib.sha256(payload).hexdigest() != digest:
+            raise self.error_type(f"{label} changed for {queue_id!r}")
+        if write:
+            self._write(relative, payload, label)
+        elif relative in self._seeded:
+            target = contained_regular_file(
+                self.output, relative, label, error_type=self.error_type
+            )
+            if sha256_file(target) != digest:
+                raise self.error_type(
+                    f"Carry-forward seed WAV differs for {queue_id!r}"
+                )
+        self._seeded.discard(relative)
+        self.snapshots.append((source, digest))
+        self._copied.add((source, digest))
+        return digest
+
+    def replace(
+        self,
+        queue_id: str,
+        previous: object,
+        relative: Path,
+        payload: bytes,
+        digest: str,
+        *,
+        label: str,
+    ) -> None:
+        """Overlay an already verified recording, retaining other lines' audio."""
+        if self._claim(relative, queue_id, digest, label):
+            self._write(relative, payload, label)
+        if not isinstance(previous, dict) or not previous.get("path"):
+            return
+        old = safe_relative_path(previous["path"], label, error_type=self.error_type)
+        if old == relative:
+            return
+        owners = self._owners[old][1]
+        owners.remove(queue_id)
+        if not owners:
+            del self._owners[old]
+            contained_path(self.output, old, label, error_type=self.error_type).unlink()
+
+    def _write(self, relative: Path, payload: bytes, label: str) -> None:
+        target = contained_path(
+            self.output, relative, label, error_type=self.error_type
+        )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(payload)
+
+
 def copy_generation_wavs(
     base_directory: str | Path,
     output: str | Path,
@@ -151,46 +278,17 @@ def copy_generation_wavs(
     snapshots: MutableSequence[tuple[Path, str]],
     target_label: str,
     error_type: type[Exception] = ValueError,
-    source_label: str = "Base WAV",
-) -> dict[str, str]:
+) -> StagedWavs:
     """Copy checksum-bound generated WAVs into an immutable successor."""
     items = state.get("items")
     if not isinstance(items, Mapping):
         raise error_type("Base generation state items are invalid")
-    owners: dict[str, str] = {}
+    staged = StagedWavs(output, snapshots, error_type=error_type)
+    source = Path(base_directory) / "generated-audio"
     for queue_id, result in items.items():
-        if not isinstance(result, dict) or not isinstance(result.get("path"), str):
-            continue
-        relative = safe_relative_path(
-            result["path"],
-            f"Base generation item {queue_id!r} path",
-            error_type=error_type,
-        )
-        owner = owners.setdefault(relative.as_posix(), queue_id)
-        if owner != queue_id:
-            raise error_type(f"{source_label} path collides with {owner!r}")
-        source = contained_path(
-            Path(base_directory) / "generated-audio",
-            relative,
-            "Base generation WAV",
-            error_type=error_type,
-        )
-        payload = read_regular_file(
-            source, "base generation WAV", error_type=error_type
-        )
-        digest = hashlib.sha256(payload).hexdigest()
-        expected = require_sha256(
-            result.get("file_sha256"),
-            f"Base item {queue_id!r} WAV SHA-256",
-            error_type=error_type,
-        )
-        if digest != expected:
-            raise error_type(f"{source_label} changed for {queue_id!r}")
-        target = contained_path(output, relative, target_label, error_type=error_type)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(payload)
-        snapshots.append((source, digest))
-    return owners
+        if isinstance(result, dict) and isinstance(result.get("path"), str):
+            staged.copy(source, queue_id, result, label=target_label)
+    return staged
 
 
 def stage_single_base_successor(
@@ -247,6 +345,7 @@ def stage_single_base_successor(
 
 
 __all__ = [
+    "StagedWavs",
     "contained_path",
     "contained_regular_file",
     "copy_generation_wavs",

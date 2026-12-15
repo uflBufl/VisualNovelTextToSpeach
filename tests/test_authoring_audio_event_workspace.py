@@ -19,7 +19,9 @@ from vntts_artifacts.voice_generation_queue import (
 import vntts.authoring.audio_event_workspace as audio_event_workspace_module
 import vntts.authoring.workbench as workbench_module
 import vntts.authoring.workspace_creation as workspace_creation_module
+import vntts.authoring.workspace_foundation as workspace_foundation_module
 from tests.authoring_fixtures import (
+    create_carry_source_workspace,
     create_test_workspace,
     tree_hashes,
 )
@@ -76,26 +78,34 @@ class AudioEventWorkspaceTest(unittest.TestCase):
             composition.audio.chmod(0o444)
             before = tree_hashes(root)
             destination = root / "successors"
-            original = workspace_creation_module.copy_regular_file
+            original = workspace_foundation_module.read_regular_file
             refused = []
 
-            def copy(source, target, **options):
+            def read(source, label, **options):
                 if Path(source) != composition.audio:
-                    return original(source, target, **options)
-                self.assertEqual(options, {})
+                    return original(source, label, **options)
+                (staging,) = destination.iterdir()
+                snapshot = staging / "inputs/audio-event-composition"
+                target = snapshot / composition.audio.relative_to(composition.directory)
+                self.assertTrue(snapshot.is_dir())
                 gate: RegularFileGate = {"path": composition.audio, "armed": True}
                 with (
                     swap_at_acquisition(self, gate),
-                    self.assertRaisesRegex(OSError, "regular file") as caught,
+                    self.assertRaisesRegex(
+                        AuthoringWorkbenchError, "regular file"
+                    ) as caught,
                 ):
-                    original(source, target, **options)
-                self.assertFalse(Path(target).exists())
+                    original(source, label, **options)
+                self.assertIsInstance(caught.exception.__cause__, OSError)
+                self.assertFalse(target.exists())
                 refused.append(caught.exception)
                 raise caught.exception
 
             with (
-                patch.object(workspace_creation_module, "copy_regular_file", copy),
-                self.assertRaisesRegex(OSError, "regular file") as caught,
+                patch.object(workspace_foundation_module, "read_regular_file", read),
+                self.assertRaisesRegex(
+                    AuthoringWorkbenchError, "regular file"
+                ) as caught,
             ):
                 create_audio_event_composition_workspace(
                     base, composition.directory, destination
@@ -167,8 +177,15 @@ class AudioEventWorkspaceTest(unittest.TestCase):
             self.assertEqual(list((root / "successors").iterdir()), [])
             self.assertFalse(list(root.rglob(".generation-lease.json")))
 
-    def _base_and_composition(self, root, *, approve=True, outcome_merge=False):
-        _fixture, _imported, created = create_test_workspace(root, text="Tsk!")
+    def _base_and_composition(
+        self, root, *, approve=True, outcome_merge=False, item_count=1
+    ):
+        if item_count > 1:
+            _fixture, _imported, created = create_carry_source_workspace(
+                root, text="Tsk!", item_count=item_count
+            )
+        else:
+            _fixture, _imported, created = create_test_workspace(root, text="Tsk!")
         base = created.directory
         queue_path = base / "queue.jsonl"
         queue_item = VoiceGenerationQueue.load(queue_path).items[0]
@@ -271,6 +288,48 @@ class AudioEventWorkspaceTest(unittest.TestCase):
                 composition.directory, "approved"
             )
         return base, queue_item, composition
+
+    def test_preserves_shared_wav_for_the_other_queue_item(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            base, queue_item, composition = self._base_and_composition(
+                root, item_count=2
+            )
+            output = base / "generated-audio"
+            database = output / "generation-state.sqlite3"
+            state = generation_database.read_state(database)
+            items = state["items"]
+            original = items[queue_item.queue_id]
+            (other_id,) = (
+                queue_id for queue_id in items if queue_id != queue_item.queue_id
+            )
+            shared = f"audio/{original['file_sha256']}.wav"
+            payload = (output / original["path"]).read_bytes()
+            (output / shared).write_bytes(payload)
+            for item in items.values():
+                item["path"] = shared
+            replace_generation_state(database, state)
+
+            successor = create_audio_event_composition_workspace(
+                base, composition.directory, root / "successors"
+            ).directory
+
+            successor_output = successor / "generated-audio"
+            successor_items = load_generation_state(
+                successor_output / database.name, successor / "queue.jsonl"
+            )["items"]
+            self.assertEqual(successor_items[other_id]["path"], shared)
+            self.assertEqual((successor_output / shared).read_bytes(), payload)
+            self.assertEqual(
+                (successor / "inputs/audio-event-base/rejected.wav").read_bytes(),
+                payload,
+            )
+            replacement = successor_items[queue_item.queue_id]
+            self.assertNotEqual(replacement["path"], shared)
+            self.assertEqual(
+                (successor_output / replacement["path"]).read_bytes(),
+                composition.audio.read_bytes(),
+            )
 
     def test_preserves_overridden_outcome_merge_as_base_authority(self):
         with TemporaryDirectory() as directory:

@@ -27,7 +27,6 @@ from vntts.authoring.bulk_generation import (
     _state_items as _generation_state_items,
 )
 from vntts.authoring.generation_lease import GenerationLease
-from vntts.authoring.generation_manifest import approved_manifest_entries
 from vntts.authoring.generation_state import write_generation_state
 from vntts.authoring.publication import (
     AtomicPublicationError,
@@ -61,7 +60,6 @@ _copy_base_wavs = partial(
     copy_generation_wavs,
     target_label="Merged base WAV",
     error_type=AuthoringWorkbenchError,
-    source_label="Base generation WAV",
 )
 
 SCHEMA = "vntts.authoring-explicit-fallback-merge"
@@ -362,7 +360,6 @@ def _mutate_explicit_fallback_merge(
         target_items[queue_id] = copied
     target_state["active"] = None
     write_generation_state(output / "generation-state.sqlite3", target_state)
-    approved_manifest_entries(target_state, output)
     workspace = copy.deepcopy(plan.base_document)
     workspace.update(
         {

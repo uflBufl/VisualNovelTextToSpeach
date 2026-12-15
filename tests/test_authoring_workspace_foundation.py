@@ -141,7 +141,7 @@ class AuthoringWorkspaceFoundationTest(unittest.TestCase):
                 "file_sha256": hashlib.sha256(b"wav").hexdigest(),
             }
             snapshots = []
-            owners = copy_generation_wavs(
+            copy_generation_wavs(
                 root / "base",
                 root / "output",
                 {"items": {"line-1": item}},
@@ -151,7 +151,6 @@ class AuthoringWorkspaceFoundationTest(unittest.TestCase):
             )
             self.assertEqual((root / "output/audio.wav").read_bytes(), b"wav")
             self.assertEqual(snapshots, [(source.resolve(), item["file_sha256"])])
-            self.assertEqual(owners, {"audio.wav": "line-1"})
 
             source.write_bytes(b"changed")
             with self.assertRaisesRegex(FoundationError, "changed"):
@@ -173,6 +172,85 @@ class AuthoringWorkspaceFoundationTest(unittest.TestCase):
                     "Copied WAV",
                     FoundationError,
                 )
+
+    def test_generation_wav_copy_snapshots_shared_content_address_once(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            payload = b"shared wav"
+            digest = hashlib.sha256(payload).hexdigest()
+            relative = Path("audio") / f"{digest}.wav"
+            source = root / "base/generated-audio" / relative
+            source.parent.mkdir(parents=True)
+            source.write_bytes(payload)
+            item = {"path": relative.as_posix(), "file_sha256": digest}
+            snapshots = []
+
+            copy_generation_wavs(
+                root / "base",
+                root / "output",
+                {"items": {"line-1": item, "line-2": item.copy()}},
+                snapshots,
+                "Copied WAV",
+                FoundationError,
+            )
+
+            self.assertEqual((root / "output" / relative).read_bytes(), payload)
+            self.assertEqual(snapshots, [(source.resolve(), digest)])
+
+    def test_shared_wav_checks_each_distinct_source_before_reuse(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            payload = b"shared wav"
+            digest = hashlib.sha256(payload).hexdigest()
+            relative = Path("audio") / f"{digest}.wav"
+            item = {"path": relative.as_posix(), "file_sha256": digest}
+            first = root / "base/generated-audio" / relative
+            second = root / "another/generated-audio" / relative
+            first.parent.mkdir(parents=True)
+            second.parent.mkdir(parents=True)
+            first.write_bytes(payload)
+            second.write_bytes(b"changed")
+            snapshots = []
+            staged = copy_generation_wavs(
+                root / "base",
+                root / "output",
+                {"items": {"line-1": item}},
+                snapshots,
+                "Copied WAV",
+                FoundationError,
+            )
+            with self.assertRaisesRegex(FoundationError, "changed"):
+                staged.copy(
+                    root / "another/generated-audio", "line-2", item, label="Copied WAV"
+                )
+            self.assertEqual((root / "output" / relative).read_bytes(), payload)
+            self.assertEqual(snapshots, [(first.resolve(), digest)])
+
+    def test_generation_wav_copy_rejects_noncanonical_shared_paths(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            payload = b"shared wav"
+            digest = hashlib.sha256(payload).hexdigest()
+            for path in (
+                f"audio/{digest.upper()}.wav",
+                f"audio/{digest[:-1]}.wav",
+                f"audio/{'0' * 64}.wav",
+                f"{digest}.wav",
+            ):
+                with self.subTest(path=path):
+                    source = root / "base/generated-audio" / path
+                    source.parent.mkdir(parents=True, exist_ok=True)
+                    source.write_bytes(payload)
+                    item = {"path": path, "file_sha256": digest}
+                    with self.assertRaisesRegex(FoundationError, "collides"):
+                        copy_generation_wavs(
+                            root / "base",
+                            root / "output",
+                            {"items": {"line-1": item, "line-2": item.copy()}},
+                            [],
+                            "Copied WAV",
+                            FoundationError,
+                        )
 
 
 if __name__ == "__main__":

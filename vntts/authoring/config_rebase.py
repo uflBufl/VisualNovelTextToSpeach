@@ -20,11 +20,10 @@ from vntts.authoring.bulk_generation import (
     synthesis_character_for_line,
 )
 from vntts.authoring.generation_lease import GenerationLease
-from vntts.authoring.generation_manifest import approved_manifest_entries
 from vntts.authoring.generation_state import (
     decode_generation_state_snapshot,
-    load_stable_generation_queue,
-    validate_generation_state_document,
+    load_generation_queue_snapshot,
+    load_generation_state_from_snapshot,
     write_generation_state,
 )
 from vntts.authoring.missing_voice_policy import MissingVoicePolicy
@@ -63,7 +62,7 @@ from vntts.authoring.workspace_config import (
     workspace_missing_voice_policy,
     workspace_successor_config_fingerprint,
 )
-from vntts.authoring.workspace_foundation import load_generation_state_proof
+from vntts.authoring.workspace_foundation import StagedWavs, load_generation_state_proof
 from vntts.authoring.workspace_voice_runtime import (
     FailureReferenceRuntimeBinding,
     WorkspaceVoiceRouting,
@@ -117,6 +116,7 @@ class _RebaseSelection:
 
 @dataclass(frozen=True)
 class _RebaseState:
+    source_queue: VoiceGenerationQueue
     source_path: Path
     source_payload: bytes
     source_sha256: str
@@ -149,7 +149,7 @@ class _ValidatedRebaseLedger:
 @dataclass(frozen=True)
 class _RebaseValidationContext:
     directory: Path
-    queue_path: Path
+    recordings_audited: bool
     source_root: Path
     source_items: JsonObject
     state_items: JsonObject
@@ -291,20 +291,32 @@ def _publish_rebase_workspace(
                     raise AuthoringWorkbenchError(
                         f"Config rebase voice input changed during publication: {path}"
                     )
-        _validate_staged_rebase(staging, workspace, projected_state, snapshots, leases)
+        _validate_staged_rebase(staging, workspace, snapshots, leases)
         return _publish_staged_rebase(staging, destination, rebase, leases)
 
 
 @publication_errors(AuthoringWorkbenchError)
 def _assert_workspace_authority_snapshots(selection: _RebaseSelection) -> None:
-    for directory, digest, label in (
-        (selection.source_directory, selection.source_workspace_sha256, "source"),
-        (selection.target_directory, selection.target_workspace_sha256, "target"),
+    for directory, digest, queue_digest, label in (
+        (
+            selection.source_directory,
+            selection.source_workspace_sha256,
+            selection.source_queue_sha256,
+            "source",
+        ),
+        (
+            selection.target_directory,
+            selection.target_workspace_sha256,
+            selection.target_queue_sha256,
+            "target",
+        ),
     ):
         if sha256_file(directory / "workspace.json") != digest:
             raise AuthoringWorkbenchError(
                 f"Config rebase {label} workspace changed before publication"
             )
+        if sha256_file(directory / "queue.jsonl") != queue_digest:
+            raise AuthoringWorkbenchError("Config rebase queue changed during capture")
 
 
 def _load_rebase_state(selection: _RebaseSelection) -> _RebaseState:
@@ -316,17 +328,23 @@ def _load_rebase_state(selection: _RebaseSelection) -> _RebaseState:
     target_payload = read_workspace_file_bytes(
         target_path, "config rebase target state"
     )
+    # The leases protect the two files independently, even when their bytes
+    # describe the same rows. Parse the captured bytes once per distinct queue.
+    source_queue = load_generation_queue_snapshot(
+        selection.source_queue, selection.source_queue_payload
+    )
+    target_queue = (
+        source_queue
+        if selection.target_queue_payload == selection.source_queue_payload
+        else load_generation_queue_snapshot(
+            selection.target_queue, selection.target_queue_payload
+        )
+    )
     source = _load_captured_rebase_state(
-        source_path,
-        source_payload,
-        selection.source_queue,
-        selection.source_queue_sha256,
+        source_path, source_payload, source_queue, selection.source_queue_sha256
     )
     target = _load_captured_rebase_state(
-        target_path,
-        target_payload,
-        selection.target_queue,
-        selection.target_queue_sha256,
+        target_path, target_payload, target_queue, selection.target_queue_sha256
     )
     if source.get("active") is not None or target.get("active") is not None:
         raise AuthoringWorkbenchError("Config rebase authority has an active attempt")
@@ -335,6 +353,7 @@ def _load_rebase_state(selection: _RebaseSelection) -> _RebaseState:
     ):
         raise AuthoringWorkbenchError("Config rebase source is incomplete")
     return _RebaseState(
+        source_queue,
         source_path,
         source_payload,
         hashlib.sha256(source_payload).hexdigest(),
@@ -347,19 +366,16 @@ def _load_rebase_state(selection: _RebaseSelection) -> _RebaseState:
 
 
 def _load_captured_rebase_state(
-    path: Path, payload: bytes, queue_path: Path, expected_queue_sha256: str
+    path: Path, payload: bytes, queue: VoiceGenerationQueue, queue_sha256: str
 ) -> JsonObject:
-    queue, queue_sha256 = load_stable_generation_queue(queue_path)
-    if queue_sha256 != expected_queue_sha256:
-        raise AuthoringWorkbenchError("Config rebase queue changed during capture")
     try:
         document = decode_generation_state_snapshot(payload)
     except (UnicodeDecodeError, ValueError) as error:
         raise BulkGenerationError(
             f"Unable to read generation state {path}: {error}"
         ) from error
-    return validate_generation_state_document(
-        document, path.parent, queue, queue_sha256
+    return load_generation_state_from_snapshot(
+        path, queue, queue_sha256, state_document=document
     )
 
 
@@ -447,7 +463,7 @@ def _project_terminal_state(
     state: _RebaseState,
     routes: _RebaseRouteSelection,
 ) -> tuple[JsonObject, list[JsonObject]]:
-    queue = _load_json_queue(selection.source_queue)
+    queue = {item.queue_id: item for item in state.source_queue.items}
     source_items = _object(
         state.source.get("items"), "Config rebase source state items"
     )
@@ -507,7 +523,6 @@ def _project_terminal_record(
         routes.known_role_reuse,
         source_item_sha256,
     )
-    audio_sha256 = _source_item_audio_sha256(selection.source_output, queue_id, result)
     source_live_fallback = result.get("live_fallback")
     projected = _project_source_item(
         result, exclude_live_fallback=source_live_fallback is not None
@@ -516,7 +531,6 @@ def _project_terminal_record(
         queue_id,
         result,
         projected,
-        audio_sha256,
         source_route,
         target_route,
         route_status,
@@ -568,31 +582,10 @@ def _projected_routes(
     return source_route, target_route
 
 
-def _source_item_audio_sha256(
-    source_output: Path, queue_id: str, result: Mapping[str, object]
-) -> str:
-    relative = safe_workspace_relative_path(
-        result.get("path"), f"Config rebase item {queue_id!r} WAV"
-    )
-    audio = contained_workspace_path(
-        source_output, relative, "Config rebase source WAV"
-    )
-    payload = read_workspace_file_bytes(audio, "config rebase source WAV")
-    digest = hashlib.sha256(payload).hexdigest()
-    if digest != require_workspace_sha256(
-        result.get("file_sha256"), f"Config rebase item {queue_id!r} WAV SHA-256"
-    ):
-        raise AuthoringWorkbenchError(
-            f"Config rebase source WAV changed for {queue_id!r}"
-        )
-    return digest
-
-
 def _terminal_rebase_record(
     queue_id: str,
     result: JsonObject,
     projected: JsonObject,
-    audio_sha256: str,
     source_route: Route,
     target_route: Route,
     route_status: str,
@@ -616,7 +609,9 @@ def _terminal_rebase_record(
         "queue_id": queue_id,
         "source_item_sha256": source_item_sha256,
         "projected_item_sha256": canonical_document_sha256(projected),
-        "audio_sha256": audio_sha256,
+        # State admission checked this digest. Staging verifies the exact
+        # bytes copied to the output or to the rejection history.
+        "audio_sha256": result["file_sha256"],
         "status": result["status"],
         "review_status": result["review_status"],
         "source_effective_character": source_route[0],
@@ -785,30 +780,16 @@ def _stage_pending_history(
     source_items = _object(
         source_state.get("items"), "Config rebase source state items"
     )
+    history = StagedWavs(destination, snapshots, error_type=AuthoringWorkbenchError)
     for record in records:
-        if record["successor_state"] != REBASE_PENDING_KNOWN_ROLE_REUSE:
-            continue
-        queue_id = _text(record.get("queue_id"), "Config rebase queue ID")
-        item = _object(
-            source_items[queue_id], f"Config rebase source item {queue_id!r}"
-        )
-        relative = safe_workspace_relative_path(
-            item.get("path"),
-            f"Config rebase pending-history {record['queue_id']!r} WAV",
-        )
-        source = contained_workspace_path(
-            source_output, relative, "Config rebase pending-history WAV"
-        )
-        target = contained_workspace_path(
-            destination, relative, "Config rebase pending-history WAV"
-        )
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(
-            read_workspace_file_bytes(source, "config rebase pending-history WAV")
-        )
-        snapshots.append(
-            (source, _text(record.get("audio_sha256"), "Config rebase audio SHA-256"))
-        )
+        if record["successor_state"] == REBASE_PENDING_KNOWN_ROLE_REUSE:
+            queue_id = _text(record.get("queue_id"), "Config rebase queue ID")
+            item = _object(
+                source_items[queue_id], f"Config rebase source item {queue_id!r}"
+            )
+            history.copy(
+                source_output, queue_id, item, label="Config rebase pending-history WAV"
+            )
 
 
 def _stage_rebase_output(
@@ -820,78 +801,18 @@ def _stage_rebase_output(
 ) -> None:
     output = staging / "generated-audio"
     output.mkdir()
-    rebased_ids = {
-        _text(record.get("queue_id"), "Config rebase queue ID") for record in records
-    }
-    _copy_projected_audio(
-        output,
-        projected_state,
-        selection.source_output,
-        selection.target_output,
-        rebased_ids,
-        snapshots,
-    )
+    staged = StagedWavs(output, snapshots, error_type=AuthoringWorkbenchError)
+    rebased_ids = {record["queue_id"] for record in records}
+    items = _object(projected_state.get("items"), "Config rebase projected state items")
+    for queue_id, result in items.items():
+        if isinstance(result, dict) and isinstance(result.get("path"), str):
+            source = (
+                selection.source_output
+                if queue_id in rebased_ids
+                else selection.target_output
+            )
+            staged.copy(source, queue_id, result, label="Config rebase WAV")
     write_generation_state(output / "generation-state.sqlite3", projected_state)
-    approved_manifest_entries(projected_state, output)
-
-
-def _copy_projected_audio(
-    output: Path,
-    projected_state: Mapping[str, object],
-    source_output: Path,
-    target_output: Path,
-    rebased_ids: set[str],
-    snapshots: Snapshots,
-) -> None:
-    path_owners: dict[str, str] = {}
-    projected_items = _object(
-        projected_state.get("items"), "Config rebase projected state items"
-    )
-    for queue_id, value in projected_items.items():
-        if not isinstance(value, dict) or not isinstance(value.get("path"), str):
-            continue
-        result = _object(value, f"Config rebase projected item {queue_id!r}")
-        _copy_projected_audio_item(
-            output,
-            source_output if queue_id in rebased_ids else target_output,
-            queue_id,
-            result,
-            path_owners,
-            snapshots,
-        )
-
-
-def _copy_projected_audio_item(
-    output: Path,
-    authority_output: Path,
-    queue_id: str,
-    result: JsonObject,
-    path_owners: dict[str, str],
-    snapshots: Snapshots,
-) -> None:
-    relative = safe_workspace_relative_path(
-        result["path"], f"Config rebase state item {queue_id!r} WAV"
-    )
-    previous = path_owners.setdefault(relative.as_posix(), queue_id)
-    if previous != queue_id:
-        raise AuthoringWorkbenchError(
-            f"Config rebase WAV path collides with {previous!r}"
-        )
-    source = contained_workspace_path(
-        authority_output, relative, "Config rebase state WAV"
-    )
-    payload = read_workspace_file_bytes(source, "config rebase state WAV")
-    digest = hashlib.sha256(payload).hexdigest()
-    if digest != require_workspace_sha256(
-        result.get("file_sha256"), f"Config rebase state item {queue_id!r} WAV SHA-256"
-    ):
-        raise AuthoringWorkbenchError(
-            f"Config rebase state WAV changed for {queue_id!r}"
-        )
-    target = contained_workspace_path(output, relative, "Config rebase output WAV")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(payload)
-    snapshots.append((source, digest))
 
 
 def _rebase_workspace_document(
@@ -920,13 +841,11 @@ def _rebase_workspace_document(
 def _validate_staged_rebase(
     staging: Path,
     workspace: JsonObject,
-    projected_state: JsonObject,
     snapshots: Snapshots,
     leases: Sequence[GenerationLease],
 ) -> None:
-    validate_config_rebase_workspace(staging, workspace, projected_state)
-    output = staging / "generated-audio"
-    load_generation_state(output / "generation-state.sqlite3", staging / "queue.jsonl")
+    # Read back the database and audit the staged recordings against the ledger.
+    validate_config_rebase_workspace(staging, workspace)
     _assert_rebase_snapshots(snapshots)
     for lease in leases:
         lease.assert_owned()
@@ -989,8 +908,28 @@ def validate_config_rebase_workspace(
     ledger = _validated_rebase_ledger(workspace)
     if ledger is None:
         return
+    root = Path(directory).resolve()
+    # Caller-supplied state may be a projection or a stale snapshot.
+    recordings_audited = state is None
+    if state is None:
+        state = load_generation_state(
+            root / "generated-audio/generation-state.sqlite3", root / "queue.jsonl"
+        )
+    _validate_rebase_items(
+        root, workspace, ledger, state, recordings_audited=recordings_audited
+    )
+
+
+def _validate_rebase_items(
+    directory: Path,
+    workspace: Mapping[str, object],
+    ledger: _ValidatedRebaseLedger,
+    state: JsonObject,
+    *,
+    recordings_audited: bool,
+) -> None:
     context = _rebase_validation_context(
-        Path(directory).resolve(), workspace, ledger, state
+        directory, workspace, ledger, state, recordings_audited=recordings_audited
     )
     records = ledger.document.get("items")
     if not isinstance(records, list) or not records:
@@ -1081,7 +1020,9 @@ def _rebase_validation_context(
     directory: Path,
     workspace: Mapping[str, object],
     ledger: _ValidatedRebaseLedger,
-    state: JsonObject | None,
+    state: JsonObject,
+    *,
+    recordings_audited: bool,
 ) -> _RebaseValidationContext:
     queue_path = directory / "queue.jsonl"
     if sha256_file(queue_path) != ledger.target_queue_sha256:
@@ -1122,14 +1063,10 @@ def _rebase_validation_context(
         ).get("items"),
         "Config rebase source state items",
     )
-    if state is None:
-        state = load_generation_state(
-            directory / "generated-audio" / "generation-state.sqlite3", queue_path
-        )
     state_items = _object(state.get("items"), "Config rebase state items")
     return _RebaseValidationContext(
         directory,
-        queue_path,
+        recordings_audited,
         source_root,
         source_items,
         state_items,
@@ -1472,12 +1409,12 @@ def _validate_rebase_current_projection(
     source_fallback = source_item.get("live_fallback")
     if source_fallback is not None:
         _validate_carried_live_fallback(
-            record, queue_id, current_item, source_item, extension, context.directory
+            record, queue_id, current_item, source_item, extension, context
         )
         return
     if current_item.get("live_fallback") is not None:
         _validate_rejected_live_fallback(
-            record, queue_id, current_item, source_item, extension, context.directory
+            record, queue_id, current_item, source_item, extension, context
         )
         return
     _validate_rebased_terminal_item(
@@ -1487,7 +1424,7 @@ def _validate_rebase_current_projection(
         source_item,
         extension,
         extensions.get(queue_id, {}),
-        context.directory,
+        context,
     )
 
 
@@ -1525,7 +1462,7 @@ def _validate_carried_live_fallback(
     current: JsonObject,
     source_item: JsonObject,
     extension: JsonObject,
-    directory: Path,
+    context: _RebaseValidationContext,
 ) -> None:
     expected = _project_source_item(source_item, exclude_live_fallback=True)
     expected["config_rebase"] = extension
@@ -1534,7 +1471,7 @@ def _validate_carried_live_fallback(
         raise AuthoringWorkbenchError(
             f"Config rebase carried live fallback changed for {queue_id!r}"
         )
-    _validate_rebase_current_audio(record, queue_id, current, directory)
+    _validate_rebase_current_audio(record, queue_id, current, context)
 
 
 def _validate_rejected_live_fallback(
@@ -1543,7 +1480,7 @@ def _validate_rejected_live_fallback(
     current: JsonObject,
     source_item: JsonObject,
     extension: JsonObject,
-    directory: Path,
+    context: _RebaseValidationContext,
 ) -> None:
     expected_base = _project_source_item(source_item, exclude_live_fallback=True)
     expected_base["config_rebase"] = extension
@@ -1567,7 +1504,7 @@ def _validate_rejected_live_fallback(
         raise AuthoringWorkbenchError(
             f"Config rebase item projection changed for {queue_id!r}"
         )
-    _validate_rebase_current_audio(record, queue_id, current, directory)
+    _validate_rebase_current_audio(record, queue_id, current, context)
 
 
 def _validate_rebased_terminal_item(
@@ -1577,7 +1514,7 @@ def _validate_rebased_terminal_item(
     source_item: JsonObject,
     extension: JsonObject,
     overlays: JsonObject,
-    directory: Path,
+    context: _RebaseValidationContext,
 ) -> None:
     if overlays and all(current.get(key) == value for key, value in overlays.items()):
         observed = current.get("config_rebase")
@@ -1603,7 +1540,7 @@ def _validate_rebased_terminal_item(
         raise AuthoringWorkbenchError(
             f"Config rebase item projection changed for {queue_id!r}"
         )
-    _validate_rebase_current_audio(record, queue_id, current, directory)
+    _validate_rebase_current_audio(record, queue_id, current, context)
 
 
 def _terminal_authority_changed(
@@ -1626,14 +1563,21 @@ def _validate_rebase_current_audio(
     record: Mapping[str, object],
     queue_id: str,
     current: Mapping[str, object],
-    directory: Path,
+    context: _RebaseValidationContext,
 ) -> None:
-    audio = contained_workspace_path(
-        directory / "generated-audio",
-        safe_workspace_relative_path(current.get("path"), "Config rebase WAV"),
-        "Config rebase WAV",
-    )
-    if not audio.is_file() or sha256_file(audio) != record["audio_sha256"]:
+    if context.recordings_audited and current.get("status") in (
+        "approved",
+        "generated",
+    ):
+        digest = current.get("file_sha256")
+    else:
+        audio = contained_workspace_path(
+            context.directory / "generated-audio",
+            safe_workspace_relative_path(current.get("path"), "Config rebase WAV"),
+            "Config rebase WAV",
+        )
+        digest = sha256_file(audio) if audio.is_file() else None
+    if digest != record["audio_sha256"]:
         raise AuthoringWorkbenchError(f"Config rebase WAV changed for {queue_id!r}")
 
 
@@ -1696,11 +1640,14 @@ def validate_config_rebase_publication_authority(
             raise BulkGenerationError(
                 "Config rebase state changed while publication was prepared"
             )
-        if workspace.get("config_rebase") is None:
+        ledger = _validated_rebase_ledger(workspace)
+        if ledger is None:
             raise BulkGenerationError(
                 "Config rebase state requires its canonical workspace ledger"
             )
-        validate_config_rebase_workspace(directory, workspace, current)
+        _validate_rebase_items(
+            directory, workspace, ledger, current, recordings_audited=True
+        )
     except AuthoringWorkbenchError as error:
         raise BulkGenerationError(str(error)) from error
 
@@ -2210,14 +2157,6 @@ def _text(value: object, label: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise AuthoringWorkbenchError(f"{label} is invalid")
     return value
-
-
-def _load_json_queue(path: str | Path) -> dict[str, VoiceGenerationQueueItem]:
-    try:
-        queue = VoiceGenerationQueue.load(path)
-    except Exception as error:
-        raise AuthoringWorkbenchError(str(error)) from error
-    return {item.queue_id: item for item in queue.items}
 
 
 __all__ = [

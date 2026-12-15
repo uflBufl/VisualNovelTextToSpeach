@@ -18,7 +18,6 @@ from vntts.authoring.authority import (
     capture_authority_file,
 )
 from vntts.authoring.bulk_generation import BulkGenerationError, process_is_alive
-from vntts.authoring.generation_manifest import approved_manifest_entries
 from vntts.authoring.generation_review import ReviewAuthority, assert_review_authorities
 from vntts.authoring.generation_state import write_generation_state
 from vntts.authoring.publication import (
@@ -672,47 +671,35 @@ def _stage_terminal_conflict_workspace(
     output.mkdir()
     target_state = copy.deepcopy(inputs.base_state)
     _generation_state_items(inputs.base_state)
-    path_owners = copy_generation_wavs(
+    staged = copy_generation_wavs(
         inputs.base_directory,
         output,
         inputs.base_state,
         base_snapshots,
         "Conflict merge base WAV",
         AuthoringWorkbenchError,
-        source_label="Base generation WAV",
     )
+    target_items = _generation_state_items(target_state)
     for ledger in selected.ledgers:
         queue_id = ledger["queue_id"]
         source_item = selected.items[queue_id]
         relative = safe_workspace_relative_path(
             source_item["path"], f"Conflict result {queue_id!r} path"
         )
-        previous = _generation_state_items(target_state).get(queue_id)
-        previous_path = previous.get("path") if isinstance(previous, dict) else None
-        if previous_path and previous_path != relative.as_posix():
-            previous_target = contained_workspace_path(
-                output,
-                safe_workspace_relative_path(previous_path, "Replaced conflict WAV"),
-                "Replaced conflict WAV",
-            )
-            if previous_target.is_file():
-                previous_target.unlink()
-        conflict_owner = path_owners.get(relative.as_posix())
-        if conflict_owner not in {None, queue_id}:
-            raise AuthoringWorkbenchError(
-                f"Terminal conflict WAV path collides with {conflict_owner!r}"
-            )
-        path_owners[relative.as_posix()] = queue_id
-        target = contained_workspace_path(
-            output, relative, "Resolved terminal conflict WAV"
+        audio = selected.audio[queue_id]
+        staged.replace(
+            queue_id,
+            target_items.get(queue_id),
+            relative,
+            audio.payload,
+            audio.sha256,
+            label="Terminal conflict WAV",
         )
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(selected.audio[queue_id].payload)
         copied = copy.deepcopy(source_item)
         copied["terminal_conflict_resolution"] = {
             key: value for key, value in ledger.items() if key != "queue_id"
         }
-        _generation_state_items(target_state)[queue_id] = copied
+        target_items[queue_id] = copied
     write_generation_state(output / "generation-state.sqlite3", target_state)
     workspace = copy.deepcopy(inputs.base_document)
     workspace.update(
@@ -724,10 +711,6 @@ def _stage_terminal_conflict_workspace(
         }
     )
     atomic_write_json(staging / "workspace.json", workspace, sort_keys=True)
-    try:
-        approved_manifest_entries(target_state, output)
-    except BulkGenerationError as error:
-        raise AuthoringWorkbenchError(str(error)) from error
     import_snapshot = load_workspace_json(
         staging / "provenance/import.json", "conflict merge import snapshot"
     )
