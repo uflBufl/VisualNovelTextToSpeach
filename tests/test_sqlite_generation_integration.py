@@ -34,6 +34,7 @@ from vntts.authoring.generation_state import (
 from vntts.authoring.missing_voice_policy import NARRATOR_ROLES, MissingVoicePolicy
 from vntts.document_identity import sha256_file
 from vntts.generation_database import read_state, state_path
+from vntts.moss_cpp_installation import moss_cpp_requested
 from vntts.pregeneration_generation import (
     OfflineGenerationError,
     OfflineGenerationWorker,
@@ -426,9 +427,10 @@ class SqliteGenerationIntegrationTest(unittest.TestCase):
             resumed = worker.generate(prepared, plan)
             self.assertEqual(resumed.generated, prepared.ready_items)
             self.assertEqual(len(backends), 2)
+            ending = ":" if moss_cpp_requested(plan.synthesis_model) else "."
             self.assertCountEqual(
                 [r.text for r in backends[-1].requests],
-                [*dialogue[2:], "Hotelier.", "Unknown."],
+                [*dialogue[2:], f"Hotelier{ending}", f"Unknown{ending}"],
             )
             state = load_generation_state(resumed.state, prepared.queue)
             self.assertEqual(
