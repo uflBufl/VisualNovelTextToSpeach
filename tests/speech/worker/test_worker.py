@@ -65,7 +65,7 @@ from vntts.speech.worker.server import (
     _module_health,
     worker_main,
 )
-from vntts.voices import CharacterVoice, CharacterVoiceRegistry
+from vntts.voices import CharacterVoice, CharacterVoiceRegistry, VoiceManifestError
 
 SYNTHETIC_RUNTIME_PATHS = (
     Path("/runtime").resolve(),
@@ -1734,6 +1734,128 @@ class FishBatchWorkerTests(unittest.TestCase):
                 self.assertIn("1 to 6 requests", document["error"])
                 worker.render_batch.assert_not_called()
 
+    def test_worker_reuses_registry_until_voice_configuration_changes(self):
+        observed = []
+        backends = []
+        voice = CharacterVoice("Ada", "ada", reference_transcript="Original words.")
+        initial = _serialize_registry(CharacterVoiceRegistry((voice,)))
+        revised = replace(voice, reference_transcript="Revised words.")
+        registry = CharacterVoiceRegistry((revised,))
+        revised_transcript = _serialize_registry(registry)
+        registry.set_assignment("Ada", "preset:alba")
+        revised_assignment = _serialize_registry(registry)
+
+        class ObservedBackend(FakeWorkerBackend):
+            def __init__(self, registry):
+                super().__init__(registry)
+                self.audio_cache = MagicMock()
+                backends.append(self)
+                observed.append(self.registry)
+
+            def configure_audio_cache(self, directory, max_entries):
+                observed.append(self.registry)
+
+            def prime(self, voice):
+                observed.append(self.registry)
+                return super().prime(voice)
+
+            def synthesis_key(self, request):
+                observed.append(self.registry)
+                return request.voice
+
+            def render(self, request):
+                observed.append(self.registry)
+                return super().render(request)
+
+            def render_batch(self, batch):
+                observed.append(self.registry)
+                render = super().render
+                return [render(lane).collect() for lane in batch]
+
+        incoming, outgoing = BytesIO(), BytesIO()
+        write_frame(
+            incoming,
+            {
+                "type": "initialize",
+                "backend": "fish-s2-pro",
+                "runtime_site": "/isolated/site-packages",
+                "registry": initial,
+                "options": {},
+            },
+        )
+        request = {
+            "voice": "Ada",
+            "text": "Same phrase.",
+            "generation_profile": "stable",
+            "cache_policy": "use",
+        }
+        cases = (
+            ("prime", initial, None, "primed"),
+            ("synthesis-key", initial, None, "synthesis-key"),
+            ("render", initial, None, "result"),
+            ("render-batch", initial, None, "result"),
+            ("render", initial, "bella", "result"),
+            ("fish-story-cache", initial, "bella", "fish-story-ready"),
+            ("fish-story-cache", revised_transcript, "bella", "fish-story-ready"),
+            ("render", revised_transcript, "bella", "result"),
+            ("render", revised_assignment, "bella", "result"),
+            ("render", initial, 42, "error"),
+        )
+        for index, (command, document, narrator, _) in enumerate(cases):
+            if command == "fish-story-cache":
+                payload = {"directory": "cache"}
+            elif command == "render-batch":
+                payload = {"requests": [request]}
+            else:
+                payload = request
+            write_frame(
+                incoming,
+                {
+                    "type": command,
+                    "request_id": str(index),
+                    "registry": document,
+                    "narrator_reference": narrator,
+                    **payload,
+                },
+            )
+        write_frame(incoming, {"type": "shutdown"})
+        incoming.seek(0)
+        self.assertEqual(
+            worker_main(
+                input_stream=incoming,
+                output_stream=outgoing,
+                backend_classes={"fish-s2-pro": ObservedBackend},
+                required_modules={"fish-s2-pro": ()},
+            ),
+            0,
+        )
+        outgoing.seek(0)
+        self.assertEqual(_read_frame(outgoing)[0]["type"], "health")
+        replies = []
+        while (frame := _read_frame(outgoing)) is not None:
+            reply, _ = frame
+            if reply["type"] not in {"chunk", "batch-lane"}:
+                replies.append(reply)
+        self.assertEqual(
+            [(reply["request_id"], reply["type"]) for reply in replies],
+            [(str(index), case[-1]) for index, case in enumerate(cases)],
+        )
+        self.assertEqual(replies[-1]["error_type"], "TTSConfigurationError")
+        self.assertIn("narrator_reference", replies[-1]["error"])
+        initialized, *unchanged, updated, transcribed, assigned = observed
+        for reused in unchanged:
+            self.assertIs(reused, initialized)
+        self.assertIs(updated, transcribed)
+        self.assertIsNot(transcribed, initialized)
+        self.assertEqual(transcribed.resolve("Ada"), revised)
+        self.assertIsNot(assigned, transcribed)
+        self.assertEqual(assigned.resolve("Ada").speaker, "alba")
+        (backend,) = backends
+        self.assertIs(backend.registry, assigned)
+        self.assertEqual(backend.narrator_reference, "bella")
+        # Narrator change, each handoff (including a transcript change), assignment.
+        self.assertEqual(backend.audio_cache.clear.call_count, 4)
+
     def test_worker_batch_frames_use_the_same_registry_and_independent_instructions(
         self,
     ):
@@ -2616,6 +2738,48 @@ print("worker-import-ready")
                 process_factory=lambda *args, **kwargs: process,
             )
         self.assertEqual(process.returncode, -15)
+
+    def test_worker_registry_follows_retargeted_external_reference(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            first, second = root / "first.wav", root / "second.wav"
+            first.write_bytes(b"first")
+            second.write_bytes(b"second")
+            link = root / "reference.wav"
+            symlink_or_skip(link, first)
+            registry = CharacterVoiceRegistry(
+                (CharacterVoice("Narrator", "ada", link),)
+            )
+            registry.set_assignment("Hero", "character:Narrator")
+            restored = _registry_from_document(_serialize_registry(registry))
+
+            self.assertEqual(restored.resolve("Hero").reference.read_bytes(), b"first")
+            link.unlink()
+            symlink_or_skip(link, second)
+            for role in ("Narrator", "Hero"):
+                self.assertEqual(
+                    restored.resolve(role).reference.read_bytes(), b"second"
+                )
+
+    def test_worker_registry_rejects_replaced_managed_reference_on_every_use(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            reference = root / "reference.wav"
+            reference.write_bytes(b"first")
+            voice = CharacterVoice("Ada", "ada", reference, reference_root=root)
+            registry = CharacterVoiceRegistry((voice,))
+            registry.set_assignment("Hero", "character:Ada")
+            document = _serialize_registry(registry)
+            restored = _registry_from_document(document)
+            self.assertEqual(restored.resolve("Hero"), voice)
+
+            other = root / "other.wav"
+            reference.rename(other)
+            symlink_or_skip(reference, other)
+            for worker_registry in (restored, _registry_from_document(document)):
+                for role in ("Ada", "Hero"):
+                    with self.assertRaisesRegex(VoiceManifestError, "symlink"):
+                        worker_registry.resolve(role)
 
     def test_registry_serializes_voice_and_assignment_with_same_fields(self):
         with TemporaryDirectory() as directory:

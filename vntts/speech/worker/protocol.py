@@ -347,8 +347,10 @@ def _serialize_registry(
 
 
 def _voice_from_document(value: VoiceDocument) -> CharacterVoice:
+    # Keep the original paths for the lifetime of the registry. Resolving links
+    # here would pin their old targets and hide them from ownership checks.
     references = tuple(
-        Path(item).expanduser().resolve() for item in value["references"]
+        Path(item).expanduser().absolute() for item in value["references"]
     )
     reference_root = value["reference_root"]
     return CharacterVoice(
@@ -360,7 +362,7 @@ def _voice_from_document(value: VoiceDocument) -> CharacterVoice:
         reference_root=(
             None
             if reference_root is None
-            else Path(reference_root).expanduser().resolve()
+            else Path(reference_root).expanduser().absolute()
         ),
     )
 

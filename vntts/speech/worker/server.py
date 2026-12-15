@@ -299,6 +299,9 @@ def worker_main(
         if not _is_worker_backend(candidate):
             raise TTSConfigurationError("Speech worker backend is malformed")
         backend = candidate
+        # A factory may return a preconfigured backend. Start it on the snapshot
+        # that subsequent commands will be compared against.
+        backend.registry = registry
         write_frame(
             protocol_out,
             {
@@ -318,8 +321,6 @@ def worker_main(
                 return 0
             request_id = command.get("request_id")
             try:
-                next_registry = _registry_document(command["registry"])
-                backend.registry = _registry_from_document(next_registry)
                 narrator_reference = command.get("narrator_reference")
                 if narrator_reference is not None and not isinstance(
                     narrator_reference, (str, Path)
@@ -327,13 +328,28 @@ def worker_main(
                     raise TTSConfigurationError(
                         "Speech worker narrator_reference must be text or a path"
                     )
+                # The host sends a full snapshot, including the active transcripts.
+                # Compare it before decoding voices or touching the filesystem.
+                incoming = command["registry"]
+                next_registry = (
+                    registry_document
+                    if incoming == registry_document
+                    else _registry_document(incoming)
+                )
+                registry_changed = next_registry != registry_document
+                if registry_changed:
+                    backend.registry = _registry_from_document(next_registry)
+                    registry_document = next_registry
+                story_handoff = (
+                    command_type == "fish-story-cache" and backend_name == "fish-s2-pro"
+                )
                 if (
-                    next_registry != registry_document
+                    registry_changed
                     or narrator_reference != backend.narrator_reference
+                    or story_handoff
                 ):
                     clear_voice_memory_caches(backend)
-                registry_document = next_registry
-                backend.narrator_reference = narrator_reference
+                    backend.narrator_reference = narrator_reference
                 if command_type in {"render", "synthesis-key"}:
                     request = _synthesis_request_from_document(
                         command, backend_name, cancelled
@@ -431,12 +447,8 @@ def worker_main(
                     write_frame(
                         protocol_out, {"type": "result", "request_id": request_id}
                     )
-                elif (
-                    command_type == "fish-story-cache" and backend_name == "fish-s2-pro"
-                ):
+                elif story_handoff:
                     # The preview and story use different disk stores and policies.
-                    # Run this on the model thread after any cancelled preview.
-                    clear_voice_memory_caches(backend)
                     from vntts.speech.backends.fish.backend import (
                         FishTTSVoiceRouterBackend,
                     )

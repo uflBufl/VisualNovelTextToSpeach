@@ -6,7 +6,7 @@
 
 ## Stories generation performance
 
-- [ ] Reuse unchanged registries in the standard speech worker. The cost on saved Stories comes mostly from resolving every reference and root in `_registry_from_document`. Cover prime, synthesis-key, render and batch requests. Preserve active transcripts, reassignment, reference ownership after symlink changes and cache isolation during Fish handoff.
+- [ ] Reuse the selected voice and its resolved reference within each Fish and Qwen conditioning request. Fish should only look up the narrator when needed. Check equivalent MOSS path resolution before hashing. Compare ownership checks and cache keys on saved Stories, including reassignment, explicit narrator overrides, ambiguous transcripts and replaced WAVs.
 - [ ] On Windows, profile repeated SQLite opens during selected generation. Only retain a connection if an in-place restore can be detected even when file size, mtime and the SQLite header are unchanged. Verify with a replaced cancellation record.
 - [ ] Share one manifest and failure-reference binding between registry and queue overrides in workspace carry-forward, config rebase and failed-control carry. `_workspace_generation_provenance` still parses the same manifest twice. Reuse typed entries in `workspace_inspection._load_voice_routing`. Test reference containment, exact queue overrides, legacy rejection and unchanged provenance.
 - [ ] For local model directories, measure duplicate reads in `sha256_control_path` and `_control_directory_files` within one snapshot. Derive the tree digest from a single inventory where safe. Preserve the check across engine startup and verify changes during enumeration, empty trees, Unicode and file replacement.
