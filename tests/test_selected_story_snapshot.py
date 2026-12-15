@@ -4,7 +4,7 @@ import json
 import os
 import sqlite3
 import unittest
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -346,7 +346,7 @@ class SelectedStorySnapshotTest(unittest.TestCase):
             ),
         ):
             inspect_story_index(self.source)
-            with sqlite3.connect(catalog) as connection:
+            with closing(sqlite3.connect(catalog)) as connection, connection:
                 connection.execute(
                     "UPDATE record_locations SET row_sha256 = ? WHERE line_id = 'later'",
                     ("0" * 64,),
