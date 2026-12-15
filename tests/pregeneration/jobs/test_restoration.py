@@ -38,6 +38,54 @@ class StoryRestorationTest(unittest.TestCase):
             [call(self.content, ("main-1",)), call(other, ()), call(other, ())],
         )
 
+    def test_returning_to_a_revision_saves_its_own_unsaved_selection(self):
+        updated = replace(self.content, story_index_sha256="b" * 64)
+        for selected in (("main-1",), ()):
+            with self.subTest(selected=selected):
+                store = Mock()
+                store.selection_for_content.return_value = ("rhiannon",)
+                selections = StorySelections(store)
+                selections.restore(self.content, ())
+                selections.remember(self.content, selected)
+                selections.carry(updated, (self.content,))
+                selections.remember(updated, ("rhiannon",))
+                selections.carry(self.content, (updated,))
+                self.assertEqual(selections.restore(self.content, ()), set(selected))
+                selections.save()
+                store.save_selection.assert_called_once_with(self.content, selected)
+
+    def test_revision_changes_only_suspend_edits_for_the_same_path(self):
+        updated = replace(self.content, story_index_sha256="b" * 64)
+        other = replace(
+            self.content,
+            story_index=self.content.story_index.with_name("other.jsonl"),
+            story_index_sha256="c" * 64,
+        )
+        self.selections.remember(self.content, ("main-1",))
+        self.selections.remember(other, ("rhiannon",))
+        self.selections.carry(updated, (other, self.content))
+        self.selections.save()
+        self.assertEqual(
+            self.store.save_selection.call_args_list,
+            [call(other, ("rhiannon",)), call(updated, ("main-1",))],
+        )
+
+        self.store.save_selection.reset_mock()
+        self.selections.carry(self.content, (other, updated))
+        self.selections.save()
+        self.store.save_selection.assert_called_once_with(self.content, ("main-1",))
+
+    def test_returning_to_saved_revision_does_not_replace_its_selection(self):
+        updated = replace(self.content, story_index_sha256="b" * 64)
+        self.store.selection_for_content.return_value = ("main-1",)
+        self.selections.restore(self.content, ())
+        self.selections.carry(updated, (self.content,))
+        self.selections.remember(updated, ())
+        self.selections.carry(self.content, (updated,))
+        self.assertEqual(self.selections.restore(self.content, ()), {"main-1"})
+        self.selections.save()
+        self.store.save_selection.assert_not_called()
+
     def test_cancel_after_review_does_not_update_the_catalog(self):
         cancel = Event()
         selection = self.content.selections[0]

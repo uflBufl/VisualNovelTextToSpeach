@@ -34,9 +34,8 @@ class StorySelections:
 
     store: PregenerationJobStore
     _drafts: dict[str, set[str]] = field(default_factory=dict, init=False)
-    _pending: dict[str, tuple[GameContent, tuple[str, ...]]] = field(
-        default_factory=dict, init=False
-    )
+    # A replaced revision keeps its unsaved edit without a current source to write.
+    _pending: dict[str, GameContent | None] = field(default_factory=dict, init=False)
 
     def has_draft(self, content: GameContent) -> bool:
         return content.story_index_sha256 in self._drafts
@@ -59,19 +58,25 @@ class StorySelections:
         key = content.story_index_sha256
         ids = set(selected)
         if ids != self._drafts.get(key):
-            self._pending[key] = (content, selected)
+            self._pending[key] = content
             self._drafts[key] = ids
 
     def save(self) -> None:
-        for checksum, (content, selected) in tuple(self._pending.items()):
-            self.store.save_selection(content, selected)
+        for checksum, content in tuple(self._pending.items()):
+            if content is None:
+                continue
+            self.store.save_selection(
+                content, _selected_ids(content, self._drafts[checksum])
+            )
             del self._pending[checksum]
 
     def discard_pending(self) -> None:
         self._pending.clear()
 
     def carry(self, content: GameContent, sources: Sequence[GameContent]) -> set[str]:
-        pending = (draft for draft, _selected in self._pending.values())
+        if content.story_index_sha256 in self._pending:
+            self._pending[content.story_index_sha256] = content
+        pending = (draft for draft in self._pending.values() if draft is not None)
         previous = next(
             (
                 source
@@ -85,17 +90,20 @@ class StorySelections:
         if previous is None:
             return set()
         previous_checksum = previous.story_index_sha256
-        self._pending.pop(previous_checksum, None)
+        if previous_checksum in self._pending:
+            self._pending[previous_checksum] = None
         if content.story_index_sha256 in self._drafts:
             return set()
         previous_ids = self._drafts[previous_checksum]
-        selected = tuple(
-            selection.selection_id
-            for selection in content.selections
-            if selection.selection_id in previous_ids
-        )
+        selected = _selected_ids(content, previous_ids)
         self.remember(content, selected)
         return previous_ids.difference(selected)
+
+
+def _selected_ids(content: GameContent, draft: set[str]) -> tuple[str, ...]:
+    return tuple(
+        item.selection_id for item in content.selections if item.selection_id in draft
+    )
 
 
 def refresh_story_job(

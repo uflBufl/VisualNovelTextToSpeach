@@ -3240,17 +3240,17 @@ def _render_stories(
             dialog.selection_panel.stories.item(1).setCheckState(
                 0, Qt.CheckState.Checked
             )
-            dialog.selections.discard_pending()
+            dialog.story_selection.drafts.discard_pending()
             dialog.continue_button.setFocus()
             return dialog
 
         dialog._job = dialog.job_store.create_or_resume(
             content, ("chapter-7", "chapter-8")
         )
-        dialog.selections.adopt(
+        dialog.story_selection.drafts.adopt(
             content.story_index_sha256, dialog._job.selected_story_ids
         )
-        dialog._populate_stories(content)
+        dialog.story_selection.populate(content)
         if state.startswith("confirmation"):
             dialog.step.setText("Choose voices")
             centurion = VoiceCandidate(

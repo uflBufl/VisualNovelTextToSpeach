@@ -456,9 +456,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             dialog.show()
             self.assertFalse(dialog.close())
             with (
-                patch.object(
-                    dialog, "_save_story_selection_drafts", return_value=False
-                ),
+                patch.object(dialog.story_selection, "save", return_value=False),
                 patch(
                     "vntts.pregeneration.ui.dialog.QMessageBox.question",
                     return_value=QMessageBox.StandardButton.Cancel,
@@ -523,8 +521,8 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 self.assertFalse(dialog.close())
                 with (
                     patch.object(
-                        dialog,
-                        "_save_story_selection_drafts",
+                        dialog.story_selection,
+                        "save",
                         return_value=save_selection,
                     ),
                     patch(
@@ -802,9 +800,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                         if failure == "rollback"
                         else None,
                     ),
-                    patch.object(
-                        dialog, "_save_story_selection_drafts", return_value=False
-                    ),
+                    patch.object(dialog.story_selection, "save", return_value=False),
                     patch.object(
                         QMessageBox,
                         "question",
@@ -2392,7 +2388,10 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertFalse(combined.progress_panel.failures.failures)
             self.assertTrue(combined.progress_panel.failures.isHidden())
             self.assertEqual(
-                combined._audio_index.entries[chapter.selection_id][0].live, 0
+                combined.story_selection.audio_index.entries[chapter.selection_id][
+                    0
+                ].live,
+                0,
             )
             combined.close()
         latest = reopen((chapter.selection_id,))
@@ -2437,8 +2436,12 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
         self.assertEqual(
             dialog.progress_panel.results_summary.counts["Fallback to live TTS"], 0
         )
-        self.assertEqual(dialog._audio_index.entries[chapter.selection_id][0].live, 0)
-        self.assertEqual(dialog._audio_index.entries[other.selection_id][0].live, 1)
+        self.assertEqual(
+            dialog.story_selection.audio_index.entries[chapter.selection_id][0].live, 0
+        )
+        self.assertEqual(
+            dialog.story_selection.audio_index.entries[other.selection_id][0].live, 1
+        )
         dialog.close()
 
     def test_cumulative_pack_reviews_and_retakes_use_each_original_queue(self):
@@ -3178,7 +3181,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                     for row in range(second.selection_panel.stories.count())
                 )
             )
-            self.assertFalse(second.audio_index_runner.active)
+            self.assertFalse(second.story_selection.index_runner.active)
             with (
                 patch.object(resumed, "generate", wraps=resumed.generate) as generate,
                 patch.object(
