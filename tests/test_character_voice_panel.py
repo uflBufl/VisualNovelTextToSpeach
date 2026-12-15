@@ -139,6 +139,10 @@ class CharacterVoicePanelTest(unittest.TestCase):
                         np.zeros((4, 1), dtype=np.float32), 24_000
                     )
                     pcm.play.return_value = 1
+                    # The Qt timer may poll while the preview tasks drain.
+                    pcm.snapshot.return_value = PlaybackSnapshot(
+                        1, 1, 4, True, True, False, False, None
+                    )
                     player = QtPcmPlayer(player_factory=lambda: pcm)
                     self.addCleanup(player.deleteLater)
                     self.panel.player = player
@@ -156,6 +160,8 @@ class CharacterVoicePanelTest(unittest.TestCase):
                     )
                     action.click()
                     self.run_tasks()
+                    player._poll()
+                    self.assertIsNotNone(self.panel._playing_source)
                     message = "Audio output disconnected"
                     if failure == "output":
                         pcm.snapshot.return_value = PlaybackSnapshot(
