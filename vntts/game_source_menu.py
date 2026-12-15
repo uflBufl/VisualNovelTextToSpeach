@@ -21,9 +21,7 @@ class GameSourceMenu(QMenu):
         self._search_action.setDefaultWidget(self.search)
         self.addAction(self._search_action)
         self._sources = QActionGroup(self)
-        self._sources.triggered.connect(
-            lambda action: self.source_selected.emit(action.data())
-        )
+        self._sources.triggered.connect(self._select_source)
         self._separator = self.addSeparator()
         self._search_action.setVisible(False)
         self.setToolTipsVisible(True)
@@ -41,13 +39,15 @@ class GameSourceMenu(QMenu):
             title = source.display_name
             if names[title] > 1:
                 title = f"{title} ({source.story_index})"
-            action = QAction(title.replace("&", "&&"), self)
+            action = self._sources.addAction(title.replace("&", "&&"))
             action.setData(source)
             action.setCheckable(True)
-            self._sources.addAction(action)
             self.insertAction(self._separator, action)
         self._search_action.setVisible(len(sources) > 1)
         self.search.clear()
+
+    def _select_source(self, action: QAction) -> None:
+        self.source_selected.emit(action.data())
 
     def select(self, source: GameContent | None) -> None:
         for action in self._sources.actions():

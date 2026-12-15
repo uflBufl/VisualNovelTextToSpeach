@@ -1641,6 +1641,31 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog.continue_button.click()
             confirm.assert_called_once()
 
+    def test_refresh_replaces_the_source_groups_native_actions(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        content = inspect_story_index(write_story_index(root / "content"))
+        dialog = OfflineAudioPreparationDialog(
+            AppSettings(),
+            discovery=lambda: ContentDiscovery((content,)),
+            job_store=PregenerationJobStore(root / "jobs"),
+            thread_pool=ManualThreadPool(),
+        )
+        self.addCleanup(dialog.deleteLater)
+        (old,) = self._source_actions(dialog)
+        group = old.actionGroup()
+        self.assertIsNotNone(group)
+        self.assertIs(old.parent(), group)
+        destroyed = Mock()
+        old.destroyed.connect(destroyed)
+        dialog.sources.refresh()
+        (current,) = self._source_actions(dialog)
+        self.assertEqual(group.actions(), [current])
+        self.assertIs(current.parent(), group)
+        flush_deferred_deletes()
+        destroyed.assert_called_once()
+        self.assertIs(current.data(), content)
+        self.assertTrue(current.isChecked())
+
     def test_source_menu_preserves_story_selection_and_switches_sources(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
