@@ -5201,7 +5201,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertTrue(dialog.continue_button.isEnabled())
             self.assertTrue(dialog.play_ready_button.isEnabled())
 
-            dialog.sequence_runner.start(lambda: None)
+            dialog.reading.runner.start(lambda: None)
             self.assertFalse(dialog.close())
             self.assertFalse(dialog.continue_button.isEnabled())
             self.assertFalse(dialog.progress_panel.change_selection.isEnabled())
@@ -5264,18 +5264,16 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         dialog._job = dialog.job_store.create_or_resume(
             content, dialog.selected_story_ids()
         )
-        dialog._generation_input = Mock(progress_items=3)
+        _job, source, _generated, _items = fixture(root / "runtime")
+        dialog._generation_input = replace(source, story_index=content.story_index)
         dialog.workflow.stage = PreparationStage.GENERATING
         dialog._start_generation_progress()
-        with patch.object(
-            dialog, "runtime_playback_settings", return_value=AppSettings()
-        ):
-            dialog.progress.report_finished(
-                OfflineGenerationProgress(
-                    generated=1, ready_line_ids=content.selections[1].line_ids
-                ),
-                None,
-            )
+        dialog.progress.report_finished(
+            OfflineGenerationProgress(
+                generated=1, ready_line_ids=content.selections[1].line_ids
+            ),
+            None,
+        )
         dialog.progress.report_finished(None, OSError("old report error"))
         self.assertIn("old report error", dialog.progress_panel.timing.toolTip())
         self.assertTrue(dialog.play_ready_button.isEnabled())
@@ -5286,6 +5284,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         with patch.object(dialog.voices, "queue") as queue:
             dialog._save_selection()
             queue.assert_called_once()
+        self.assertIsNone(dialog.runtime_playback_settings())
         self.assertFalse(dialog._story_readiness().has_snapshot)
         self.assertEqual(
             dialog.progress_panel.story_readiness.topLevelItem(0).text(1), "-"

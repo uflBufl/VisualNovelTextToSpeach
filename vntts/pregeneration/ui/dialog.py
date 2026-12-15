@@ -63,7 +63,6 @@ from vntts.pregeneration.jobs.recovery import (
     OfflineRecoveryResult,
     OfflineRecoveryWorker,
 )
-from vntts.pregeneration.jobs.sequence import prepare_runtime_sequence
 from vntts.pregeneration.jobs.setup import (
     ContentDiscovery,
     GameContent,
@@ -104,6 +103,7 @@ from vntts.pregeneration.ui.generation_run import GenerationRunController
 from vntts.pregeneration.ui.library import StorySelectionPanel
 from vntts.pregeneration.ui.narrator import NarratorController
 from vntts.pregeneration.ui.progress import GenerationProgressPanel, StoryReadiness
+from vntts.pregeneration.ui.story_reading import StoryReadingController
 from vntts.pregeneration.ui.story_selection import (
     SelectionState,
     StorySelectionController,
@@ -112,10 +112,7 @@ from vntts.pregeneration.ui.voice_planning import VoicePlanningController
 from vntts.pregeneration.ui.voice_preview import StoryVoicePreview
 from vntts.pregeneration.ui.voice_review import VoiceReview
 from vntts.preview_content_advisor import PreviewContentAdvisor
-from vntts.reading.sequence.status import (
-    PreparedSequenceResult,
-    SequenceUnavailableReason,
-)
+from vntts.reading.sequence.status import SequenceUnavailableReason
 from vntts.release_backends import speech_model_profile, speech_model_selection
 from vntts.settings import AppSettings, restart_required_setting_changes
 from vntts.speech.presentation import speech_model_label
@@ -203,7 +200,6 @@ class OfflineAudioPreparationDialog(QDialog):
         self.game_narrator_chooser = game_narrator_chooser
         self._initialize_task_runners(audition_service, thread_pool)
         self._initialize_state()
-        self.readingLineObserved.connect(self._reading_line_observed)
         self._configure_window()
         self.selection_panel = StorySelectionPanel(self.model_setup)
         pool = self.input_runner.thread_pool
@@ -218,11 +214,27 @@ class OfflineAudioPreparationDialog(QDialog):
             current_input=self.generation_input,
             thread_pool=pool,
         )
+        self.play_ready_button = QPushButton("Read")
+        self.play_ready_button.setProperty("mainAction", True)
+        set_action_icon(self.play_ready_button, "play")
+        self.reading = StoryReadingController(
+            self.play_ready_button,
+            self.workflow,
+            pipeline=self.generation,
+            current_input=self.generation_input,
+            current_pack=self.pack_result,
+            thread_pool=pool,
+        )
+        self.reading.runner.activeChanged.connect(self.activityChanged)
+        self.reading.requested.connect(self.readingRequested)
+        self.reading.positionChanged.connect(self._refresh_story_statuses)
+        self.reading.stopReady.connect(self._sequence_stopped)
+        self.readingLineObserved.connect(self.reading.observe_line)
         self.audio_run = GenerationRunController(
             self.progress,
             self.workflow,
             pipeline=self.generation,
-            sequence=self._sequence_handoff_result,
+            sequence=self.reading.sequence_result,
             thread_pool=pool,
         )
         self.audio_run.runner.activeChanged.connect(self.activityChanged)
@@ -367,18 +379,13 @@ class OfflineAudioPreparationDialog(QDialog):
         )
         self.input_runner = LatestTaskRunner(self, thread_pool=thread_pool)
         self.input_runner.finished.connect(self._generation_input_finished)
-        self.sequence_runner = LatestTaskRunner(self, thread_pool=thread_pool)
-        self.sequence_runner.finished.connect(self._prepared_sequence_finished)
-        for runner in (self.input_runner, self.sequence_runner):
-            runner.activeChanged.connect(self.activityChanged)
+        self.input_runner.activeChanged.connect(self.activityChanged)
 
     def _initialize_state(self) -> None:
-        self._reading_line_id: str | None = None
         self.voice_cancel_event = Event()
         self.workflow = PreparationState()
         self._job: PregenerationJob | None = None
         self._generation_input: PregenerationInput | None = None
-        self._prepared_sequence_result: PreparedSequenceResult | None = None
         self._generation_configuration: tuple[AppSettings, str | None] | None = None
         self._resume_error_details = ""
 
@@ -460,10 +467,6 @@ class OfflineAudioPreparationDialog(QDialog):
             "Cancel and resume consequence"
         )
         self.progress_cancel_consequence.setWordWrap(True)
-        self.play_ready_button = QPushButton("Read")
-        self.play_ready_button.setProperty("mainAction", True)
-        set_action_icon(self.play_ready_button, "play")
-        self.play_ready_button.clicked.connect(self._request_progress_reading)
 
     def _connect_progress(self) -> None:
         self.decoderProgress.connect(self.progress.decoder_progress)
@@ -473,11 +476,6 @@ class OfflineAudioPreparationDialog(QDialog):
         self.progress_panel.change_selection.clicked.connect(
             self._return_to_story_selection
         )
-
-    def _request_progress_reading(self) -> None:
-        # Only in-progress audio needs a temporary connection to this job.
-        # Normal Reading discovers saved audio, including reopened results.
-        self.readingRequested.emit(self.results.pack is None)
 
     def set_reading_status(self, message: str) -> None:
         self.reading_status.setText(message)
@@ -692,14 +690,12 @@ class OfflineAudioPreparationDialog(QDialog):
         if self.has_pending_work():
             return
         self._reset_job_progress()
-        self.clear_reading_position()
+        self._discard_generation_input()
         self.previews.stop_reference()
         self.progress_panel.failures.stop()
         self._clear_resume_error()
         self.voices.reset()
-        self._prepared_sequence_result = None
         self._generation_configuration = None
-        self._generation_input = None
         self._set_progress_visible(False)
         self.content_scroll.hide()
         self.selection_panel.show()
@@ -989,67 +985,22 @@ class OfflineAudioPreparationDialog(QDialog):
     def generation_input(self) -> PregenerationInput | None:
         return self._generation_input
 
-    def runtime_playback_settings(self) -> AppSettings | None:
-        generation_input = self._generation_input
-        if generation_input is None or self.generation.preparing_output.is_set():
-            return None
-        state_path = runtime_generation_state_path(generation_input)
-        if not state_path.is_file():
-            return None
-        sequence = self._sequence_handoff_result()
-        context_plan = (
-            generation_input.directory / "live-sequence.json"
-            if generation_input.fish_context_plan_sha256 is not None
-            and sequence.reason != SequenceUnavailableReason.INVALID_PLAN
-            else None
-        )
-        reading_plan = sequence.plan or context_plan
-        return self.settings.updated(
-            game_pack=None,
-            story_index=str(generation_input.story_index),
-            voice_manifest=str(generation_input.voice_manifest),
-            live_sequence_plan=str(reading_plan) if reading_plan is not None else None,
-            live_sequence_mode=(
-                "audio-auto"
-                if sequence.plan is not None and self.settings.auto_advance_enabled
-                else "off"
-            ),
-            live_speaker_corpus=None,
-            generated_audio_manifest=str(state_path),
-            audio_source_policy=self.playback_settings.audio_source_policy,
-            speech_rate_percent=100,
-            force_live_narrator=False,
-        )
+    def _discard_generation_input(self) -> None:
+        self._generation_input = None
+        self.reading.discard_sequence()
+        self.reading.clear_reading_position()
 
-    def _sequence_handoff_result(self) -> PreparedSequenceResult:
-        if self._prepared_sequence_result is not None:
-            return self._prepared_sequence_result
-        return PreparedSequenceResult(
-            reason=(
-                SequenceUnavailableReason.NOT_READY
-                if self.sequence_runner.active
-                else None
-            )
-        )
+    def runtime_playback_settings(self) -> AppSettings | None:
+        return self.reading.runtime_settings(self.settings, self.playback_settings)
 
     def runtime_sequence_unavailable_reason(self) -> SequenceUnavailableReason | None:
-        return self._sequence_handoff_result().reason
+        return self.reading.sequence_result().reason
 
     def prioritize_line(self, line_id: str, text_sha256: str) -> bool:
-        return self.generation.recovery.prioritize_line(line_id, text_sha256)
-
-    def _reading_line_observed(self, line_id: str, text_sha256: str) -> None:
-        self.generation.recovery.observe_reading_line(line_id, text_sha256)
-        if line_id == self._reading_line_id:
-            return
-        self._reading_line_id = line_id
-        self._refresh_story_statuses()
+        return self.reading.prioritize_line(line_id, text_sha256)
 
     def clear_reading_position(self) -> None:
-        self.generation.recovery.clear_reading_position()
-        if self._reading_line_id is not None:
-            self._reading_line_id = None
-            self._refresh_story_statuses()
+        self.reading.clear_reading_position()
 
     def generation_result(self) -> OfflineGenerationResult | None:
         return self.audio_run.generation
@@ -1212,34 +1163,14 @@ class OfflineAudioPreparationDialog(QDialog):
         )
         self.cancel_button.setToolTip(cancel_detail)
         self.cancel_button.setAccessibleDescription(cancel_detail)
-        self.play_ready_button.setAccessibleName("Start reading selected story")
-        self.play_ready_button.setAccessibleDescription(
-            "Start reading while audio is generated in the background"
-        )
-        self.play_ready_button.setToolTip(
-            "Read while generation continues. Playback may pause for unfinished lines."
-        )
-        self.play_ready_button.show()
-        self.play_ready_button.setEnabled(False)
+        self.reading.show_generation()
         self.progress.start_generation(self.voices.changes)
 
     def _update_progress_reading(self, progress: OfflineGenerationProgress) -> None:
+        self.reading.update_progress(progress, self._job, self.current_content())
         if not progress.available:
-            self.play_ready_button.setEnabled(False)
             self._render_progress_story_readiness()
             return
-        ready = set(progress.ready_line_ids)
-        selected = set(self._job.selected_story_ids) if self._job is not None else set()
-        content = self.current_content()
-        has_audio = any(
-            line_id in ready
-            for selection in (content.selections if content is not None else ())
-            if not selected or selection.selection_id in selected
-            for line_id in selection.line_ids
-        )
-        self.play_ready_button.setEnabled(
-            has_audio and self.runtime_playback_settings() is not None
-        )
         self._refresh_story_statuses()
         self._emit_task_progress()
 
@@ -1272,12 +1203,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.progress_panel.clear_counts()
         self._show_phase("Audio saved", "", "")
         self.continue_button.hide()
-        self.play_ready_button.show()
-        self.play_ready_button.setEnabled(True)
-        self.play_ready_button.setAccessibleName("Start reading")
-        description = "Start Reading with your current settings."
-        self.play_ready_button.setAccessibleDescription(description)
-        self.play_ready_button.setToolTip(description)
+        self.reading.show_results()
         self._set_cancel_action(close=True)
         self.cancel_button.setEnabled(True)
         self.cancel_button.setDefault(True)
@@ -1308,7 +1234,7 @@ class OfflineAudioPreparationDialog(QDialog):
         )
         return StoryReadiness(
             ready=ready,
-            reading_line_id=self._reading_line_id,
+            reading_line_id=self.reading.line_id,
             reported=self.results.pack is not None
             or (snapshot is not None and snapshot.available),
             has_snapshot=snapshot is not None,
@@ -1416,6 +1342,8 @@ class OfflineAudioPreparationDialog(QDialog):
             )
             self._set_resume_error("Unable to save preparation", error)
             return
+        if self._generation_input is not None:
+            self._discard_generation_input()
         self.preparationRequested.emit()
         self._generation_configuration = None
         self.story_selection.stories_with_jobs.update(self._job.selected_story_ids)
@@ -1520,9 +1448,8 @@ class OfflineAudioPreparationDialog(QDialog):
 
     def _replan_voice_choices(self, *, ignore_decisions: bool = False) -> None:
         self.previews.summary.pause_preparation()
-        self.clear_reading_position()
+        self._discard_generation_input()
         self._generation_configuration = None
-        self._generation_input = None
         self.voices.begin(editing=True, rematch=ignore_decisions)
         self.voice_cancel_event.clear()
         self.continue_button.setEnabled(False)
@@ -1543,11 +1470,8 @@ class OfflineAudioPreparationDialog(QDialog):
     def _start_generation_input(self, plan: VoicePlan) -> None:
         job = self._job
         show_confirmation = self.voices.begin_inputs()
-        self.clear_reading_position()
-        self._generation_input = None
+        self._discard_generation_input()
         self.progress_panel.failures.set_input(None)
-        self.sequence_runner.cancel()
-        self._prepared_sequence_result = None
         if self.selection_panel.stories.isEnabled():
             self._set_import_controls(False)
         self._set_cancel_action("Cancel preparation")
@@ -1600,9 +1524,10 @@ class OfflineAudioPreparationDialog(QDialog):
         assert _is_generation_input_result(prepared)
         generation_input, self.voices.changes = prepared
         self._generation_input = generation_input
-        self._start_prepared_sequence(generation_input)
         assert self._job is not None
         assert self.voices.plan is not None
+        if self._job.provider_id == self.importer.provider_id:
+            self.reading.prepare_sequence(generation_input)
         if self.voices.can_generate(generation_input):
             self._start_generation()
             return
@@ -1655,41 +1580,9 @@ class OfflineAudioPreparationDialog(QDialog):
         self.cancel_button.setEnabled(True)
         self._start_generation_progress()
 
-    def _start_prepared_sequence(self, generation_input: PregenerationInput) -> None:
-        """Best-effort plan preparation never delays audio generation."""
-        if self._job is None or self._job.provider_id != self.importer.provider_id:
-            return
-        self.sequence_runner.start(
-            prepare_runtime_sequence,
-            generation_input,
-            self.voice_cancel_event,
-            self.input_store.sequence_preparation(generation_input),
-        )
-
-    def _prepared_sequence_finished(
-        self, result: object, error: Exception | None
-    ) -> None:
-        if self.workflow.ready_to_finish_stop:
-            self.setEnabled(True)
-            self._finish_preparation_ui()
-            return
-        generation_input = self._generation_input
-        if generation_input is None:
-            return
-        if error is None and not isinstance(result, PreparedSequenceResult):
-            error = TypeError("Story-order preparation returned an invalid result")
-        if error is not None:
-            logging.getLogger(__name__).error(
-                "Unable to prepare story order",
-                exc_info=(type(error), error, error.__traceback__),
-            )
-            result = PreparedSequenceResult(
-                reason=SequenceUnavailableReason.PREPARATION_FAILED
-            )
-        assert isinstance(result, PreparedSequenceResult)
-        if result.plan is not None and result.plan.parent != generation_input.directory:
-            return
-        self._prepared_sequence_result = result
+    def _sequence_stopped(self) -> None:
+        self.setEnabled(True)
+        self._finish_preparation_ui()
 
     def _generation_waiting(self) -> None:
         self._set_cancel_action(f"Cancel {self.workflow.stage.value}")
@@ -1830,9 +1723,6 @@ class OfflineAudioPreparationDialog(QDialog):
             self.reject()
             return
         self.workflow.consume_stop()
-        # A late playback-sequence worker must retain its cancelled event
-        # even if the user immediately starts a new job.
-        self.sequence_runner.cancel()
         self.voice_cancel_event = Event()
         if self._generation_input is not None and self.results.pack is None:
             self.story_selection.reload_audio()
@@ -1843,7 +1733,7 @@ class OfflineAudioPreparationDialog(QDialog):
 
     def _cancel_or_reject(self, *, from_button: bool = False) -> None:
         action = self.workflow.request_stop(
-            sequence_active=self.sequence_runner.active,
+            sequence_active=self.reading.runner.active,
             from_button=from_button,
             embedded=not self.isWindow(),
         )
@@ -1867,8 +1757,8 @@ class OfflineAudioPreparationDialog(QDialog):
             return
         if action is StopAction.CANCEL_SEQUENCE:
             # There is no foreground stage to lock the library or review actions.
-            # Keep the cancelled event owned by the sequence until it exits.
             self.setEnabled(False)
+        self.reading.request_stop()
         self.voice_cancel_event.set()
         self.play_ready_button.setEnabled(False)
         stage = (
@@ -1888,7 +1778,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.progress_panel.failures.stop()
         self.previews.close()
         self.progress.stop()
-        if self.has_pending_work() or self.sequence_runner.active:
+        if self.has_pending_work() or self.reading.runner.active:
             self._cancel_or_reject()
             event.ignore()
             return
@@ -1900,7 +1790,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.sources.close()
         self.voices.runner.cancel()
         self.input_runner.cancel()
-        self.sequence_runner.cancel()
+        self.reading.discard_sequence()
         self.audio_run.runner.cancel()
         self.audition_service.close()
         if self._owns_importer:
@@ -1915,6 +1805,7 @@ class OfflineAudioPreparationDialog(QDialog):
             return
         if not self._confirm_selection_close():
             return
+        self.reading.discard_sequence()
         self.progress.stop()
         self.sources.close()
         self.story_selection.cancel_index()

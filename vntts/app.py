@@ -2935,8 +2935,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         candidate = self._preparation_runtime_settings()
         self._progress_preparation_active = bool(
             candidate is not None
-            and self._reading_pack_identity(candidate)
-            == self._reading_pack_identity(settings)
+            and self._preparation_audio_identity(candidate)
+            == self._preparation_audio_identity(settings)
             and self.pregeneration_dialog is not None
             and self.pregeneration_dialog.has_pending_work()
         )
@@ -3008,7 +3008,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             settings is None
             or candidate is None
             or source != self._reading_pack_identity(settings)
-            or source != self._reading_pack_identity(candidate)
+            or self._preparation_audio_identity(candidate)
+            != self._preparation_audio_identity(settings)
         ):
             return
         dialog = self.pregeneration_dialog
@@ -3034,12 +3035,20 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         return None
 
     @staticmethod
-    def _reading_pack_identity(settings: AppSettings) -> tuple[str | None, ...]:
+    def _preparation_audio_identity(settings: AppSettings) -> tuple[str | None, ...]:
+        # A late sequence changes how a future session can read these lines,
+        # but not which generation receives the current reader's requests.
         return (
             settings.game_pack,
             settings.story_index,
             settings.voice_manifest,
             settings.generated_audio_manifest,
+        )
+
+    @staticmethod
+    def _reading_pack_identity(settings: AppSettings) -> tuple[str | None, ...]:
+        return (
+            *TrayApplication._preparation_audio_identity(settings),
             settings.live_sequence_plan,
         )
 
@@ -4286,9 +4295,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         ) != capture_target_identity(settings.capture_mode, settings.game_window_title):
             return self._runtime_settings(settings)
         current = self._preparation_runtime_settings()
-        if current is not None and (
-            current.generated_audio_manifest == selected.generated_audio_manifest
-        ):
+        if current is not None and self._preparation_audio_identity(
+            current
+        ) == self._preparation_audio_identity(selected):
             # Story order can finish preparing while the setup window is open.
             self._onboarding_reading_settings = selected = current
         return settings.updated(
@@ -4968,10 +4977,10 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         candidate = self._preparation_runtime_settings()
         selected = self._progressive_runtime_settings()
         same_source = (
-            candidate is not None
-            and selected is not None
-            and self._reading_pack_identity(candidate)
-            == self._reading_pack_identity(selected)
+            selected is not None
+            and candidate is not None
+            and self._preparation_audio_identity(candidate)
+            == self._preparation_audio_identity(selected)
         )
         # Signals are queued per worker. The optional sequence can finish while
         # the same story is still generating, recovering or being published.
@@ -5004,14 +5013,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if dialog is None:
             return None
         self._clear_preparation_reading_position()
-        candidate = self._preparation_runtime_settings()
-        if (
-            candidate is not None
-            and self._prepared_settings is not None
-            and self._reading_pack_identity(candidate)
-            == self._reading_pack_identity(self._prepared_settings)
-        ):
-            self._progress_preparation_active = False
+        self._progress_preparation_active = False
         self.pregeneration_dialog = None
         self.dashboard.remove_preparation(dialog)
         dialog.deleteLater()

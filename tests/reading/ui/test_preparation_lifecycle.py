@@ -9,7 +9,13 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QCoreApplication, QEvent, QThreadPool, Signal  # noqa: E402
+from PySide6.QtCore import (  # noqa: E402
+    QCoreApplication,
+    QEvent,
+    Qt,
+    QThreadPool,
+    Signal,
+)
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QWidget  # noqa: E402
 from shiboken6 import isValid  # noqa: E402
 
@@ -25,6 +31,7 @@ from vntts.settings import AppSettings, load_app_settings  # noqa: E402
 
 
 class PreparationPanel(QDialog):
+    activityChanged = Signal()
     closeCancelled = Signal()
     readingLineObserved = Signal(str, str)
 
@@ -151,6 +158,9 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
 
     def _panel(self, tray, settings):
         panel = PreparationPanel(settings)
+        panel.activityChanged.connect(
+            tray._preparation_activity_changed, Qt.ConnectionType.QueuedConnection
+        )
         self.panels.append(panel)
         tray.pregeneration_dialog = panel
         tray.dashboard.embed_preparation(panel, show=False)
@@ -616,17 +626,60 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
         self.assertEqual(tray._runtime_settings(), new_panel.current_settings)
         self.assertEqual(tray.settings, saved)
 
+    def test_late_story_order_keeps_reading_connected_until_preparation_stops(self):
+        tray, controller, panel, _saved = self._tray()
+        self._read(tray, controller)
+        selected = controller.settings
+        self.assertIsNone(selected.live_sequence_plan)
+        controller.apply_settings.reset_mock()
+        wait = controller.speech_backend.progress_wait_request
+        observed = controller.speech_backend.progress_line_observed
+        description = controller.speech_backend.progress_wait_description
+
+        sequence = self.root / "finished-sequence.json"
+        sequence.write_text("{}")
+        wait("queued", "hash")
+        observed("queued", "hash")
+        panel.current_settings = selected.updated(
+            live_sequence_plan=str(sequence), live_sequence_mode="audio-auto"
+        )
+        panel.activityChanged.emit()
+        self.application.processEvents()
+        self.assertEqual(panel.reading_position, ("queued", "hash"))
+        self.assertIsNone(description())
+
+        wait("next", "hash")
+        observed("next", "hash")
+        self.application.processEvents()
+        expected = [("queued", "hash"), ("next", "hash")]
+        self.assertEqual(panel.requests, expected)
+        self.assertEqual(panel.observations, expected)
+        controller.apply_settings.assert_not_called()
+        self.assertEqual(controller.settings, selected)
+        self.assertEqual(tray._runtime_settings(), selected)
+
+        panel.workflow.finish()
+        panel.activityChanged.emit()
+        self.application.processEvents()
+        self.assertIn("Preparation is stopped", description())
+
     def test_replaced_job_in_same_panel_does_not_receive_old_callbacks(self):
         tray, controller, panel, saved = self._tray()
         self._read(tray, controller)
         selected = controller.settings
         wait = controller.speech_backend.progress_wait_request
         observed = controller.speech_backend.progress_line_observed
-        panel.current_settings = self._progress_settings("second", saved)
+        wait("queued", "hash")
+        observed("queued", "hash")
+        replacement = self._progress_settings("second", saved)
+        panel.current_settings = selected.updated(
+            generated_audio_manifest=replacement.generated_audio_manifest
+        )
         panel.current_job = SimpleNamespace(
             identity=panel.current_settings.generated_audio_manifest
         )
-        tray._preparation_activity_changed()
+        panel.activityChanged.emit()
+        self.application.processEvents()
         self.assertIn(
             "Preparation is stopped",
             controller.speech_backend.progress_wait_description(),
@@ -648,7 +701,13 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
         selected = controller.settings
         wait = controller.speech_backend.progress_wait_request
         observed = controller.speech_backend.progress_line_observed
+        # The panel may have released its input before the queued activity update.
+        panel.current_settings = None
         self._close(tray, panel)
+        self.assertIn(
+            "Preparation is stopped",
+            controller.speech_backend.progress_wait_description(),
+        )
         reopened = self._panel(tray, selected)
         tray._preparation_activity_changed()
         controller.apply_settings.reset_mock()

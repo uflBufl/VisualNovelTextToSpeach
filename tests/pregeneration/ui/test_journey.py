@@ -276,10 +276,10 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 job_store=PregenerationJobStore(Path(directory) / "jobs"),
                 thread_pool=pool,
             )
-            dialog.sequence_runner.start(lambda: None)
-            self.assertTrue(dialog.sequence_runner.active)
+            dialog.reading.runner.start(lambda: None)
+            self.assertTrue(dialog.reading.runner.active)
             self.assertFalse(dialog.has_pending_work())
-            dialog.sequence_runner.cancel()
+            dialog.reading.runner.cancel()
             dialog.reject()
 
     def test_progressive_reading_keeps_manual_fish_context_but_skips_replaced_plan(
@@ -308,7 +308,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self._run_tasks(pool, len(pool.tasks))
             dialog._job = replace(job, provider_id=dialog.importer.provider_id)
             dialog._generation_input = inputs
-            dialog._start_prepared_sequence(inputs)
+            dialog.reading.prepare_sequence(inputs)
             self._run_tasks(pool, 1)
             self.assertIs(
                 dialog.runtime_sequence_unavailable_reason(),
@@ -319,7 +319,11 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertEqual(settings.live_sequence_mode, "off")
 
             write_plan(path, inputs.story_index, bundle)
-            dialog._start_prepared_sequence(inputs)
+            dialog.reading.prepare_sequence(inputs)
+            self.assertIs(
+                dialog.runtime_sequence_unavailable_reason(),
+                SequenceUnavailableReason.NOT_READY,
+            )
             self._run_tasks(pool, 1)
             self.assertIs(
                 dialog.runtime_sequence_unavailable_reason(),
@@ -356,12 +360,12 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                         dialog.voice_cancel_event,
                     )
                 )
-            dialog.sequence_runner.start(lambda: PreparedSequenceResult(plan=plan))
+            dialog.reading.runner.start(lambda: PreparedSequenceResult(plan=plan))
             self._run_tasks(pool, 1)
             self.assertIs(dialog.workflow.stage, PreparationStage.PUBLISHING_PACK)
             self._run_tasks(pool, 1)
             self.assertIsNone(dialog.runtime_sequence_unavailable_reason())
-            self.assertEqual(dialog._sequence_handoff_result().plan, plan)
+            self.assertEqual(dialog.reading.sequence_result().plan, plan)
 
             self._run_tasks(pool, len(pool.tasks))
             pack = dialog.pack_result()
@@ -385,23 +389,37 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             )
             self._run_tasks(pool, len(pool.tasks))
             dialog._generation_input = inputs
-            dialog.sequence_runner.start(
-                lambda: PreparedSequenceResult(
+
+            with patch(
+                "vntts.pregeneration.ui.story_reading.prepare_runtime_sequence",
+                return_value=PreparedSequenceResult(
                     reason=SequenceUnavailableReason.MANUAL_BOUNDARY
-                )
-            )
+                ),
+            ) as previous:
+                dialog.reading.prepare_sequence(inputs)
             with (
                 patch.object(dialog.input_runner, "start"),
                 patch.object(dialog.voices, "show"),
             ):
                 dialog._start_generation_input(Mock())
+            self.assertFalse(dialog.reading.runner.active)
+            self.assertIsNone(dialog.runtime_playback_settings())
             dialog._generation_input = inputs
             current = PreparedSequenceResult(
                 reason=SequenceUnavailableReason.SOURCE_UNAVAILABLE
             )
-            dialog._prepared_sequence_result = current
+            with patch(
+                "vntts.pregeneration.ui.story_reading.prepare_runtime_sequence",
+                return_value=current,
+            ) as replacement:
+                dialog.reading.prepare_sequence(inputs)
+            pool.tasks.pop().run()
+            self.application.processEvents()
+            self.assertIs(dialog.reading.sequence_result(), current)
             self._run_tasks(pool, 1)
-            self.assertIs(dialog._sequence_handoff_result(), current)
+            self.assertTrue(previous.call_args.args[1].is_set())
+            self.assertFalse(replacement.call_args.args[1].is_set())
+            self.assertIs(dialog.reading.sequence_result(), current)
             dialog.workflow.finish()
             dialog.reject()
 
@@ -417,8 +435,8 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             )
             self._run_tasks(pool, len(pool.tasks))
             dialog._generation_input = inputs
-            with self.assertLogs("vntts.pregeneration.ui.dialog", level="ERROR"):
-                dialog._prepared_sequence_finished(None, RuntimeError("private/path"))
+            with self.assertLogs("vntts.pregeneration.ui.story_reading", level="ERROR"):
+                dialog.reading.runner.finished.emit(None, RuntimeError("private/path"))
             reason = dialog.runtime_sequence_unavailable_reason()
             self.assertIs(reason, SequenceUnavailableReason.PREPARATION_FAILED)
             self.assertNotIn("private/path", sequence_unavailable_notice(reason))
@@ -436,21 +454,23 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 )
                 self._run_tasks(pool, len(pool.tasks))
 
-                def prepare():
-                    self.assertTrue(dialog.voice_cancel_event.is_set())
-                    if isinstance(outcome, Exception):
-                        raise outcome
-                    return outcome
-
-                dialog.sequence_runner.start(prepare)
+                _job, inputs, _generated, _items = fixture(Path(directory))
+                dialog._generation_input = inputs
+                with patch(
+                    "vntts.pregeneration.ui.story_reading.prepare_runtime_sequence",
+                    side_effect=[outcome],
+                ) as prepare:
+                    dialog.reading.prepare_sequence(inputs)
                 finished = Mock()
                 dialog.finished.connect(finished)
                 dialog.show()
                 self.assertFalse(dialog.close())
                 self.assertFalse(dialog.has_pending_work())
                 self.assertFalse(dialog.cancel_button.isEnabled())
+                self.assertTrue(dialog.voice_cancel_event.is_set())
                 self._run_tasks(pool, 1)
 
+                self.assertTrue(prepare.call_args.args[1].is_set())
                 self.assertFalse(dialog.isVisible())
                 finished.assert_called_once_with(QDialog.DialogCode.Rejected)
                 self.assertTrue(dialog.cancel_button.isEnabled())
@@ -466,7 +486,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 thread_pool=pool,
             )
             self._run_tasks(pool, len(pool.tasks))
-            dialog.sequence_runner.start(lambda: None)
+            dialog.reading.runner.start(lambda: None)
             dialog.show()
             self.assertFalse(dialog.close())
             with (
@@ -487,46 +507,59 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             dialog.deleteLater()
 
     def test_sequence_completion_keeps_reading_connected_to_active_generation(self):
-        with (
-            TemporaryDirectory() as directory,
-            self._open_stories_for_quit(Path(directory)) as context,
-        ):
-            tray, dialog, _store, _content, pool, _quit = context
-            self._run_tasks(pool, len(pool.tasks))
-            job, inputs, _generated, _items = fixture(Path(directory))
-            dialog._job = job
-            dialog._generation_input = inputs
-            dialog.workflow.stage = PreparationStage.GENERATING
-            dialog.audio_run.runner.start(
-                Mock(side_effect=OfflineGenerationCancelled("stopped"))
-            )
-            dialog.sequence_runner.start(
-                lambda: PreparedSequenceResult(
-                    reason=SequenceUnavailableReason.PREPARATION_FAILED
+        for with_plan in (True, False):
+            with (
+                self.subTest(with_plan=with_plan),
+                TemporaryDirectory() as directory,
+                self._open_stories_for_quit(Path(directory)) as context,
+            ):
+                tray, dialog, _store, _content, pool, _quit = context
+                self._run_tasks(pool, len(pool.tasks))
+                job, inputs, _generated, _items = fixture(Path(directory))
+                dialog._job = job
+                dialog._generation_input = inputs
+                dialog.workflow.stage = PreparationStage.GENERATING
+                dialog.audio_run.runner.start(
+                    Mock(side_effect=OfflineGenerationCancelled("stopped"))
                 )
-            )
-            settings = dialog.runtime_playback_settings()
-            tray._retain_preparation_reading(settings)
-            identity = tray._reading_pack_identity(settings)
-            self.application.processEvents()
-            self.assertIsNone(tray._preparation_wait_description(identity))
-            changed = Mock()
-            dialog.activityChanged.connect(changed)
+                if with_plan:
+                    plan = inputs.directory / "live-sequence.json"
+                    plan.write_text("{}")
+                    result = PreparedSequenceResult(plan=plan)
+                else:
+                    result = PreparedSequenceResult(
+                        reason=SequenceUnavailableReason.PREPARATION_FAILED
+                    )
+                dialog.reading.runner.start(lambda: result)
+                settings = dialog.runtime_playback_settings()
+                tray._retain_preparation_reading(settings)
+                identity = tray._reading_pack_identity(settings)
+                self.application.processEvents()
+                self.assertIsNone(tray._preparation_wait_description(identity))
+                changed = Mock()
+                dialog.activityChanged.connect(changed)
 
-            pool.tasks.pop().run()
-            self.application.processEvents()
+                pool.tasks.pop().run()
+                self.application.processEvents()
 
-            changed.assert_called_once_with()
-            self.assertFalse(dialog.sequence_runner.active)
-            self.assertTrue(dialog.audio_run.runner.active)
-            self.assertIsNone(tray._preparation_wait_description(identity))
+                changed.assert_called_once_with()
+                self.assertFalse(dialog.reading.runner.active)
+                self.assertIs(dialog.reading.sequence_result(), result)
+                self.assertIsNone(settings.live_sequence_plan)
+                if with_plan:
+                    self.assertEqual(
+                        dialog.runtime_playback_settings().live_sequence_plan, str(plan)
+                    )
+                self.assertTrue(dialog.audio_run.runner.active)
+                self.assertIsNone(tray._preparation_wait_description(identity))
 
-            self._run_tasks(pool, 1)
-            self.assertFalse(dialog.has_pending_work())
-            self.assertIs(tray.pregeneration_dialog, dialog)
-            self.assertIn(
-                "Preparation is stopped", tray._preparation_wait_description(identity)
-            )
+                self._run_tasks(pool, 1)
+                self.assertFalse(dialog.has_pending_work())
+                self.assertIs(tray.pregeneration_dialog, dialog)
+                self.assertIn(
+                    "Preparation is stopped",
+                    tray._preparation_wait_description(identity),
+                )
 
     def test_sequence_terminal_does_not_finish_foreground_cancellation(self):
         with TemporaryDirectory() as directory:
@@ -538,7 +571,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 thread_pool=pool,
             )
             self._run_tasks(pool, len(pool.tasks))
-            dialog.sequence_runner.start(lambda: None)
+            dialog.reading.runner.start(lambda: None)
             dialog.workflow.stage = PreparationStage.GENERATING
             dialog._set_import_controls(False)
             dialog.show()
@@ -569,7 +602,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                     thread_pool=pool,
                 )
                 self._run_tasks(pool, len(pool.tasks))
-                dialog.sequence_runner.start(lambda: None)
+                dialog.reading.runner.start(lambda: None)
                 dialog.workflow.stage = PreparationStage.GENERATING
                 finished = Mock()
                 dialog.finished.connect(finished)
@@ -620,7 +653,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                     thread_pool=pool,
                 )
                 self._run_tasks(pool, len(pool.tasks))
-                dialog.sequence_runner.start(lambda: None)
+                dialog.reading.runner.start(lambda: None)
                 finished = Mock()
                 dialog.finished.connect(finished)
                 dialog.done(result)
