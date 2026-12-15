@@ -28,13 +28,13 @@ class ReadingStartupTest(ReadingTrayTestCase):
         with patch.object(tray.live_scope, "start", return_value=True) as start:
             tray._read_prepared_story(True)
             start.assert_not_called()
-            self.assertIsNotNone(tray._runtime_control_state().window_hint)
+            self.assertIsNotNone(tray.reading_controls.state().window_hint)
             panel.current_settings = None
             tray._read_prepared_story(False)
         start.assert_called_once_with()
         self.assertEqual(controller.settings, saved)
         self.assertIsNone(tray.preparation_reading.selected)
-        self.assertIsNone(tray._runtime_control_state().window_hint)
+        self.assertIsNone(tray.reading_controls.state().window_hint)
 
     def test_new_target_is_checked_before_allowing_window_rebinding(self):
         tray, controller, panel = self._window_tray()
@@ -71,12 +71,12 @@ class ReadingStartupTest(ReadingTrayTestCase):
             start.assert_not_called()
             controller.apply_settings.assert_called_once()
             generic_error.assert_not_called()
-            self.assertIsNotNone(tray._runtime_control_state().window_hint)
+            self.assertIsNotNone(tray.reading_controls.state().window_hint)
             controller.apply_settings.side_effect = apply
             tray.dashboard.live_button.click()
         start.assert_called_once_with()
         self.assertEqual(controller.settings, panel.current_settings)
-        self.assertIsNone(tray._runtime_control_state().window_hint)
+        self.assertIsNone(tray.reading_controls.state().window_hint)
 
     def test_reported_window_failure_before_settings_apply_keeps_requested_story(self):
         tray, controller, panel = self._window_tray()
@@ -93,7 +93,7 @@ class ReadingStartupTest(ReadingTrayTestCase):
         tray._read_prepared_story(True)
         pool.run_next()
         self.application.processEvents()
-        self.assertIsNotNone(tray._runtime_control_state().window_hint)
+        self.assertIsNotNone(tray.reading_controls.state().window_hint)
         self.assertEqual(controller.settings, tray.settings)
         tray.dashboard.live_button.click()
         self.assertEqual(tray.lifecycle.reading_start.settings, panel.current_settings)
@@ -103,10 +103,10 @@ class ReadingStartupTest(ReadingTrayTestCase):
         tray, controller, _panel = self._window_tray()
         controller.check_reading_window.side_effect = WindowNotFoundError()
         tray._read_prepared_story(True)
-        self.assertIsNotNone(tray._runtime_control_state().window_hint)
+        self.assertIsNotNone(tray.reading_controls.state().window_hint)
         screen = tray.settings.updated(capture_mode="screen", live_model_selected=False)
         tray.prepare_reading(start_live=True, reading_settings=screen)
-        self.assertIsNone(tray._runtime_control_state().window_hint)
+        self.assertIsNone(tray.reading_controls.state().window_hint)
         self.assertIsNone(tray.last_controller_error)
         controller.start.assert_not_called()
         controller.toggle_live.assert_not_called()
@@ -128,7 +128,7 @@ class ReadingStartupTest(ReadingTrayTestCase):
         pool.run_next()
         self.application.processEvents()
         self.assertEqual(controller.settings.capture_mode, "screen")
-        state = tray._runtime_control_state()
+        state = tray.reading_controls.state()
         self.assertIsNone(state.window_hint)
         self.assertTrue(state.can_read)
         self.assertIsNone(tray.last_controller_error)

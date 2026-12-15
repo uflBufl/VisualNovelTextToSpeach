@@ -92,7 +92,6 @@ from vntts.controller_components import (  # noqa: E402
     LiveSessionComponent,
     RuntimeLifecycleComponent,
 )
-from vntts.dashboard_ui import RuntimeControlState
 from vntts.diagnostics import DiagnosticSnapshot  # noqa: E402
 from vntts.dialog_capture import CapturedDialogFrame  # noqa: E402
 from vntts.game_narrator_ui import GameNarratorDialog  # noqa: E402
@@ -132,6 +131,7 @@ from vntts.pregeneration.ui.failures import PreparationFailuresPanel  # noqa: E4
 from vntts.profiles import GameProfileStore  # noqa: E402
 from vntts.reading.live import LiveDialogReader, ScreenObservation  # noqa: E402
 from vntts.reading.sequence.status import SequenceUnavailableReason  # noqa: E402
+from vntts.reading.status import RuntimeControlState  # noqa: E402
 from vntts.reading.tracking import SpeechChunk  # noqa: E402
 from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
 from vntts.reading.ui.preparation import reading_pack_identity  # noqa: E402
@@ -189,7 +189,11 @@ class TrayApplicationTest(unittest.TestCase):
         self.audio_runtime_check = self.enterContext(
             patch("vntts.app.check_audio_runtime")
         )
-        self.enterContext(patch("vntts.app.system_output_available", return_value=True))
+        self.enterContext(
+            patch(
+                "vntts.reading.ui.controls.system_output_available", return_value=True
+            )
+        )
         settings_directory = TemporaryDirectory()
         self.addCleanup(settings_directory.cleanup)
         self.enterContext(isolated_application_error_log())
@@ -303,8 +307,8 @@ class TrayApplicationTest(unittest.TestCase):
         self.audio_runtime_check.side_effect = RuntimeError("Run cargo build")
         with (
             patch.object(
-                tray,
-                "_runtime_control_state",
+                tray.reading_controls,
+                "state",
                 return_value=RuntimeControlState(ready=True),
             ),
             patch.object(tray.reading_startup, "source_settings") as prepare,
@@ -337,8 +341,8 @@ class TrayApplicationTest(unittest.TestCase):
         self.audio_runtime_check.side_effect = RuntimeError("missing worker")
         with (
             patch.object(
-                tray,
-                "_runtime_control_state",
+                tray.reading_controls,
+                "state",
                 return_value=RuntimeControlState(live=True),
             ),
             patch.object(tray, "_request_stop_reading") as stop,
@@ -1544,11 +1548,11 @@ class TrayApplicationTest(unittest.TestCase):
                 controller_factory=Mock(return_value=Mock()),
             )
             history = tray.dashboard.history_button
-            tray._set_modal_launchers_enabled(False)
+            tray.reading_controls.suspend_modal_launchers()
             self.assertFalse(history.isEnabled())
             history.click()
             open_history.assert_not_called()
-            tray._set_modal_launchers_enabled(True)
+            tray.reading_controls.refresh()
             self.assertTrue(history.isEnabled())
             history.click()
         open_history.assert_called_once_with()
@@ -1602,7 +1606,7 @@ class TrayApplicationTest(unittest.TestCase):
                 tray_application.lifecycle.ready = name != "unavailable-paused"
                 controller.is_live_running = live
                 controller.live_reader.runtime_control_snapshot.return_value = snapshot
-                tray_application._apply_controller_action_state()
+                tray_application.reading_controls.refresh()
                 tray_state = tuple(
                     action.isEnabled()
                     for action in (
@@ -1688,7 +1692,7 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=controller),
         )
         tray.lifecycle.ready = True
-        tray._apply_controller_action_state()
+        tray.reading_controls.refresh()
         triggers = (
             tray.dashboard.pause_button.click,
             tray.compact_controller.pause_button.click,
@@ -1713,7 +1717,7 @@ class TrayApplicationTest(unittest.TestCase):
                     self.assertEqual(tray.pause_action.text(), label)
         snapshot["paused"] = True
         tray.lifecycle.ready = False
-        tray._apply_controller_action_state()
+        tray.reading_controls.refresh()
         tray.pause_action.trigger()
         self.assertFalse(snapshot["paused"])
         with patch.object(tray, "_request_stop_reading") as stop:
@@ -1735,18 +1739,18 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=controller),
         )
         tray.lifecycle.ready = True
-        tray._apply_controller_action_state()
+        tray.reading_controls.refresh()
         with patch("vntts.app.QApplication.activeModalWidget", return_value=object()):
             tray.pause_action.trigger()
         controller.toggle_speech_pause.assert_not_called()
-        tray._apply_runtime_control_state(
+        tray.reading_controls.present(
             RuntimeControlState(ready=True, speaking=True, transition="stopping")
         )
-        tray.toggle_speech_pause()
+        tray.reading_controls.toggle_pause()
         controller.toggle_speech_pause.assert_not_called()
-        tray._apply_controller_action_state()
+        tray.reading_controls.refresh()
         snapshot.update(starting=True, queued=True)
-        tray.toggle_speech_pause()
+        tray.reading_controls.toggle_pause()
         controller.toggle_speech_pause.assert_not_called()
         snapshot.clear()
         snapshot.update(paused=False, speaking=False, queued=False)
@@ -1779,7 +1783,7 @@ class TrayApplicationTest(unittest.TestCase):
         )
         tray_application.lifecycle.ready = True
         tray_application.voice_editor.attach(Mock(), initial=tray_application.settings)
-        tray_application._apply_controller_action_state()
+        tray_application.reading_controls.refresh()
         self.assertFalse(tray_application.voice_preview_action.isEnabled())
 
         tray_application.set_status("Choose a voice in Voices.")
@@ -2618,7 +2622,7 @@ class TrayApplicationTest(unittest.TestCase):
                 controller_factory=Mock(return_value=controller),
             )
             tray.lifecycle.ready = False
-            tray._apply_controller_action_state()
+            tray.reading_controls.refresh()
             self.assertIn("Centurion", tray.dashboard.speech_narrator.text())
             self.assertNotIn("Player candidate", tray.dashboard.speech_narrator.text())
             self.assertNotIn("Not chosen", tray.dashboard.speech_narrator.text())
@@ -2626,7 +2630,7 @@ class TrayApplicationTest(unittest.TestCase):
             identity = "b" * 64
             diagnostic = f"Player candidate Centurion {identity[:12]}; voice ID: player-candidate:{identity}"
             controller._resolve_voice_label.return_value = diagnostic
-            tray._apply_controller_action_state()
+            tray.reading_controls.refresh()
             self.assertIn("Centurion", tray.dashboard.speech_narrator.text())
             self.assertNotIn(identity, tray.dashboard.speech_narrator.text())
             self.assertIn(diagnostic, tray.dashboard.reading_report())
@@ -2675,8 +2679,8 @@ class TrayApplicationTest(unittest.TestCase):
                     Path(directory), loaded=loaded
                 )
                 saved = tray.settings
-                tray._apply_controller_action_state()
-                state = tray._runtime_control_state()
+                tray.reading_controls.refresh()
+                state = tray.reading_controls.state()
                 self.assertTrue(tray.dashboard.live_button.isEnabled())
                 self.assertEqual(state.ready, loaded)
                 self.assertEqual(state.can_initialize, not loaded)
@@ -2823,7 +2827,7 @@ class TrayApplicationTest(unittest.TestCase):
                         user_preferences(tray.settings),
                     )
                     self.assertEqual(
-                        tray._runtime_control_state().ready,
+                        tray.reading_controls.state().ready,
                         name != "live_sequence_mode",
                     )
                     tray.pregeneration_dialog = None
@@ -2850,7 +2854,7 @@ class TrayApplicationTest(unittest.TestCase):
                         self.assertEqual(
                             tray._runtime_settings().live_sequence_mode, "audio-auto"
                         )
-                    tray._apply_controller_action_state()
+                    tray.reading_controls.refresh()
                     if entry == "main":
                         tray.dashboard.live_button.click()
                     else:
@@ -2939,7 +2943,7 @@ class TrayApplicationTest(unittest.TestCase):
                     controller.live_reader.start.assert_not_called()
                     controller.live_reader.stop.assert_not_called()
                     controller._load_live_sequence_plan.assert_not_called()
-                    self.assertTrue(tray._runtime_control_state().ready)
+                    self.assertTrue(tray.reading_controls.state().ready)
                     self.assertFalse(tray.lifecycle.busy)
                     self.assertIs(controller.speech_backend, backend)
                     self.assertIs(backend.progress_wait_request, wait_callback)
@@ -3000,7 +3004,7 @@ class TrayApplicationTest(unittest.TestCase):
                 SequenceUnavailableReason.NOT_READY,
             )
             tray.preparation_reading.bind()
-            tray._apply_controller_action_state()
+            tray.reading_controls.refresh()
             controller.set_sequence_unavailable_reason.assert_called_with(
                 SequenceUnavailableReason.NOT_READY
             )
@@ -3054,7 +3058,7 @@ class TrayApplicationTest(unittest.TestCase):
                 reading_pack_identity(progress),
             )
             controller.toggle_live.assert_called_once_with()
-            self.assertTrue(tray._runtime_control_state().ready)
+            self.assertTrue(tray.reading_controls.state().ready)
             self.assertFalse(tray.lifecycle.busy)
             self.assertIsNone(tray.last_controller_error)
             backend = controller.speech_backend
@@ -3209,9 +3213,9 @@ class TrayApplicationTest(unittest.TestCase):
                 tray, _controller, _preparation, _wav = (
                     self._prepared_pack_reading_tray(Path(directory), damage=damage)
                 )
-                tray._apply_controller_action_state()
+                tray.reading_controls.refresh()
                 self.assertTrue(tray.dashboard.prepare_reading_button.isEnabled())
-                self.assertFalse(tray._runtime_control_state().ready)
+                self.assertFalse(tray.reading_controls.state().ready)
                 with patch.object(tray.reading_startup.runner, "start") as start:
                     tray.prepare_reading()
                 start.assert_called_once()
@@ -3230,13 +3234,13 @@ class TrayApplicationTest(unittest.TestCase):
                 "vntts.game_pack.import_game_pack", wraps=import_game_pack
             ) as admit:
                 for _ in range(3):
-                    self.assertTrue(tray._runtime_control_state().ready)
-                    tray._apply_preparation_reading_state(True, False)
+                    self.assertTrue(tray.reading_controls.state().ready)
+                    tray.reading_controls.refresh()
                 admit.assert_not_called()
                 wav.write_bytes(b"corrupt audio")
-                self.assertTrue(tray._runtime_control_state().ready)
+                self.assertTrue(tray.reading_controls.state().ready)
                 wav.write_bytes(original)
-                self.assertTrue(tray._runtime_control_state().ready)
+                self.assertTrue(tray.reading_controls.state().ready)
                 admit.assert_not_called()
             tray.pregeneration_dialog = None
             tray.shutdown()
@@ -3323,7 +3327,7 @@ class TrayApplicationTest(unittest.TestCase):
         preparation.has_pending_work.return_value = True
         tray.pregeneration_dialog = preparation
 
-        tray._apply_controller_action_state()
+        tray.reading_controls.refresh()
 
         preparation.setEnabled.assert_called_with(True)
         tray.pregeneration_dialog = None
@@ -3391,7 +3395,7 @@ class TrayApplicationTest(unittest.TestCase):
             ):
                 with self.subTest(stage=stage):
                     preparation.workflow.stage = stage
-                    tray._apply_controller_action_state()
+                    tray.reading_controls.refresh()
                     for control in (
                         tray.voice_preview_action,
                         tray.speaker_mapping.action,
@@ -3474,12 +3478,12 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertFalse(tray.readiness_action.isEnabled())
 
         tray.voice_editor.attach(Mock(), initial=tray.settings)
-        tray._apply_controller_action_state()
+        tray.reading_controls.refresh()
         self.assertFalse(tray.calibrate_action.isEnabled())
         self.assertFalse(tray.dashboard.settings_button.isEnabled())
         tray.voice_editor.current = None
         tray.lifecycle.busy = True
-        tray._apply_controller_action_state()
+        tray.reading_controls.refresh()
         self.assertFalse(tray.settings_action.isEnabled())
         self.assertFalse(tray.dashboard.settings_button.isEnabled())
         tray.lifecycle.busy = False
@@ -3903,7 +3907,7 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=controller),
         )
         tray_application.lifecycle.ready = True
-        tray_application.set_sequence_status(
+        tray_application.reading_controls.set_sequence_status(
             LiveSequenceStatus(
                 "audio-manual",
                 "locked",
@@ -4600,7 +4604,7 @@ class TrayApplicationTest(unittest.TestCase):
                     ) as reveal,
                 ):
                     if explicit:
-                        tray._toggle_presented_reading()
+                        tray.reading_controls.toggle_presented()
                     else:
                         tray.toggle_live()
                     self.wait_until(lambda: not tray.focus_handoff_runner.active)
@@ -4651,7 +4655,7 @@ class TrayApplicationTest(unittest.TestCase):
                 button.click()
                 self.assertTrue(started.wait(1))
                 self.assertFalse(button.isEnabled())
-                tray._toggle_presented_reading()
+                tray.reading_controls.toggle_presented()
             finally:
                 release.set()
             self.assertTrue(finished.wait(1))
@@ -4683,7 +4687,7 @@ class TrayApplicationTest(unittest.TestCase):
                 target, "reveal_for_reading", side_effect=OSError("unavailable")
             ) as reveal,
         ):
-            tray._toggle_presented_reading()
+            tray.reading_controls.toggle_presented()
             tray.live_scope.finished(None, None)
             tray.live_scope.retry_when_focused()
             self.wait_until(lambda: not tray.focus_handoff_runner.active)
@@ -5452,7 +5456,7 @@ class TrayApplicationTest(unittest.TestCase):
         controller.reset_mock()
         controller.live_reader.runtime_control_snapshot.return_value = {}
         controller.is_one_shot_read_running = True
-        self.assertEqual(tray_application._runtime_control_state().active, True)
+        self.assertEqual(tray_application.reading_controls.state().active, True)
         self.assertFalse(tray_application.toggle_live())
         self.wait_until(lambda: not tray_application.live_stop_runner.active)
         controller.emergency_stop.assert_called_once_with()
@@ -6098,7 +6102,7 @@ class TrayApplicationTest(unittest.TestCase):
                 tray.voice_editor.attach(
                     dialog, initial=tray.settings, speaker="Selone", resume_live=True
                 )
-                tray._apply_controller_action_state()
+                tray.reading_controls.refresh()
 
                 def stop_on_enable(enabled):
                     if enabled:
@@ -9559,7 +9563,7 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertFalse(live_started)
         controller.read_once.assert_not_called()
         controller.toggle_live.assert_not_called()
-        self.assertTrue(tray_application._runtime_control_state().ready)
+        self.assertTrue(tray_application.reading_controls.state().ready)
         self.assertTrue(tray_application.read_action.isEnabled())
         self.assertTrue(tray_application.live_action.isEnabled())
         tray_application.read_once()
@@ -9606,7 +9610,7 @@ class TrayApplicationTest(unittest.TestCase):
         controller.resume_paused_live.assert_called_once_with()
         controller.toggle_live.assert_not_called()
         self.assertTrue(controller.is_live_running)
-        self.assertTrue(tray._runtime_control_state().paused)
+        self.assertTrue(tray.reading_controls.state().paused)
         self.assertEqual(tray.dashboard.pause_button.accessibleName(), "Resume speech")
         self.assertEqual(
             tray.compact_controller.pause_button.accessibleName(), "Resume speech"
@@ -9631,7 +9635,7 @@ class TrayApplicationTest(unittest.TestCase):
         controller.emergency_stop.assert_not_called()
         controller.toggle_live.assert_not_called()
         controller.resume_paused_live.assert_not_called()
-        self.assertFalse(tray._runtime_control_state().active)
+        self.assertFalse(tray.reading_controls.state().active)
         self.assertEqual(tray.dashboard.live_button.accessibleName(), "Start reading")
         tray.shutdown()
 
@@ -10276,7 +10280,7 @@ class TrayApplicationTest(unittest.TestCase):
                 tray.controller.apply_settings(candidate)
 
         def check_areas(dialogue, story):
-            self.assertTrue(tray._runtime_control_state().can_initialize)
+            self.assertTrue(tray.reading_controls.state().can_initialize)
             self.assertTrue(
                 load_app_settings(path, environment={}).onboarding_completed
             )
@@ -10758,7 +10762,7 @@ class TrayApplicationTest(unittest.TestCase):
                         tray._settings_path, environment={}
                     ).onboarding_completed
                 )
-                self.assertFalse(tray._runtime_control_state().can_read)
+                self.assertFalse(tray.reading_controls.state().can_read)
                 self.assertEqual(
                     tray.dashboard.prepare_reading_button.text(), "Set up and start"
                 )
@@ -10869,7 +10873,7 @@ class TrayApplicationTest(unittest.TestCase):
                     tray.open_settings()
                 self.assertEqual(tray.settings.onboarding_completed, not requires_setup)
                 self.assertEqual(
-                    tray._runtime_control_state().ready, not requires_setup
+                    tray.reading_controls.state().ready, not requires_setup
                 )
 
     def test_window_choice_rejects_missing_replaced_and_ambiguous_windows(self):
@@ -11684,8 +11688,8 @@ class TrayApplicationTest(unittest.TestCase):
 
                 with ThreadPoolExecutor(max_workers=1) as executor:
                     with patch.object(
-                        tray,
-                        "_runtime_control_state",
+                        tray.reading_controls,
+                        "state",
                         return_value=RuntimeControlState(ready=True),
                     ):
                         executor.submit(callbacks["<ctrl>+j"]).result(timeout=2)
@@ -11910,7 +11914,7 @@ class TrayApplicationTest(unittest.TestCase):
                 for _ in range(2):
                     tray.set_status("Settings saved")
                     tray._refresh_speech_runtime()
-                    state = tray._runtime_control_state()
+                    state = tray.reading_controls.state()
                     self.assertFalse(state.ready)
                     self.assertEqual(state.can_initialize, configured)
                     self.assertEqual(state.can_toggle_live, configured)
@@ -11947,24 +11951,24 @@ class TrayApplicationTest(unittest.TestCase):
 
                 tray._begin_controller_lifecycle()
                 self.assertIn(
-                    "loading", tray._runtime_control_state().unavailable_reason
+                    "loading", tray.reading_controls.state().unavailable_reason
                 )
                 self.assertNotIn(
                     "finish setup", tray.compact_controller.action_reason.toPlainText()
                 )
                 tray._finish_controller_lifecycle(tray.session_owner.generation)
-                self.assertIsNone(tray._runtime_control_state().unavailable_reason)
+                self.assertIsNone(tray.reading_controls.state().unavailable_reason)
 
                 tray.last_controller_error = "Speech model failed to load"
-                tray._apply_controller_action_state()
+                tray.reading_controls.refresh()
                 self.assertIn(
-                    "Check readiness", tray._runtime_control_state().unavailable_reason
+                    "Check readiness", tray.reading_controls.state().unavailable_reason
                 )
                 self.assertNotIn(
                     "finish setup", tray.compact_controller.action_reason.toPlainText()
                 )
                 tray.set_ready(True)
-                self.assertIsNone(tray._runtime_control_state().unavailable_reason)
+                self.assertIsNone(tray.reading_controls.state().unavailable_reason)
                 self.assertEqual(tray.compact_controller.mode.text(), "Ready")
                 self.assertTrue(tray.compact_controller.live_button.isEnabled())
                 tray.shutdown()
@@ -12086,7 +12090,7 @@ class TrayApplicationTest(unittest.TestCase):
                     controller.check_reading_window.side_effect = None
                     tray.dashboard.live_button.click()
                     self.assertEqual(len(pool.tasks), 1)
-                    self.assertIsNone(tray._runtime_control_state().window_hint)
+                    self.assertIsNone(tray.reading_controls.state().window_hint)
                     self.assertIsNone(tray.last_controller_error)
                     setup.assert_not_called()
                 controller.capture_target_factory.assert_not_called()
@@ -12185,7 +12189,7 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertEqual(tray._notification_recovery, "reading")
         self.assertTrue(tray.dashboard.live_button.isEnabled())
         self.assertTrue(tray.dashboard.prepare_reading_button.isHidden())
-        self.assertFalse(tray._runtime_control_state().can_read)
+        self.assertFalse(tray.reading_controls.state().can_read)
         tray.set_live(False)
         tray.set_ready(False)
         self.assertEqual(tray.status_action.text(), "")
@@ -12213,7 +12217,7 @@ class TrayApplicationTest(unittest.TestCase):
         tray.set_ready(True)
         tray.report_controller_error(WindowNotFoundError("Game window is unavailable"))
         self.assertTrue(tray.dashboard.live_button.isEnabled())
-        self.assertIsNotNone(tray._runtime_control_state().window_hint)
+        self.assertIsNotNone(tray.reading_controls.state().window_hint)
         pool = ManualThreadPool()
         tray.configuration_runner.thread_pool = pool
         tray.settings = tray.settings.updated(capture_mode="screen")
@@ -12261,11 +12265,11 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertEqual(tray.reading_startup.retry_settings, selected)
         self.assertEqual(tray.status_action.text(), "")
         self.assertEqual(
-            tray._runtime_control_state().window_hint,
+            tray.reading_controls.state().window_hint,
             "Restore the game window or choose another window.",
         )
         self.assertTrue(tray.dashboard.live_button.isEnabled())
-        self.assertFalse(tray._runtime_control_state().can_read)
+        self.assertFalse(tray.reading_controls.state().can_read)
         tray.shutdown()
 
     def test_window_picker_discards_previous_target_retry_and_prepared_story(self):
@@ -12320,7 +12324,7 @@ class TrayApplicationTest(unittest.TestCase):
         tray.reading_startup.window_hint = "Open the game or choose another window."
         tray.voice_editor.attach(Mock(), initial=tray.settings)
         try:
-            state = tray._runtime_control_state()
+            state = tray.reading_controls.state()
             self.assertIsNone(state.window_hint)
             self.assertIn("narrator selection", state.unavailable_reason)
             self.assertFalse(state.can_toggle_live)
@@ -12419,7 +12423,7 @@ class TrayApplicationTest(unittest.TestCase):
                     self.assertFalse(tray.toggle_live())
                     pool.run_next()
                     self.application.processEvents()
-                self.assertFalse(tray._runtime_control_state().can_initialize)
+                self.assertFalse(tray.reading_controls.state().can_initialize)
                 self.assertIn("Check readiness", tray.dashboard.action_reason.text())
                 if error is not None:
                     self.assertIn(str(error), tray.dashboard.action_reason.text())
@@ -12564,7 +12568,7 @@ class TrayApplicationTest(unittest.TestCase):
         }
         pause = tray.dashboard.pause_button
         with patch(
-            "vntts.app.system_output_available", return_value=False
+            "vntts.reading.ui.controls.system_output_available", return_value=False
         ) as available:
             tray._refresh_speech_runtime()
             self.assertFalse(pause.isEnabled())
@@ -12593,7 +12597,7 @@ class TrayApplicationTest(unittest.TestCase):
         controller.apply_settings.side_effect = lambda settings, **_kwargs: (
             setattr(controller, "settings", settings) or True
         )
-        state = tray._runtime_control_state()
+        state = tray.reading_controls.state()
         self.assertFalse(state.ready)
         self.assertTrue(state.can_initialize)
         with patch.object(tray, "schedule_hotkeys"):
@@ -12611,7 +12615,7 @@ class TrayApplicationTest(unittest.TestCase):
     def test_unconfigured_read_stays_blocked_until_explicit_setup(self):
         tray, controller, pool = self._cold_reading_tray()
         tray.settings = tray.settings.updated(onboarding_completed=False)
-        tray._apply_controller_action_state()
+        tray.reading_controls.refresh()
         with patch.object(tray, "run_onboarding") as setup:
             self.assertFalse(tray.toggle_live())
             setup.assert_not_called()
@@ -12650,8 +12654,8 @@ class TrayApplicationTest(unittest.TestCase):
                 controller.apply_settings.side_effect = attach
                 reading = user_preferences(tray.settings)
                 with patch.object(tray, "schedule_hotkeys"):
-                    tray._apply_controller_action_state()
-                    state = tray._runtime_control_state()
+                    tray.reading_controls.refresh()
+                    state = tray.reading_controls.state()
                     self.assertTrue(state.can_initialize)
                     self.assertFalse(tray.toggle_live())
                     self.assertEqual(len(pool.tasks), 1)
@@ -12821,7 +12825,7 @@ class TrayApplicationTest(unittest.TestCase):
             listener.start.assert_called_once_with()
 
             def check_tooltips():
-                tray._apply_controller_action_state()
+                tray.reading_controls.refresh()
                 for kind, sequence in (
                     ("read", tray._shortcut_labels[0]),
                     ("live", tray._shortcut_labels[1]),
@@ -12856,7 +12860,7 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertIn("<cmd>+j", listener.replace.call_args.args[0])
             check_tooltips()
             listener.active = False
-            tray._apply_controller_action_state()
+            tray.reading_controls.refresh()
             self.assertNotIn(
                 tray._shortcut_labels[0], tray.dashboard.read_button.toolTip()
             )
@@ -13718,7 +13722,7 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertEqual(tray_application.settings.active_profile_id, profile.id)
             self.assertEqual(tray_application.dashboard.status.text(), "")
             self.assertFalse(tray_application.settings.onboarding_completed)
-            self.assertFalse(tray_application._runtime_control_state().ready)
+            self.assertFalse(tray_application.reading_controls.state().ready)
             tray_application.shutdown()
 
     def test_failed_settings_write_keeps_previous_profile_active(self):
@@ -15764,7 +15768,7 @@ class TrayApplicationTest(unittest.TestCase):
 
         self.assertIsNone(tray_application.onboarding_wizard)
         self.assertIsNone(tray_application.reading_startup.retry_settings)
-        self.assertIsNone(tray_application._runtime_control_state().window_hint)
+        self.assertIsNone(tray_application.reading_controls.state().window_hint)
         self.assertTrue(tray_application.dashboard.isVisible())
         self.assertIs(
             tray_application.dashboard.focusWidget(),

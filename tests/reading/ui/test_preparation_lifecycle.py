@@ -100,7 +100,11 @@ class ReadingTrayTestCase(unittest.TestCase):
             )
         )
         self.enterContext(patch("vntts.app.check_audio_runtime"))
-        self.enterContext(patch("vntts.app.system_output_available", return_value=True))
+        self.enterContext(
+            patch(
+                "vntts.reading.ui.controls.system_output_available", return_value=True
+            )
+        )
         self.trays = []
         self.panels = []
         self.addCleanup(self._cleanup_qt)
@@ -465,7 +469,7 @@ class PreparationReadingLifecycleTest(ReadingTrayTestCase):
                 self._read(tray, controller)
                 selected = controller.settings
                 controller.runtime_control_snapshot.return_value = snapshot
-                before = tray._runtime_control_state()
+                before = tray.reading_controls.state()
                 controller.apply_settings.reset_mock()
                 controller.start.reset_mock()
                 with (
@@ -481,7 +485,7 @@ class PreparationReadingLifecycleTest(ReadingTrayTestCase):
                 controller.emergency_stop.assert_not_called()
                 self.assertEqual(controller.settings, selected)
                 self.assertEqual(tray._runtime_settings(), selected)
-                self.assertEqual(tray._runtime_control_state(), before)
+                self.assertEqual(tray.reading_controls.state(), before)
                 self.assertEqual(tray.settings, saved)
 
     def test_stopped_reading_releases_position_and_keeps_preparation_running(self):
@@ -600,11 +604,11 @@ class PreparationReadingLifecycleTest(ReadingTrayTestCase):
 
         with (
             patch.object(
-                tray,
-                "_runtime_control_state",
+                tray.reading_controls,
+                "state",
                 return_value=SimpleNamespace(can_read=True, indexed_current=True),
             ),
-            patch.object(tray, "_apply_controller_action_state"),
+            patch.object(tray.reading_controls, "refresh"),
         ):
             tray.read_once()
         self.application.processEvents()
@@ -672,7 +676,7 @@ class PreparationReadingLifecycleTest(ReadingTrayTestCase):
         controller.apply_settings.reset_mock()
         self.assertEqual(tray.reading_startup.source_settings(), saved)
         self.assertEqual(tray._runtime_settings(), selected)
-        self.assertTrue(tray._runtime_control_state().ready)
+        self.assertTrue(tray.reading_controls.state().ready)
         with patch.object(tray.live_scope, "start", return_value=True) as start:
             self.assertTrue(tray.toggle_live())
         start.assert_called_once_with()
@@ -688,7 +692,7 @@ class PreparationReadingLifecycleTest(ReadingTrayTestCase):
         controller.apply_settings.reset_mock()
         self.assertEqual(tray.reading_startup.source_settings(), saved)
         self.assertEqual(tray._runtime_settings(), selected)
-        self.assertTrue(tray._runtime_control_state().ready)
+        self.assertTrue(tray.reading_controls.state().ready)
         controller.apply_settings.assert_not_called()
         controller.is_live_running = False
         self._read(tray, controller)
@@ -761,7 +765,7 @@ class PreparationReadingLifecycleTest(ReadingTrayTestCase):
         self.assertEqual(panel.observations, [])
         self.assertEqual(tray.reading_startup.source_settings(), saved)
         self.assertEqual(tray._runtime_settings(), selected)
-        self.assertTrue(tray._runtime_control_state().ready)
+        self.assertTrue(tray.reading_controls.state().ready)
 
     def test_reopening_selected_job_reconnects_callbacks_without_handoff(self):
         tray, controller, panel, saved = self._tray()
@@ -801,7 +805,7 @@ class PreparationReadingLifecycleTest(ReadingTrayTestCase):
             with self.subTest(update=update):
                 tray.settings = saved.updated(**update)
                 self.assertEqual(tray._runtime_settings(), selected.updated(**update))
-                self.assertTrue(tray._runtime_control_state().ready)
+                self.assertTrue(tray.reading_controls.state().ready)
 
     def test_stories_veto_revokes_story_lookup_focus_wait_and_recovery(self):
         for stage in ("worker", "focus", "prompt", "click", "retry"):
@@ -1011,7 +1015,7 @@ class PreparationReadingLifecycleTest(ReadingTrayTestCase):
         error.assert_called_once()
         self.assertEqual(controller.settings, selected)
         self.assertEqual(tray._runtime_settings(), selected)
-        self.assertFalse(tray._runtime_control_state().ready)
+        self.assertFalse(tray.reading_controls.state().ready)
         self.assertIn(
             "Unable to restore previous speech settings", tray.last_controller_error
         )
@@ -1031,7 +1035,7 @@ class PreparationReadingLifecycleTest(ReadingTrayTestCase):
         self.application.processEvents()
         self.assertEqual(panel.requests, [])
         self.assertEqual(tray._runtime_settings(), selected)
-        self.assertTrue(tray._runtime_control_state().ready)
+        self.assertTrue(tray.reading_controls.state().ready)
 
     def test_source_or_profile_change_releases_transient_selection(self):
         for update in (
@@ -1045,7 +1049,7 @@ class PreparationReadingLifecycleTest(ReadingTrayTestCase):
                 changed = saved.updated(**update)
                 tray.settings = changed
                 self.assertEqual(tray._runtime_settings(), changed)
-                self.assertFalse(tray._runtime_control_state().ready)
+                self.assertFalse(tray.reading_controls.state().ready)
 
 
 if __name__ == "__main__":

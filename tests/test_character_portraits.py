@@ -15,12 +15,12 @@ from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from vntts.dashboard_ui import (  # noqa: E402
     CompactController,
     ControlDashboard,
-    RuntimeControlState,
 )
 from vntts.document_identity import sha256_file  # noqa: E402
 from vntts.history import DialogueHistory  # noqa: E402
 from vntts.history_ui import DialogueHistoryDialog  # noqa: E402
 from vntts.pregeneration.jobs.setup import GameContent  # noqa: E402
+from vntts.reading.status import RuntimeControlState  # noqa: E402
 from vntts.role_portrait import role_portrait, role_portraits  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
 from vntts.voice_roles import CharacterEntry  # noqa: E402

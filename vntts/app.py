@@ -93,7 +93,6 @@ from vntts.async_ui import LatestTaskRunner
 from vntts.audio.control import PcmAdmission, pcm_admission_context
 from vntts.audio.observer import observe_playback_start
 from vntts.audio.runtime import AudioRuntimeUnavailable, check_audio_runtime
-from vntts.audio.system import system_output_available
 from vntts.authoring.advisory_lock import AdvisoryLockBusyError
 from vntts.calibration import (
     CaptureWindowVisibility,
@@ -117,13 +116,11 @@ from vntts.controller import (
     AUTO_ADVANCE_DISPATCHED_STATUS,
     AUTO_ADVANCE_HIDDEN_STATUS,
     AppController,
-    LiveSequenceStatus,
 )
 from vntts.controller_components import READING_STOPPED_STATUS
 from vntts.dashboard_ui import (
     CompactController,
     ControlDashboard,
-    RuntimeControlState,
 )
 from vntts.data_folder import (
     apply_pending_data_folder_move,
@@ -205,8 +202,10 @@ from vntts.reading.auto_advance_policy import (
     auto_advance_next_step,
 )
 from vntts.reading.live import ScreenObservation
+from vntts.reading.status import RuntimeControlState
 from vntts.reading.stop import ReadingStop, ReadingStopCoordinator, stop_reading
 from vntts.reading.ui.areas import ReadingAreas, ReadingAreasSummary
+from vntts.reading.ui.controls import ReadingControls
 from vntts.reading.ui.preparation import (
     PreparationReadingSession,
     ordinary_runtime_settings,
@@ -292,9 +291,6 @@ from vntts.ui_text import add_composite_form_row as _add_composite_form_row
 from vntts.ui_text import make_text_copyable
 from vntts.versioned_json import file_revision
 from vntts.voice_editor import VoiceEditorController
-from vntts.voice_library import (
-    VoiceLibrary,
-)
 from vntts.voices import find_default_voice_manifest
 
 application_name = "Visual Novel Text to Speech"
@@ -2059,7 +2055,10 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def _initialize_runners(self) -> None:
         self.live_stop_runner = LatestTaskRunner(self)
         self.live_stop_runner.finished.connect(self._live_stop_finished)
-        self.live_stop_runner.activeChanged.connect(self._update_reading_setup_enabled)
+        self.reading_controls = ReadingControls(self)
+        self.live_stop_runner.activeChanged.connect(
+            self.reading_controls.stop_activity_changed
+        )
         self._live_stop_error_status: str | None = None
         self.calibration_capture_runner = LatestTaskRunner(self)
         self.calibration_capture_runner.finished.connect(
@@ -2105,8 +2104,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             and not self.settings.onboarding_completed
         )
         self._pocket_model_reload_pending = False
-        self._reported_live = False
-        self._reported_speech_paused = False
         self._reported_diagnostic_failure: str | None = None
         self.correction_store = correction_store or OCRCorrectionStore.load()
         self.hotkey_listener: MacOSHotkeys | keyboard.GlobalHotKeys | None = None
@@ -2291,11 +2288,11 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             application_menu.addActions((self.settings_action, self.quit_action))
 
     def _connect_actions(self) -> None:
-        self.read_action.triggered.connect(self.read_once)
+        self.read_action.triggered.connect(self.reading_controls.read_presented)
         self.show_dashboard_action.triggered.connect(self.show_dashboard)
         self.show_compact_action.triggered.connect(self.show_compact_controls)
-        self.live_action.triggered.connect(self._toggle_presented_reading)
-        self.pause_action.triggered.connect(self.toggle_speech_pause)
+        self.live_action.triggered.connect(self.reading_controls.toggle_presented)
+        self.pause_action.triggered.connect(self.reading_controls.toggle_pause)
         self.sequence_resync_action.triggered.connect(self.choose_sequence_position)
         self.sequence_expected_action.triggered.connect(
             self.choose_expected_sequence_event
@@ -2343,7 +2340,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.signals.speech_paused_changed.connect(self.set_speech_paused)
         self.signals.error_reported.connect(self._show_controller_error)
         self.signals.diagnostics_changed.connect(self.update_diagnostics_snapshot)
-        self.signals.sequence_status_changed.connect(self.set_sequence_status)
+        self.signals.sequence_status_changed.connect(
+            self.reading_controls.set_sequence_status
+        )
         self.signals.diagnostics_failed.connect(self.set_diagnostics_error)
         self.signals.hotkeys_requested.connect(self.schedule_hotkeys)
         if sys.platform == "darwin":
@@ -2356,18 +2355,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
         self.signals.unknown_speaker.connect(self.speaker_mapping.offer)
         self.application.aboutToQuit.connect(self.shutdown)
-        current_sequence_status = getattr(
-            self.controller, "get_live_sequence_status", None
+        self.reading_controls.set_sequence_status(
+            self.controller.get_live_sequence_status()
         )
-        if callable(current_sequence_status):
-            sequence_status = current_sequence_status()
-            if getattr(sequence_status, "mode", None) in {
-                "off",
-                "shadow",
-                "audio-manual",
-                "audio-auto",
-            }:
-                self.set_sequence_status(sequence_status)
 
     def _connect_dashboard(self) -> None:
         self.dashboard.bind_command(self.dashboard.history_button, self.history_action)
@@ -2397,9 +2387,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.dashboard.screen_capture_requested.connect(
             partial(self.choose_capture_source, None)
         )
-        self.dashboard.read_requested.connect(self.read_once)
-        self.dashboard.live_requested.connect(self._toggle_presented_reading)
-        self.dashboard.pause_requested.connect(self.toggle_speech_pause)
+        self.dashboard.read_requested.connect(self.reading_controls.read_presented)
+        self.dashboard.live_requested.connect(self.reading_controls.toggle_presented)
+        self.dashboard.pause_requested.connect(self.reading_controls.toggle_pause)
         self.dashboard.auto_advance_requested.connect(self.toggle_auto_advance)
         self.dashboard.reading_setup_requested.connect(
             lambda: self.prepare_reading(
@@ -2435,9 +2425,15 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.dashboard.check_dialogue_area_requested.connect(self.calibrate)
         self.dashboard.quit_requested.connect(self.request_quit)
         self.dashboard.hidden_to_background.connect(self.notify_background_mode)
-        self.compact_controller.read_requested.connect(self.read_once)
-        self.compact_controller.live_requested.connect(self._toggle_presented_reading)
-        self.compact_controller.pause_requested.connect(self.toggle_speech_pause)
+        self.compact_controller.read_requested.connect(
+            self.reading_controls.read_presented
+        )
+        self.compact_controller.live_requested.connect(
+            self.reading_controls.toggle_presented
+        )
+        self.compact_controller.pause_requested.connect(
+            self.reading_controls.toggle_pause
+        )
         self.compact_controller.sequence_expected_requested.connect(
             self.choose_expected_sequence_event
         )
@@ -2599,9 +2595,17 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
 
     def _refresh_speech_runtime(self) -> None:
+        reading = self.reading_controls.refresh_playback()
+        preparing = bool(
+            self.pregeneration_dialog is not None
+            and self.pregeneration_dialog.has_pending_work()
+        )
+        self._update_speech_runtime(reading, preparing)
+
+    def _update_speech_runtime(
+        self, reading: RuntimeControlState, preparing: bool
+    ) -> None:
         self._refresh_reading_diagnostic_status()
-        reading = self._runtime_control_state()
-        self._apply_runtime_control_state(reading)
         self.dashboard.set_speech_runtime(self._speech_runtime_label())
         loaded = self.moss_runtime.loaded
         label = (
@@ -2614,10 +2618,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.moss_runtime_action.setText(label)
         visible = self.settings.speech_backend == "moss-tts"
         self.moss_runtime_action.setVisible(visible)
-        preparing = bool(
-            self.pregeneration_dialog is not None
-            and self.pregeneration_dialog.has_pending_work()
-        )
         enabled = not (
             self.moss_runtime_runner.active
             or self.lifecycle.busy
@@ -2637,7 +2637,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def _voice_audition_background_available(self) -> bool:
         dialog = self.pregeneration_dialog
-        reading = self._runtime_control_state()
+        reading = self.reading_controls.state()
         return (
             self.lifecycle.accepting_actions
             and not reading.active
@@ -2841,7 +2841,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         except (OSError, RuntimeError, TypeError, ValueError) as error:
             self.show_error(f"Unable to register hotkeys: {error}")
         else:
-            self._apply_runtime_control_state(self._runtime_control_state())
+            self.reading_controls.refresh_playback()
 
     def start_hotkeys(self) -> None:
         read_hotkey = get_hotkey(self.settings)
@@ -2908,63 +2908,45 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self._hotkeys_waiting_for_editor = False
             self._start_hotkeys_safely()
 
-    def read_once(self) -> None:
+    def read_once(self, *, indexed_current: bool | None = None) -> None:
         requested_at = monotonic()
-        if (
-            self.lifecycle.closing
-            or QApplication.activeModalWidget() is not None
-            or not self._runtime_control_state().can_read
-        ):
+        if self.lifecycle.closing or QApplication.activeModalWidget() is not None:
+            return
+        state = self.reading_controls.state()
+        if indexed_current is not None and indexed_current != state.indexed_current:
+            self.reading_controls.present(state)
+            return
+        if not state.can_read:
             return
         if not self._audio_runtime_available():
             return
         self.session_timings.begin_reading(requested_at)
         self.voice_auditions.suspend()
         self.preparation_reading.resume()
-        if self._runtime_control_state().indexed_current:
+        if state.indexed_current:
             self.controller.read_indexed_current_dialogue()
         else:
             self.controller.read_once()
-        self._apply_controller_action_state()
-
-    def _toggle_presented_reading(self) -> bool:
-        if self._presented_runtime_state.transition == "stopping":
-            return False
-        if self._presented_runtime_state.active:
-            self._request_stop_reading()
-            return False
-        return self.toggle_live(
-            reveal_game=self.dashboard.focus_game_on_start.isChecked()
-        )
-
-    def toggle_speech_pause(self) -> None:
-        presented = self._presented_runtime_state
-        state = self._runtime_control_state()
-        if (
-            QApplication.activeModalWidget() is not None
-            or not presented.can_pause
-            or not state.can_pause
-            or presented.output_interrupted != state.output_interrupted
-        ):
-            return
-        if state.output_interrupted:
-            self.voice_auditions.suspend()
-        self.set_speech_paused(self.controller.toggle_speech_pause())
+        self.reading_controls.refresh()
 
     def toggle_live(
         self,
         *,
+        start_only: bool = False,
         window_checked: bool = False,
         from_ocr: bool = False,
         reveal_game: bool = False,
     ) -> bool:
         if self.lifecycle.closing:
             return False
-        state = self._runtime_control_state()
+        state = self.reading_controls.state()
         if state.transition == "stopping":
             return False
         if state.active or state.transition == "starting":
-            self._request_stop_reading()
+            if start_only:
+                self.reading_controls.present(state)
+            else:
+                self._request_stop_reading()
             return False
         if self.lifecycle.busy or self.narrator_dialog is not None:
             return False
@@ -3073,32 +3055,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             dict(options)[selected]
         )
 
-    def set_sequence_status(self, status: LiveSequenceStatus) -> None:
-        self.dashboard.set_sequence_status(status)
-        self.compact_controller.set_sequence_status(status)
-        manual = bool(
-            is_live_sequence_audio_mode(getattr(status, "mode", "off"))
-            and getattr(status, "state", "unavailable") != "unavailable"
-        )
-        candidate_count = int(getattr(status, "expected_candidate_count", 0))
-        self.sequence_resync_action.setVisible(manual)
-        self.sequence_expected_action.setVisible(manual)
-        controls_available = (
-            self.lifecycle.controller_available and self.narrator_dialog is None
-        )
-        self.sequence_expected_action.setEnabled(
-            candidate_count > 0 and controls_available
-        )
-        self.sequence_expected_action.setText(
-            "Use expected next line"
-            if candidate_count == 1
-            else (
-                f"Choose among {candidate_count} expected lines..."
-                if candidate_count > 1
-                else "No expected next line"
-            )
-        )
-
     def _toggle_controller_live(self) -> bool:
         self.voice_auditions.suspend()
         self.preparation_reading.resume()
@@ -3147,7 +3103,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.signals.speech_paused_changed.emit(False)
         if request is not None:
             self._launch_reading_stop(request)
-        self._apply_controller_action_state()
+        self.reading_controls.refresh()
 
     def _pick_settings_area(self, dialog: SettingsDialog) -> None:
         if (
@@ -3411,7 +3367,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if complete_setup:
             self._capture_setup_pending = False
             self.dashboard.set_configuration(self._runtime_settings())
-            self._apply_controller_action_state()
+            self.reading_controls.refresh()
         if changed:
             self._sync_active_profile()
             self._start_configuration_apply(
@@ -4441,14 +4397,14 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.preparation_reading.activity_changed()
         if not self._voice_audition_background_available():
             self.voice_auditions.cancel_warmup()
-        self._apply_controller_action_state()
+        self.reading_controls.refresh()
 
     def _preparation_close_cancelled(self) -> None:
         if (
             self.sender() is self.pregeneration_dialog
             and self.lifecycle.stories_close_cancelled()
         ):
-            self._apply_controller_action_state()
+            self.reading_controls.refresh()
             self.set_status("Quit cancelled. Stories is still open.")
             if self._hotkeys_deferred or (
                 self.lifecycle.ready and self.hotkey_listener is None
@@ -4464,7 +4420,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.pregeneration_dialog = None
         self.dashboard.remove_preparation(dialog)
         dialog.deleteLater()
-        self._apply_controller_action_state()
+        self.reading_controls.refresh()
         if self.lifecycle.closing:
             self._advance_quit(QuitPhase.CLOSING_STORIES)
         elif self.dashboard.isVisible():
@@ -4526,7 +4482,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def _open_reading_from_readiness(self) -> None:
         if self.last_controller_error:
             self.last_controller_error = None
-            self._apply_controller_action_state()
+            self.reading_controls.refresh()
             self.set_status("Select Start reading to try again.")
         self.dashboard.show_reading()
         self.show_dashboard()
@@ -4590,7 +4546,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.signals.hotkeys_requested.emit()
 
     def _needs_modal_stop(self, state: RuntimeControlState | None = None) -> bool:
-        state = state or self._runtime_control_state()
+        state = state or self.reading_controls.state()
         return self.reading_stop.needs_stop(
             speaking=state.speaking, queued=state.queued
         )
@@ -4614,7 +4570,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if request is None:
             return False
         self._cancel_focus_handoff()
-        self._set_modal_launchers_enabled(False)
+        self.reading_controls.suspend_modal_launchers()
         if status:
             self.set_status(status)
         self._launch_reading_stop(request)
@@ -4628,10 +4584,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def _live_stop_finished(self, result: object, error: Exception | None) -> None:
         request = self.reading_stop.finish(result, error)
         if not self.lifecycle.shutting_down:
-            self._apply_controller_action_state()
+            self.reading_controls.refresh()
         if request is None or not self.lifecycle.is_current(request.generation):
             return
-        self._set_modal_launchers_enabled(True)
         if error is not None:
             self._live_stop_error_status = self._stop_failure_message(error)
             self.set_status(self._live_stop_error_status)
@@ -4718,7 +4673,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             )
             return
         if self.pregeneration_dialog is not None:
-            if self._preparation_blocks_voice_changes() or (
+            if self.reading_controls.blocks_voice_changes() or (
                 for_preparation and self.pregeneration_dialog.has_pending_work()
             ):
                 self.set_status(
@@ -4846,7 +4801,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         dialog.settingsChanged.connect(update_dirty)
         self.show_dashboard()
         self.dashboard.embed_narrator(dialog)
-        self._apply_controller_action_state()
+        self.reading_controls.refresh()
         if (
             self.pregeneration_dialog is not None
             and self.pregeneration_dialog.has_pending_work()
@@ -5083,7 +5038,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if getattr(self.controller, "is_one_shot_read_running", False) is True:
             self.set_status("Finish the current dialog read before opening history")
             return
-        state = self._runtime_control_state()
+        state = self.reading_controls.state()
         if self._needs_modal_stop(state):
             from_ocr = self.controller.allow_unscoped_live_reading is True
             self._stop_live_then(
@@ -5285,7 +5240,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.tray.setToolTip(f"{application_name}\n{bounded}")
         self.dashboard.set_status(message, details=details)
         self._refresh_speech_runtime()
-        self._apply_runtime_control_state(self._runtime_control_state())
 
     def record_audio_route(self, trace: AudioRouteTrace) -> None:
         self.support_log.add(
@@ -5315,7 +5269,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.dialog_action.setToolTip(dialogue)
         self._sync_recent_dialogue_source()
         self.dashboard.set_dialogue(character, text)
-        self._apply_runtime_control_state(self._runtime_control_state())
+        self.reading_controls.refresh_playback()
 
     def _refresh_recent_dialogue(self) -> None:
         history = getattr(self.controller, "history", None)
@@ -5385,302 +5339,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.show_dashboard()
             self.dashboard.show_reading()
 
-    def _controller_configuration_actions(self) -> tuple[QAction, ...]:
-        return (
-            self.pregeneration_action,
-            self.calibrate_action,
-            self.diagnostics_action,
-            self.readiness_action,
-            self.settings_action,
-            self.capture_settings_action,
-            self.profiles_action,
-            self.corrections_action,
-            self.ocr_review_action,
-            self.setup_action,
-            self.assets_action,
-            self.speaker_mapping.action,
-            self.history_action,
-        )
-
-    def _runtime_control_state(
-        self,
-        *,
-        enabled: bool | None = None,
-        unavailable_reason: str | None = None,
-    ) -> RuntimeControlState:
-        retrying_window = self.reading_startup.retry_settings is not None
-        initialization_needed = not self.lifecycle.ready or retrying_window
-        if enabled is None:
-            enabled = self.lifecycle.controller_available
-        if self._capture_setup_pending and not self.settings.onboarding_completed:
-            enabled = False
-        if enabled and not self.reading_startup.loaded_source_matches():
-            enabled = False
-            initialization_needed = True
-        if retrying_window:
-            enabled = False
-        snapshot = None
-        reader = getattr(self.controller, "live_reader", None)
-        snapshot_loader = getattr(self.controller, "runtime_control_snapshot", None)
-        if callable(snapshot_loader):
-            loaded = snapshot_loader()
-            if isinstance(loaded, dict):
-                snapshot = loaded
-        snapshot_loader = getattr(reader, "runtime_control_snapshot", None)
-        if snapshot is None and callable(snapshot_loader):
-            loaded = snapshot_loader()
-            if isinstance(loaded, dict):
-                snapshot = loaded
-        snapshot = snapshot or {}
-        live = getattr(self.controller, "is_live_running", False)
-        one_shot = getattr(self.controller, "is_one_shot_read_running", False)
-        if self.narrator_dialog is not None:
-            enabled = False
-            unavailable_reason = (
-                "Save or cancel your narrator selection in Voices before reading."
-            )
-        sequence_status = self.controller.get_live_sequence_status()
-        indexed_current = isinstance(
-            getattr(sequence_status, "indexed_current_event_id", None), str
-        )
-        read_shortcut, live_shortcut = self._shortcut_labels
-        if (
-            sys.platform == "darwin"
-            and self.hotkey_listener is not None
-            and not self.hotkey_listener.active
-        ):
-            read_shortcut = live_shortcut = ""
-        return RuntimeControlState(
-            read_shortcut=read_shortcut,
-            live_shortcut=live_shortcut,
-            ready=bool(enabled),
-            can_initialize=bool(
-                initialization_needed
-                and not enabled
-                and self.settings.onboarding_completed
-                and self.lifecycle.accepting_actions
-                and (not self.last_controller_error or retrying_window)
-                and not unavailable_reason
-            ),
-            indexed_current=indexed_current,
-            live=live if isinstance(live, bool) else self._reported_live,
-            starting=self.live_scope.pending
-            or bool(snapshot.get("starting", one_shot is True)),
-            paused=bool(snapshot.get("paused", self._reported_speech_paused)),
-            speaking=bool(snapshot.get("speaking", False)),
-            speaking_character=str(snapshot.get("speaking_character") or ""),
-            speaking_text=str(snapshot.get("speaking_text") or ""),
-            audio_source=str(snapshot.get("audio_source") or ""),
-            playback_voice=str(snapshot.get("playback_voice") or ""),
-            reading_notice=str(snapshot.get("reading_notice") or ""),
-            loading_voice=self.lifecycle.loading_voice,
-            finding_current_line=self.live_scope.pending,
-            window_hint=(
-                self.reading_startup.window_hint
-                if not unavailable_reason and self.lifecycle.accepting_actions
-                else None
-            ),
-            waiting_for_game=(
-                self.live_scope.waiting_for_focus
-                or (
-                    live is True
-                    and getattr(self.controller, "game_focused", True) is False
-                )
-            ),
-            queued=bool(snapshot.get("queued", False)),
-            output_interrupted=bool(snapshot.get("output_interrupted", False)),
-            output_available=system_output_available(),
-            transition=(
-                "stopping"
-                if self.live_stop_runner.active
-                else "starting"
-                if self.live_scope.pending
-                else None
-            ),
-            needs_readiness_check=bool(
-                self.last_controller_error and not retrying_window
-            ),
-            unavailable_reason=(
-                unavailable_reason
-                or "Speech model and voices are loading. Controls will unlock "
-                "automatically."
-                if self.lifecycle.busy
-                else unavailable_reason or "VNTTS is shutting down."
-                if self.lifecycle.shutting_down
-                else unavailable_reason
-                or self.reading_startup.window_hint
-                or (
-                    f"{self.last_controller_error} Select Check readiness to recover."
-                    if self.last_controller_error
-                    else None
-                )
-            ),
-        )
-
-    def _apply_runtime_control_state(self, state: RuntimeControlState) -> None:
-        self._presented_runtime_state = state
-        if self.pregeneration_dialog is not None:
-            self.pregeneration_dialog.setEnabled(
-                self.pregeneration_dialog.has_pending_work() or not self.lifecycle.busy
-            )
-        controls = (
-            (self.read_action, state.can_read),
-            (self.live_action, state.can_toggle_live),
-            (self.pause_action, state.can_pause),
-        )
-        for action, enabled in controls:
-            action.setEnabled(enabled)
-        self.read_action.setText(state.read_label)
-        self.pause_action.setText(state.pause_label)
-        set_action_icon(
-            self.pause_action,
-            "play" if state.paused or state.output_interrupted else "pause",
-        )
-        self.live_action.setText(
-            "Cancel start"
-            if state.transition == "starting"
-            else "Stopping reading..."
-            if state.transition == "stopping"
-            else "Stop reading"
-            if state.active
-            else "Start reading"
-        )
-        set_action_icon(
-            self.live_action,
-            "x"
-            if state.transition == "starting"
-            else "square"
-            if state.active
-            else "play",
-        )
-        self.sequence_resync_action.setEnabled(state.ready)
-        self.dashboard.set_runtime_controls(state)
-        self.compact_controller.set_runtime_controls(state)
-        self.read_action.setToolTip(self.dashboard.read_button.toolTip())
-        live_hint = (
-            self.live_action.text()
-            if state.can_toggle_live
-            else state.reason_for("live")
-        )
-        if state.can_toggle_live and state.live_shortcut:
-            live_hint = f"{live_hint} ({state.live_shortcut})"
-        self.live_action.setToolTip(live_hint)
-        self.pause_action.setToolTip(self.dashboard.pause_button.toolTip())
-
-    def _preparation_blocks_voice_changes(self) -> bool:
-        preparation = self.pregeneration_dialog
-        return bool(
-            preparation is not None
-            and preparation.has_pending_work()
-            and preparation.workflow.inputs_fixed is not True
-        )
-
-    def _apply_preparation_reading_state(
-        self, preparing: bool, choosing_voice: bool
-    ) -> None:
-        self._update_reading_setup_enabled()
-        if preparing or choosing_voice:
-            for button in self.dashboard.loading_blocked_buttons:
-                if (
-                    preparing
-                    and not choosing_voice
-                    and (
-                        button is self.dashboard.settings_button
-                        or (
-                            button is self.dashboard.narrator_voice_button
-                            and not self._preparation_blocks_voice_changes()
-                        )
-                    )
-                ):
-                    continue
-                button.setEnabled(False)
-        self.dashboard.character_browser.setEnabled(
-            self.dashboard.narrator_voice_button.isEnabled()
-        )
-
-    def _update_reading_setup_enabled(self) -> None:
-        self.dashboard.prepare_reading_button.setEnabled(
-            self.lifecycle.accepting_actions
-            and not self.live_stop_runner.active
-            and self.narrator_dialog is None
-        )
-
-    def _apply_controller_action_state(self) -> None:
-        self._sync_recent_dialogue_source()
-        enabled = self.lifecycle.controller_available
-        self._apply_runtime_control_state(self._runtime_control_state(enabled=enabled))
-        self.dashboard.set_loading(self.lifecycle.busy)
-        self._refresh_speech_runtime()
-        preparing = (
-            self.pregeneration_dialog is not None
-            and self.pregeneration_dialog.has_pending_work()
-        )
-        choosing_voice = self.narrator_dialog is not None
-        self._apply_preparation_reading_state(preparing, choosing_voice)
-        if enabled:
-            resolve_voice = getattr(self.controller, "_resolve_voice_label", None)
-            if callable(resolve_voice):
-                try:
-                    narrator = resolve_voice("Narrator")
-                except Exception:
-                    narrator = None
-                if isinstance(narrator, str):
-                    self.dashboard.set_speech_identity(
-                        self._runtime_settings(), narrator
-                    )
-        else:
-            from vntts.speech.presentation import narrator_voice_label
-
-            library = getattr(self.controller, "voice_library", None)
-            if isinstance(library, VoiceLibrary):
-                self.dashboard.set_speech_identity(
-                    self.settings, narrator_voice_label(self.settings, library)
-                )
-        can_configure = self.lifecycle.accepting_actions and not choosing_voice
-        configuration_enabled = can_configure and not preparing
-        for action in self._controller_configuration_actions():
-            action.setEnabled(configuration_enabled)
-        voice_configuration_enabled = (
-            can_configure and not self._preparation_blocks_voice_changes()
-        )
-        self.voice_preview_action.setEnabled(voice_configuration_enabled)
-        self.speaker_mapping.action.setEnabled(voice_configuration_enabled)
-        capture_configuration_enabled = (
-            can_configure and not self.live_stop_runner.active
-        )
-        self.calibrate_action.setEnabled(capture_configuration_enabled)
-        self._sync_capture_controls(capture_configuration_enabled)
-        self.settings_action.setEnabled(capture_configuration_enabled)
-        current_sequence_status = getattr(
-            self.controller,
-            "get_live_sequence_status",
-            None,
-        )
-        if callable(current_sequence_status):
-            sequence_status = current_sequence_status()
-            if getattr(sequence_status, "mode", None) in {
-                "off",
-                "shadow",
-                "audio-manual",
-                "audio-auto",
-            }:
-                self.set_sequence_status(sequence_status)
-
-    def _set_modal_launchers_enabled(self, enabled: bool) -> None:
-        available = (
-            bool(enabled)
-            and self.lifecycle.accepting_actions
-            and self.narrator_dialog is None
-        )
-        self.voice_preview_action.setEnabled(available)
-        self.speaker_mapping.action.setEnabled(available)
-        self.history_action.setEnabled(available)
-        self.calibrate_action.setEnabled(available)
-        self._sync_capture_controls(available)
-        self.settings_action.setEnabled(available)
-        self.capture_settings_action.setEnabled(available)
-        self.dashboard.settings_button.setEnabled(available)
-
     def _begin_controller_lifecycle(
         self, cancellation: Event | None = None, *, preserve_runtime: bool = False
     ) -> int:
@@ -5699,7 +5357,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.last_controller_error = None
         self._speech_runtime_failure = ""
         self.reading_startup.clear_retry()
-        self._apply_controller_action_state()
+        self.reading_controls.refresh()
         self._update_auto_advance_action()
         return generation
 
@@ -5709,7 +5367,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if self._pocket_model_reload_pending:
             QTimer.singleShot(0, self, self._reload_prepared_pocket_model)
         self.preparation_reading.bind()
-        self._apply_controller_action_state()
+        self.reading_controls.refresh()
         self._update_auto_advance_action()
         if self.readiness_dialog is not None:
             # Completion callbacks publish effective settings before checks resume.
@@ -5731,18 +5389,16 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.lifecycle.ready = bool(ready)
         if ready:
             self.last_controller_error = None
-        self._apply_controller_action_state()
+        self.reading_controls.refresh()
         if not ready and self.reading_startup.window_hint is None:
             self.set_status(self.last_controller_error or "Unable to start")
 
     def set_live(self, running: bool) -> None:
-        self._reported_live = bool(running)
-        self.live_action.setText("Stop reading" if running else "Start reading")
-        set_action_icon(self.live_action, "square" if running else "play")
+        self.reading_controls.reported_live = bool(running)
         self.dashboard.set_live(running)
         if running:
             self.preparation_reading.resume()
-            self._apply_runtime_control_state(self._runtime_control_state())
+            self.reading_controls.refresh_playback()
         else:
             self.preparation_reading.stop()
             self.set_speech_paused(False)
@@ -5750,8 +5406,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def set_speech_paused(self, paused: bool) -> None:
         if paused:
             self._cancel_focus_handoff()
-        self._reported_speech_paused = bool(paused)
-        self._apply_runtime_control_state(self._runtime_control_state())
+        self.reading_controls.reported_paused = bool(paused)
+        self.reading_controls.refresh_playback()
 
     def show_error(
         self, message: str, *, summary: str | None = None, recovery: str = "support"
@@ -5805,7 +5461,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return
         self.reading_startup.clear_retry()
         self.show_error(message)
-        self._apply_controller_action_state()
+        self.reading_controls.refresh()
 
     def _show_window_recovery(self, hint: str, message: str, *, notify: bool) -> None:
         self.last_controller_error = message
@@ -5828,7 +5484,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.set_status("")
         if self.pregeneration_dialog is not None:
             self.pregeneration_dialog.set_reading_status(hint)
-        self._apply_controller_action_state()
+        self.reading_controls.refresh()
 
     def _dispose_tray(self) -> None:
         self.tray.hide()
@@ -5891,7 +5547,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._cancel_shutdown_tasks()
         if self._story_importer is not None:
             self._story_importer.close()
-        self._apply_controller_action_state()
+        self.reading_controls.refresh()
         self.dashboard.keep_running_on_close = False
         self._dispose_tray()
         with QSignalBlocker(self.dashboard):

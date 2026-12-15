@@ -152,7 +152,7 @@ class LiveScopeController(QObject):
                 self.tray.controller.prepare_live_scope,
                 cancellation=request.cancellation,
             )
-            self.tray._apply_controller_action_state()
+            self.tray.reading_controls.refresh()
 
     def cancel(self) -> None:
         request, self.request = self.request, None
@@ -178,7 +178,7 @@ class LiveScopeController(QObject):
             return False
         if not self.tray.lifecycle.may_continue(request.generation):
             self.cancel()
-            self.tray._apply_controller_action_state()
+            self.tray.reading_controls.refresh()
             return False
         refusal = request.refusal(
             self.tray.controller, check_observation=check_observation
@@ -250,7 +250,7 @@ class LiveScopeController(QObject):
         if failure in {"focus-wait", "focus-lost"}:
             self.focus_timer.start()
             tray.set_status(WAITING_FOR_WINDOW)
-            tray._apply_controller_action_state()
+            tray.reading_controls.refresh()
         elif failure == "story-line-no-match":
             self._offer_recovery(request)
         else:

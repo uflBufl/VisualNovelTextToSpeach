@@ -190,7 +190,7 @@ class VoiceEditorController:
         if tray.live_scope.pending:
             session.resume_live = True
             tray.live_scope.cancel()
-            tray._apply_controller_action_state()
+            tray.reading_controls.refresh()
         if not tray._needs_modal_stop():
             play()
             return
@@ -285,7 +285,7 @@ class VoiceEditorController:
         self.current = None
         tray = self.tray
         token = tray.lifecycle.continuation_token
-        tray._apply_controller_action_state()
+        tray.reading_controls.refresh()
         accepted = result == QDialog.DialogCode.Accepted
         if tray.lifecycle.closing or discard:
             self._reopen = None

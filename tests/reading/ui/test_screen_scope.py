@@ -27,7 +27,7 @@ class ScreenLiveScopeTest(unittest.TestCase):
         self.tray.voice_auditions = Mock()
         self.tray.session_owner = SimpleNamespace(generation=0)
         self.tray.lifecycle = Mock(may_continue=Mock(return_value=True))
-        self.tray._apply_controller_action_state = Mock()
+        self.tray.reading_controls = Mock()
         self.tray._toggle_controller_live = Mock()
         self.tray.set_status = Mock()
         self.scope = LiveScopeController(self.tray)

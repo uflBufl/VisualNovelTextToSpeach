@@ -4,7 +4,6 @@ import ctypes
 import os
 import sys
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 from html import escape
 from itertools import pairwise
 from math import ceil
@@ -58,7 +57,14 @@ from vntts.reading.auto_advance_policy import (
     auto_advance_label,
     auto_advance_next_step,
 )
-from vntts.reading.status import READING_STATE_MESSAGES, CompactTitle, reading_status
+from vntts.reading.status import (
+    INITIALIZE_READING_REASON,
+    READING_SETUP_REQUIRED,
+    READING_STATE_MESSAGES,
+    CompactTitle,
+    RuntimeControlState,
+    reading_status,
+)
 from vntts.release_backends import SPEECH_MODEL_LABELS
 from vntts.role_portrait import SpeakerPortrait, role_portrait
 from vntts.section_button import FlatButton, SectionButton
@@ -87,133 +93,8 @@ if TYPE_CHECKING:
     from vntts.voices import CharacterVoice
 
 
-_INITIALIZE_READING_REASON = "The app prepares the speech engine, then starts reading."
-_READING_SETUP_REQUIRED = "Finish setup before reading."
 _READ_ONCE = "Read once"
 _READ_INDEXED = "Indexed line"
-
-
-@dataclass(frozen=True)
-class RuntimeControlState:
-    ready: bool = False
-    can_initialize: bool = False
-    live: bool = False
-    starting: bool = False
-    paused: bool = False
-    speaking: bool = False
-    queued: bool = False
-    output_interrupted: bool = False
-    output_available: bool = True
-    transition: str | None = None
-    unavailable_reason: str | None = None
-    needs_readiness_check: bool = False
-    indexed_current: bool = False
-    window_hint: str | None = None
-    waiting_for_game: bool = False
-    speaking_character: str = ""
-    speaking_text: str = ""
-    audio_source: str = ""
-    playback_voice: str = ""
-    loading_voice: bool = False
-    finding_current_line: bool = False
-    reading_notice: str = ""
-    read_shortcut: str = ""
-    live_shortcut: str = ""
-
-    @property
-    def can_read(self) -> bool:
-        return (
-            self.ready
-            and (not self.active or self.indexed_current)
-            and self.transition is None
-            and not self.starting
-        )
-
-    @property
-    def read_label(self) -> str:
-        return (
-            "Read indexed current line" if self.indexed_current else "Read current line"
-        )
-
-    @property
-    def read_tooltip(self) -> str:
-        return (
-            "Read the indexed line once, then continue manually in the game. "
-            "Lines voiced by the game are skipped."
-            if self.indexed_current
-            else "Read the current line on screen once."
-        )
-
-    @property
-    def active(self) -> bool:
-        return self.starting or self.live or self.paused or self.speaking or self.queued
-
-    @property
-    def can_toggle_live(self) -> bool:
-        return (
-            self.active
-            or self.transition == "starting"
-            or (self.output_available and (self.ready or self.can_initialize))
-        ) and self.transition != "stopping"
-
-    @property
-    def can_pause(self) -> bool:
-        if self.starting or self.transition is not None:
-            return False
-        if self.output_interrupted:
-            return self.ready and self.output_available
-        if self.paused:
-            return self.output_available
-        return self.live or self.speaking or self.queued
-
-    @property
-    def pause_label(self) -> str:
-        return (
-            "Resume speech"
-            if self.paused or self.output_interrupted
-            else "Pause speech"
-        )
-
-    @property
-    def pause_description(self) -> str:
-        if self.output_interrupted:
-            return "Resume the line interrupted by an audio output change."
-        return (
-            "Resume speech and auto advance."
-            if self.paused
-            else "Pause speech and auto advance."
-        )
-
-    def reason_for(self, control: str) -> str:
-        if self.transition == "stopping":
-            return (
-                "Reading and speech are stopping; controls will unlock automatically."
-            )
-        if self.transition == "starting":
-            return "Reading is starting; choose Cancel start to stop."
-        if (
-            control == "pause"
-            and not self.output_available
-            and (self.paused or self.output_interrupted)
-        ):
-            return "Connect an audio output device before resuming speech."
-        if control == "live" and not self.output_available:
-            return "Connect an audio output device before starting reading."
-        if not self.ready:
-            return (
-                self.window_hint
-                or self.unavailable_reason
-                or (
-                    _INITIALIZE_READING_REASON
-                    if self.can_initialize
-                    else _READING_SETUP_REQUIRED
-                )
-            )
-        reasons = {
-            "read": "Stop reading and speech before reading the current line once.",
-            "pause": "Start reading or speech before pausing.",
-        }
-        return reasons.get(control, "Control is unavailable in the current state.")
 
 
 def _apply_reading_capabilities(
@@ -228,9 +109,7 @@ def _apply_reading_capabilities(
     read_button.setAccessibleName(state.read_label)
     read_button.setAccessibleDescription(state.read_tooltip)
     read_button.setEnabled(state.can_read)
-    set_action_icon(
-        pause_button, "play" if state.paused or state.output_interrupted else "pause"
-    )
+    set_action_icon(pause_button, state.pause_icon)
     pause_button.setText(
         ""
         if icon_only
@@ -246,7 +125,7 @@ def _apply_reading_capabilities(
     pause_button.setToolTip(pause_reason)
     pause_button.setAccessibleDescription(pause_reason)
     live_button.setEnabled(state.can_toggle_live)
-    _set_live_button_presentation(live_button, state.active, icon_only=icon_only)
+    _set_live_button_presentation(live_button, state, icon_only=icon_only)
     live_button.setToolTip(
         state.reason_for("live")
         if not state.can_toggle_live or (state.can_initialize and not state.ready)
@@ -255,18 +134,12 @@ def _apply_reading_capabilities(
     if state.can_initialize and not state.ready:
         live_button.setAccessibleDescription(state.reason_for("live"))
     if state.transition is not None:
-        set_action_icon(
-            live_button, "x" if state.transition == "starting" else "square"
-        )
         live_button.setText(
             ""
             if icon_only
             else "Cancel"
             if state.transition == "starting"
             else "Stopping..."
-        )
-        live_button.setAccessibleName(
-            "Cancel start" if state.transition == "starting" else "Stopping reading..."
         )
         live_button.setAccessibleDescription(
             "Cancel the pending start"
@@ -292,16 +165,16 @@ def _apply_reading_capabilities(
 
 
 def _set_live_button_presentation(
-    button: QPushButton, running: bool, *, icon_only: bool = False
+    button: QPushButton, state: RuntimeControlState, *, icon_only: bool = False
 ) -> None:
-    set_action_icon(button, "square" if running else "play")
-    button.setAccessibleName("Stop reading" if running else "Start reading")
+    set_action_icon(button, state.live_icon)
+    button.setAccessibleName(state.live_label)
     button.setText("" if icon_only else button.accessibleName())
     button.setToolTip(button.accessibleName())
     button.setDefault(True)
     button.setAccessibleDescription(
         "Primary action: immediately stop reading, current speech, queued speech and auto advance"
-        if running
+        if state.active
         else "Primary action: start following text in the game"
     )
 
@@ -1539,7 +1412,7 @@ class ControlDashboard(QMainWindow):
         )
         self.story_actions.setVisible(self._ready and self._sequence_controls_available)
         self.sequence_resync_button.setEnabled(
-            self._ready and self._sequence_controls_available
+            self._runtime.can_navigate_sequence and self._sequence_controls_available
         )
         self._sequence_issue = status.recovery_required or bool(
             status.reason
@@ -1612,12 +1485,16 @@ class ControlDashboard(QMainWindow):
         self.sequence_notice.setVisible(
             recovery or bool(state == "unavailable" and reason and guidance)
         )
-        candidate_count = status.expected_candidate_count
+        candidate_count = (
+            status.expected_candidate_count if self._sequence_controls_available else 0
+        )
         self._sequence_expected_candidate_count = candidate_count
         self.sequence_expected_button.setVisible(
             candidate_count > 0 and self._sequence_controls_available
         )
-        self.sequence_expected_button.setEnabled(candidate_count > 0 and self._ready)
+        self.sequence_expected_button.setEnabled(
+            candidate_count > 0 and self._runtime.can_navigate_sequence
+        )
         self.sequence_expected_button.setText(
             "Use expected next line"
             if candidate_count == 1
@@ -1990,10 +1867,10 @@ class ControlDashboard(QMainWindow):
         self._update_line_visibility()
         self.story_actions.setVisible(state.ready and self._sequence_controls_available)
         self.sequence_resync_button.setEnabled(
-            state.ready and self._sequence_controls_available
+            state.can_navigate_sequence and self._sequence_controls_available
         )
         self.sequence_expected_button.setEnabled(
-            state.ready and self._sequence_expected_candidate_count > 0
+            state.can_navigate_sequence and self._sequence_expected_candidate_count > 0
         )
         if loading:
             self._set_action_reason(
@@ -2070,7 +1947,7 @@ class ControlDashboard(QMainWindow):
 
     def _reading_setup_reason(self) -> str:
         return self._unavailable_reason or (
-            _INITIALIZE_READING_REASON if self._can_initialize else ""
+            INITIALIZE_READING_REASON if self._can_initialize else ""
         )
 
     def _set_action_reason(self, message: str) -> None:
@@ -2088,7 +1965,7 @@ class ControlDashboard(QMainWindow):
         )
         if self._ready:
             return
-        description = message or _READING_SETUP_REQUIRED
+        description = message or READING_SETUP_REQUIRED
         for button in (
             self.read_button,
             self.live_button,
@@ -2108,7 +1985,9 @@ class ControlDashboard(QMainWindow):
         if running:
             self.show_reading()
         self._update_dialogue_title()
-        _set_live_button_presentation(self.live_button, running)
+        _set_live_button_presentation(
+            self.live_button, RuntimeControlState(live=running)
+        )
         self._update_first_reading()
         if self._ready:
             self._set_action_reason(
@@ -2348,9 +2227,7 @@ class CompactController(QWidget):
 
     def _update_sequence_action(self) -> None:
         self.sequence_expected_button.setEnabled(
-            self._state.ready
-            and self._state.transition is None
-            and not self._state.starting
+            self._state.can_navigate_sequence
             and self._sequence_expected_candidate_count > 0
         )
         self.sequence_expected_button.setToolTip(

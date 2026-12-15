@@ -18,8 +18,8 @@ from vntts.action_icons import _icon_svg, action_icon, set_action_icon  # noqa: 
 from vntts.dashboard_ui import (  # noqa: E402
     CompactController,
     ControlDashboard,
-    RuntimeControlState,
 )
+from vntts.reading.status import RuntimeControlState  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
 
 

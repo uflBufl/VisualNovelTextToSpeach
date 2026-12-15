@@ -1,0 +1,159 @@
+"""Reading actions retain the intent shown before a worker update arrives."""
+
+from tests.qt_task_fixtures import ManualThreadPool
+from tests.reading.ui.test_preparation_lifecycle import ReadingTrayTestCase
+from vntts.controller import LiveSequenceStatus
+from vntts.pregeneration.state import PreparationStage
+
+
+class ReadingControlsTest(ReadingTrayTestCase):
+    def test_presented_start_does_not_interrupt_new_playback(self):
+        for source in ("live", "one-shot"):
+            with self.subTest(source=source):
+                tray, controller, _, _ = self._tray()
+                tray.set_ready(True)
+                tray.live_stop_runner.thread_pool = ManualThreadPool()
+                self.assertEqual(tray.live_action.text(), "Start reading")
+                self.assertTrue(tray.live_action.isEnabled())
+                if source == "live":
+                    controller.is_live_running = True
+                else:
+                    controller.runtime_control_snapshot.return_value = {
+                        "starting": True,
+                        "queued": True,
+                    }
+
+                tray.live_action.trigger()
+
+                controller.live_reader.request_emergency_stop.assert_not_called()
+                controller.toggle_live.assert_not_called()
+                self.assertFalse(tray.live_stop_runner.active)
+
+    def test_stale_pause_or_resume_does_not_reverse_the_new_state(self):
+        tray, controller, _, _ = self._tray()
+        controller.is_live_running = True
+        for button, paused in (
+            (tray.dashboard.pause_button, False),
+            (tray.compact_controller.pause_button, True),
+        ):
+            with self.subTest(paused=paused):
+                controller.runtime_control_snapshot.return_value = {"paused": paused}
+                tray.set_ready(True)
+                self.assertTrue(button.isEnabled())
+                self.assertEqual(
+                    button.accessibleName(),
+                    "Resume speech" if paused else "Pause speech",
+                )
+                controller.runtime_control_snapshot.return_value = {
+                    "paused": not paused
+                }
+
+                button.click()
+
+                controller.toggle_speech_pause.assert_not_called()
+
+    def test_stale_read_does_not_switch_between_indexed_and_screen_text(self):
+        tray, controller, _, _ = self._tray()
+        indexed = LiveSequenceStatus(
+            "audio-auto", "waiting-transition", indexed_current_event_id="line"
+        )
+        screen = LiveSequenceStatus("off", "unavailable")
+        for shown, current in ((screen, indexed), (indexed, screen)):
+            with self.subTest(shown=shown.mode):
+                controller.is_live_running = shown is indexed
+                controller.get_live_sequence_status.return_value = shown
+                tray.set_ready(True)
+                self.assertTrue(tray.dashboard.read_button.isEnabled())
+                controller.is_live_running = current is indexed
+                controller.get_live_sequence_status.return_value = current
+
+                tray.dashboard.read_button.click()
+
+                controller.read_once.assert_not_called()
+                controller.read_indexed_current_dialogue.assert_not_called()
+
+    def test_stories_cannot_replace_the_session_while_stop_is_draining(self):
+        tray, controller, panel, _ = self._tray()
+        controller.is_live_running = True
+        tray.set_ready(True)
+        stop = ManualThreadPool()
+        tray.live_stop_runner.thread_pool = stop
+        tray.reading_startup.runner.thread_pool = ManualThreadPool()
+        tray.compact_controller.live_button.click()
+        self.assertTrue(tray.live_stop_runner.active)
+        self.assertTrue(panel.isEnabled())
+
+        tray.prepare_reading(start_live=True, require_preparation=True)
+        stop.run_next()
+        self.application.processEvents()
+
+        controller.emergency_stop.assert_called_once_with()
+        controller.wait_for_reading.assert_called_once()
+        controller.apply_settings.assert_not_called()
+        controller.toggle_live.assert_not_called()
+        self.assertFalse(tray.lifecycle.busy)
+
+    def test_one_refresh_publishes_the_same_playback_and_sequence_snapshot(self):
+        tray, controller, _, _ = self._tray()
+        controller.runtime_control_snapshot.reset_mock()
+        controller.get_live_sequence_status.reset_mock()
+        controller.runtime_control_snapshot.return_value = {"speaking": True}
+        controller.get_live_sequence_status.return_value = LiveSequenceStatus(
+            "audio-manual", "locked", expected_candidate_count=1
+        )
+        tray.set_ready(True)
+        controller.runtime_control_snapshot.assert_called_once_with()
+        controller.get_live_sequence_status.assert_called_once_with()
+        self.assertEqual(tray.live_action.text(), "Stop reading")
+        for surface in (tray.dashboard, tray.compact_controller):
+            self.assertEqual(
+                surface.live_button.accessibleName(), tray.live_action.text()
+            )
+
+    def test_sequence_actions_wait_until_one_shot_finishes(self):
+        tray, controller, _, _ = self._tray()
+        sequence = LiveSequenceStatus(
+            "audio-manual", "locked", expected_candidate_count=1
+        )
+        controller.get_live_sequence_status.return_value = sequence
+        tray.set_ready(True)
+        for starting in (True, False):
+            with self.subTest(starting=starting):
+                controller.runtime_control_snapshot.return_value = {
+                    "starting": starting
+                }
+                tray._refresh_speech_runtime()
+                tray.signals.sequence_status_changed.emit(sequence)
+                for action in (
+                    tray.dashboard.sequence_resync_button,
+                    tray.sequence_resync_action,
+                    tray.dashboard.sequence_expected_button,
+                    tray.compact_controller.sequence_expected_button,
+                    tray.sequence_expected_action,
+                ):
+                    self.assertEqual(action.isEnabled(), not starting)
+
+    def test_modal_stop_updates_buttons_and_preserves_preparation_locks(self):
+        tray, controller, panel, _ = self._tray()
+        panel.workflow.stage = PreparationStage.IMPORTING
+        controller.is_live_running = True
+        tray.set_ready(True)
+        pool = ManualThreadPool()
+        tray.live_stop_runner.thread_pool = pool
+        self.assertFalse(tray.voice_preview_action.isEnabled())
+        self.assertTrue(tray._stop_live_then(lambda: None, "Stopping for setup"))
+        for button in (
+            tray.live_action,
+            tray.dashboard.live_button,
+            tray.compact_controller.live_button,
+        ):
+            self.assertFalse(button.isEnabled())
+        self.assertFalse(tray.settings_action.isEnabled())
+        controller.is_live_running = False
+        pool.run_next()
+        self.application.processEvents()
+        self.assertTrue(tray.settings_action.isEnabled())
+        self.assertFalse(tray.voice_preview_action.isEnabled())
+        self.assertFalse(tray.dashboard.narrator_voice_button.isEnabled())
+        self.assertFalse(tray.history_action.isEnabled())
+        self.assertTrue(tray.live_action.isEnabled())

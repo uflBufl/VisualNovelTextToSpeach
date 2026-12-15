@@ -9,8 +9,9 @@ from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import QApplication
 
 from tests.qt_task_fixtures import flush_deferred_deletes
-from vntts.dashboard_ui import CompactController, ControlDashboard, RuntimeControlState
+from vntts.dashboard_ui import CompactController, ControlDashboard
 from vntts.history import DialogueHistory
+from vntts.reading.status import RuntimeControlState
 from vntts.settings import AppSettings
 from vntts.theme import apply_north_theme, install_north_theme, set_north_theme_mode
 

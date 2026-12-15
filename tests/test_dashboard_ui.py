@@ -33,7 +33,6 @@ from vntts.controller import LiveSequenceStatus  # noqa: E402
 from vntts.dashboard_ui import (  # noqa: E402
     CompactController,
     ControlDashboard,
-    RuntimeControlState,
     configure_floating_window,
 )
 from vntts.diagnostics import DiagnosticSnapshot  # noqa: E402
@@ -42,6 +41,7 @@ from vntts.reading.status import (  # noqa: E402
     FOCUS_LOST,
     FOCUS_RESTORED,
     OUTPUT_CHANGED,
+    RuntimeControlState,
 )
 from vntts.release_backends import POCKET_18M_MODEL  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402

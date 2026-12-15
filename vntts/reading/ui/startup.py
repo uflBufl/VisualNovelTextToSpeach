@@ -132,7 +132,7 @@ class ReadingStartupController(QObject):
         if pending is not None:
             self.clear_retry()
             tray.last_controller_error = None
-            tray._apply_controller_action_state()
+            tray.reading_controls.refresh()
         return True
 
     def start_live(
@@ -200,7 +200,7 @@ class ReadingStartupController(QObject):
         reveal_game: bool = False,
     ) -> None:
         tray = self.tray
-        if not tray.lifecycle.accepting_actions:
+        if not tray.lifecycle.accepting_actions or tray.live_stop_runner.active:
             tray._set_reading_status(
                 "VNTTS is shutting down."
                 if tray.lifecycle.closing
@@ -274,7 +274,7 @@ class ReadingStartupController(QObject):
             else "Loading the speech model and voices; controls will unlock "
             "automatically when ready"
         )
-        tray._apply_runtime_control_state(tray._runtime_control_state())
+        tray.reading_controls.refresh_playback()
         self.runner.start(self.initialize, generation, reading)
 
     def attach(
@@ -318,7 +318,7 @@ class ReadingStartupController(QObject):
         if tray.controller.is_ready:
             tray.lifecycle.ready = True
             tray.preparation_reading.bind()
-            tray._apply_controller_action_state()
+            tray.reading_controls.refresh()
             if tray.preparation_reading.preparing:
                 tray._set_reading_status(
                     "Reading uses finished recordings while preparation continues. "

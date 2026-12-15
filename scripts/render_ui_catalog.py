@@ -2198,7 +2198,8 @@ def _compact_controller_story(state: str) -> QWidget:
     from PySide6.QtCore import QTimer
 
     from vntts.controller import LiveSequenceStatus
-    from vntts.dashboard_ui import CompactController, RuntimeControlState
+    from vntts.dashboard_ui import CompactController
+    from vntts.reading.status import RuntimeControlState
 
     scaled = state.startswith("scaled-")
     at_end = state.endswith("-end")
@@ -2542,10 +2543,7 @@ def _render_stories(
         TerminalConflictReviewDialog,
     )
     from vntts.controller import LiveSequenceStatus
-    from vntts.dashboard_ui import (
-        ControlDashboard,
-        RuntimeControlState,
-    )
+    from vntts.dashboard_ui import ControlDashboard
     from vntts.diagnostics import DiagnosticSnapshot
     from vntts.diagnostics_ui import DiagnosticsDialog
     from vntts.document_identity import sha256_file
@@ -2570,6 +2568,7 @@ def _render_stories(
     from vntts.profiles import GameProfile, GameProfileStore
     from vntts.profiles_ui import GameProfilesDialog
     from vntts.readiness_ui import ReadinessDialog
+    from vntts.reading.status import RuntimeControlState
     from vntts.reading.ui.scope import StoryMatchPrompt
     from vntts.settings import AppSettings
     from vntts.speaker_mapping_ui import SpeakerPrompt

@@ -4,10 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from vntts.dashboard_ui import RuntimeControlState
+INITIALIZE_READING_REASON = "The app prepares the speech engine, then starts reading."
+READING_SETUP_REQUIRED = "Finish setup before reading."
 
 FOCUS_LOST = "Game focus lost; live capture paused"
 FOCUS_LOST_WITH_ADVANCE = "Game focus lost; live capture and auto advance paused"
@@ -36,6 +35,146 @@ READING_STATE_MESSAGES = frozenset(
         "Reading is ready. Select Start reading.",
     }
 )
+
+
+@dataclass(frozen=True)
+class RuntimeControlState:
+    ready: bool = False
+    can_initialize: bool = False
+    live: bool = False
+    starting: bool = False
+    paused: bool = False
+    speaking: bool = False
+    queued: bool = False
+    output_interrupted: bool = False
+    output_available: bool = True
+    transition: str | None = None
+    unavailable_reason: str | None = None
+    needs_readiness_check: bool = False
+    indexed_current: bool = False
+    window_hint: str | None = None
+    waiting_for_game: bool = False
+    speaking_character: str = ""
+    speaking_text: str = ""
+    audio_source: str = ""
+    playback_voice: str = ""
+    loading_voice: bool = False
+    finding_current_line: bool = False
+    reading_notice: str = ""
+    read_shortcut: str = ""
+    live_shortcut: str = ""
+
+    @property
+    def can_read(self) -> bool:
+        return self.can_navigate_sequence and (not self.active or self.indexed_current)
+
+    @property
+    def read_label(self) -> str:
+        return (
+            "Read indexed current line" if self.indexed_current else "Read current line"
+        )
+
+    @property
+    def read_tooltip(self) -> str:
+        return (
+            "Read the indexed line once, then continue manually in the game. "
+            "Lines voiced by the game are skipped."
+            if self.indexed_current
+            else "Read the current line on screen once."
+        )
+
+    @property
+    def active(self) -> bool:
+        return self.starting or self.live or self.paused or self.speaking or self.queued
+
+    @property
+    def can_toggle_live(self) -> bool:
+        return (
+            self.active
+            or self.transition == "starting"
+            or (self.output_available and (self.ready or self.can_initialize))
+        ) and self.transition != "stopping"
+
+    @property
+    def can_navigate_sequence(self) -> bool:
+        return self.ready and self.transition is None and not self.starting
+
+    @property
+    def live_label(self) -> str:
+        if self.transition == "starting":
+            return "Cancel start"
+        if self.transition == "stopping":
+            return "Stopping reading..."
+        return "Stop reading" if self.active else "Start reading"
+
+    @property
+    def live_icon(self) -> str:
+        if self.transition == "starting":
+            return "x"
+        return "square" if self.active or self.transition == "stopping" else "play"
+
+    @property
+    def pause_icon(self) -> str:
+        return "play" if self.paused or self.output_interrupted else "pause"
+
+    @property
+    def can_pause(self) -> bool:
+        if self.starting or self.transition is not None:
+            return False
+        if self.output_interrupted:
+            return self.ready and self.output_available
+        if self.paused:
+            return self.output_available
+        return self.live or self.speaking or self.queued
+
+    @property
+    def pause_label(self) -> str:
+        return (
+            "Resume speech"
+            if self.paused or self.output_interrupted
+            else "Pause speech"
+        )
+
+    @property
+    def pause_description(self) -> str:
+        if self.output_interrupted:
+            return "Resume the line interrupted by an audio output change."
+        return (
+            "Resume speech and auto advance."
+            if self.paused
+            else "Pause speech and auto advance."
+        )
+
+    def reason_for(self, control: str) -> str:
+        if self.transition == "stopping":
+            return (
+                "Reading and speech are stopping; controls will unlock automatically."
+            )
+        if self.transition == "starting":
+            return "Reading is starting; choose Cancel start to stop."
+        if (
+            control == "pause"
+            and not self.output_available
+            and (self.paused or self.output_interrupted)
+        ):
+            return "Connect an audio output device before resuming speech."
+        if control == "live" and not self.output_available:
+            return "Connect an audio output device before starting reading."
+        if not self.ready:
+            return (
+                self.window_hint
+                or self.unavailable_reason
+                or (
+                    INITIALIZE_READING_REASON
+                    if self.can_initialize
+                    else READING_SETUP_REQUIRED
+                )
+            )
+        reasons = {
+            "read": "Stop reading and speech before reading the current line once.",
+            "pause": "Start reading or speech before pausing.",
+        }
+        return reasons.get(control, "Control is unavailable in the current state.")
 
 
 class CompactTitle(StrEnum):
