@@ -251,6 +251,28 @@ class TerminalConflictReviewUiTest(unittest.TestCase):
             self.assertEqual(critical.call_count, 1)
             self.assertIn("exactly two distinct candidates", critical.call_args.args[2])
 
+    def test_saved_progress_advances_without_reopening_the_review(self):
+        with TemporaryDirectory() as directory:
+            review = create_terminal_conflict_review(Path(directory), item_count=2)
+            dialog = self.create_dialog(review, confirmer=lambda _decision: True)
+            self.addCleanup(dialog.close)
+            next_case = dialog.document["cases"][1]
+            for button in dialog.play_buttons:
+                button.click()
+                self.finish_playback(dialog)
+            with patch.object(dialog.load_runner, "start") as reload_review:
+                dialog.choose_buttons[0].click()
+                self.wait_for(lambda: not dialog._active)
+                reload_review.assert_not_called()
+            self.assertEqual(dialog._current, next_case)
+            self.assertEqual(dialog.progress.text(), "Decisions: 1/2")
+            self.assertFalse(dialog._heard)
+            self.assertTrue(all(button.isEnabled() for button in dialog.play_buttons))
+            self.assertFalse(dialog.neither.isEnabled())
+            self.assertFalse(
+                any(button.isEnabled() for button in dialog.choose_buttons)
+            )
+
     def test_requires_both_candidates_and_saves_neither_in_background(self):
         with TemporaryDirectory() as directory:
             review = self.create_review(Path(directory))

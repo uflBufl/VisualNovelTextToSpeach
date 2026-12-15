@@ -259,6 +259,103 @@ class TerminalConflictReviewTest(unittest.TestCase):
             ):
                 carry_approved_cohort_terminal_conflict_decisions(output)
 
+    def publish_cohort_cases(self, root, count, edit):
+        primary, _, _, _ = create_terminal_conflict_fixture(root, item_count=count)
+        database = primary / "generated-audio/generation-state.sqlite3"
+        state = generation_database.read_state(database)
+        cohorts = []
+        for queue_id, item in state["items"].items():
+            cohort = item["cohort_review"]
+            cohort.update(
+                decision="split",
+                reviewed_samples=[
+                    {"queue_id": queue_id, "audio_sha256": item["file_sha256"]}
+                ],
+                sample_assessments=[{"queue_id": queue_id, "assessment": "acceptable"}],
+                item_review_statuses=[
+                    {"queue_id": queue_id, "review_status": "approved"}
+                ],
+            )
+            cohorts.append(cohort)
+        edit(*cohorts)
+        replace_generation_state(database, state)
+        report = build_authoring_reconciliation(primary, root / "review-bundles")
+        path = write_authoring_reconciliation(report, root / "refreshed.json")
+        review = publish_terminal_conflict_review(path, root / "review")
+        self.assertEqual(review.case_count, count)
+        return primary / "queue.jsonl", review
+
+    def test_cohort_carry_decodes_each_source_once_without_exact_approvals(self):
+        def invalidate(heard, rejected, wrong_audio, wrong_assessment):
+            heard["sample_assessments"][0]["assessment"] = "heard"
+            rejected["item_review_statuses"][0]["review_status"] = "rejected"
+            wrong_audio["decision"] = "accepted"
+            wrong_audio["reviewed_samples"][0]["audio_sha256"] = "0" * 64
+            wrong_assessment["decision"] = "accepted"
+            wrong_assessment["sample_assessments"] = rejected["sample_assessments"]
+
+        with TemporaryDirectory() as directory:
+            _, review = self.publish_cohort_cases(Path(directory), 4, invalidate)
+            with (
+                patch.object(
+                    generation_database,
+                    "read_snapshot",
+                    wraps=generation_database.read_snapshot,
+                ) as reads,
+                self.assertRaisesRegex(
+                    TerminalConflictReviewError, "No exact approved"
+                ),
+            ):
+                carry_approved_cohort_terminal_conflict_decisions(review.directory)
+            self.assertEqual(reads.call_count, 2)
+            self.assertEqual(len({call.args[0] for call in reads.call_args_list}), 2)
+            self.assertFalse(review.progress.exists())
+
+    def test_cohort_carry_rechecks_sources_between_decisions_and_resumes(self):
+        def approve(accepted, _split):
+            accepted["decision"] = "accepted"
+            accepted["item_review_statuses"] = []
+
+        with TemporaryDirectory() as directory:
+            queue, review = self.publish_cohort_cases(
+                Path(directory).resolve(), 2, approve
+            )
+            original = queue.read_bytes()
+            write = terminal_module.write_json_document_no_replace
+
+            def change_after_save(path, document, *args, **kwargs):
+                result = write(path, document, *args, **kwargs)
+                if path == review.progress:
+                    queue.write_bytes(original + b"\n")
+                return result
+
+            with (
+                patch.object(
+                    terminal_module, "write_json_document_no_replace", change_after_save
+                ),
+                self.assertRaisesRegex(
+                    TerminalConflictReviewError, "authority changed"
+                ),
+            ):
+                carry_approved_cohort_terminal_conflict_decisions(review.directory)
+            saved = load_terminal_conflict_review_progress(review.directory)
+            self.assertEqual(len(saved["decisions"]), 1)
+
+            queue.write_bytes(original)
+            resumed = carry_approved_cohort_terminal_conflict_decisions(
+                review.directory
+            )
+            self.assertIn(saved["decisions"][0], resumed["decisions"])
+            self.assertCountEqual(
+                [item["decision"] for item in resumed["decisions"]],
+                [
+                    candidate["candidate_id"]
+                    for case in json.loads(review.review.read_bytes())["cases"]
+                    for candidate in case["candidates"]
+                    if candidate["authority"] == "approved"
+                ],
+            )
+
     def test_carried_progress_rejects_changed_predecessor(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

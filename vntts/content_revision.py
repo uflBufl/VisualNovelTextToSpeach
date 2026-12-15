@@ -43,8 +43,8 @@ def source_signature(path: Path) -> SourceSignature:
     return _signature(info)
 
 
-def reusable_file_signature(path: Path) -> SourceSignature | None:
-    """Identify unchanged regular files on systems with a fine-grained POSIX ctime."""
+def reusable_file_signature(path: Path | int) -> SourceSignature | None:
+    """Identify a path or open descriptor on systems with fine-grained POSIX ctime."""
     return _reusable_signature(path, stat.S_IFREG)
 
 
@@ -60,10 +60,10 @@ def can_reuse_stat(info: os.stat_result) -> bool:
     )
 
 
-def _reusable_signature(path: Path, kind: int) -> SourceSignature | None:
+def _reusable_signature(path: Path | int, kind: int) -> SourceSignature | None:
     if os.name != "posix":
         return None
-    info = path.stat(follow_symlinks=False)
+    info = os.fstat(path) if isinstance(path, int) else path.stat(follow_symlinks=False)
     if stat.S_IFMT(info.st_mode) != kind or not can_reuse_stat(info):
         return None
     return _signature(info)

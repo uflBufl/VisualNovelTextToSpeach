@@ -63,15 +63,6 @@ class ReviewDocument(TypedDict):
     cases: list[ReviewCase]
 
 
-class ReviewDecision(TypedDict):
-    case_id: str
-    decision: str
-
-
-class ReviewProgress(TypedDict):
-    decisions: list[ReviewDecision]
-
-
 CandidateLoader: TypeAlias = Callable[[Path, str, str], bytes]
 DecisionRecorder: TypeAlias = Callable[[Path, str, str], object]
 DecisionConfirmer: TypeAlias = Callable[[str], bool]
@@ -120,7 +111,7 @@ def _review_document(value: object) -> ReviewDocument:
     return {"review_id": value["review_id"], "cases": cases}
 
 
-def _review_progress(value: object) -> ReviewProgress:
+def _decided_case_ids(value: object) -> set[str]:
     decisions = value.get("decisions") if isinstance(value, dict) else None
     if not (
         isinstance(decisions, list)
@@ -134,12 +125,7 @@ def _review_progress(value: object) -> ReviewProgress:
         raise TerminalConflictReviewError(
             "Terminal conflict review progress is malformed"
         )
-    return {
-        "decisions": [
-            {"case_id": decision["case_id"], "decision": decision["decision"]}
-            for decision in decisions
-        ]
-    }
+    return {decision["case_id"] for decision in decisions}
 
 
 def _is_candidate_payload(value: object) -> TypeGuard[CandidatePayload]:
@@ -391,14 +377,11 @@ class TerminalConflictReviewDialog(CloseGuardedDialog):
 
     def _display_review_session(self, result: TerminalConflictReviewSession) -> None:
         self.document = _review_document(result.review)
-        progress = (
-            _review_progress(result.progress) if result.progress is not None else None
+        self._display_progress(
+            _decided_case_ids(result.progress) if result.progress is not None else set()
         )
-        decisions = (
-            {value["case_id"]: value["decision"] for value in progress["decisions"]}
-            if progress is not None
-            else {}
-        )
+
+    def _display_progress(self, decisions: set[str]) -> None:
         total = len(self.document["cases"])
         self.progress.setText(f"Decisions: {len(decisions)}/{total}")
         self._current = next(
@@ -647,7 +630,7 @@ class TerminalConflictReviewDialog(CloseGuardedDialog):
         )
         return bool(answer == QMessageBox.StandardButton.Yes)
 
-    def _decision_finished(self, _result: object, error: Exception | None) -> None:
+    def _decision_finished(self, result: object, error: Exception | None) -> None:
         self._active = False
         if error is not None:
             self.status.setText(
@@ -655,7 +638,17 @@ class TerminalConflictReviewDialog(CloseGuardedDialog):
             )
             self._set_actions(True)
         elif not self._close_pending:
-            self._load_next()
+            # The review ID covers the entire document, including candidate hashes.
+            if (
+                isinstance(result, dict)
+                and result.get("review_id") == self.document["review_id"]
+            ):
+                try:
+                    self._display_progress(_decided_case_ids(result))
+                except TerminalConflictReviewError as display_error:
+                    self._review_loaded(None, display_error)
+            else:
+                self._load_next()
         if self._close_pending:
             self._close_pending = False
             self.close()

@@ -10,6 +10,7 @@ import socket
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator, NotRequired, TypeAlias, TypedDict, TypeGuard
@@ -67,10 +68,12 @@ from vntts.authoring.workbench import (
 )
 from vntts.authoring.workbench_contracts import ReviewItem
 from vntts.authoring.workspace_foundation import StagedWavs
+from vntts.content_revision import SourceSignature, reusable_file_signature
 from vntts.document_identity import sha256_file
 from vntts.json_types import decode_json, has_schema_version, is_json_object
 from vntts.path_safety import (
     contained_regular_file,
+    open_regular_binary,
     read_regular_bytes,
     read_regular_text,
     safe_relative_path,
@@ -653,15 +656,72 @@ class TerminalConflictReviewSession:
     progress: TerminalConflictReviewProgress | None
 
 
+@dataclass
+class _ProgressChecks:
+    """Evidence scoped to one progress lock. Never retain recording payloads."""
+
+    documents: list[tuple[AuthoritySnapshot, str]] = dataclass_field(
+        default_factory=list
+    )
+    recordings: list[tuple[Path, str, SourceSignature | None]] = dataclass_field(
+        default_factory=list
+    )
+
+    def capture_recording(self, path: Path) -> AuthoritySnapshot:
+        # Bind the revision to the descriptor that supplied the bytes, even
+        # when an entire directory is swapped during open.
+        try:
+            with open_regular_binary(path) as stream:
+                signature = reusable_file_signature(stream.fileno())
+                payload = stream.read()
+                if (
+                    signature is not None
+                    and reusable_file_signature(stream.fileno()) != signature
+                ):
+                    raise TerminalConflictReviewError(
+                        "Terminal conflict WAV changed during read"
+                    )
+        except OSError as error:
+            raise TerminalConflictReviewError(
+                f"Unable to read conflict WAV: {error}"
+            ) from error
+        digest = hashlib.sha256(payload).hexdigest()
+        self.recordings.append((path, digest, signature))
+        return AuthoritySnapshot(path, payload, digest)
+
+    def assert_current(self, *, freshly_read: bool = False) -> None:
+        for path, digest, signature in self.recordings:
+            try:
+                if path.resolve() != path:
+                    raise TerminalConflictReviewError(
+                        "Terminal conflict WAV path changed"
+                    )
+                # On coarse filesystems the admitted bytes serve as the first
+                # check. Rehash on return and before subsequent commits.
+                if signature is None and freshly_read:
+                    continue
+                if signature is not None and reusable_file_signature(path) == signature:
+                    continue
+                if sha256_file(path) != digest:
+                    raise TerminalConflictReviewError("Terminal conflict WAV changed")
+            except OSError as error:
+                raise TerminalConflictReviewError(
+                    f"Unable to recheck conflict WAV: {error}"
+                ) from error
+        for snapshot, label in self.documents:
+            assert_authority_snapshot(snapshot, label)
+
+
 def _capture_review_document(
     directory: Path,
+    checks: _ProgressChecks | None = None,
 ) -> tuple[AuthoritySnapshot, TerminalConflictReviewDocument]:
     try:
         snapshot = capture_authority_file(
             directory / "review.json", "terminal conflict review"
         )
-        document = validate_terminal_conflict_review_document(
-            snapshot.json_document("terminal conflict review"), directory
+        document = _validate_review_with_audio(
+            snapshot.json_document("terminal conflict review"), directory, checks=checks
         )
     except AuthoringAuthorityError as error:
         raise TerminalConflictReviewError(str(error)) from error
@@ -722,7 +782,17 @@ def load_terminal_conflict_candidate_audio(
 ) -> bytes:
     """Return exact copied WAV bytes for one displayed blind candidate."""
     directory = _review_directory(directory)
-    document = load_terminal_conflict_review_document(directory)
+    # Opening and saving audit all recordings. Playback needs the current
+    # document and the bytes bound to the displayed case and candidate.
+    try:
+        snapshot = capture_authority_file(
+            directory / "review.json", "terminal conflict review"
+        )
+        document = _validate_review_structure(
+            snapshot.json_document("terminal conflict review")
+        )
+    except AuthoringAuthorityError as error:
+        raise TerminalConflictReviewError(str(error)) from error
     case = next(
         (item for item in document["cases"] if item["case_id"] == case_id), None
     )
@@ -736,10 +806,10 @@ def load_terminal_conflict_candidate_audio(
         raise TerminalConflictReviewError(
             f"Unknown terminal conflict candidate: {candidate_id}"
         )
-    path = _contained_file(directory, candidate["audio"], "candidate WAV")
-    payload = read_regular_bytes(path)
-    if hashlib.sha256(payload).hexdigest() != candidate["audio_sha256"]:
-        raise TerminalConflictReviewError("Terminal conflict WAV changed")
+    payload = _validate_candidate_audio(candidate, directory, candidate["audio_sha256"])
+    assert_authority_snapshot(
+        snapshot, "terminal conflict review", error_type=TerminalConflictReviewError
+    )
     return payload
 
 
@@ -793,7 +863,7 @@ def _candidate_identity(
     candidate: object,
     queue_id: str,
     identities: set[tuple[str, str]],
-) -> tuple[str, str]:
+) -> str:
     if not _is_review_candidate(candidate) or set(candidate) != {
         "candidate_id",
         "authority",
@@ -820,15 +890,22 @@ def _candidate_identity(
             "Terminal conflict candidate identity changed"
         )
     identities.add((authority, digest))
-    return candidate_id, digest
+    return candidate_id
 
 
-def _validate_candidate_audio(candidate: object, root: Path, digest: str) -> None:
+def _validate_candidate_audio(
+    candidate: object, root: Path, digest: str, checks: _ProgressChecks | None = None
+) -> bytes:
     if not _is_review_candidate(candidate):
         raise TerminalConflictReviewError("Terminal conflict candidate is malformed")
     audio = _contained_file(root, candidate["audio"], "candidate WAV")
-    payload = read_regular_bytes(audio)
-    if hashlib.sha256(payload).hexdigest() != digest:
+    if checks is None:
+        payload = read_regular_bytes(audio)
+        actual = hashlib.sha256(payload).hexdigest()
+    else:
+        snapshot = checks.capture_recording(audio)
+        payload, actual = snapshot.payload, snapshot.sha256
+    if actual != digest:
         raise TerminalConflictReviewError("Terminal conflict WAV changed")
     try:
         info = pcm16_mono_layout(payload)
@@ -841,6 +918,7 @@ def _validate_candidate_audio(candidate: object, root: Path, digest: str) -> Non
         or candidate["sample_count"] != info.sample_count
     ):
         raise TerminalConflictReviewError("Terminal conflict WAV metadata changed")
+    return payload
 
 
 def _validate_source_authority(source: object) -> None:
@@ -903,7 +981,6 @@ def _validate_candidate_sources(candidate: object) -> None:
 
 def _validate_review_case(
     case: object,
-    root: Path,
     seen_cases: set[str],
     seen_queue_ids: set[str],
 ) -> int:
@@ -943,9 +1020,7 @@ def _validate_review_case(
     candidate_ids: list[str] = []
     identities: set[tuple[str, str]] = set()
     for candidate in candidates:
-        candidate_id, digest = _candidate_identity(candidate, queue_id, identities)
-        candidate_ids.append(candidate_id)
-        _validate_candidate_audio(candidate, root, digest)
+        candidate_ids.append(_candidate_identity(candidate, queue_id, identities))
         _validate_candidate_sources(candidate)
     expected_case_id = canonical_document_sha256(
         {
@@ -963,14 +1038,30 @@ def _validate_review_case(
 def validate_terminal_conflict_review_document(
     document: object, directory: str | Path
 ) -> TerminalConflictReviewDocument:
-    value = _review_document_header(copy.deepcopy(document))
+    return _validate_review_with_audio(copy.deepcopy(document), directory)
+
+
+def _validate_review_with_audio(
+    document: object, directory: str | Path, *, checks: _ProgressChecks | None = None
+) -> TerminalConflictReviewDocument:
+    value = _validate_review_structure(document)
     root = Path(directory).resolve()
+    for case in value["cases"]:
+        for candidate in case["candidates"]:
+            _validate_candidate_audio(
+                candidate, root, candidate["audio_sha256"], checks
+            )
+    return value
+
+
+def _validate_review_structure(document: object) -> TerminalConflictReviewDocument:
+    value = _review_document_header(document)
     cases = value["cases"]
     seen_cases: set[str] = set()
     seen_queue_ids: set[str] = set()
     candidate_count = 0
     for case in cases:
-        candidate_count += _validate_review_case(case, root, seen_cases, seen_queue_ids)
+        candidate_count += _validate_review_case(case, seen_cases, seen_queue_ids)
     if (
         type(value["candidate_count"]) is not int
         or value["candidate_count"] != candidate_count
@@ -995,75 +1086,117 @@ def record_terminal_conflict_decision(
     overwrite: bool = False,
 ) -> TerminalConflictReviewProgress:
     """Atomically record one human winner without changing source workspaces."""
-    directory = _review_directory(directory)
+    return _record_decisions(
+        _review_directory(directory), (case_id, decision), overwrite=overwrite
+    )
+
+
+def _save_progress(
+    path: Path,
+    progress: TerminalConflictReviewProgress,
+    previous: AuthoritySnapshot | None,
+    checks: _ProgressChecks,
+    sources: _CohortSources | None = None,
+    *,
+    freshly_read: bool = True,
+) -> AuthoritySnapshot:
+    """Commit a valid prefix, then confirm exactly what the caller will see."""
+    checks.assert_current(freshly_read=freshly_read)
+    if sources is not None:
+        sources.assert_current()
+    if previous is None:
+        write_json_document_no_replace(path, progress, "terminal conflict progress")
+    else:
+        assert_authority_snapshot(previous, "terminal conflict progress")
+        atomic_write_json(path, progress, sort_keys=True)
+    saved = capture_authority_file(path, "terminal conflict progress")
+    if canonical_document_sha256(
+        saved.json_document("terminal conflict progress")
+    ) != canonical_document_sha256(progress):
+        raise TerminalConflictReviewError(
+            "Terminal conflict progress changed during save"
+        )
+    checks.assert_current()
+    assert_authority_snapshot(saved, "terminal conflict progress")
+    return saved
+
+
+def _record_decisions(
+    directory: Path, manual: tuple[str, str] | None, *, overwrite: bool = False
+) -> TerminalConflictReviewProgress:
     with _progress_lock(directory):
-        review_snapshot = capture_authority_file(
-            directory / "review.json", "terminal conflict review"
-        )
-        review = validate_terminal_conflict_review_document(
-            review_snapshot.json_document("terminal conflict review"), directory
-        )
-        case = next(
-            (value for value in review["cases"] if value["case_id"] == case_id), None
-        )
-        if case is None:
-            raise TerminalConflictReviewError(f"Unknown terminal conflict: {case_id}")
-        allowed = {value["candidate_id"] for value in case["candidates"]}
-        allowed.add(NEITHER_ACCEPTABLE)
-        if decision not in allowed:
-            raise TerminalConflictReviewError(
-                "Terminal conflict decision is not a candidate or neither"
-            )
-        progress_path = directory / "progress.json"
-        if progress_path.exists() or progress_path.is_symlink():
-            progress_snapshot = capture_authority_file(
-                progress_path, "terminal conflict progress"
-            )
+        checks = _ProgressChecks()
+        review_snapshot, review = _capture_review_document(directory, checks)
+        checks.documents.append((review_snapshot, "terminal conflict review"))
+        path = directory / "progress.json"
+        previous = None
+        if path.exists() or path.is_symlink():
+            previous = capture_authority_file(path, "terminal conflict progress")
             progress = _validate_progress(
-                progress_snapshot.json_document("terminal conflict progress"), review
+                previous.json_document("terminal conflict progress"), review
             )
-            _assert_progress_carry_forward(progress, review)
-            original_progress = progress_snapshot.payload
+            _assert_progress_carry_forward(progress, review, checks=checks)
         else:
             progress = {
                 "schema": TERMINAL_CONFLICT_PROGRESS_SCHEMA,
                 "schema_version": TERMINAL_CONFLICT_PROGRESS_VERSION,
                 "review_id": review["review_id"],
-                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "updated_at": "",
                 "decisions": [],
             }
-            original_progress = None
-        existing = next(
-            (value for value in progress["decisions"] if value["case_id"] == case_id),
-            None,
-        )
-        if existing is not None and not overwrite:
-            raise TerminalConflictReviewError("Terminal conflict is already decided")
-        now = datetime.now(timezone.utc).isoformat()
-        replacement: TerminalConflictReviewDecision = {
-            "case_id": case_id,
-            "decision": decision,
-            "reviewed_at": now,
-        }
-        if existing is None:
-            progress["decisions"].append(replacement)
-        else:
-            progress["decisions"][progress["decisions"].index(existing)] = replacement
-        progress["decisions"].sort(key=lambda value: value["case_id"])
-        progress["updated_at"] = now
-        _validate_progress(progress, review)
-        _assert_progress_carry_forward(progress, review)
-        assert_authority_snapshot(review_snapshot, "terminal conflict review")
-        _assert_source_authorities(review)
-        if (
-            original_progress is not None
-            and read_regular_bytes(progress_path) != original_progress
-        ):
-            raise TerminalConflictReviewError(
-                "Terminal conflict progress changed before save"
+        existing = {item["case_id"]: item for item in progress["decisions"]}
+        if manual is not None:
+            case_id, decision = manual
+            case = next(
+                (item for item in review["cases"] if item["case_id"] == case_id), None
             )
-        atomic_write_json(progress_path, progress, sort_keys=True)
-        return load_terminal_conflict_review_progress(directory)
+            if case is None:
+                raise TerminalConflictReviewError(
+                    f"Unknown terminal conflict: {case_id}"
+                )
+            if decision != NEITHER_ACCEPTABLE and not any(
+                choice["candidate_id"] == decision for choice in case["candidates"]
+            ):
+                raise TerminalConflictReviewError(
+                    "Terminal conflict decision is not a candidate or neither"
+                )
+            if case_id in existing:
+                if not overwrite:
+                    raise TerminalConflictReviewError(
+                        "Terminal conflict is already decided"
+                    )
+                if "carry_forward" in progress and case_id in _text_list(
+                    progress["carry_forward"]["case_ids"],
+                    "Terminal conflict carried case IDs",
+                ):
+                    raise TerminalConflictReviewError(
+                        "Carried terminal conflict decision identity changed"
+                    )
+            _assert_source_authorities(review)
+            pending = [manual]
+            sources = None
+        else:
+            sources = _CohortSources()
+            _assert_source_authorities(review, cohort=sources)
+            pending = _approved_decisions(review, set(existing), sources.approved)
+            if not pending:
+                raise TerminalConflictReviewError(
+                    "No exact approved cohort decisions can be carried"
+                )
+
+        for index, (case_id, decision) in enumerate(pending):
+            now = datetime.now(timezone.utc).isoformat()
+            existing[case_id] = {
+                "case_id": case_id,
+                "decision": decision,
+                "reviewed_at": now,
+            }
+            progress["decisions"] = [existing[key] for key in sorted(existing)]
+            progress["updated_at"] = now
+            previous = _save_progress(
+                path, progress, previous, checks, sources, freshly_read=index == 0
+            )
+        return progress
 
 
 def carry_terminal_conflict_decisions(
@@ -1089,6 +1222,7 @@ def carry_terminal_conflict_decisions(
             raise TerminalConflictReviewError(
                 "Target terminal conflict review already has progress"
             )
+        checks = _ProgressChecks()
         try:
             source_review_snapshot = capture_authority_file(
                 source_directory / "review.json", "source terminal conflict review"
@@ -1100,9 +1234,10 @@ def carry_terminal_conflict_decisions(
             target_review_snapshot = capture_authority_file(
                 target_directory / "review.json", "target terminal conflict review"
             )
-            source_review = validate_terminal_conflict_review_document(
+            source_review = _validate_review_with_audio(
                 source_review_snapshot.json_document("source terminal conflict review"),
                 source_directory,
+                checks=checks,
             )
             source_progress = _validate_progress(
                 source_progress_snapshot.json_document(
@@ -1110,13 +1245,14 @@ def carry_terminal_conflict_decisions(
                 ),
                 source_review,
             )
-            target_review = validate_terminal_conflict_review_document(
+            target_review = _validate_review_with_audio(
                 target_review_snapshot.json_document("target terminal conflict review"),
                 target_directory,
+                checks=checks,
             )
         except AuthoringAuthorityError as error:
             raise TerminalConflictReviewError(str(error)) from error
-        _assert_progress_carry_forward(source_progress, source_review)
+        _assert_progress_carry_forward(source_progress, source_review, checks=checks)
         source_cases = {case["case_id"]: case for case in source_review["cases"]}
         target_cases = {case["case_id"]: case for case in target_review["cases"]}
         carried = []
@@ -1141,7 +1277,7 @@ def carry_terminal_conflict_decisions(
             )
         carried.sort(key=lambda value: value["case_id"])
         now = datetime.now(timezone.utc).isoformat()
-        progress = {
+        progress: TerminalConflictReviewProgress = {
             "schema": TERMINAL_CONFLICT_PROGRESS_SCHEMA,
             "schema_version": TERMINAL_CONFLICT_PROGRESS_CARRY_VERSION,
             "review_id": target_review["review_id"],
@@ -1156,23 +1292,16 @@ def carry_terminal_conflict_decisions(
                 "case_ids": [decision["case_id"] for decision in carried],
             },
         }
-        _validate_progress(progress, target_review)
-        assert_authority_snapshot(
-            source_review_snapshot, "source terminal conflict review"
-        )
-        assert_authority_snapshot(
-            source_progress_snapshot, "source terminal conflict progress"
-        )
-        assert_authority_snapshot(
-            target_review_snapshot, "target terminal conflict review"
+        checks.documents.extend(
+            (
+                (source_review_snapshot, "source terminal conflict review"),
+                (source_progress_snapshot, "source terminal conflict progress"),
+                (target_review_snapshot, "target terminal conflict review"),
+            )
         )
         _assert_source_authorities(target_review)
-        if target_progress.exists() or target_progress.is_symlink():
-            raise TerminalConflictReviewError(
-                "Target terminal conflict progress appeared before carry"
-            )
-        atomic_write_json(target_progress, progress, sort_keys=True)
-        return load_terminal_conflict_review_progress(target_directory)
+        _save_progress(target_progress, progress, None, checks)
+        return progress
 
 
 def carry_approved_cohort_terminal_conflict_decisions(
@@ -1188,124 +1317,99 @@ def carry_approved_cohort_terminal_conflict_decisions(
     leave only a valid prefix and a concurrent authority change still fails
     closed.
     """
-    directory = _review_directory(directory)
-    review = load_terminal_conflict_review_document(directory)
-    _assert_source_authorities(review)
-    if (directory / "progress.json").exists():
-        progress = load_terminal_conflict_review_progress(directory)
-    else:
-        progress = None
-    completed = (
-        {decision["case_id"] for decision in progress["decisions"]}
-        if progress is not None
-        else set()
-    )
-    carried = []
+    return _record_decisions(_review_directory(directory), None)
+
+
+@dataclass
+class _CohortSources:
+    """Only explicit sample approvals and evidence needed between commits."""
+
+    approved: set[tuple[str, str]] = dataclass_field(default_factory=set)
+    checks: _ProgressChecks = dataclass_field(default_factory=_ProgressChecks)
+    groups: tuple[TerminalReviewSource, ...] = ()
+
+    def assert_current(self) -> None:
+        self.checks.assert_current()
+        try:
+            for group in self.groups:
+                group.assert_controls()
+        except (BulkGenerationError, OSError) as error:
+            raise TerminalConflictReviewError(
+                f"Terminal conflict authority changed: {error}"
+            ) from error
+
+
+def _approved_decisions(
+    review: TerminalConflictReviewDocument,
+    completed: set[str],
+    approved: set[tuple[str, str]],
+) -> list[tuple[str, str]]:
+    pending = []
     for case in review["cases"]:
         if case["case_id"] in completed:
             continue
-        approved = [
-            candidate
+        choices = [
+            candidate["candidate_id"]
             for candidate in case["candidates"]
             if candidate["authority"] == "approved"
-            and _candidate_has_exact_cohort_approval(case, candidate)
+            and any(
+                (source["workspace_id"], case["queue_id"]) in approved
+                for source in candidate["source_authorities"]
+            )
         ]
-        if len(approved) > 1:
+        if len(choices) > 1:
             raise TerminalConflictReviewError(
                 f"Multiple cohort-approved candidates exist: {case['queue_id']}"
             )
-        if not approved:
-            continue
-        progress = record_terminal_conflict_decision(
-            directory,
-            case["case_id"],
-            approved[0]["candidate_id"],
-        )
-        completed.add(case["case_id"])
-        carried.append(case["case_id"])
-    if not carried:
-        raise TerminalConflictReviewError(
-            "No exact approved cohort decisions can be carried"
-        )
-    if progress is None:
-        raise TerminalConflictReviewError(
-            "No terminal conflict decisions were recorded"
-        )
-    return progress
+        if choices:
+            pending.append((case["case_id"], choices[0]))
+    return pending
 
 
-def _candidate_has_exact_cohort_approval(
-    case: TerminalConflictReviewCase, candidate: TerminalConflictReviewCandidate
-) -> bool:
-    for source in candidate["source_authorities"]:
-        try:
-            snapshot = capture_authority_file(
-                source["state"], "cohort-approved terminal conflict state"
+def _has_exact_cohort_approval(queue_id: str, item: JsonDocument) -> bool:
+    # review_items already bound this row and recording to the candidate.
+    if item.get("status") != "approved" or item.get("review_status") != "approved":
+        return False
+    cohort = item.get("cohort_review")
+    if not isinstance(cohort, dict) or cohort.get("decision") not in {
+        "accepted",
+        "split",
+    }:
+        return False
+    samples = cohort.get("reviewed_samples")
+    assessments = cohort.get("sample_assessments")
+    if (
+        not isinstance(samples, list)
+        or not any(
+            sample.get("queue_id") == queue_id
+            and sample.get("audio_sha256") == item["file_sha256"]
+            for sample in samples
+            if isinstance(sample, dict)
+        )
+        or not isinstance(assessments, list)
+        or not any(
+            assessment.get("queue_id") == queue_id
+            and assessment.get("assessment")
+            in (
+                {"heard", "acceptable"}
+                if cohort["decision"] == "accepted"
+                else {"acceptable"}
             )
-            authority = source["review_authority"]
-            if snapshot.sha256 != authority["state_sha256"]:
-                continue
-            state = snapshot.generation_state_document(
-                "cohort-approved terminal conflict state"
-            )
-            items = state.get("items")
-            if not isinstance(items, dict):
-                continue
-            item = items.get(case["queue_id"])
-            if (
-                not isinstance(item, dict)
-                or canonical_document_sha256(item) != authority["item_sha256"]
-                or item.get("status") != "approved"
-                or item.get("review_status") != "approved"
-                or item.get("file_sha256") != candidate["audio_sha256"]
-            ):
-                continue
-            cohort = item.get("cohort_review")
-            if not isinstance(cohort, dict) or cohort.get("decision") not in {
-                "accepted",
-                "split",
-            }:
-                continue
-            samples = cohort.get("reviewed_samples")
-            assessments = cohort.get("sample_assessments")
-            if (
-                not isinstance(samples, list)
-                or not any(
-                    sample.get("queue_id") == case["queue_id"]
-                    and sample.get("audio_sha256") == candidate["audio_sha256"]
-                    for sample in samples
-                    if isinstance(sample, dict)
-                )
-                or not isinstance(assessments, list)
-                or not any(
-                    assessment.get("queue_id") == case["queue_id"]
-                    and assessment.get("assessment")
-                    in (
-                        {"heard", "acceptable"}
-                        if cohort["decision"] == "accepted"
-                        else {"acceptable"}
-                    )
-                    for assessment in assessments
-                    if isinstance(assessment, dict)
-                )
-            ):
-                continue
-            if cohort["decision"] == "split":
-                statuses = cohort.get("item_review_statuses")
-                if not isinstance(statuses, list) or not any(
-                    status.get("queue_id") == case["queue_id"]
-                    and status.get("review_status") == "approved"
-                    for status in statuses
-                    if isinstance(status, dict)
-                ):
-                    continue
-            assert_authority_snapshot(
-                snapshot, "cohort-approved terminal conflict state"
-            )
-            return True
-        except AuthoringAuthorityError as error:
-            raise TerminalConflictReviewError(str(error)) from error
-    return False
+            for assessment in assessments
+            if isinstance(assessment, dict)
+        )
+    ):
+        return False
+    if cohort["decision"] == "split":
+        statuses = cohort.get("item_review_statuses")
+        if not isinstance(statuses, list) or not any(
+            status.get("queue_id") == queue_id
+            and status.get("review_status") == "approved"
+            for status in statuses
+            if isinstance(status, dict)
+        ):
+            return False
+    return True
 
 
 def validate_terminal_conflict_review_progress_document(
@@ -1428,6 +1532,8 @@ class TerminalReviewSource:
         self,
         rows: StateItems,
         destinations: dict[str, StagedWavs],
+        *,
+        checks: _ProgressChecks | None = None,
     ) -> list[tuple[Path, str]]:
         """Verify both alternatives, copying only the selected source recordings."""
         owners: dict[Path, list[str]] = {}
@@ -1446,7 +1552,11 @@ class TerminalReviewSource:
                 "Terminal conflict source WAV",
                 error_type=TerminalConflictReviewError,
             )
-            capture = capture_authority_file(path, "terminal conflict source WAV")
+            capture = (
+                checks.capture_recording(path)
+                if checks is not None
+                else capture_authority_file(path, "terminal conflict source WAV")
+            )
             for queue_id in queue_ids:
                 if capture.sha256 != self.authorities[queue_id].audio_sha256:
                     raise TerminalConflictReviewError(
@@ -1517,6 +1627,7 @@ def _assert_source_authorities(
     review: TerminalConflictReviewDocument,
     *,
     publication: _ReviewPublicationInput | None = None,
+    cohort: _CohortSources | None = None,
 ) -> None:
     if publication is None:
         report_snapshot, workspace_records = load_review_reconciliation(review)
@@ -1527,9 +1638,21 @@ def _assert_source_authorities(
             publication.workspace_records,
         )
     groups = terminal_review_sources(review, workspace_records)
+    if cohort is not None:
+        cohort.groups = tuple(groups.values())
+        cohort.checks.documents.append((report_snapshot, "source reconciliation"))
     try:
-        for group in groups.values():
-            group.audit_recordings(group.review_items(), {})
+        for workspace_id, group in groups.items():
+            rows = group.review_items()
+            group.audit_recordings(
+                rows, {}, checks=cohort.checks if cohort is not None else None
+            )
+            if cohort is not None:
+                cohort.approved.update(
+                    (workspace_id, queue_id)
+                    for queue_id, item in rows.items()
+                    if _has_exact_cohort_approval(queue_id, item)
+                )
         # A writer may have committed while a different recording was read.
         for group in groups.values():
             group.assert_controls()
@@ -1658,6 +1781,8 @@ def _assert_progress_carry_forward(
     progress: TerminalConflictReviewProgress,
     review: TerminalConflictReviewDocument,
     seen: set[tuple[str, str]] | None = None,
+    *,
+    checks: _ProgressChecks | None = None,
 ) -> None:
     if progress.get("schema_version") != TERMINAL_CONFLICT_PROGRESS_CARRY_VERSION:
         return
@@ -1690,9 +1815,10 @@ def _assert_progress_carry_forward(
             raise TerminalConflictReviewError(
                 "Carried terminal conflict authority changed"
             )
-        source_review = validate_terminal_conflict_review_document(
+        source_review = _validate_review_with_audio(
             review_snapshot.json_document("carried terminal conflict review"),
             review_snapshot.path.parent,
+            checks=checks,
         )
         source_progress = _validate_progress(
             progress_snapshot.json_document("carried terminal conflict progress"),
@@ -1727,7 +1853,17 @@ def _assert_progress_carry_forward(
             raise TerminalConflictReviewError(
                 "Carried terminal conflict decision identity changed"
             )
-    _assert_progress_carry_forward(source_progress, source_review, observed)
+    _assert_progress_carry_forward(
+        source_progress, source_review, observed, checks=checks
+    )
+    if checks is not None:
+        checks.documents.extend(
+            (
+                (review_snapshot, "carried terminal conflict review"),
+                (progress_snapshot, "carried terminal conflict progress"),
+            )
+        )
+        return
     assert_authority_snapshot(review_snapshot, "carried terminal conflict review")
     assert_authority_snapshot(progress_snapshot, "carried terminal conflict progress")
 
