@@ -8,6 +8,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import cast
 
 from durable_file import atomic_write_json
 from vntts_artifacts import VoiceGenerationQueue, VoiceGenerationQueueItem
@@ -20,10 +21,13 @@ from vntts.authoring.bulk_generation import (
     synthesis_character_for_line,
 )
 from vntts.authoring.generation_lease import GenerationLease
+from vntts.authoring.generation_manifest import capture_generated_wav
 from vntts.authoring.generation_state import (
+    StateItems,
     decode_generation_state_snapshot,
     load_generation_queue_snapshot,
     load_generation_state_from_snapshot,
+    validate_recording_quality,
     write_generation_state,
 )
 from vntts.authoring.missing_voice_policy import MissingVoicePolicy
@@ -125,6 +129,14 @@ class _RebaseState:
     target_payload: bytes
     target_sha256: str
     target: JsonObject
+
+    @property
+    def source_items(self) -> StateItems:
+        return cast(StateItems, self.source["items"])
+
+    @property
+    def target_items(self) -> StateItems:
+        return cast(StateItems, self.target["items"])
 
 
 @dataclass(frozen=True)
@@ -374,8 +386,10 @@ def _load_captured_rebase_state(
         raise BulkGenerationError(
             f"Unable to read generation state {path}: {error}"
         ) from error
+    # Validate row identities and locations now. Once the destinations are
+    # known, audit every input WAV and write the selected bytes in one pass.
     return load_generation_state_from_snapshot(
-        path, queue, queue_sha256, state_document=document
+        path, queue, queue_sha256, state_document=document, validate_files=False
     )
 
 
@@ -464,21 +478,12 @@ def _project_terminal_state(
     routes: _RebaseRouteSelection,
 ) -> tuple[JsonObject, list[JsonObject]]:
     queue = {item.queue_id: item for item in state.source_queue.items}
-    source_items = _object(
-        state.source.get("items"), "Config rebase source state items"
-    )
-    projected_state = _object(
-        copy.deepcopy(state.target), "Config rebase projected state"
-    )
-    projected_items = _object(
-        projected_state.get("items"), "Config rebase projected state items"
-    )
-    projected_state["items"] = projected_items
+    # Both mappings have already passed state validation. Projection only
+    # replaces or removes whole rows, so retained rows can stay read-only.
+    projected_items = state.target_items.copy()
+    projected_state = {**state.target, "items": projected_items}
     records: list[JsonObject] = []
-    for queue_id, value in sorted(source_items.items()):
-        if not isinstance(value, dict):
-            continue
-        result = _object(value, f"Config rebase source item {queue_id!r}")
+    for queue_id, result in sorted(state.source_items.items()):
         if not is_terminal_review_outcome(result):
             continue
         record, projected = _project_terminal_record(
@@ -609,9 +614,8 @@ def _terminal_rebase_record(
         "queue_id": queue_id,
         "source_item_sha256": source_item_sha256,
         "projected_item_sha256": canonical_document_sha256(projected),
-        # State admission checked this digest. Staging verifies the exact
-        # bytes copied to the output or to the rejection history.
-        "audio_sha256": result["file_sha256"],
+        # Staging checks the file and digest before persisting this ledger.
+        "audio_sha256": result.get("file_sha256"),
         "status": result["status"],
         "review_status": result["review_status"],
         "source_effective_character": source_route[0],
@@ -624,7 +628,7 @@ def _terminal_rebase_record(
 
 
 def _apply_projected_terminal(
-    projected_items: JsonObject,
+    projected_items: StateItems,
     queue_id: str,
     record: JsonObject,
     projected: JsonObject,
@@ -692,8 +696,8 @@ def _stage_rebase_workspace(
 ) -> tuple[JsonObject, Snapshots]:
     snapshots = _rebase_snapshots(selection, state)
     _stage_rebase_inputs(staging, selection, composition, snapshots)
-    _stage_rebase_provenance(staging, selection, state, records, snapshots)
-    _stage_rebase_output(staging, selection, projected_state, records, snapshots)
+    _stage_rebase_provenance(staging, selection, state, snapshots)
+    _stage_rebase_output(staging, state, projected_state, records, snapshots)
     workspace = _rebase_workspace_document(
         selection.target_document, composition, workspace_id, rebase, fingerprint
     )
@@ -742,7 +746,6 @@ def _stage_rebase_provenance(
     staging: Path,
     selection: _RebaseSelection,
     state: _RebaseState,
-    records: Sequence[JsonObject],
     snapshots: Snapshots,
 ) -> None:
     source_root = staging / "provenance" / "config-rebase" / "source-root"
@@ -757,9 +760,6 @@ def _stage_rebase_provenance(
     source_audio = source_root / "generated-audio"
     source_audio.mkdir(parents=True)
     (source_audio / "generation-state.sqlite3").write_bytes(state.source_payload)
-    _stage_pending_history(
-        source_audio, selection.source_output, state.source, records, snapshots
-    )
     target_root = staging / "provenance" / "config-rebase" / "target-root"
     target_root.mkdir(parents=True)
     (target_root / "workspace.json").write_bytes(
@@ -770,31 +770,9 @@ def _stage_rebase_provenance(
     (target_root / "generation-state.sqlite3").write_bytes(state.target_payload)
 
 
-def _stage_pending_history(
-    destination: Path,
-    source_output: Path,
-    source_state: Mapping[str, object],
-    records: Sequence[JsonObject],
-    snapshots: Snapshots,
-) -> None:
-    source_items = _object(
-        source_state.get("items"), "Config rebase source state items"
-    )
-    history = StagedWavs(destination, snapshots, error_type=AuthoringWorkbenchError)
-    for record in records:
-        if record["successor_state"] == REBASE_PENDING_KNOWN_ROLE_REUSE:
-            queue_id = _text(record.get("queue_id"), "Config rebase queue ID")
-            item = _object(
-                source_items[queue_id], f"Config rebase source item {queue_id!r}"
-            )
-            history.copy(
-                source_output, queue_id, item, label="Config rebase pending-history WAV"
-            )
-
-
 def _stage_rebase_output(
     staging: Path,
-    selection: _RebaseSelection,
+    state: _RebaseState,
     projected_state: JsonObject,
     records: Sequence[JsonObject],
     snapshots: Snapshots,
@@ -802,17 +780,80 @@ def _stage_rebase_output(
     output = staging / "generated-audio"
     output.mkdir()
     staged = StagedWavs(output, snapshots, error_type=AuthoringWorkbenchError)
-    rebased_ids = {record["queue_id"] for record in records}
-    items = _object(projected_state.get("items"), "Config rebase projected state items")
-    for queue_id, result in items.items():
-        if isinstance(result, dict) and isinstance(result.get("path"), str):
-            source = (
-                selection.source_output
-                if queue_id in rebased_ids
-                else selection.target_output
-            )
-            staged.copy(source, queue_id, result, label="Config rebase WAV")
+    history = StagedWavs(
+        staging / "provenance/config-rebase/source-root/generated-audio",
+        snapshots,
+        error_type=AuthoringWorkbenchError,
+    )
+    destinations = {
+        _text(record["queue_id"], "Config rebase queue ID"): (
+            history
+            if record["successor_state"] == REBASE_PENDING_KNOWN_ROLE_REUSE
+            else staged
+        )
+        for record in records
+    }
+    _stage_rebase_recordings(
+        state.source_path.parent, state.source_items, destinations, snapshots
+    )
+    retained = dict.fromkeys(state.target_items.keys() - destinations.keys(), staged)
+    _stage_rebase_recordings(
+        state.target_path.parent, state.target_items, retained, snapshots
+    )
     write_generation_state(output / "generation-state.sqlite3", projected_state)
+
+
+def _stage_rebase_recordings(
+    source: Path,
+    items: StateItems,
+    destinations: Mapping[str, StagedWavs],
+    snapshots: Snapshots,
+) -> None:
+    # Group only within one input tree. Equal paths in two workspaces must
+    # each be checked, even if they claim identical audio.
+    owners: dict[str, list[tuple[str, JsonObject]]] = {}
+    for queue_id, item in items.items():
+        path = item.get("path")
+        if not isinstance(path, str):
+            continue
+        if item["status"] in ("approved", "generated"):
+            owners.setdefault(path, []).append((queue_id, item))
+        elif queue_id in destinations:
+            destinations[queue_id].copy(
+                source, queue_id, item, label="Config rebase WAV"
+            )
+
+    for path, rows in owners.items():
+        _stage_rebase_wav(source, path, rows, destinations, snapshots)
+
+
+def _stage_rebase_wav(
+    source: Path,
+    path: str,
+    rows: Sequence[tuple[str, JsonObject]],
+    destinations: Mapping[str, StagedWavs],
+    snapshots: Snapshots,
+) -> None:
+    audio = contained_workspace_path(source, Path(path), "Config rebase WAV")
+    capture = capture_generated_wav(rows[0][0], audio)
+    relative = None
+    for queue_id, item in rows:
+        # Even discarded rows and distinct reviews of the same recording
+        # have their own quality evidence.
+        validate_recording_quality(item, queue_id, capture)
+        destination = destinations.get(queue_id)
+        if destination is None:
+            continue
+        if relative is None:
+            relative = safe_workspace_relative_path(path, "Config rebase WAV")
+            snapshots.append((audio, capture.sha256))
+        destination.write_verified(
+            queue_id,
+            relative,
+            capture.payload,
+            capture.sha256,
+            label="Config rebase WAV",
+        )
 
 
 def _rebase_workspace_document(

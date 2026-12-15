@@ -24,7 +24,7 @@ from vntts.authoring.audio_events import (
     audio_event_plan_for_record,
     fish_audio_event_text,
 )
-from vntts.authoring.authority import canonical_document_sha256
+from vntts.authoring.authority import AuthoritySnapshot, canonical_document_sha256
 from vntts.authoring.failure_repair import (
     BOUNDED_SEED_RETRY,
     EDGE_SILENCE_TRIM,
@@ -2781,8 +2781,7 @@ def _validate_success_item(
     audio = _validate_success_location(result, queue_id, output_directory, locations)
     if not validate_files:
         return
-    _required_sha256(result.get("file_sha256"), f"State item {queue_id!r} file_sha256")
-    _validate_success_speech_quality(result, queue_id, audio)
+    validate_recording_quality(result, queue_id, audio)
 
 
 def validate_recording_locations(
@@ -2845,9 +2844,11 @@ def _validate_current_success_item(result: StateObject, queue_id: str) -> None:
         )
 
 
-def _validate_success_speech_quality(
-    result: StateObject, queue_id: str, audio: Path
+def validate_recording_quality(
+    result: StateObject, queue_id: str, audio: Path | AuthoritySnapshot
 ) -> None:
+    """Check one row's checksum and both technical and speech measurements."""
+    _required_sha256(result.get("file_sha256"), f"State item {queue_id!r} file_sha256")
     stored = result.get("speech_quality")
     if not isinstance(stored, dict):
         raise BulkGenerationError(
@@ -3087,6 +3088,7 @@ __all__ = [
     "validate_generation_state_document",
     "validate_live_fallback_evidence",
     "validate_recording_locations",
+    "validate_recording_quality",
     "validate_seed_application",
     "validate_success_item",
     "validate_synthesis_identity",

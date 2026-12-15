@@ -23,6 +23,7 @@ from vntts_artifacts.voice_manifest import (
     validate_voice_manifest,
 )
 
+from vntts.authoring.authority import AuthoritySnapshot
 from vntts.authoring.generation_lease import (
     BulkGenerationError,
     BulkGenerationSourceChangedError,
@@ -524,7 +525,11 @@ def validate_success_file(
 
 
 def validate_success_file_with_speech_quality(
-    queue_id: str, result: _GenerationResult, audio: Path, *, analysis_version: int
+    queue_id: str,
+    result: _GenerationResult,
+    audio: Path | AuthoritySnapshot,
+    *,
+    analysis_version: int,
 ) -> tuple[AudioQuality, SpeechQuality]:
     """Reuse only immutable measurements of these exact verified WAV bytes."""
     if type(analysis_version) is not int or analysis_version not in {
@@ -542,7 +547,7 @@ def validate_success_file_with_speech_quality(
 def _validated_success_analysis(
     queue_id: str,
     result: _GenerationResult,
-    audio: Path,
+    audio: Path | AuthoritySnapshot,
     *,
     analysis_version: int | None = None,
 ) -> tuple[AudioQuality, SpeechQuality | None]:
@@ -587,9 +592,8 @@ def validate_success_file_with_samples(
     return quality, samples
 
 
-def _verified_success_payload(
-    queue_id: str, result: _GenerationResult, audio: Path
-) -> tuple[bytes, str]:
+def capture_generated_wav(queue_id: str, audio: Path) -> AuthoritySnapshot:
+    """Capture one WAV for all rows that refer to it in this operation."""
     try:
         payload = read_regular_bytes(audio)
     except FileNotFoundError as error:
@@ -600,12 +604,22 @@ def _verified_success_payload(
         raise BulkGenerationError(
             f"Generated output is not a readable PCM16 mono WAV: {error}"
         ) from error
-    checksum = hashlib.sha256(payload).hexdigest()
-    if checksum != result.get("file_sha256"):
+    return AuthoritySnapshot(audio, payload, hashlib.sha256(payload).hexdigest())
+
+
+def _verified_success_payload(
+    queue_id: str, result: _GenerationResult, audio: Path | AuthoritySnapshot
+) -> tuple[bytes, str]:
+    captured = (
+        audio
+        if isinstance(audio, AuthoritySnapshot)
+        else capture_generated_wav(queue_id, audio)
+    )
+    if captured.sha256 != result.get("file_sha256"):
         raise GeneratedAudioUnavailableError(
             f"Generated WAV checksum mismatch for {queue_id!r}"
         )
-    return payload, checksum
+    return captured.payload, captured.sha256
 
 
 def _validate_stored_quality(
@@ -685,6 +699,7 @@ __all__ = [
     "RecordingPaths",
     "approved_manifest_entries",
     "audio_event_omission_entries",
+    "capture_generated_wav",
     "contained_generation_path",
     "inspect_generated_wav",
     "inspect_generated_wav_with_samples",

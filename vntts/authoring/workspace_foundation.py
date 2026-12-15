@@ -239,6 +239,13 @@ class StagedWavs:
         self._copied.add((source, digest))
         return digest
 
+    def write_verified(
+        self, queue_id: str, relative: Path, payload: bytes, digest: str, *, label: str
+    ) -> None:
+        """Write an already verified recording once per destination."""
+        if self._claim(relative, queue_id, digest, label):
+            self._write(relative, payload, label)
+
     def replace(
         self,
         queue_id: str,
@@ -250,8 +257,7 @@ class StagedWavs:
         label: str,
     ) -> None:
         """Overlay an already verified recording, retaining other lines' audio."""
-        if self._claim(relative, queue_id, digest, label):
-            self._write(relative, payload, label)
+        self.write_verified(queue_id, relative, payload, digest, label=label)
         if not isinstance(previous, dict) or not previous.get("path"):
             return
         old = safe_relative_path(previous["path"], label, error_type=self.error_type)
