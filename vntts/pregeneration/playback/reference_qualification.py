@@ -1,7 +1,7 @@
 """Bounded preview content advice before a story voice plan is published."""
 
 from collections.abc import Callable
-from typing import Protocol
+from typing import Protocol, cast
 
 from vntts.pregeneration.jobs.voices import (
     Cancellation,
@@ -15,6 +15,7 @@ from vntts.pregeneration.playback.audition import (
     COMPARISON_PREVIEW_TEXT,
     VoiceAuditionCancelled,
     VoiceAuditionPreview,
+    VoiceAuditionPreviewService,
 )
 from vntts.preview_content_advisor import (
     PreviewContentAdvisor,
@@ -46,6 +47,38 @@ class ReferencePreviewer(Protocol):
 def _check_cancelled(cancellation: Cancellation | None) -> None:
     if cancellation is not None and cancellation.is_set():
         raise PregenerationVoiceCancelled("Reference qualification was cancelled")
+
+
+def qualify_for_planning(
+    plan: VoicePlan,
+    cancellation: Cancellation,
+    *,
+    preview_service: ReferencePreviewer,
+    content_advisor: PreviewContentAdvisor,
+    progress: Callable[[str], object],
+) -> dict[str, str]:
+    """Own a separate planning session when the inspector can close its renderer."""
+    new_session = getattr(preview_service, "new_session", None)
+    owned: ReferencePreviewer | None = None
+    if getattr(preview_service, "supports_prefetch", False) is True and callable(
+        new_session
+    ):
+        owned = cast(ReferencePreviewer, new_session())
+    elif isinstance(preview_service, VoiceAuditionPreviewService):
+        owned = VoiceAuditionPreviewService(
+            preview_service.root, backend_factory=preview_service.backend_factory
+        )
+    try:
+        return qualify_story_references(
+            plan,
+            preview_service=owned if owned is not None else preview_service,
+            content_advisor=content_advisor,
+            cancellation=cancellation,
+            progress=progress,
+        )
+    finally:
+        if owned is not None:
+            owned.close()
 
 
 def qualify_story_references(

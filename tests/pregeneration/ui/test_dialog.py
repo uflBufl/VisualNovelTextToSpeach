@@ -52,6 +52,7 @@ from vntts.pregeneration.jobs.pack import (  # noqa: E402
     OfflinePreparationChanges,
     StoryAudioCoverage,
 )
+from vntts.pregeneration.jobs.planning import PreparedCandidates  # noqa: E402
 from vntts.pregeneration.jobs.queue import (  # noqa: E402
     PregenerationInput,
     PregenerationQueueCancelled,
@@ -508,11 +509,11 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 self.assertTrue(dialog.selection_panel.isVisible())
                 dialog.story_selection_header.checkbox.click()
                 self.assertTrue(dialog.continue_button.isEnabled())
-                dialog._prepared_voice_manifest = Path("stale-voices.json")
-                dialog._prepared_voice_job = "stale-job"
+                dialog.voice_planner.cached = PreparedCandidates(
+                    "stale-job", Path("stale-voices.json")
+                )
                 dialog.refresh_sources.click()
-                self.assertIsNone(dialog._prepared_voice_manifest)
-                self.assertIsNone(dialog._prepared_voice_job)
+                self.assertIsNone(dialog.voice_planner.cached)
                 self.assertEqual(len(pool.tasks), 1)
                 self.assertFalse(dialog.discovery_panel.isVisible())
                 self.assertTrue(dialog.selection_panel.isVisible())
@@ -2683,7 +2684,8 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         )
         self.addCleanup(dialog.deleteLater)
         self.assertEqual(
-            dialog._saved_manifest_for_selection(), jobs.root / "both.json"
+            dialog._audio_index.manifest_for_selection(dialog.selected_story_ids()),
+            jobs.root / "both.json",
         )
         jobs.catalog.mark_audio_cleared({first.job_id})
         dialog.refresh()
@@ -3142,8 +3144,8 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             with (
                 patch.object(dialog, "_story_action") as action,
                 patch.object(
-                    dialog,
-                    "_create_voice_plan",
+                    dialog.voice_planner,
+                    "create",
                     side_effect=PregenerationVoiceCancelled("Paused after scope check"),
                 ) as prepare,
             ):
@@ -3154,7 +3156,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 self.assertEqual(
                     prepare.call_args.args[0].selected_story_ids, ("main-1",)
                 )
-                self.assertFalse(prepare.call_args.args[1])
+                self.assertFalse(prepare.call_args.kwargs["ignore_decisions"])
             reading.assert_not_called()
             self.assertIn("rhiannon", jobs.prepared_story_ids(content))
 
@@ -3342,7 +3344,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             job = dialog.job()
             self.assertTrue(dialog.workflow.awaiting_confirmation)
             self.assertNotEqual(job.story_index, str(content.story_index))
-            self.assertEqual(dialog._prepared_voice_manifest, manifest)
+            self.assertEqual(dialog.voice_planner.prepared_manifest, manifest)
             with (
                 patch(
                     "vntts.pregeneration.jobs.setup.load_verified_story_records"
@@ -3381,7 +3383,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 dialog._replan_voice_choices(ignore_decisions=True)
                 self.run_next_task(pool)
                 self.run_next_task(pool)
-                self.assertEqual(dialog._prepared_voice_manifest, replacement)
+                self.assertEqual(dialog.voice_planner.prepared_manifest, replacement)
                 self.assertEqual(importer.prepare_voice_candidates.call_count, 2)
                 self.assertTrue(dialog.workflow.awaiting_confirmation)
                 importer.prepare_source_audio_semantics.assert_called_once()
@@ -3981,7 +3983,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                     self.assertEqual(
                         second._generation_values["To generate"][1].text(), "1 line"
                     )
-                    second.recovery.generate_and_recover.assert_not_called()
+                    second.generation.recovery.generate_and_recover.assert_not_called()
                     second.continue_button.click()
                     self.assertIs(second.workflow.stage, PreparationStage.GENERATING)
                 if second.workflow.stage is PreparationStage.GENERATING:
@@ -4993,8 +4995,9 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 "vntts.pregeneration.ui.dialog.QFileDialog.getExistingDirectory",
                 return_value="/selected/game",
             ):
-                dialog._prepared_voice_manifest = Path("stale-voices.json")
-                dialog._prepared_voice_job = "stale-job"
+                dialog.voice_planner.cached = PreparedCandidates(
+                    "stale-job", Path("stale-voices.json")
+                )
                 dialog.import_game_folder_action.trigger()
             self.assertIs(dialog.workflow.stage, PreparationStage.IMPORTING)
             self.assertFalse(dialog.game_source_button.isEnabled())
@@ -5008,8 +5011,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 "/selected/game",
             )
             self.assertIsNot(dialog.workflow.stage, PreparationStage.IMPORTING)
-            self.assertIsNone(dialog._prepared_voice_manifest)
-            self.assertIsNone(dialog._prepared_voice_job)
+            self.assertIsNone(dialog.voice_planner.cached)
             self.assertEqual(len(self._source_actions(dialog)), 1)
             self.assertEqual(dialog.stories.count(), 2)
             self.assertIn("successfully", dialog.source_status.text())
@@ -5132,15 +5134,17 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
             with (
                 patch(
-                    "vntts.pregeneration.ui.dialog.find_default_voice_manifest",
+                    "vntts.pregeneration.jobs.planning.find_default_voice_manifest",
                     return_value=None,
                 ),
                 patch(
-                    "vntts.pregeneration.ui.dialog.resolve_pregeneration_settings",
+                    "vntts.pregeneration.jobs.planning.resolve_pregeneration_settings",
                     return_value=effective_settings,
                 ),
             ):
-                result = dialog._create_voice_plan(job)
+                result = dialog.voice_planner.create(
+                    job, dialog.settings, dialog.voice_cancel_event
+                )
 
             self.assertIs(result.plan, voice_plan)
             self.assertEqual(
@@ -5242,10 +5246,15 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog._job = job
 
             with patch(
-                "vntts.pregeneration.ui.dialog.find_default_voice_manifest",
+                "vntts.pregeneration.jobs.planning.find_default_voice_manifest",
                 return_value=None,
             ):
-                result = dialog._create_voice_plan(job, semantic_enabled=True)
+                result = dialog.voice_planner.create(
+                    job,
+                    dialog.settings,
+                    dialog.voice_cancel_event,
+                    semantic_enabled=True,
+                )
 
             self.assertNotEqual(result.job.story_index_sha256, job.story_index_sha256)
             self.assertEqual(
@@ -5328,7 +5337,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 dialog.rematch_voices.click()
             self.assertIs(dialog.voice_plan(), plan)
             self.assertEqual(pool.tasks, [])
-            self.assertIsNone(dialog._prepared_voice_manifest)
+            self.assertIsNone(dialog.voice_planner.prepared_manifest)
 
             with (
                 patch(
@@ -5545,10 +5554,12 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 input_store=Mock(),
                 thread_pool=pool,
             )
-            prepared = dialog._create_voice_plan(job)
+            prepared = dialog.voice_planner.create(
+                job, dialog.settings, dialog.voice_cancel_event
+            )
             dialog._job = prepared.job
             dialog._show_voice_confirmation(prepared.plan)
-            self.assertEqual(dialog._prepared_voice_job, prepared.job.job_id)
+            self.assertEqual(dialog.voice_planner.cached.job_id, prepared.job.job_id)
             write_story_index(root / "content", generated_text="Updated game dialogue.")
             library.select("Narrator", route="voice", source_id="preset:marius")
 

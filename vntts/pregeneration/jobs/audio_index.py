@@ -274,6 +274,33 @@ class StoryAudioIndex:
     pending_active: Path | None = None
     sources: set[str] = field(default_factory=set)
 
+    def manifest_for_selection(self, selected: tuple[str, ...]) -> Path | None:
+        # Overlapping publications may give each chapter a different latest
+        # pack, while an earlier cumulative pack still covers the full selection.
+        common: list[Path] | None = None
+        for selection_id in selected:
+            checked = self.entries.get(selection_id)
+            if not checked or checked[2] is not None:
+                return None
+            saved, active, _ = checked
+            paths = list(self.manifests.get(selection_id, ()))
+            for coverage in (saved, active):
+                if coverage and not coverage.missing and coverage.manifest:
+                    paths.append(coverage.manifest)
+            common = (
+                paths if common is None else [path for path in common if path in paths]
+            )
+            if not common:
+                return None
+        return common[-1] if common else None
+
+    def manifests_by_pack(self) -> dict[str, Path]:
+        return {
+            path.parent.name: path
+            for paths in self.manifests.values()
+            for path in paths
+        }
+
     @classmethod
     def read(
         cls,

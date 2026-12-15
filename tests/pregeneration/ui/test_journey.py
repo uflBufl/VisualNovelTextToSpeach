@@ -337,12 +337,12 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.assertFalse(dialog.has_pending_work())
             with patch.object(dialog.publication_runner, "start") as start:
                 dialog._generation_finished(generated, None)
-            publish = start.call_args.args[0]
+            publish, *args = start.call_args.args
             self._run_tasks(pool, 1)
             self.assertIsNone(dialog.runtime_sequence_unavailable_reason())
             self.assertEqual(dialog._sequence_handoff_result().plan, plan)
 
-            pack = publish()
+            pack = publish(*args)
             self.assertIs(
                 reason_from_extension(
                     pack.imported.pack.extensions["vntts.self-service"]
@@ -1801,13 +1801,15 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.addCleanup(dialog.reject)
             job = jobs.create_or_resume(content, ("story",))
             with patch(
-                "vntts.pregeneration.ui.dialog.find_default_voice_manifest",
+                "vntts.pregeneration.jobs.planning.find_default_voice_manifest",
                 return_value=None,
             ):
                 with self.assertRaisesRegex(
                     GameContentImportError, "Voice catalog is broken"
                 ):
-                    dialog._create_voice_plan(job)
+                    dialog.voice_planner.create(
+                        job, dialog.settings, dialog.voice_cancel_event
+                    )
             plans.create.assert_not_called()
 
     def test_prepared_candidates_are_reused_only_for_the_same_selection(self):
@@ -1836,17 +1838,23 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             second = jobs.create_or_resume(content, ("rhiannon",))
             with (
                 patch(
-                    "vntts.pregeneration.ui.dialog.find_default_voice_manifest",
+                    "vntts.pregeneration.jobs.planning.find_default_voice_manifest",
                     return_value=None,
                 ),
                 patch(
-                    "vntts.pregeneration.ui.dialog.player_voice_catalog_is_current",
+                    "vntts.pregeneration.jobs.planning.player_voice_catalog_is_current",
                     return_value=True,
                 ),
             ):
-                dialog._create_voice_plan(first)
-                dialog._create_voice_plan(first)
-                dialog._create_voice_plan(second)
+                dialog.voice_planner.create(
+                    first, dialog.settings, dialog.voice_cancel_event
+                )
+                dialog.voice_planner.create(
+                    first, dialog.settings, dialog.voice_cancel_event
+                )
+                dialog.voice_planner.create(
+                    second, dialog.settings, dialog.voice_cancel_event
+                )
             self.assertEqual(importer.prepare_voice_candidates.call_count, 2)
             self.assertEqual(
                 plans.create.call_args.kwargs["manifest_path"], root / "second.json"
@@ -1874,10 +1882,15 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.addCleanup(dialog.reject)
             job = jobs.create_or_resume(content, ("story",))
             with patch(
-                "vntts.pregeneration.ui.dialog.source_audio_semantics_need_migration",
+                "vntts.pregeneration.jobs.planning.source_audio_semantics_need_migration",
                 return_value=True,
             ):
-                dialog._create_voice_plan(job, semantic_enabled=False)
+                dialog.voice_planner.create(
+                    job,
+                    dialog.settings,
+                    dialog.voice_cancel_event,
+                    semantic_enabled=False,
+                )
             importer.prepare_source_audio_semantics.assert_called_once()
             plans.create.assert_called_once()
 

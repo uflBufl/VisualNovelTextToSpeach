@@ -259,7 +259,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
         job, prepared, _result, _items = fixture(self.root / "prepared")
         self.dialog._job = job
         changes = OfflinePreparationChanges(1, 1, 0, 0, 0, 0, 0, 0)
-        self.dialog._prepare_input_with_changes = Mock(return_value=(prepared, changes))
+        self.dialog.generation.prepare = Mock(return_value=(prepared, changes))
         with patch.object(
             self.dialog, "_render_voice_routes", wraps=self.dialog._render_voice_routes
         ) as render:
@@ -322,7 +322,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
     def test_cancel_during_visible_voice_plan_waits_for_input_and_closes(self):
         job, prepared, _result, _items = fixture(self.root / "prepared")
         self.dialog._job = job
-        self.dialog._prepare_input_with_changes = Mock(
+        self.dialog.generation.prepare = Mock(
             return_value=(
                 prepared,
                 OfflinePreparationChanges(1, 1, 0, 0, 0, 0, 0, 0),
@@ -349,7 +349,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
     def test_unavailable_voice_choices_cannot_enable_generation_after_input_check(self):
         job, prepared, _result, _items = fixture(self.root / "prepared")
         self.dialog._job = job
-        self.dialog._prepare_input_with_changes = Mock(
+        self.dialog.generation.prepare = Mock(
             return_value=(
                 prepared,
                 OfflinePreparationChanges(1, 1, 0, 0, 0, 0, 0, 0),

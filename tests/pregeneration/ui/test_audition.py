@@ -31,6 +31,7 @@ from vntts.action_icons import action_icon  # noqa: E402
 from vntts.audio.ui.player import QtPcmPlayer  # noqa: E402
 from vntts.game_content_importer import Reverse1999GameImporter  # noqa: E402
 from vntts.person_link_suggestions import PersonLinkSuggestion  # noqa: E402
+from vntts.pregeneration.jobs.planning import PreparedCandidates  # noqa: E402
 from vntts.pregeneration.jobs.queue import PregenerationQueueError  # noqa: E402
 from vntts.pregeneration.jobs.setup import (  # noqa: E402
     ContentDiscovery,
@@ -3305,8 +3306,9 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
             self.addCleanup(dialog.deleteLater)
             dialog.stories.item(0).setCheckState(0, Qt.CheckState.Checked)
             dialog._voice_plan = plan
-            dialog._prepared_voice_manifest = root / "prepared-voices.json"
-            dialog._prepared_voice_job = "prepared-job"
+            dialog.voice_planner.cached = PreparedCandidates(
+                "prepared-job", root / "prepared-voices.json"
+            )
             dialog._generation_input = object()
             dialog.voice_library.select(
                 "Narrator", route="voice", source_id="preset:marius"
@@ -3328,8 +3330,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
                 dialog.stories.item(0).checkState(0), Qt.CheckState.Checked
             )
             self.assertIsNone(dialog.voice_plan())
-            self.assertIsNone(dialog._prepared_voice_manifest)
-            self.assertIsNone(dialog._prepared_voice_job)
+            self.assertIsNone(dialog.voice_planner.cached)
             self.assertIsNone(dialog.generation_input())
             self.assertEqual(
                 dialog.voice_library.binding("Narrator").source_id, "preset:marius"

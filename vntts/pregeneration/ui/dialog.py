@@ -3,10 +3,10 @@
 import logging
 from collections import Counter
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from threading import Event
-from time import monotonic, process_time
+from time import monotonic
 from typing import TypeGuard, cast
 
 from PySide6.QtCore import (
@@ -61,7 +61,6 @@ from vntts.content_revision import reusable_file_signature
 from vntts.document_identity import sha256_file
 from vntts.game_audio_decoder import DecoderSetupRequired, confirm_decoder_setup
 from vntts.game_content_importer import (
-    CoveringVoiceCatalog,
     GameContentImportCancelled,
     Reverse1999GameImporter,
 )
@@ -83,13 +82,10 @@ from vntts.pregeneration.contract import (
 from vntts.pregeneration.jobs.audio_index import (
     StoryAudioIndex,
     StoryAudioState,
-    record_interruption,
     record_publication,
-    reopen_saved_reviews,
 )
 from vntts.pregeneration.jobs.failures import (
     PreparationFailure,
-    ReviewSource,
 )
 from vntts.pregeneration.jobs.generation import (
     OfflineGenerationProgress,
@@ -102,9 +98,9 @@ from vntts.pregeneration.jobs.pack import (
     OfflinePackResult,
     OfflinePreparationChanges,
     StoryAudioCoverage,
-    StoryAudioInspector,
-    load_saved_pack,
 )
+from vntts.pregeneration.jobs.pipeline import GenerationPipeline
+from vntts.pregeneration.jobs.planning import PlannedVoices, VoicePlanner, review_scope
 from vntts.pregeneration.jobs.queue import (
     PregenerationInput,
     PregenerationInputStore,
@@ -114,6 +110,12 @@ from vntts.pregeneration.jobs.queue import (
 from vntts.pregeneration.jobs.recovery import (
     OfflineRecoveryResult,
     OfflineRecoveryWorker,
+)
+from vntts.pregeneration.jobs.restoration import (
+    SavedGenerationResults,
+    StorySelections,
+    load_saved_selection,
+    refresh_story_job,
 )
 from vntts.pregeneration.jobs.retakes import StoryRetakeError, generate_story_retakes
 from vntts.pregeneration.jobs.sequence import prepare_runtime_sequence
@@ -128,7 +130,6 @@ from vntts.pregeneration.jobs.setup import (
     discover_game_content,
     inspect_story_index,
 )
-from vntts.pregeneration.jobs.voice_confirmation import confirmed_covering_jobs
 from vntts.pregeneration.jobs.voices import (
     PregenerationVoiceCancelled,
     PregenerationVoiceError,
@@ -137,12 +138,15 @@ from vntts.pregeneration.jobs.voices import (
     VoiceGroup,
     VoicePlan,
     VoicePlanStore,
-    player_voice_catalog_is_current,
     pregeneration_narrator_source_id,
     resolve_pregeneration_settings,
     voice_catalog_for_manifest,
 )
 from vntts.pregeneration.playback.audition import COMPARISON_PREVIEW_TEXT
+from vntts.pregeneration.playback.reference_qualification import (
+    ReferencePreviewer,
+    qualify_for_planning,
+)
 from vntts.pregeneration.state import (
     PreparationStage,
     PreparationState,
@@ -179,7 +183,6 @@ from vntts.role_portrait import role_icon, role_portraits
 from vntts.section_button import SectionButton
 from vntts.settings import AppSettings, restart_required_setting_changes
 from vntts.source_audio_progress import SourceAudioProgress
-from vntts.source_audio_semantics import source_audio_semantics_need_migration
 from vntts.speech.backends.pocket.model import pocket_model_ready
 from vntts.speech.presentation import (
     compact_runtime_label,
@@ -187,7 +190,7 @@ from vntts.speech.presentation import (
     speech_configuration_rows,
     speech_model_label,
 )
-from vntts.support import record_background_operation, record_game_import
+from vntts.support import record_game_import
 from vntts.theme import set_style_flag
 from vntts.ui_text import (
     copy_text_button,
@@ -210,7 +213,6 @@ from vntts.voices import (
     built_in_speakers,
     compatible_voice_binding,
     default_voice_choice_id,
-    find_default_voice_manifest,
     is_narrator,
     normalize_character_name,
     remember_voice_binding,
@@ -219,20 +221,6 @@ from vntts.voices import (
     voice_binding_source_id,
     voice_source_label,
 )
-
-
-@dataclass(frozen=True)
-class _SemanticVoicePlan:
-    plan: VoicePlan
-    job: PregenerationJob
-    unconfirmed: frozenset[str] | None = None
-
-
-@dataclass(frozen=True)
-class _SavedGenerationResults:
-    pack: OfflinePackResult
-    review_sources: tuple[ReviewSource, ...]
-    accepted_line_ids: frozenset[str] = frozenset()
 
 
 class OfflineAudioPreparationDialog(QDialog):
@@ -301,9 +289,14 @@ class OfflineAudioPreparationDialog(QDialog):
             self.voice_plan_store.voice_library = self.voice_library
         self.input_store = input_store or PregenerationInputStore(self.job_store)
         self.generator = generator or OfflineGenerationWorker()
-        self.recovery = recovery or OfflineRecoveryWorker(self.generator)
         self.publisher = publisher or OfflinePackPublisher(
             base_pack=base_pack or settings.game_pack
+        )
+        self.generation = GenerationPipeline(
+            self.job_store,
+            self.input_store,
+            recovery or OfflineRecoveryWorker(self.generator),
+            self.publisher,
         )
         self._owns_importer = importer is None
         self.importer = importer or Reverse1999GameImporter()
@@ -363,8 +356,22 @@ class OfflineAudioPreparationDialog(QDialog):
         if not isinstance(preview_root, (str, Path)):
             owner = getattr(self.audition_service, "owner", None)
             preview_root = getattr(getattr(owner, "service", None), "root", None)
-        self.content_advisor = PreviewContentAdvisor(
+        advisor = PreviewContentAdvisor(
             preview_root if isinstance(preview_root, (str, Path)) else None
+        )
+        self.voice_planner = VoicePlanner(
+            self.job_store,
+            self.voice_plan_store,
+            self.input_store,
+            self.importer,
+            progress=self.decoderProgress.emit,
+            scan_progress=self.sourceAudioProgress.emit,
+            qualify=partial(
+                qualify_for_planning,
+                preview_service=cast(ReferencePreviewer, self.audition_service),
+                content_advisor=advisor,
+                progress=self.decoderProgress.emit,
+            ),
         )
         self._narrator_player = preview_player
         self._narrator_player_connected = False
@@ -419,19 +426,15 @@ class OfflineAudioPreparationDialog(QDialog):
         self._last_confirmed_runtime_status: str | None = None
         self.import_cancel_event = Event()
         self.voice_cancel_event = Event()
-        self._preparing_output = Event()
         self.workflow = PreparationState()
         self._automatic_import = False
         self._content: tuple[GameContent, ...] = ()
         self._displayed_content: GameContent | None = None
-        self._story_selection_drafts: dict[str, set[str]] = {}
+        self.selections = StorySelections(self.job_store)
         self._story_groups: dict[str, QTreeWidgetItem] = {}
         self._story_group_expansion: dict[tuple[str, str], bool] = {}
         self._story_filter_key: tuple[str | None, str, str | None] | None = None
         self._filtered_story_group_expansion: dict[str, bool] = {}
-        self._unsaved_story_selections: dict[
-            str, tuple[GameContent, tuple[str, ...]]
-        ] = {}
         self._stories_with_jobs: set[str] = set()
         self._preparation_catalog_error: Exception | None = None
         self._job: PregenerationJob | None = None
@@ -440,8 +443,6 @@ class OfflineAudioPreparationDialog(QDialog):
         self._unconfirmed_groups: frozenset[str] | None = None
         self._voice_plan_before_edit: VoicePlan | None = None
         self._voice_change_rows: tuple[tuple[str, str], ...] = ()
-        self._prepared_voice_manifest: str | Path | None = None
-        self._prepared_voice_job: str | None = None
         self._generation_input: PregenerationInput | None = None
         self._accepted_result_lines: frozenset[str] = frozenset()
         self._retake_count = 0
@@ -1430,8 +1431,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self.discovery_message.setText("Finding local stories...")
         self._cancel_audio_index()
         self._audio_index = StoryAudioIndex()
-        self._prepared_voice_manifest = None
-        self._prepared_voice_job = None
+        self.voice_planner.cached = None
         self._story_audio_changed()
         if self._background_discovery:
             self._set_discovery_loading(True)
@@ -1902,8 +1902,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self._accepted_result_lines = frozenset()
         self._prepared_sequence_result = None
         self._generation_configuration = None
-        self._prepared_voice_manifest = None
-        self._prepared_voice_job = None
+        self.voice_planner.cached = None
         self._generation_input = None
         self.failures_panel.set_input(None)
         self._preparation_changes = None
@@ -3085,59 +3084,6 @@ class OfflineAudioPreparationDialog(QDialog):
         )
         return discovery, changed
 
-    def _refresh_stale_voice_job(
-        self, job: PregenerationJob
-    ) -> tuple[
-        ContentDiscovery, GameContent | None, PregenerationJob | None, str | None
-    ]:
-        discovery = self._discover_content()
-        source = Path(job.catalog_story_index).expanduser().resolve()
-        content = next(
-            (
-                value
-                for value in discovery.content
-                if Path(value.story_index).expanduser().resolve() == source
-            ),
-            None,
-        )
-        if content is None:
-            return (
-                discovery,
-                None,
-                None,
-                (
-                    "The game story source changed and could not be found again. "
-                    "Your voice choice was saved; select the story source and continue."
-                ),
-            )
-        available = {selection.selection_id for selection in content.selections}
-        missing = set(job.selected_story_ids) - available
-        if missing:
-            return (
-                discovery,
-                content,
-                None,
-                (
-                    "The updated game content no longer contains every selected story. "
-                    "Your voice choice was saved; review the story selection and continue."
-                ),
-            )
-        try:
-            if sha256_file(source) != content.story_index_sha256:
-                raise StoryContentChanged("Game story content changed again")
-            fresh_job = self.job_store.create_or_resume(content, job.selected_story_ids)
-        except (OSError, PregenerationSetupError, StoryContentChanged) as error:
-            return (
-                discovery,
-                content,
-                None,
-                (
-                    f"Unable to refresh the selected stories: {error}. "
-                    "Your voice choice was saved; refresh Stories and retry."
-                ),
-            )
-        return discovery, content, fresh_job, None
-
     def _discovery_finished(self, discovery: object, error: Exception | None) -> None:
         self._record_story_stage(
             "discovery-received", outcome="failed" if error else "complete"
@@ -3184,9 +3130,7 @@ class OfflineAudioPreparationDialog(QDialog):
             return
         discovery, content, job, reason = result
         if isinstance(content, GameContent) and isinstance(job, PregenerationJob):
-            self._story_selection_drafts[content.story_index_sha256] = set(
-                job.selected_story_ids
-            )
+            self.selections.adopt(content.story_index_sha256, job.selected_story_ids)
         self._apply_discovery(discovery)
         if isinstance(content, GameContent):
             index = next(
@@ -3213,8 +3157,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self._job = job
         self._voice_plan = None
         self._generation_configuration = None
-        self._prepared_voice_manifest = None
-        self._prepared_voice_job = None
+        self.voice_planner.cached = None
         self.step.setText("Choose voices")
         self._show_waiting_phase(
             "Matching updated game stories",
@@ -3290,7 +3233,7 @@ class OfflineAudioPreparationDialog(QDialog):
         )
         scroll_position = self.stories.verticalScrollBar().value()
         for content in discovery.content:
-            self._carry_story_selection(content)
+            self.selections.carry(content, self._content)
         self._content = discovery.content
         self.game_source_menu.set_sources(self._content)
         current = None
@@ -3387,9 +3330,8 @@ class OfflineAudioPreparationDialog(QDialog):
         self._select_content(content, status)
 
     def _select_content(self, content: GameContent, status: str) -> None:
-        self._prepared_voice_manifest = None
-        self._prepared_voice_job = None
-        removed_selections = self._carry_story_selection(content)
+        self.voice_planner.cached = None
+        removed_selections = self.selections.carry(content, self._content)
         self._content = tuple(
             value
             for value in self._content
@@ -3404,36 +3346,6 @@ class OfflineAudioPreparationDialog(QDialog):
                 "longer available; review the selection before continuing."
             )
         self._show_source_status(status)
-
-    def _carry_story_selection(self, content: GameContent) -> set[str]:
-        pending = (
-            draft for draft, _selected in self._unsaved_story_selections.values()
-        )
-        previous = next(
-            (
-                source
-                for source in (*self._content, *pending)
-                if source.story_index == content.story_index
-                and source.story_index_sha256 != content.story_index_sha256
-                and source.story_index_sha256 in self._story_selection_drafts
-            ),
-            None,
-        )
-        if previous is None:
-            return set()
-        previous_checksum = previous.story_index_sha256
-        self._unsaved_story_selections.pop(previous_checksum, None)
-        if content.story_index_sha256 in self._story_selection_drafts:
-            return set()
-        previous_ids = self._story_selection_drafts[previous_checksum]
-        selected = tuple(
-            selection.selection_id
-            for selection in content.selections
-            if selection.selection_id in previous_ids
-        )
-        self._story_selection_drafts[content.story_index_sha256] = set(selected)
-        self._unsaved_story_selections[content.story_index_sha256] = (content, selected)
-        return previous_ids.difference(selected)
 
     def import_installed_game(self) -> None:
         self._stop_discovery_for_manual_source()
@@ -3502,7 +3414,7 @@ class OfflineAudioPreparationDialog(QDialog):
         protected = tuple(
             path
             for path in (
-                self._prepared_voice_manifest,
+                self.voice_planner.prepared_manifest,
                 self._voice_plan.voice_manifest if self._voice_plan else None,
                 self.settings.voice_manifest,
             )
@@ -3595,7 +3507,7 @@ class OfflineAudioPreparationDialog(QDialog):
 
     def runtime_playback_settings(self) -> AppSettings | None:
         generation_input = self._generation_input
-        if generation_input is None or self._preparing_output.is_set():
+        if generation_input is None or self.generation.preparing_output.is_set():
             return None
         state_path = runtime_generation_state_path(generation_input)
         if not state_path.is_file():
@@ -3640,17 +3552,17 @@ class OfflineAudioPreparationDialog(QDialog):
         return self._sequence_handoff_result().reason
 
     def prioritize_line(self, line_id: str, text_sha256: str) -> bool:
-        return self.recovery.prioritize_line(line_id, text_sha256)
+        return self.generation.recovery.prioritize_line(line_id, text_sha256)
 
     def _reading_line_observed(self, line_id: str, text_sha256: str) -> None:
-        self.recovery.observe_reading_line(line_id, text_sha256)
+        self.generation.recovery.observe_reading_line(line_id, text_sha256)
         if line_id == self._reading_line_id:
             return
         self._reading_line_id = line_id
         self._refresh_story_statuses()
 
     def clear_reading_position(self) -> None:
-        self.recovery.clear_reading_position()
+        self.generation.recovery.clear_reading_position()
         if self._reading_line_id is not None:
             self._reading_line_id = None
             self._refresh_story_statuses()
@@ -3960,7 +3872,7 @@ class OfflineAudioPreparationDialog(QDialog):
         if self._generation_input is None or not self.workflow.audio_active:
             return
         self._refresh_progress_timing()
-        if self._preparing_output.is_set() or self.progress_runner.active:
+        if self.generation.preparing_output.is_set() or self.progress_runner.active:
             return
         inspect = getattr(self.generator, "inspect_progress", None)
         if not callable(inspect):
@@ -4307,9 +4219,8 @@ class OfflineAudioPreparationDialog(QDialog):
         if not refresh and content is self._displayed_content:
             return
         self.step.setText("Story library")
-        restoring_selection = (
-            content is not None
-            and content.story_index_sha256 not in self._story_selection_drafts
+        restoring_selection = content is not None and not self.selections.has_draft(
+            content
         )
         started = monotonic()
         self._record_story_stage("catalog-validation", outcome="started")
@@ -4794,66 +4705,6 @@ class OfflineAudioPreparationDialog(QDialog):
             for checked in (self._audio_index.entries.get(selection_id),)
         )
 
-    def _saved_manifest_for_selection(self) -> Path | None:
-        # Overlapping publications may give each chapter a different latest
-        # pack, while an earlier cumulative pack still covers the full selection.
-        common: list[Path] | None = None
-        for selection_id in self.selected_story_ids():
-            checked = self._audio_index.entries.get(selection_id)
-            if not checked or checked[2] is not None:
-                return None
-            saved, active, _ = checked
-            paths = list(self._audio_index.manifests.get(selection_id, ()))
-            for coverage in (saved, active):
-                if coverage and not coverage.missing and coverage.manifest:
-                    paths.append(coverage.manifest)
-            common = (
-                paths if common is None else [path for path in common if path in paths]
-            )
-            if not common:
-                return None
-        return common[-1] if common else None
-
-    def _load_saved_selection(
-        self,
-        content: GameContent,
-        selected: tuple[str, ...],
-        manifest: Path,
-        cancel: Event,
-        manifests: dict[str, Path],
-    ) -> _SavedGenerationResults:
-        result = load_saved_pack(manifest)
-        inspector = StoryAudioInspector(
-            content, self.job_store, selection_ids=selected, cancel_event=cancel
-        )
-        for selection_id in selected:
-            coverage = inspector.inspect(selection_id, imported_pack=result.imported)
-            if coverage.missing:
-                raise OfflinePackError(
-                    "Saved audio no longer covers this selection. Generate audio for the missing stories."
-                )
-        if not result.fallback_line_ids:
-            return _SavedGenerationResults(result, ())
-        wanted = set(selected)
-        selected_fallbacks = result.fallback_line_ids.intersection(
-            line
-            for story in content.selections
-            if story.selection_id in wanted
-            for line in story.line_ids
-        )
-        sources, accepted = reopen_saved_reviews(
-            result, selected_fallbacks, self.input_store, manifests, cancel
-        )
-        if sources and accepted and not cancel.is_set():
-            record_publication(
-                self.job_store,
-                content,
-                sources[0].generation_input.directory.parent.name,
-                result,
-                reviewed=accepted,
-            )
-        return _SavedGenerationResults(result, sources, accepted)
-
     def _saved_pack_finished(self, result: object, error: Exception | None) -> None:
         self.workflow.finish()
         if self.workflow.stop_destination:
@@ -4861,7 +4712,7 @@ class OfflineAudioPreparationDialog(QDialog):
             return
         self._set_cancel_action()
         self._set_import_controls(True)
-        if error is not None or not isinstance(result, _SavedGenerationResults):
+        if error is not None or not isinstance(result, SavedGenerationResults):
             for selection_id in self.selected_story_ids():
                 self._audio_index.entries[selection_id] = (
                     None,
@@ -4932,29 +4783,15 @@ class OfflineAudioPreparationDialog(QDialog):
         self._preparation_catalog_error = None
         if content is not None:
             resumed: tuple[str, ...] = ()
-            saved = None
             try:
                 resumed = self._load_audio_index(content)
-                saved = (
-                    self.job_store.selection_for_content(content)
-                    if content.story_index_sha256 not in self._story_selection_drafts
-                    else None
-                )
+                selected_ids = self.selections.restore(content, resumed)
             except (OSError, ValueError, PregenerationSetupError) as error:
                 self._preparation_catalog_error = error
                 record_game_import(
                     "preparation-catalog", outcome="failed", reason=str(error)
                 )
-            if saved is not None:
-                self._story_selection_drafts[content.story_index_sha256] = set(saved)
-            selected_ids = self._story_selection_drafts.get(
-                content.story_index_sha256,
-                set(resumed),
-            )
-            if self._preparation_catalog_error is None:
-                self._story_selection_drafts[content.story_index_sha256] = set(
-                    selected_ids
-                )
+                selected_ids = self.selections.fallback(content, resumed)
             for selection in ordered_selections:
                 group = self._story_type_group(content, selection)
                 parent = group
@@ -5299,7 +5136,7 @@ class OfflineAudioPreparationDialog(QDialog):
         content = self.current_content()
         selected = self.selected_story_ids()
         if content is not None:
-            self._remember_story_selection(content, selected)
+            self.selections.remember(content, selected)
         if self._selection_loading():
             self.continue_button.setText(
                 "Finding local stories..."
@@ -5312,7 +5149,7 @@ class OfflineAudioPreparationDialog(QDialog):
                 self._show_selection_context(content, selected)
             return
         can_read = self._can_start_reading()
-        saved_manifest = self._saved_manifest_for_selection()
+        saved_manifest = self._audio_index.manifest_for_selection(selected)
         has_story_progress = any(
             selection_id in self._stories_with_jobs
             or bool(checked and checked[0] and checked[0].generated)
@@ -5350,18 +5187,6 @@ class OfflineAudioPreparationDialog(QDialog):
             content, selected, can_read, saved_manifest
         )
         self.continue_button.setEnabled(not blocked and not self._voice_editor_open)
-
-    def _remember_story_selection(
-        self, content: GameContent, selected: tuple[str, ...]
-    ) -> None:
-        if set(selected) != self._story_selection_drafts.get(
-            content.story_index_sha256
-        ):
-            self._unsaved_story_selections[content.story_index_sha256] = (
-                content,
-                selected,
-            )
-        self._story_selection_drafts[content.story_index_sha256] = set(selected)
 
     def _selection_action_label(
         self,
@@ -5466,7 +5291,8 @@ class OfflineAudioPreparationDialog(QDialog):
         if self._pack_result is None and self._can_start_reading():
             self.readingRequested.emit(False)
             return
-        manifest = self._saved_manifest_for_selection()
+        selected = self.selected_story_ids()
+        manifest = self._audio_index.manifest_for_selection(selected)
         if (
             manifest is not None
             and self._pack_result is None
@@ -5484,32 +5310,26 @@ class OfflineAudioPreparationDialog(QDialog):
             self.cancel_button.setEnabled(True)
             self._saved_pack_cancel = Event()
             self.saved_pack_runner.start(
-                self._load_saved_selection,
+                load_saved_selection,
+                self.job_store,
+                self.input_store,
                 self.current_content(),
-                self.selected_story_ids(),
+                selected,
                 manifest,
                 self._saved_pack_cancel,
-                {
-                    path.parent.name: path
-                    for paths in self._audio_index.manifests.values()
-                    for path in paths
-                },
+                self._audio_index.manifests_by_pack(),
             )
             return
         self._save_selection(reuse_confirmation=True)
 
     def _save_story_selection_drafts(self) -> bool:
-        for checksum, (content, selected) in tuple(
-            self._unsaved_story_selections.items()
-        ):
-            try:
-                self.job_store.save_selection(content, selected)
-            except (OSError, ValueError, PregenerationSetupError) as error:
-                self._set_selection_status(
-                    f"Unable to save story selection: {error}. Check write access and retry."
-                )
-                return False
-            del self._unsaved_story_selections[checksum]
+        try:
+            self.selections.save()
+        except (OSError, ValueError, PregenerationSetupError) as error:
+            self._set_selection_status(
+                f"Unable to save story selection: {error}. Check write access and retry."
+            )
+            return False
         return True
 
     def _save_selection(self, *, reuse_confirmation: bool = False) -> None:
@@ -5575,202 +5395,21 @@ class OfflineAudioPreparationDialog(QDialog):
     ) -> None:
         queued_at = monotonic()
         self._record_story_stage("preparation-queued", outcome="queued")
-        story_ids: frozenset[str] = frozenset()
-        if job is not None and (
-            self.workflow.reuse_confirmation or review_changes_only
-        ):
-            content = self.current_content()
-            if (
-                content
-                and content.catalog_story_index_sha256 == job.catalog_story_index_sha256
-            ):
-                parents = {
-                    item.selection_id: item.parent_story_id or item.selection_id
-                    for item in content.selections
-                }
-                selected = {parents.get(key) for key in job.selected_story_ids}
-                if len(selected) == 1 and None not in selected:
-                    story_ids = frozenset(
-                        key for key, parent in parents.items() if parent in selected
-                    )
+        story_ids = (
+            review_scope(self.current_content(), job)
+            if self.workflow.reuse_confirmation or review_changes_only
+            else frozenset()
+        )
         self.voice_runner.start(
-            self._create_voice_plan,
+            self.voice_planner.create,
             job,
-            ignore_decisions,
-            semantic_enabled,
+            self.settings,
+            self.voice_cancel_event,
+            ignore_decisions=ignore_decisions,
+            semantic_enabled=semantic_enabled,
             queued_at=queued_at,
             story_ids=story_ids,
         )
-
-    def _create_voice_plan(
-        self,
-        job: PregenerationJob,
-        ignore_decisions: bool = False,
-        semantic_enabled: bool = False,
-        *,
-        queued_at: float | None = None,
-        story_ids: frozenset[str] = frozenset(),
-    ) -> VoicePlan | _SemanticVoicePlan:
-        self._record_story_stage(
-            "preparation-worker",
-            outcome="started",
-            elapsed_ms=(monotonic() - queued_at) * 1000 if queued_at is not None else 0,
-        )
-        started, cpu_started = monotonic(), process_time()
-        settings = resolve_pregeneration_settings(self.settings)
-        # A replan starts with the final selected (possibly ASR-enriched) job.
-        # VoicePlanStore still loads its verified story and checks the source.
-        if semantic_enabled or self._prepared_voice_job != job.job_id:
-            job = self._prepare_selected_voice_job(job, semantic_enabled)
-        self.decoderProgress.emit("Matching character voices...")
-        self.voice_plan_store.validate_saved_voice_access(job, settings)
-        manifest = self._prepared_voice_manifest
-        covering = None
-        # A completed lookup with no game voices is also a result for this job.
-        if self._prepared_voice_job != job.job_id or (
-            manifest is not None
-            and not player_voice_catalog_is_current(
-                manifest,
-                speech_backend=settings.speech_backend,
-                prepared_by=self.voice_plan_store,
-            )
-        ):
-            try:
-                if semantic_enabled and len(story_ids) > len(job.selected_story_ids):
-                    covering = self.importer.find_covering_voice_candidates(
-                        job,
-                        confirmed_covering_jobs(self.job_store, job, story_ids),
-                        self.voice_cancel_event,
-                        speech_backend=settings.speech_backend,
-                    )
-                if isinstance(covering, CoveringVoiceCatalog):
-                    manifest = covering.manifest
-                else:
-                    covering = None
-                    manifest = self.importer.prepare_voice_candidates(
-                        job,
-                        self.voice_cancel_event,
-                        speech_backend=settings.speech_backend,
-                        progress=self.decoderProgress.emit,
-                        scan_progress=self.sourceAudioProgress.emit,
-                    )
-            except GameContentImportCancelled as error:
-                raise PregenerationVoiceCancelled(
-                    "Voice candidate preparation was cancelled"
-                ) from error
-            if covering is None:
-                self._prepared_voice_job = job.job_id
-                self._prepared_voice_manifest = manifest
-        record_background_operation(
-            "pregeneration-voice-plan-candidate-preparation",
-            (monotonic() - started) * 1000,
-            "complete",
-            cpu_ms=(process_time() - cpu_started) * 1000,
-        )
-        started, cpu_started = monotonic(), process_time()
-        self.decoderProgress.emit("Matching character voices...")
-        plan = self.voice_plan_store.create(
-            job,
-            settings,
-            manifest_path=(
-                manifest
-                or self.settings.voice_manifest
-                or find_default_voice_manifest()
-            ),
-            managed_catalog=covering is not None
-            or (
-                manifest is not None
-                and self.importer.owns_prepared_voice_catalog(Path(manifest)) is True
-            ),
-            covering_catalog=covering,
-            cancellation=self.voice_cancel_event,
-            ignore_decisions=ignore_decisions,
-            reference_qualifier=self._qualify_story_references,
-            progress=self.decoderProgress.emit,
-        )
-        record_background_operation(
-            "pregeneration-voice-plan-store",
-            (monotonic() - started) * 1000,
-            "complete",
-            cpu_ms=(process_time() - cpu_started) * 1000,
-        )
-        unconfirmed = (
-            self.input_store.unconfirmed_voice_groups(job, plan, story_ids=story_ids)
-            if story_ids
-            else None
-        )
-        return _SemanticVoicePlan(plan, job, unconfirmed)
-
-    def _prepare_selected_voice_job(
-        self, job: PregenerationJob, semantic_enabled: bool
-    ) -> PregenerationJob:
-        self._record_story_stage("selected-job-preparation", outcome="started")
-        started = monotonic()
-        if self.voice_cancel_event.is_set():
-            raise PregenerationVoiceCancelled("Voice matching was cancelled")
-        content = self.job_store.selected_content(job)
-        if self.voice_cancel_event.is_set():
-            raise PregenerationVoiceCancelled("Voice matching was cancelled")
-        if (
-            content.story_index_sha256 != job.story_index_sha256
-            or str(content.story_index) != job.story_index
-        ):
-            job = self.job_store.create_or_resume(content, job.selected_story_ids)
-        self._record_story_stage(
-            "selected-job-preparation",
-            outcome="complete",
-            elapsed_ms=(monotonic() - started) * 1000,
-        )
-        if not semantic_enabled and not source_audio_semantics_need_migration(
-            content.story_index
-        ):
-            return job
-        try:
-            successor = self.importer.prepare_source_audio_semantics(
-                job,
-                self.voice_cancel_event,
-                progress=self.decoderProgress.emit,
-                provision_model=True,
-                scan_progress=self.sourceAudioProgress.emit,
-            )
-        except GameContentImportCancelled as error:
-            raise PregenerationVoiceCancelled(
-                "Source-audio semantic preparation was cancelled"
-            ) from error
-        if successor is not None:
-            return self.job_store.create_or_resume(successor, job.selected_story_ids)
-        return job
-
-    def _qualify_story_references(self, plan: VoicePlan) -> dict[str, str]:
-        from vntts.pregeneration.playback.audition import VoiceAuditionPreviewService
-        from vntts.pregeneration.playback.reference_qualification import (
-            ReferencePreviewer,
-            qualify_story_references,
-        )
-
-        previewer = self.audition_service
-        new_session = getattr(previewer, "new_session", None)
-        planning_previewer = None
-        if getattr(previewer, "supports_prefetch", False) is True and callable(
-            new_session
-        ):
-            planning_previewer = cast(ReferencePreviewer, new_session())
-        elif isinstance(previewer, VoiceAuditionPreviewService):
-            planning_previewer = VoiceAuditionPreviewService(
-                previewer.root, backend_factory=previewer.backend_factory
-            )
-        try:
-            return qualify_story_references(
-                plan,
-                preview_service=planning_previewer
-                or cast(ReferencePreviewer, previewer),
-                content_advisor=self.content_advisor,
-                cancellation=self.voice_cancel_event,
-                progress=self.decoderProgress.emit,
-            )
-        finally:
-            if planning_previewer is not None:
-                planning_previewer.close()
 
     def _decoder_progress(self, message: str) -> None:
         if self.workflow.matching_voices and not self.workflow.stop_destination:
@@ -5823,11 +5462,11 @@ class OfflineAudioPreparationDialog(QDialog):
         if self._recover_stale_voice_job(error):
             return
         self._unconfirmed_groups = None
-        if isinstance(plan, _SemanticVoicePlan):
+        if isinstance(plan, PlannedVoices):
             self._unconfirmed_groups = plan.unconfirmed
             self._job = plan.job
-            self._story_selection_drafts[plan.job.catalog_story_index_sha256] = set(
-                plan.job.selected_story_ids
+            self.selections.adopt(
+                plan.job.catalog_story_index_sha256, plan.job.selected_story_ids
             )
             plan = plan.plan
         error = self._voice_plan_completion_error(plan, error)
@@ -5884,7 +5523,9 @@ class OfflineAudioPreparationDialog(QDialog):
             "Refreshing the same story selection...",
             "Cancel stops voice matching. Saved voice choices remain available.",
         )
-        self.discovery_runner.start(self._refresh_stale_voice_job, self._job)
+        self.discovery_runner.start(
+            refresh_story_job, self._job, self.job_store, self._discover_content
+        )
         return True
 
     def _voice_plan_completion_error(
@@ -6030,40 +5671,16 @@ class OfflineAudioPreparationDialog(QDialog):
                 "If you cancel, your story selection and saved voice choices are kept.",
             )
         self.input_runner.start(
-            self._prepare_input_with_changes,
-            self._job,
+            self.generation.prepare,
+            job,
             plan,
+            self.voice_cancel_event,
         )
         if (
             show_confirmation
             and self.workflow.stage is PreparationStage.PREPARING_INPUTS
         ):
             self._show_voice_confirmation(plan)
-
-    def _prepare_input_with_changes(
-        self, job: PregenerationJob, plan: VoicePlan
-    ) -> tuple[PregenerationInput, OfflinePreparationChanges]:
-        started, cpu_started = monotonic(), process_time()
-        prepared = self.input_store.materialize(
-            job, plan, cancellation=self.voice_cancel_event, defer_recordings=True
-        )
-        record_background_operation(
-            "pregeneration-acceptance-materialize",
-            (monotonic() - started) * 1000,
-            "complete",
-            cpu_ms=(process_time() - cpu_started) * 1000,
-        )
-        started, cpu_started = monotonic(), process_time()
-        changes = self.publisher.inspect_changes(
-            job, prepared, self.voice_cancel_event, prepared_by=self.input_store
-        )
-        record_background_operation(
-            "pregeneration-acceptance-inspect-changes",
-            (monotonic() - started) * 1000,
-            "complete",
-            cpu_ms=(process_time() - cpu_started) * 1000,
-        )
-        return prepared, changes
 
     def _generation_input_finished(
         self, prepared: object, error: Exception | None
@@ -6122,9 +5739,8 @@ class OfflineAudioPreparationDialog(QDialog):
             self.model_setup.open_catalog()
             return
         try:
-            self.input_store.confirm(self._generation_input)
             assert self._job is not None
-            self.job_store.catalog.invalidate_job_progress(self._job.job_id)
+            self.generation.confirm(self._job, self._generation_input)
         except (OSError, ValueError, PregenerationQueueError) as error:
             logging.getLogger(__name__).exception("Unable to save voice confirmation")
             assert self._voice_plan is not None
@@ -6140,34 +5756,18 @@ class OfflineAudioPreparationDialog(QDialog):
         self._set_import_controls(False)
         self._set_cancel_action("Cancel generation")
         self.cancel_button.setEnabled(True)
-        preparing_output = self._preparing_output
-        preparing_output.set()
+        self.generation.preparing_output.set()
         self._start_generation_progress()
-        job, content = self._job, self.current_content()
+        content = self.current_content()
         assert content is not None and self._voice_plan is not None
-        source, plan, cancel = (
+        self.generation_runner.start(
+            self.generation.generate,
+            self._job,
+            content,
             self._generation_input,
             self._voice_plan,
             self.voice_cancel_event,
         )
-        recovery, store, inputs = self.recovery, self.job_store, self.input_store
-
-        def generate() -> OfflineRecoveryResult:
-            try:
-                try:
-                    inputs.prepare_output(source, cancellation=cancel)
-                except PregenerationQueueCancelled as error:
-                    raise OfflineGenerationCancelled(str(error)) from error
-                preparing_output.clear()
-                result = recovery.generate_and_recover(source, plan, cancel)
-            except Exception:
-                record_interruption(store, content, job)
-                raise
-            if isinstance(result, OfflineRecoveryResult) and result.remaining_failed:
-                record_interruption(store, content, job)
-            return result
-
-        self.generation_runner.start(generate)
 
     def _start_prepared_sequence(self, generation_input: PregenerationInput) -> None:
         """Best-effort plan preparation never delays audio generation."""
@@ -6206,7 +5806,7 @@ class OfflineAudioPreparationDialog(QDialog):
 
     def _generation_finished(self, result: object, error: Exception | None) -> None:
         self._stop_generation_progress()
-        self._preparing_output.clear()
+        self.generation.preparing_output.clear()
         self.workflow.finish()
         if self._finish_preparation_ui():
             return
@@ -6256,7 +5856,7 @@ class OfflineAudioPreparationDialog(QDialog):
         self._render_generation_result(result)
         self.progress_timer.start()
         self.recovery_runner.start(
-            self.recovery.recover,
+            self.generation.recovery.recover,
             self._generation_input,
             self._voice_plan,
             result,
@@ -6323,30 +5923,15 @@ class OfflineAudioPreparationDialog(QDialog):
         )
         job, source, content = self._job, self._generation_input, self.current_content()
         assert job is not None and source is not None and content is not None
-        publisher, store, cancel = (
-            self.publisher,
-            self.job_store,
+        self.publication_runner.start(
+            self.generation.publish,
+            job,
+            content,
+            source,
+            generation_result,
             self.voice_cancel_event,
+            sequence,
         )
-
-        def publish() -> OfflinePackResult:
-            try:
-                result = publisher.publish(
-                    job,
-                    source,
-                    generation_result,
-                    cancel,
-                    sequence.plan,
-                    sequence.reason,
-                )
-            except Exception:
-                record_interruption(store, content, job)
-                raise
-            if isinstance(result, OfflinePackResult):
-                record_publication(store, content, job.job_id, result)
-            return result
-
-        self.publication_runner.start(publish)
 
     def _publication_finished(self, result: object, error: Exception | None) -> None:
         self.workflow.finish()
@@ -6597,7 +6182,7 @@ class OfflineAudioPreparationDialog(QDialog):
                         self._return_to_story_selection()
                 self.closeCancelled.emit()
                 return False
-            self._unsaved_story_selections.clear()
+            self.selections.discard_pending()
         return True
 
     def has_pending_work(self) -> bool:

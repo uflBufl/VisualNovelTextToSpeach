@@ -3228,17 +3228,16 @@ def _render_stories(
         if state == "selection":
             dialog.stories.setCurrentRow(1)
             dialog.stories.item(1).setCheckState(0, Qt.CheckState.Checked)
-            dialog._unsaved_story_selections.clear()
+            dialog.selections.discard_pending()
             dialog.continue_button.setFocus()
             return dialog
 
         dialog._job = dialog.job_store.create_or_resume(
             content, ("chapter-7", "chapter-8")
         )
-        dialog._story_selection_drafts[content.story_index_sha256] = {
-            "chapter-7",
-            "chapter-8",
-        }
+        dialog.selections.adopt(
+            content.story_index_sha256, dialog._job.selected_story_ids
+        )
         dialog._populate_stories(content)
         if state.startswith("confirmation"):
             dialog.step.setText("Choose voices")

@@ -1,0 +1,51 @@
+import unittest
+from threading import Event
+from unittest.mock import Mock, patch
+
+from vntts.pregeneration.contract import OfflineGenerationCancelled
+from vntts.pregeneration.jobs.pipeline import GenerationPipeline
+from vntts.pregeneration.jobs.queue import PregenerationQueueCancelled
+
+
+class GenerationPipelineTest(unittest.TestCase):
+    def setUp(self):
+        self.pipeline = GenerationPipeline(Mock(), Mock(), Mock(), Mock())
+
+    def test_cancelled_output_records_progress_without_starting_synthesis(self):
+        job, content, source = Mock(), Mock(), Mock()
+        cancel = Event()
+        cancel.set()
+        self.pipeline.input_store.prepare_output.side_effect = (
+            PregenerationQueueCancelled("cancelled while preparing")
+        )
+        with (
+            patch(
+                "vntts.pregeneration.jobs.pipeline.record_interruption"
+            ) as interrupted,
+            self.assertRaisesRegex(
+                OfflineGenerationCancelled, "cancelled while preparing"
+            ),
+        ):
+            self.pipeline.generate(job, content, source, Mock(), cancel)
+
+        self.pipeline.input_store.prepare_output.assert_called_once_with(
+            source, cancellation=cancel
+        )
+        interrupted.assert_called_once_with(self.pipeline.job_store, content, job)
+        self.pipeline.recovery.generate_and_recover.assert_not_called()
+
+    def test_review_uses_the_same_prepared_input_and_store_as_confirmation(self):
+        job, plan, cancel = Mock(), Mock(), Event()
+        source, changes = self.pipeline.prepare(job, plan, cancel)
+        self.pipeline.input_store.materialize.assert_called_once_with(
+            job, plan, cancellation=cancel, defer_recordings=True
+        )
+        self.pipeline.publisher.inspect_changes.assert_called_once_with(
+            job, source, cancel, prepared_by=self.pipeline.input_store
+        )
+        self.assertIs(changes, self.pipeline.publisher.inspect_changes.return_value)
+        self.pipeline.confirm(job, source)
+        self.pipeline.input_store.confirm.assert_called_once_with(source)
+        self.pipeline.job_store.catalog.invalidate_job_progress.assert_called_once_with(
+            job.job_id
+        )

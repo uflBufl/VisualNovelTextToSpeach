@@ -28,6 +28,7 @@ from vntts.pregeneration.playback.audition import (
     VoiceAuditionPreviewService,
 )
 from vntts.pregeneration.playback.reference_qualification import (
+    qualify_for_planning,
     qualify_story_references,
 )
 from vntts.preview_content_advisor import PreviewContentAdvisor
@@ -331,17 +332,13 @@ class StoryReferenceQualificationTest(unittest.TestCase):
             {group.group_id: self.baseline.source_id for group in plan.groups},
         )
 
-    def _dialog_qualify(self, panel):
-        from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog
-
-        context = SimpleNamespace(
-            audition_service=panel.preview_service,
+    def _qualify_for_planning(self, service):
+        return qualify_for_planning(
+            self.initial,
+            self.cancellation,
+            preview_service=service,
             content_advisor=self.advisor,
-            voice_cancel_event=self.cancellation,
-            decoderProgress=SimpleNamespace(emit=self.progress.append),
-        )
-        return OfflineAudioPreparationDialog._qualify_story_references(
-            context, self.initial
+            progress=self.progress.append,
         )
 
     def test_inspector_back_does_not_close_the_next_story_planning_session(self):
@@ -367,7 +364,7 @@ class StoryReferenceQualificationTest(unittest.TestCase):
         panel._emit_cancelled()
         self.assertTrue(inspector._closed)
 
-        selections = self._dialog_qualify(panel)
+        selections = self._qualify_for_planning(panel.preview_service)
 
         self.assertEqual(selections[self.group.group_id], self.alternative.source_id)
         self.assertEqual(len(self.backend.requests), 2)
@@ -377,16 +374,14 @@ class StoryReferenceQualificationTest(unittest.TestCase):
 
     def test_closed_standalone_renderer_is_recreated_for_planning(self):
         self.previewer.close()
-        panel = SimpleNamespace(preview_service=self.previewer)
-        selections = self._dialog_qualify(panel)
+        selections = self._qualify_for_planning(self.previewer)
         self.assertEqual(selections[self.group.group_id], self.alternative.source_id)
         self.assertEqual(len(self.backend.requests), 2)
         self.assertEqual(self.backend.shutdown_count, 1)
 
     def test_planning_does_not_close_a_simple_injected_renderer(self):
         renderer = SimpleNamespace(generate=self.previewer.generate, close=Mock())
-        panel = SimpleNamespace(preview_service=renderer)
-        selections = self._dialog_qualify(panel)
+        selections = self._qualify_for_planning(renderer)
         self.assertEqual(selections[self.group.group_id], self.alternative.source_id)
         renderer.close.assert_not_called()
 
