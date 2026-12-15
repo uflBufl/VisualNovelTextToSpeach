@@ -165,10 +165,13 @@ class CiUnitTestRunnerTest(unittest.TestCase):
             ),
             patch("scripts.run_ci_unittests._run_shard", side_effect=run),
         ):
-            for system in ("Darwin", "Windows"):
+            for system in ("Darwin", "Windows", "Linux"):
                 with self.subTest(system=system):
                     ran.clear()
-                    self.assertEqual(_run_sharded_full_discovery(system), 1)
+                    with patch(
+                        "scripts.run_ci_unittests.platform.system", return_value=system
+                    ):
+                        self.assertEqual(main(["discover", "-s", "tests"]), 1)
                     self.assertEqual(ran["remainder-1"], list(grouped[:1]))
                     self.assertEqual(ran["remainder"], list(grouped[1:]))
                     self.assertEqual(
@@ -187,7 +190,7 @@ class CiUnitTestRunnerTest(unittest.TestCase):
             "tests.test_self_service_pregeneration.JourneyTest.test_ui",
             "tests.test_settings.SettingsTest.test_value",
         )
-        for system in ("Darwin", "Windows"):
+        for system in ("Darwin", "Windows", "Linux"):
             with (
                 self.subTest(system=system),
                 redirect_stdout(StringIO()),
@@ -233,6 +236,26 @@ class CiUnitTestRunnerTest(unittest.TestCase):
         self.assertIn("AssertionError: exact failure", details)
         self.assertIn("Last test: test_last", details)
         self.assertTrue(details.endswith("finish"))
+        self.assertLessEqual(len(details), 4_000)
+
+    def test_abort_details_keep_the_active_test_and_faulting_thread(self):
+        value = (
+            "earlier output\n" * 800
+            + "test_preview (tests.test_voice.Case.test_preview) ... "
+            + "double free or corruption (!prev)\nFatal Python error: Aborted\n"
+            + "Thread 0x1234 (most recent call first):\n"
+            + '  File "worker.py", line 7 in wait\n' * 200
+            + "Current thread 0xabcd (most recent call first):\n"
+            + '  File "voice.py", line 10 in close\n'
+            + "Extension modules: "
+            + "x" * 10_000
+        )
+        details = workflow_failure_details(value)
+        self.assertIn("Last test: test_preview", details)
+        self.assertIn("double free or corruption", details)
+        self.assertIn("Fatal Python error: Aborted", details)
+        self.assertIn("Current thread 0xabcd", details)
+        self.assertIn('File "voice.py", line 10 in close', details)
         self.assertLessEqual(len(details), 4_000)
 
     def test_failure_sections_keep_each_unittest_traceback(self):
@@ -593,7 +616,7 @@ class CiUnitTestRunnerTest(unittest.TestCase):
 
     def test_unsharded_discovery_uses_the_same_package_root_as_selection(self):
         with (
-            patch("scripts.run_ci_unittests.platform.system", return_value="Linux"),
+            patch("scripts.run_ci_unittests.platform.system", return_value="FreeBSD"),
             patch(
                 "scripts.run_ci_unittests.run_process",
                 return_value=Mock(returncode=0, stdout=""),
@@ -606,7 +629,7 @@ class CiUnitTestRunnerTest(unittest.TestCase):
 
     def test_selected_modules_are_forwarded_once_in_first_seen_order(self):
         selected = ["tests.test_alpha", "tests.reading.test_beta"]
-        for system in ("Darwin", "Windows", "Linux"):
+        for system in ("Darwin", "Windows", "Linux", "FreeBSD"):
             with (
                 self.subTest(system=system),
                 patch("scripts.run_ci_unittests.platform.system", return_value=system),
@@ -620,7 +643,7 @@ class CiUnitTestRunnerTest(unittest.TestCase):
                 ) as run,
             ):
                 self.assertEqual(main(["--selected", *selected, selected[0]]), 0)
-                if system == "Linux":
+                if system == "FreeBSD":
                     sharded.assert_not_called()
                     run.assert_called_once_with(
                         [sys.executable, "-u", "-m", "unittest", *selected],
@@ -639,7 +662,7 @@ class CiUnitTestRunnerTest(unittest.TestCase):
             "tests.ocr.test_review.OcrTest.test_ui",
             "tests.test_settings.SettingsTest.test_value",
         )
-        for system in ("Darwin", "Windows"):
+        for system in ("Darwin", "Windows", "Linux"):
             with (
                 self.subTest(system=system),
                 patch.object(

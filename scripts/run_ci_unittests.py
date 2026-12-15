@@ -27,27 +27,18 @@ if __name__ == "__main__" and not __package__:
 from scripts.macos_test_crash_report import copy_macos_test_crash_report  # noqa: E402
 
 SHARD_TIMEOUTS = {
-    "Darwin": {
-        "qt-app": 180,
-        "qt-app-2": 180,
+    system: {
+        "qt-app": ui_timeout,
+        "qt-app-2": ui_timeout,
         "qt-assets": 60,
         "qt-ocr": 60,
-        "qt-pregeneration": 180,
+        "qt-pregeneration": ui_timeout,
         # Each catalog packet also renders its mapped neighboring surfaces.
         "qt-catalog": 900,
         "remainder-1": 900,
         "remainder": 900,
-    },
-    "Windows": {
-        "qt-app": 300,
-        "qt-app-2": 300,
-        "qt-assets": 60,
-        "qt-ocr": 60,
-        "qt-pregeneration": 300,
-        "qt-catalog": 900,
-        "remainder-1": 900,
-        "remainder": 900,
-    },
+    }
+    for system, ui_timeout in (("Darwin", 180), ("Linux", 300), ("Windows", 300))
 }
 
 
@@ -58,9 +49,19 @@ def escape_workflow_command(value: str) -> str:
 def workflow_failure_details(value: str) -> str:
     if len(value) <= 4_000:
         return value
-    prefix = value[:2_500]
     tests = re.findall(r"^test_[^\r\n]*", value, flags=re.MULTILINE)
     last_test = f"\nLast test: {tests[-1][:300]}" if tests else ""
+    # Other threads and the extension list can bury the faulting stack.
+    fatal = value.rfind("Fatal Python error:")
+    if fatal >= 0:
+        start = value.find("\nCurrent thread ", fatal)
+        if start < 0:
+            start = fatal
+        header = value[max(0, fatal - 200) : fatal].strip() + last_test + "\n"
+        if start > fatal:
+            header += value[fatal:start].partition("\n")[0][:200]
+        return (header + value[start:])[:4_000]
+    prefix = value[:2_500]
     tail_size = 3_950 - len(prefix) - len(last_test)
     return prefix + last_test + "\n... output truncated ...\n" + value[-tail_size:]
 
