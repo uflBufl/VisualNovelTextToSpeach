@@ -224,7 +224,7 @@ class ChatterboxMlxHostTests(unittest.TestCase):
         )
         request = self.request("Hero")
         with patch(
-            "vntts.speech.worker.client._serialize_registry", side_effect=AssertionError
+            "vntts.speech.worker.client._registry_snapshot", side_effect=AssertionError
         ):
             backend.warm_up()
             self.assertIsNone(process.commands[-1]["chatterbox_reference_identity"])

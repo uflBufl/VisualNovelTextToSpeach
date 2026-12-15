@@ -617,10 +617,19 @@ class DeferredWorkerStartupTests(unittest.TestCase):
             ({"type": "result", "result": _result_document(result)}, b""),
         ]
         process = FakeProcess(None)
+        replies = iter(frames * 2)
+
+        def reply(*_args, **_kwargs):
+            document, payload = next(replies)
+            return {
+                **document,
+                "request_id": send.call_args.args[1]["request_id"],
+            }, payload
+
         with (
             patch.object(backend, "_ensure_worker", return_value=process),
             patch.object(backend, "_send") as send,
-            patch.object(backend, "_next_frame", side_effect=frames * 2),
+            patch.object(backend, "_next_frame", side_effect=reply),
         ):
             self.assertTrue(backend.play_prepared(scoped).successful)
             self.assertTrue(backend.play_prepared(ordinary).successful)
@@ -634,7 +643,10 @@ class DeferredWorkerStartupTests(unittest.TestCase):
             normal_command["pocket_voice_source"],
             {"voice_key": "anna", "source": "anna"},
         )
-        self.assertEqual(scoped_command["registry"], normal_command["registry"])
+        self.assertEqual(
+            scoped_command["registry"], _serialize_registry(backend.registry)
+        )
+        self.assertNotIn("registry", normal_command)
         self.assertIs(backend.registry.resolve("Horropedia"), original)
 
     def test_prepared_pocket_source_survives_later_default_and_assignment_changes(self):
@@ -1806,6 +1818,7 @@ class FishBatchWorkerTests(unittest.TestCase):
 
     def test_worker_reuses_registry_until_voice_configuration_changes(self):
         observed = []
+        handoff_clear_counts = []
         backends = []
         voice = CharacterVoice("Ada", "ada", reference_transcript="Original words.")
         initial = _serialize_registry(CharacterVoiceRegistry((voice,)))
@@ -1824,6 +1837,7 @@ class FishBatchWorkerTests(unittest.TestCase):
 
             def configure_audio_cache(self, directory, max_entries):
                 observed.append(self.registry)
+                handoff_clear_counts.append(self.audio_cache.clear.call_count)
 
             def prime(self, voice):
                 observed.append(self.registry)
@@ -1860,18 +1874,25 @@ class FishBatchWorkerTests(unittest.TestCase):
             "cache_policy": "use",
         }
         cases = (
-            ("prime", initial, None, "primed"),
-            ("synthesis-key", initial, None, "synthesis-key"),
-            ("render", initial, None, "result"),
-            ("render-batch", initial, None, "result"),
-            ("render", initial, "bella", "result"),
-            ("fish-story-cache", initial, "bella", "fish-story-ready"),
-            ("fish-story-cache", revised_transcript, "bella", "fish-story-ready"),
-            ("render", revised_transcript, "bella", "result"),
-            ("render", revised_assignment, "bella", "result"),
-            ("render", initial, 42, "error"),
+            ("prime", {}, None, "primed"),
+            ("synthesis-key", {}, None, "synthesis-key"),
+            ("render", {"registry": initial}, None, "result"),
+            ("render-batch", {}, None, "result"),
+            ("render", {}, "bella", "result"),
+            ("fish-story-cache", {}, "bella", "fish-story-ready"),
+            (
+                "fish-story-cache",
+                {"registry": revised_transcript},
+                "bella",
+                "fish-story-ready",
+            ),
+            ("render", {}, "bella", "result"),
+            ("render", {"registry": revised_assignment}, "bella", "result"),
+            ("render", {"registry": None}, "alba", "error"),
+            ("render", {}, "bella", "result"),
+            ("render", {"registry": initial}, 42, "error"),
         )
-        for index, (command, document, narrator, _) in enumerate(cases):
+        for index, (command, registry_fields, narrator, _) in enumerate(cases):
             if command == "fish-story-cache":
                 payload = {"directory": "cache"}
             elif command == "render-batch":
@@ -1883,8 +1904,8 @@ class FishBatchWorkerTests(unittest.TestCase):
                 {
                     "type": command,
                     "request_id": str(index),
-                    "registry": document,
                     "narrator_reference": narrator,
+                    **registry_fields,
                     **payload,
                 },
             )
@@ -1910,9 +1931,14 @@ class FishBatchWorkerTests(unittest.TestCase):
             [(reply["request_id"], reply["type"]) for reply in replies],
             [(str(index), case[-1]) for index, case in enumerate(cases)],
         )
-        self.assertEqual(replies[-1]["error_type"], "TTSConfigurationError")
-        self.assertIn("narrator_reference", replies[-1]["error"])
-        initialized, *unchanged, updated, transcribed, assigned = observed
+        null_registry, invalid_narrator = (
+            reply for reply in replies if reply["type"] == "error"
+        )
+        self.assertEqual(null_registry["error_type"], "TTSConfigurationError")
+        self.assertIn("voice registry", null_registry["error"])
+        self.assertEqual(invalid_narrator["error_type"], "TTSConfigurationError")
+        self.assertIn("narrator_reference", invalid_narrator["error"])
+        initialized, *unchanged, updated, transcribed, assigned, after_null = observed
         for reused in unchanged:
             self.assertIs(reused, initialized)
         self.assertIs(updated, transcribed)
@@ -1920,13 +1946,15 @@ class FishBatchWorkerTests(unittest.TestCase):
         self.assertEqual(transcribed.resolve("Ada"), revised)
         self.assertIsNot(assigned, transcribed)
         self.assertEqual(assigned.resolve("Ada").speaker, "alba")
+        self.assertIs(after_null, assigned)
         (backend,) = backends
         self.assertIs(backend.registry, assigned)
         self.assertEqual(backend.narrator_reference, "bella")
         # Narrator change, each handoff (including a transcript change), assignment.
+        self.assertEqual(handoff_clear_counts, [2, 3])
         self.assertEqual(backend.audio_cache.clear.call_count, 4)
 
-    def test_worker_keeps_warm_transcripts_across_roles_and_batches(self):
+    def _pending_voice_factory(self):
         from vntts.voice_library import VoiceBinding
 
         def pending_voice(name, recording):
@@ -1943,6 +1971,58 @@ class FishBatchWorkerTests(unittest.TestCase):
         self.enterContext(
             patch("vntts.reference_transcripts.resolve_candidate_transcript", recognize)
         )
+        return pending_voice
+
+    def test_batch_syncs_transcripts_and_tracks_assignment_and_worker_changes(self):
+        backend = self.make_backend()
+        self.addCleanup(backend.shutdown)
+        roles = ("Ada", "Bea")
+        requests = [SynthesisRequest(role, "Read.") for role in roles]
+        pending_voice = self._pending_voice_factory()
+        for role in roles:
+            backend.registry.assignments[role.lower()] = pending_voice(
+                role, Path(f"{role}.wav")
+            )
+
+        uuid4 = self.enterContext(patch("vntts.speech.worker.client.uuid.uuid4"))
+        uuid4.return_value.hex = "batch-1"
+        primed = ({"type": "primed", "request_id": "batch-1", "value": True}, b"")
+        self.enterContext(
+            patch.object(
+                backend,
+                "_next_frame",
+                side_effect=[
+                    primed,
+                    *(self.result_frame(i, req) for i, req in enumerate(requests)),
+                    ({"type": "result", "request_id": "batch-1"}, b""),
+                    primed,
+                    primed,
+                    primed,
+                ],
+            )
+        )
+        send = self.enterContext(patch.object(backend, "_send", wraps=backend._send))
+        backend.prime("Narrator")
+        initial = send.call_args.args[1]["registry"]["assignments"]
+        backend.render_batch(requests)
+        updated = send.call_args.args[1]["registry"]["assignments"]
+        for role in roles:
+            self.assertIsNone(initial[role.lower()]["reference_transcript"])
+            self.assertEqual(
+                updated[role.lower()]["reference_transcript"], f"{role} speaks."
+            )
+        backend.prime("Ada")
+        self.assertNotIn("registry", send.call_args.args[1])
+        backend.registry.set_assignment("Ada", "preset:alba")
+        backend.prime("Ada")
+        changed = send.call_args.args[1]["registry"]
+        self.assertEqual(changed["assignments"]["ada"]["speaker"], "alba")
+        backend.process = FakeProcess(None)
+        backend.prime("Ada")
+        self.assertEqual(send.call_args.args[1]["registry"], changed)
+
+    def test_worker_keeps_warm_transcripts_across_roles_and_batches(self):
+        pending_voice = self._pending_voice_factory()
         observed = []
         cleared = []
 
@@ -1987,7 +2067,7 @@ class FishBatchWorkerTests(unittest.TestCase):
         request = dict(text="Hello.", generation_profile="stable", cache_policy="use")
         lanes = [dict(request, voice=role) for role in roles]
         send("render-batch", roles, requests=lanes)
-        send("set-live-mode", active=True)
+        write_frame(incoming, {"type": "set-live-mode", "active": True})
         replacement = root / "new.wav"
         registry = registry_for(replacement)
         send("prime", ("Guest",), voice="Guest")

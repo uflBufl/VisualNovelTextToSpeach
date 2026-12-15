@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import threading
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, TypeAlias, TypeGuard
 
@@ -299,16 +300,75 @@ def _read_frame(stream: _ReadableBinaryStream) -> WorkerFrame | None:
     return document, payload
 
 
+@dataclass(frozen=True)
+class _RegistrySnapshot:
+    voices: tuple[CharacterVoice, ...]
+    assignments: dict[str, CharacterVoice | None]
+    document: RegistryDocument
+
+    def matches(
+        self,
+        voices: tuple[CharacterVoice, ...],
+        assignments: dict[str, CharacterVoice | None],
+    ) -> bool:
+        # Bindings are frozen, but recognition can fill a cached transcript
+        # without replacing the binding. Voice equality ignores pending subtitles.
+        if (
+            len(voices) != len(self.voices)
+            or self.assignments.keys() != assignments.keys()
+        ):
+            return False
+
+        def unchanged(
+            voice: CharacterVoice | None,
+            previous: CharacterVoice | None,
+            sent: VoiceDocument | None,
+        ) -> bool:
+            return voice is previous and (
+                voice is None
+                or voice.pending_subtitles is None
+                or (
+                    sent is not None
+                    and voice.known_transcript == sent["reference_transcript"]
+                )
+            )
+
+        return all(
+            unchanged(voice, old, sent)
+            for voice, old, sent in zip(
+                voices, self.voices, self.document["voices"], strict=True
+            )
+        ) and all(
+            unchanged(voice, self.assignments[name], self.document["assignments"][name])
+            for name, voice in assignments.items()
+        )
+
+
 def _serialize_registry(
     registry: CharacterVoiceRegistry,
     active_characters: tuple[str, ...] = (),
     *,
     include_recognized: bool = True,
 ) -> RegistryDocument:
-    # Only requested voices may start recognition. Once known, their words
-    # belong to every snapshot, even when the next command has no speaker.
+    return _registry_snapshot(
+        registry, active_characters, None, include_recognized=include_recognized
+    ).document
+
+
+def _registry_snapshot(
+    registry: CharacterVoiceRegistry,
+    active_characters: tuple[str, ...],
+    previous: _RegistrySnapshot | None,
+    *,
+    include_recognized: bool = True,
+) -> _RegistrySnapshot:
+    # Only requested voices may start recognition, even on a cache hit.
     for character in active_characters:
         registry.prepare_transcript(character)
+    voices = registry.unique_voices()
+    assignments = registry.assignments.copy()
+    if previous is not None and previous.matches(voices, assignments):
+        return previous
 
     def serialize(voice: CharacterVoice) -> VoiceDocument:
         document: VoiceDocument = {
@@ -330,13 +390,15 @@ def _serialize_registry(
             document["reference_transcript"] = voice.known_transcript
         return document
 
-    return {
-        "voices": [serialize(voice) for voice in registry.unique_voices()],
+    document: RegistryDocument = {
+        "voices": [serialize(voice) for voice in voices],
         "assignments": {
             character: None if voice is None else serialize(voice)
-            for character, voice in registry.assignments.items()
+            for character, voice in assignments.items()
         },
     }
+
+    return _RegistrySnapshot(voices, assignments, document)
 
 
 def _voice_from_document(value: VoiceDocument) -> CharacterVoice:

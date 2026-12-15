@@ -11,7 +11,6 @@
 - [ ] In `_load_workspace_scoped`, share the checked queue with `_load_workspace_validation_state` when an extension needs it. Keep streaming checks for metadata-only reads. Test queue replacement and extended queues.
 - [ ] Trace `_validate_voice_input` and the subsequent workbench read together. Reuse the authority's typed catalog where input identity is unchanged, retaining independent checks at publication and generation. Test a file swap between validation and display.
 - [ ] Reuse the checked manifest and reference hashes in `reviewed_waveform_publication`, `reviewed_rejection_fallback` and `known_role_reuse`. Preserve the legacy narrator rules, strict queue ID overrides and independent publication checks. Compare ledger identities and test changed inputs.
-- [ ] Avoid sending the full unchanged voice registry with each worker command. Compare frame sizes and preparation cost on a live library. Reuse only a snapshot accepted by the same worker, resend on restart or any change, and test failed requests, cancellation, Fish handoff and newly recognized transcripts.
 - [ ] For local model directories, measure duplicate reads in `sha256_control_path` and `_control_directory_files` within one snapshot. Derive the tree digest from a single inventory where safe. Preserve the check across engine startup and verify changes during enumeration, empty trees, Unicode and file replacement.
 
 ## Live Reading OCR

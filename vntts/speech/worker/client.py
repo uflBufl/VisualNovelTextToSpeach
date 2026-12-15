@@ -96,12 +96,13 @@ from vntts.speech.worker.protocol import (
     _chunk_shape,
     _read_frame,
     _ReadableBinaryStream,
+    _registry_snapshot,
+    _RegistrySnapshot,
     _required_float,
     _required_integer,
     _required_text,
     _result_document_value,
     _result_from_document,
-    _serialize_registry,
     _speech_instruction,
 )
 from vntts.speech.worker.registry import backend_class
@@ -148,6 +149,7 @@ class WorkerProcess(_ProcessControls, Protocol):
 
 
 WorkerMessage: TypeAlias = tuple[WorkerProcess, FrameDocument, bytes]
+WorkerRegistry: TypeAlias = tuple[WorkerProcess, _RegistrySnapshot]
 
 
 def _has_process_controls(value: object) -> TypeGuard[_ProcessControls]:
@@ -419,6 +421,7 @@ class IsolatedSpeechBackend:
         self._startup: _WorkerStartup | None = None
         self._live_mode_active: bool | None = None
         self._worker_live_mode: bool | None = None
+        self._worker_registry: WorkerRegistry | None = None
         self._runtime_use: RuntimeUse | None = None
 
     def _prepare_runtime(self, cancellation: Cancellation) -> None:
@@ -709,9 +712,7 @@ class IsolatedSpeechBackend:
             "model_progress": self.name in {"qwen-tts", "zonos3-mini"},
             "fish_startup_trace": startup_trace is not None,
         }
-        if self._mlx_cache is None:
-            initial["registry"] = _serialize_registry(self.registry)
-        self._send(process, initial)
+        registry = self._send_command(process, initial)
         deadline = monotonic() + self.startup_timeout
         cancelled = cancellation or self._startup_cancelled
         while True:
@@ -758,6 +759,7 @@ class IsolatedSpeechBackend:
         )
         self.health = message
         self.sample_rate = _required_integer(message, "sample_rate")
+        self._worker_registry = registry
         if startup_trace is not None:
             startup_trace.record(process, {"stage": "ready"})
 
@@ -902,6 +904,41 @@ class IsolatedSpeechBackend:
                 self._active_request = (process, request_id)
             write_frame(process.stdin, document)
 
+    def _send_command(
+        self,
+        process: WorkerProcess,
+        command: FrameDocument,
+        voices: tuple[str, ...] = (),
+    ) -> WorkerRegistry | None:
+        if self._mlx_cache is not None:
+            self._send(process, command)
+            return None
+
+        confirmed = self._worker_registry
+        previous = (
+            confirmed[1]
+            if confirmed is not None
+            and confirmed[0] is process
+            and command["type"] != "initialize"
+            else None
+        )
+        snapshot = _registry_snapshot(self.registry, voices, previous)
+        if snapshot is not previous and (
+            previous is None or snapshot.document != previous.document
+        ):
+            command["registry"] = snapshot.document
+        if command["type"] != "initialize":
+            narrator = self.narrator_reference
+            command["narrator_reference"] = (
+                str(narrator) if isinstance(narrator, Path) else narrator
+            )
+
+        # A failed or abandoned command may already have changed the worker.
+        # The request owner restores this only on a matching successful reply.
+        self._worker_registry = None
+        self._send(process, command)
+        return process, snapshot
+
     def _next_frame(
         self, process: WorkerProcess, *, timeout: float = 0.1
     ) -> WorkerFrame:
@@ -1008,19 +1045,11 @@ class IsolatedSpeechBackend:
         process = self._ensure_worker(cancellation=cancelled)
         self._synchronize_live_mode(process, cancellation=cancelled)
         request_id = uuid.uuid4().hex
-        self._send(
+        registry = self._send_command(
             process,
             {
                 "type": "render-batch",
                 "request_id": request_id,
-                "registry": _serialize_registry(
-                    self.registry, tuple(request.voice for request in requests)
-                ),
-                "narrator_reference": (
-                    str(self.narrator_reference)
-                    if isinstance(self.narrator_reference, Path)
-                    else self.narrator_reference
-                ),
                 "requests": [
                     {
                         "voice": request.voice,
@@ -1033,6 +1062,7 @@ class IsolatedSpeechBackend:
                     for request in requests
                 ],
             },
+            tuple(request.voice for request in requests),
         )
         results: dict[int, SynthesisResult] = {}
         trace = _FishRenderTrace(
@@ -1084,6 +1114,8 @@ class IsolatedSpeechBackend:
                         raise TTSConfigurationError(
                             "Speech worker batch result is incomplete"
                         )
+                    if document.get("request_id") == request_id:
+                        self._worker_registry = registry
                     break
                 elif kind in {"error", "fatal", "reader-error", "eof"}:
                     trace.record(document)
@@ -1159,14 +1191,8 @@ class IsolatedSpeechBackend:
             if self._mlx_cache is not None:
                 return (yield from self._render_chatterbox(request, self._mlx_cache))
             voice_options = {
-                "registry": _serialize_registry(self.registry, (request.voice,)),
                 "pocket_voice_source": (
                     None if voice_source is None else voice_source.document()
-                ),
-                "narrator_reference": (
-                    str(self.narrator_reference)
-                    if isinstance(self.narrator_reference, Path)
-                    else self.narrator_reference
                 ),
             }
             return (yield from self._render_frames(request, voice_options))
@@ -1229,7 +1255,7 @@ class IsolatedSpeechBackend:
             ),
         )
         request_id = uuid.uuid4().hex
-        self._send(
+        registry = self._send_command(
             process,
             {
                 "type": "render",
@@ -1251,6 +1277,7 @@ class IsolatedSpeechBackend:
                     else {}
                 ),
             },
+            (request.voice,),
         )
         chunks: list[NDArray[np.float32]] = []
         trace = (
@@ -1337,6 +1364,8 @@ class IsolatedSpeechBackend:
                 if trace is not None:
                     trace.record(document, result)
                 self._apply_result_metrics(result)
+                if document.get("request_id") == request_id:
+                    self._worker_registry = registry
                 return result
             elif message_type in {"error", "fatal", "reader-error", "eof"}:
                 if trace is not None:
@@ -1749,16 +1778,9 @@ class IsolatedSpeechBackend:
             "request_id": request_id,
             **values,
         }
-        if self._mlx_cache is None:
-            command["registry"] = _serialize_registry(
-                self.registry, (str(values["voice"]),) if values.get("voice") else ()
-            )
-            command["narrator_reference"] = (
-                str(self.narrator_reference)
-                if isinstance(self.narrator_reference, Path)
-                else self.narrator_reference
-            )
-        self._send(process, command)
+        registry = self._send_command(
+            process, command, (str(values["voice"]),) if values.get("voice") else ()
+        )
         deadline = monotonic() + self.request_timeout
         while True:
             if self._closed or (
@@ -1791,6 +1813,7 @@ class IsolatedSpeechBackend:
                 continue
             if document.get("type") in {"error", "fatal", "reader-error", "eof"}:
                 self._raise_worker_error(process, document, command_type)
+            self._worker_registry = registry
             return document.get("value")
 
     def _raise_worker_error(
@@ -2006,6 +2029,7 @@ class IsolatedSpeechBackend:
         finally:
             if self.process is process:
                 self.process = None
+                self._worker_registry = None
             if self._runtime_use is not None:
                 self._runtime_use.close()
                 self._runtime_use = None
@@ -2016,6 +2040,7 @@ class IsolatedSpeechBackend:
         current_process = self.process is process
         if current_process:
             self.process = None
+            self._worker_registry = None
         if process.poll() is None:
             process.terminate()
             try:

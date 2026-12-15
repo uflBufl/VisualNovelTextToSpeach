@@ -353,9 +353,8 @@ def worker_main(
                     raise TTSConfigurationError(
                         "Speech worker narrator_reference must be text or a path"
                     )
-                # The host sends a full snapshot, including the active transcripts.
-                # Compare it before decoding voices or touching the filesystem.
-                incoming = command["registry"]
+                # Omitted after the host has confirmed this worker's snapshot.
+                incoming = command.get("registry", registry_document)
                 next_registry = (
                     registry_document
                     if incoming == registry_document

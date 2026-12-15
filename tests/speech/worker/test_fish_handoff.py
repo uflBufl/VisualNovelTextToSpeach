@@ -28,6 +28,7 @@ from vntts.speech.backends.fish.model import (
     MODEL_IDENTITY,
 )
 from vntts.speech.backends.streaming import StreamingVoiceRouterBackend
+from vntts.speech.errors import TTSSynthesisError
 from vntts.speech.synthesis import (
     SynthesisChunk,
     SynthesisChunkStream,
@@ -78,6 +79,8 @@ class _SyntheticFish(FishTTSVoiceRouterBackend):
         return SynthesisChunkStream(generate())
 
     def synthesis_key(self, request):
+        if request.text == "Fail after binding.":
+            raise RuntimeError("Key unavailable")
         return json.dumps(
             {
                 "pid": os.getpid(),
@@ -162,6 +165,54 @@ class FishWorkerHandoffTests(unittest.TestCase):
             ],
             **kwargs,
         )
+
+    def test_worker_confirms_changed_registry_only_after_a_successful_reply(self):
+        request = SynthesisRequest("Actor", "Read.")
+        initial = self.preview.registry
+        send = self.enterContext(
+            patch.object(self.preview, "_send", wraps=self.preview._send)
+        )
+
+        def check(transcript, *, sent):
+            state = json.loads(self.preview.synthesis_key(request))
+            self.assertEqual(state["transcript"], transcript)
+            self.assertEqual("registry" in send.call_args.args[1], sent)
+
+        check("Preview.", sent=False)
+        self.preview.registry = self.registry("Preview.")
+        check("Preview.", sent=False)
+        for revert in (True, False):
+            self.preview.registry = self.registry("Changed.")
+            with self.assertRaisesRegex(TTSSynthesisError, "Key unavailable"):
+                self.preview.synthesis_key(replace(request, text="Fail after binding."))
+            if revert:
+                self.preview.registry = initial
+            check("Preview." if revert else "Changed.", sent=True)
+            check("Preview." if revert else "Changed.", sent=False)
+
+        self.preview.registry = initial
+        self.preview.render(request).collect()
+        self.assertIn("registry", send.call_args.args[1])
+        check("Preview.", sent=False)
+
+    def test_cancelled_preview_cannot_confirm_or_restore_the_previous_registry(self):
+        initial = self.preview.registry
+        self.preview.registry = self.registry("Temporary.")
+        cancel = Event()
+        request = SynthesisRequest(
+            "Actor", "Interrupt this preview.", preview=True, cancellation=cancel
+        )
+        stream = self.preview.render(request)
+        next(stream)
+        cancel.set()
+        self.assertIs(stream.collect().completion, SynthesisCompletion.CANCELLED)
+        self.preview.registry = initial
+        state = json.loads(
+            self.preview.synthesis_key(SynthesisRequest("Actor", "Read."))
+        )
+        self.assertTrue(state["cancelled"])
+        self.assertEqual(state["transcript"], "Preview.")
+        self.process_factory.assert_called_once()
 
     def test_interrupted_preview_and_story_share_one_pid_and_rebind_voice_and_cache(
         self,

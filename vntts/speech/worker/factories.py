@@ -203,8 +203,8 @@ class RetainedWorkerRuntime:
             }
         }
         if self.backend == "fish-s2-pro":
-            # Each request carries the current voices. Changing a transcript
-            # invalidates voice caches in the worker, not the model weights.
+            # Voice changes are synchronized with the worker between requests.
+            # They can invalidate prompt caches without reloading model weights.
             stable_options.pop("narrator_reference", None)
             stable_options["model_name"] = fish_runtime_source(
                 cast(str | None, options.get("model_name"))
