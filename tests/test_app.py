@@ -2173,9 +2173,13 @@ class TrayApplicationTest(unittest.TestCase):
         )
         started = Event()
 
+        # Keep the warmup in flight until we check its cancellation on page exit.
+        release = Event()
+        self.addCleanup(release.set)
+
         def load(_settings, *, cancel_event):
             started.set()
-            cancel_event.wait(5)
+            release.wait()
 
         self.preview_warmup.side_effect = load
         tray.dashboard.show_reading()
