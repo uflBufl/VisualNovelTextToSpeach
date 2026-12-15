@@ -8,6 +8,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from textwrap import dedent
 
+ROOT = Path(__file__).resolve().parents[1]
+
 
 class UiCatalogTest(unittest.TestCase):
     def test_cohort_catalog_projects_real_operations_and_restores_application_font(
@@ -166,43 +168,6 @@ class UiCatalogTest(unittest.TestCase):
             timeout=30,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_cohort_review_packet_renders_every_registered_state(self):
-        root = Path(__file__).resolve().parents[1]
-        with TemporaryDirectory() as directory:
-            output = Path(directory) / "catalog"
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "-m",
-                    "scripts.render_ui_catalog",
-                    "--output",
-                    str(output),
-                    "--surface",
-                    "cohort-review",
-                ],
-                cwd=root,
-                env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=90,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            packet = json.loads(
-                (output / "review-packets/cohort-review.json").read_text()
-            )
-            expected = next(
-                s
-                for s in json.loads((root / "ui-catalog.json").read_text())["surfaces"]
-                if s["id"] == "cohort-review"
-            )
-            self.assertEqual(
-                {s["id"] for s in packet["target"]["stories"]},
-                {s["id"] for s in expected["stories"]},
-            )
-            for story in packet["target"]["stories"]:
-                self.assertGreater((output / story["screenshot"]).stat().st_size, 0)
 
     def test_ocr_review_catalog_uses_real_writes_and_recoverable_drafts(self):
         script = dedent("""
@@ -410,105 +375,6 @@ class UiCatalogTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_history_catalog_renders_every_event_driven_state(self) -> None:
-        root = Path(__file__).resolve().parents[1]
-        with TemporaryDirectory() as directory:
-            output = Path(directory) / "catalog"
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "scripts/render_ui_catalog.py",
-                    "--output",
-                    str(output),
-                    "--surface",
-                    "dialogue-history",
-                ],
-                cwd=root,
-                env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            packet = json.loads(
-                (output / "review-packets/dialogue-history.json").read_text()
-            )
-            self.assertEqual(
-                {story["id"] for story in packet["target"]["stories"]},
-                {
-                    f"dialogue-history.{state}"
-                    for state in (
-                        "empty",
-                        "populated",
-                        "filtered",
-                        "no-matches",
-                        "speaking-filtered",
-                        "stopping",
-                        "speaking",
-                        "failure",
-                        "long-text",
-                        "compact",
-                        "compact-failure",
-                    )
-                },
-            )
-            for story in packet["target"]["stories"]:
-                self.assertGreater((output / story["screenshot"]).stat().st_size, 0)
-
-    def test_authoring_review_catalog_covers_focus_and_long_names(self):
-        root = Path(__file__).resolve().parents[1]
-        with TemporaryDirectory() as directory:
-            output = Path(directory) / "catalog"
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "scripts/render_ui_catalog.py",
-                    "--output",
-                    str(output),
-                    "--surface",
-                    "authoring-workbench",
-                ],
-                cwd=root,
-                env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            for state in (
-                "review",
-                "review-play-focus",
-                "review-long-names",
-                "review-long-names-second",
-                "review-long-names-details",
-                "review-long-names-second-details",
-                "compact",
-                "compact-actions",
-                "load-failure",
-                "load-failure-22pt",
-                "load-failure-22pt-end",
-                "recovered",
-                "selection-refresh-pending",
-                "selection-refresh-active",
-                "stopping",
-                "stopping-22pt",
-                "stopping-close",
-                "stopping-close-22pt",
-                "stopping-close-22pt-details",
-                "technical-details",
-            ):
-                path = output / "screenshots" / f"authoring-workbench.{state}.png"
-                self.assertGreater(path.stat().st_size, 0)
-            packet = json.loads(
-                (output / "review-packets" / "authoring-workbench.json").read_text()
-            )
-            self.assertEqual(packet["target"]["id"], "authoring-workbench")
-            self.assertEqual(
-                {surface["id"] for surface in packet["related_surfaces"]},
-                {"cohort-review", "missing-voice-review", "failed-reference-review"},
-            )
-            self.assertNotIn("source_path", json.dumps(packet))
-
     def test_authoring_catalog_projects_real_failure_refresh_and_stopping_states(self):
         script = dedent("""
             from contextlib import ExitStack
@@ -635,78 +501,6 @@ class UiCatalogTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_voice_route_catalog_covers_portraits_and_compact_actions(self):
-        root = Path(__file__).resolve().parents[1]
-        with TemporaryDirectory() as directory:
-            output = Path(directory) / "catalog"
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "scripts/render_ui_catalog.py",
-                    "--output",
-                    str(output),
-                    "--surface",
-                    "offline-preparation",
-                ],
-                cwd=root,
-                env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            for state in (
-                "voice-confirmation",
-                "voice-confirmation-portraits",
-                "voice-confirmation-mixed-portraits",
-                "voice-confirmation-compact",
-                "voice-confirmation-compact-scrolled",
-                "voice-confirmation-compact-last-route",
-            ):
-                path = output / "screenshots" / f"offline-preparation.{state}.png"
-                self.assertGreater(path.stat().st_size, 0)
-
-    def test_legacy_reason_review_packet_covers_listening_failure_and_compact(self):
-        root = Path(__file__).resolve().parents[1]
-        with TemporaryDirectory() as directory:
-            output = Path(directory) / "catalog"
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "scripts/render_ui_catalog.py",
-                    "--output",
-                    str(output),
-                    "--surface",
-                    "legacy-reason-review",
-                ],
-                cwd=root,
-                env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            packet = json.loads(
-                (output / "review-packets" / "legacy-reason-review.json").read_text()
-            )
-            self.assertEqual(
-                {story["id"] for story in packet["target"]["stories"]},
-                {
-                    "legacy-reason-review.pending",
-                    "legacy-reason-review.heard",
-                    "legacy-reason-review.selected",
-                    "legacy-reason-review.save-error",
-                    "legacy-reason-review.publish-error",
-                    "legacy-reason-review.compact",
-                    "legacy-reason-review.compact-reasons",
-                },
-            )
-            for story in packet["target"]["stories"]:
-                self.assertGreater(
-                    (output / "screenshots" / f"{story['id']}.png").stat().st_size,
-                    0,
-                )
-
     def test_settings_catalog_uses_real_validation_and_recovery_actions(self):
         script = dedent("""
             import sys
@@ -801,466 +595,6 @@ class UiCatalogTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_settings_packet_covers_sections_disclosure_and_compact_state(self):
-        root = Path(__file__).resolve().parents[1]
-        with TemporaryDirectory() as directory:
-            output = Path(directory) / "catalog"
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "scripts/render_ui_catalog.py",
-                    "--output",
-                    str(output),
-                    "--surface",
-                    "settings",
-                ],
-                cwd=root,
-                env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            packet = json.loads(
-                (output / "review-packets" / "settings.json").read_text()
-            )
-            self.assertEqual(
-                {story["id"] for story in packet["target"]["stories"]},
-                {
-                    "settings.speech-and-voices",
-                    "settings.models",
-                    "settings.shortcuts",
-                    "settings.capture",
-                    "settings.capture-window",
-                    "settings.advanced-capture",
-                    "settings.playback",
-                    "settings.playback-advanced",
-                    "settings.application",
-                    "settings.checkbox-focus",
-                    "settings.advanced-speech",
-                    "settings.compact-capture",
-                    "settings.compact-shortcuts",
-                    "settings.compact-playback",
-                    "settings.compact-application",
-                    "settings.compact-advanced-speech",
-                    "settings.compact-advanced-speech-scrolled",
-                    "settings.validation-error",
-                    "settings.shortcuts-windows",
-                    "settings.basic-offline-moss",
-                    "settings.advanced-offline-moss",
-                    "settings.compact-validation-errors",
-                    "settings.compact-validation-errors-end",
-                    "settings.validation-recovered",
-                    "settings.playback-speed-reset-needed",
-                    "settings.playback-speed-reset",
-                },
-            )
-            self.assertGreater(
-                (output / "screenshots" / "settings.checkbox-focus.png").stat().st_size,
-                0,
-            )
-
-    def test_readiness_packet_covers_distinct_recovery_states(self):
-        root = Path(__file__).resolve().parents[1]
-        with TemporaryDirectory() as directory:
-            output = Path(directory) / "catalog"
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "scripts/render_ui_catalog.py",
-                    "--output",
-                    str(output),
-                    "--surface",
-                    "readiness",
-                ],
-                cwd=root,
-                env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            packet = json.loads(
-                (output / "review-packets" / "readiness.json").read_text()
-            )
-            self.assertEqual(
-                {story["id"] for story in packet["target"]["stories"]},
-                {
-                    "readiness.loading",
-                    "readiness.cancelled",
-                    "readiness.probe-failed",
-                    "readiness.blocked",
-                    "readiness.audio-error",
-                    "readiness.warning-selected",
-                    "readiness.warning-only",
-                    "readiness.non-english-ocr",
-                    "readiness.ready",
-                    "readiness.full-details",
-                    "readiness.long-error",
-                    "readiness.long-error-expanded",
-                },
-            )
-            for story in packet["target"]["stories"]:
-                self.assertGreater(
-                    (output / "screenshots" / f"{story['id']}.png").stat().st_size,
-                    0,
-                )
-
-    def test_onboarding_packet_covers_first_run_and_compact_recovery(self):
-        root = Path(__file__).resolve().parents[1]
-        with TemporaryDirectory() as directory:
-            output = Path(directory) / "catalog"
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "scripts/render_ui_catalog.py",
-                    "--output",
-                    str(output),
-                    "--surface",
-                    "onboarding",
-                ],
-                cwd=root,
-                env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            packet = json.loads(
-                (output / "review-packets" / "onboarding.json").read_text()
-            )
-            self.assertEqual(
-                {story["id"] for story in packet["target"]["stories"]},
-                {
-                    "onboarding.game-window",
-                    "onboarding.screen-region",
-                    "onboarding.game-window-error",
-                    "onboarding.game-window-error-compact",
-                    "onboarding.diagnostics-loading",
-                    "onboarding.diagnostics-error",
-                    "onboarding.calibration",
-                    "onboarding.calibration-complete",
-                    "onboarding.diagnostics-multiple",
-                    "onboarding.diagnostics-multiple-last",
-                    "onboarding.test",
-                    "onboarding.test-success",
-                    "onboarding.test-prepared-success",
-                    "onboarding.compact-error",
-                    "onboarding.diagnostics-complete",
-                    "onboarding.diagnostics-warning",
-                    "onboarding.diagnostics-audio-error",
-                    "onboarding.diagnostics-exception-end",
-                    "onboarding.compact-error-end",
-                    "onboarding.diagnostics-cancelled",
-                    "onboarding.diagnostics-exception",
-                    "onboarding.diagnostics-install",
-                    "onboarding.diagnostics-disk-space",
-                    "onboarding.test-running",
-                    "onboarding.test-cancelling",
-                    "onboarding.test-failure",
-                    "onboarding.test-cancelled",
-                    "onboarding.test-long-error",
-                    "onboarding.test-long-error-end",
-                    "onboarding.first-run-welcome",
-                    "onboarding.first-run-test-long-error",
-                    "onboarding.first-run-test-long-error-end",
-                },
-            )
-            for story in packet["target"]["stories"]:
-                self.assertGreater(
-                    (output / "screenshots" / f"{story['id']}.png").stat().st_size,
-                    0,
-                )
-
-    def test_macos_permission_packet_covers_known_unknown_and_compact_states(self):
-        root = Path(__file__).resolve().parents[1]
-        with TemporaryDirectory() as directory:
-            output = Path(directory) / "catalog"
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "scripts/render_ui_catalog.py",
-                    "--output",
-                    str(output),
-                    "--surface",
-                    "macos-permissions",
-                ],
-                cwd=root,
-                env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            packet = json.loads(
-                (output / "review-packets" / "macos-permissions.json").read_text()
-            )
-            self.assertEqual(
-                {story["id"] for story in packet["target"]["stories"]},
-                {
-                    "macos-permissions.denied",
-                    "macos-permissions.granted",
-                    "macos-permissions.unavailable",
-                    "macos-permissions.capture-ready",
-                    "macos-permissions.accessibility-unknown",
-                    "macos-permissions.requesting",
-                    "macos-permissions.status-failure",
-                    "macos-permissions.request-failure",
-                    "macos-permissions.settings-failure",
-                    "macos-permissions.settings-opened",
-                    "macos-permissions.compact-status-failure",
-                    "macos-permissions.compact-requesting",
-                    "macos-permissions.compact-request-failure",
-                    "macos-permissions.compact-settings-failure",
-                    "macos-permissions.compact-settings-opened",
-                    "macos-permissions.compact",
-                },
-            )
-            for story in packet["target"]["stories"]:
-                self.assertGreater(
-                    (output / "screenshots" / f"{story['id']}.png").stat().st_size,
-                    0,
-                )
-
-    def test_asset_packet_covers_voice_and_model_states(self):
-        root = Path(__file__).resolve().parents[1]
-        with TemporaryDirectory() as directory:
-            output = Path(directory) / "catalog"
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "scripts/render_ui_catalog.py",
-                    "--output",
-                    str(output),
-                    "--surface",
-                    "asset-manager",
-                ],
-                cwd=root,
-                env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            packet = json.loads(
-                (output / "review-packets" / "asset-manager.json").read_text()
-            )
-            story_ids = {story["id"] for story in packet["target"]["stories"]}
-            self.assertTrue(
-                {
-                    "asset-manager.voices-empty",
-                    "asset-manager.voices-manifest",
-                    "asset-manager.voices-validation",
-                    "asset-manager.voices-error",
-                    "asset-manager.compact-voices",
-                    "asset-manager.voice-importing",
-                    "asset-manager.voice-import-failure",
-                    "asset-manager.voice-import-success",
-                    "asset-manager.voice-import-close-pending",
-                    "asset-manager.compact-voices-long-error",
-                }
-                <= story_ids
-            )
-            for story in packet["target"]["stories"]:
-                self.assertGreater(
-                    (output / "screenshots" / f"{story['id']}.png").stat().st_size,
-                    0,
-                )
-
-    def test_diagnostics_catalog_covers_split_ocr_images_and_recovery(self) -> None:
-        root = Path(__file__).resolve().parents[1]
-        with TemporaryDirectory() as directory:
-            output = Path(directory) / "catalog"
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "scripts/render_ui_catalog.py",
-                    "--output",
-                    str(output),
-                    "--surface",
-                    "diagnostics",
-                ],
-                cwd=root,
-                env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            packet = json.loads(
-                (output / "review-packets" / "diagnostics.json").read_text()
-            )
-            self.assertEqual(
-                {story["id"] for story in packet["target"]["stories"]},
-                {
-                    "diagnostics.empty",
-                    "diagnostics.snapshot",
-                    "diagnostics.missing-images",
-                    "diagnostics.technical",
-                    "diagnostics.refreshing",
-                    "diagnostics.warning",
-                    "diagnostics.long-warning",
-                    "diagnostics.timeout",
-                    "diagnostics.compact",
-                    "diagnostics.compact-technical",
-                    "diagnostics.enlarged-dialogue",
-                    "diagnostics.enlarged-speaker",
-                },
-            )
-            for story in packet["target"]["stories"]:
-                self.assertGreater(
-                    (output / "screenshots" / f"{story['id']}.png").stat().st_size,
-                    0,
-                )
-            for story_id in (
-                "diagnostics.compact",
-                "diagnostics.compact-technical",
-            ):
-                screenshot = output / "screenshots" / f"{story_id}.png"
-                self.assertEqual(
-                    struct.unpack(">II", screenshot.read_bytes()[16:24]),
-                    (620, 460),
-                )
-
-    def test_game_profile_packet_covers_selection_and_settings_edge_cases(self):
-        root = Path(__file__).resolve().parents[1]
-        with TemporaryDirectory() as directory:
-            output = Path(directory) / "catalog"
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "scripts/render_ui_catalog.py",
-                    "--output",
-                    str(output),
-                    "--surface",
-                    "game-profiles",
-                ],
-                cwd=root,
-                env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            packet = json.loads(
-                (output / "review-packets" / "game-profiles.json").read_text()
-            )
-            self.assertEqual(
-                {story["id"] for story in packet["target"]["stories"]},
-                {
-                    "game-profiles.empty",
-                    "game-profiles.active",
-                    "game-profiles.other-selected",
-                    "game-profiles.compact",
-                    "game-profiles.missing-window",
-                    "game-profiles.long-values",
-                    "game-profiles.pack-backed",
-                },
-            )
-            for story in packet["target"]["stories"]:
-                self.assertGreater(
-                    (output / "screenshots" / f"{story['id']}.png").stat().st_size,
-                    0,
-                )
-
-    def test_voice_import_packet_covers_empty_long_and_compact_states(self):
-        root = Path(__file__).resolve().parents[1]
-        with TemporaryDirectory() as directory:
-            output = Path(directory) / "catalog"
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "scripts/render_ui_catalog.py",
-                    "--output",
-                    str(output),
-                    "--surface",
-                    "voice-import",
-                ],
-                cwd=root,
-                env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            packet = json.loads(
-                (output / "review-packets" / "voice-import.json").read_text()
-            )
-            self.assertEqual(
-                {story["id"] for story in packet["target"]["stories"]},
-                {
-                    "voice-import.empty",
-                    "voice-import.selected",
-                    "voice-import.long-values",
-                    "voice-import.compact",
-                    "voice-import.compact-overflow",
-                    "voice-import.compact-overflow-end",
-                    "voice-import.duplicate-filenames",
-                    "voice-import.invalid-name",
-                    "voice-import.invalid-alias",
-                    "voice-import.compact-invalid-alias",
-                    "voice-import.replacement",
-                    "voice-import.compact-replacement",
-                },
-            )
-            for story in packet["target"]["stories"]:
-                self.assertGreater(
-                    (output / "screenshots" / f"{story['id']}.png").stat().st_size,
-                    0,
-                )
-
-    def test_calibration_packet_covers_selection_and_review_outcomes(self):
-        root = Path(__file__).resolve().parents[1]
-        with TemporaryDirectory() as directory:
-            output = Path(directory) / "catalog"
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "scripts/render_ui_catalog.py",
-                    "--output",
-                    str(output),
-                    "--surface",
-                    "calibration",
-                ],
-                cwd=root,
-                env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            packet = json.loads(
-                (output / "review-packets" / "calibration.json").read_text()
-            )
-            self.assertEqual(
-                {story["id"] for story in packet["target"]["stories"]},
-                {
-                    "calibration.overlay-default",
-                    "calibration.overlay-selected",
-                    "calibration.overlay-top-selected",
-                    "calibration.overlay-save-failure",
-                    "calibration.overlay-keyboard-selection",
-                    "calibration.overlay-compact-save-error",
-                    "calibration.review-loading",
-                    "calibration.review-recognized",
-                    "calibration.review-scene-recognized",
-                    "calibration.review-empty",
-                    "calibration.review-unreadable-name",
-                    "calibration.review-failure-compact",
-                    "calibration.review-failure",
-                    "calibration.review-compact",
-                    "calibration.review-long-compact",
-                    "calibration.review-long-compact-scrolled",
-                    "calibration.review-long-enlarged",
-                    "calibration.review-long-enlarged-scrolled",
-                },
-            )
-            for story in packet["target"]["stories"]:
-                self.assertGreater(
-                    (output / "screenshots" / f"{story['id']}.png").stat().st_size,
-                    0,
-                )
-
     def test_compact_calibration_story_scrolls_to_last_dialogue_line(self):
         root = Path(__file__).resolve().parents[1]
         script = dedent("""
@@ -1319,123 +653,6 @@ class UiCatalogTest(unittest.TestCase):
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_dashboard_packet_renders_active_and_recovery_states(self):
-        root = Path(__file__).resolve().parents[1]
-        with TemporaryDirectory() as directory:
-            output = Path(directory) / "catalog"
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "scripts/render_ui_catalog.py",
-                    "--output",
-                    str(output),
-                    "--surface",
-                    "dashboard",
-                ],
-                cwd=root,
-                env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            packet = json.loads(
-                (output / "review-packets" / "dashboard.json").read_text()
-            )
-            self.assertEqual(
-                {story["id"] for story in packet["target"]["stories"]},
-                {
-                    "dashboard.stories-ready",
-                    "dashboard.reading-loading",
-                    "dashboard.reading-active",
-                    "dashboard.reading-empty",
-                    "dashboard.reading-ready",
-                    "dashboard.reading-setup-error",
-                    "dashboard.reading-live-tts",
-                    "dashboard.auto-advance-off",
-                    "dashboard.auto-advance-unavailable",
-                    "dashboard.auto-advance-manual",
-                    "dashboard.auto-advance-unavailable-compact",
-                    "dashboard.auto-advance-focus",
-                    "dashboard.auto-advance-settings-route",
-                    "dashboard.reading-waiting",
-                    "dashboard.reading-paused",
-                    "dashboard.reading-stopped",
-                    "dashboard.reading-line-audio",
-                    "dashboard.reading-uncertain",
-                    "dashboard.story-position-recovery",
-                    "dashboard.reading-long-values",
-                    "dashboard.reading-long-capture",
-                    "dashboard.reading-long-values-scrolled",
-                    "dashboard.story-position-manual",
-                    "dashboard.capture-commands",
-                },
-            )
-            for story_id in (
-                "dashboard.reading-paused",
-                "dashboard.reading-long-values",
-                "dashboard.reading-long-capture",
-                "compact-controller.sequence-recovery",
-                "compact-controller.starting",
-                "compact-controller.ready",
-                "compact-controller.reading",
-                "compact-controller.paused",
-                "compact-controller.speaking",
-                "compact-controller.starting-reading",
-                "compact-controller.stopping",
-                "compact-controller.unavailable",
-                "compact-controller.warning",
-                "compact-controller.long-error",
-                "compact-controller.long-error-end",
-                "compact-controller.sequence-choice",
-                "compact-controller.scaled-warning",
-                "compact-controller.scaled-warning-end",
-                "compact-controller.scaled-sequence-recovery",
-            ):
-                self.assertGreater(
-                    (output / "screenshots" / f"{story_id}.png").stat().st_size,
-                    0,
-                )
-
-    def test_story_match_recovery_renders_both_modes_and_font_sizes(self):
-        root = Path(__file__).resolve().parents[1]
-        with TemporaryDirectory() as directory:
-            output = Path(directory) / "catalog"
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "scripts/render_ui_catalog.py",
-                    "--output",
-                    str(output),
-                    "--surface",
-                    "story-match-recovery",
-                ],
-                cwd=root,
-                env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            packet = json.loads(
-                (output / "review-packets" / "story-match-recovery.json").read_text()
-            )
-            self.assertEqual(packet["target"]["id"], "story-match-recovery")
-            self.assertEqual(
-                {story["id"] for story in packet["target"]["stories"]},
-                {
-                    "story-match-recovery.awaiting-choice",
-                    "story-match-recovery.larger-text",
-                    "story-match-recovery.sequence-mode",
-                    "story-match-recovery.sequence-larger-text",
-                },
-            )
-            for story in packet["target"]["stories"]:
-                self.assertGreater(
-                    (output / "screenshots" / f"{story['id']}.png").stat().st_size,
-                    0,
-                )
 
     def test_catalog_renders_real_states_and_focused_astra_packet(self):
         root = Path(__file__).resolve().parents[1]
@@ -1527,6 +744,520 @@ class UiCatalogTest(unittest.TestCase):
             screenshots = {path.name for path in (output / "screenshots").glob("*.png")}
             self.assertIn("source-reference-review.pending.png", screenshots)
             self.assertNotIn("voice-editor.narrator.png", screenshots)
+
+
+class CatalogPacketTest(unittest.TestCase):
+    # Packet tests only read the results. Tests that replace screenshots or
+    # interact with live widgets keep their own processes and directories.
+    @classmethod
+    def setUpClass(cls):
+        cls.output = Path(cls.enterClassContext(TemporaryDirectory())) / "catalog"
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "scripts.render_ui_catalog",
+                "--output",
+                str(cls.output),
+            ],
+            cwd=ROOT,
+            env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode:
+            raise AssertionError(result.stderr)
+
+    def test_terminal_conflict_packet_renders_loaded_and_completed_reviews(self):
+        for state in ("pending", "heard", "complete", "compact"):
+            path = self.output / "screenshots" / f"terminal-conflict-review.{state}.png"
+            self.assertGreater(path.stat().st_size, 0)
+
+    def test_cohort_review_packet_renders_every_registered_state(self):
+        output = self.output
+        packet = json.loads((output / "review-packets/cohort-review.json").read_text())
+        expected = next(
+            s
+            for s in json.loads((ROOT / "ui-catalog.json").read_text())["surfaces"]
+            if s["id"] == "cohort-review"
+        )
+        self.assertEqual(
+            {s["id"] for s in packet["target"]["stories"]},
+            {s["id"] for s in expected["stories"]},
+        )
+        for story in packet["target"]["stories"]:
+            self.assertGreater((output / story["screenshot"]).stat().st_size, 0)
+
+    def test_history_catalog_renders_every_event_driven_state(self) -> None:
+        output = self.output
+        packet = json.loads(
+            (output / "review-packets/dialogue-history.json").read_text()
+        )
+        self.assertEqual(
+            {story["id"] for story in packet["target"]["stories"]},
+            {
+                f"dialogue-history.{state}"
+                for state in (
+                    "empty",
+                    "populated",
+                    "filtered",
+                    "no-matches",
+                    "speaking-filtered",
+                    "stopping",
+                    "speaking",
+                    "failure",
+                    "long-text",
+                    "compact",
+                    "compact-failure",
+                )
+            },
+        )
+        for story in packet["target"]["stories"]:
+            self.assertGreater((output / story["screenshot"]).stat().st_size, 0)
+
+    def test_authoring_review_catalog_covers_focus_and_long_names(self):
+        output = self.output
+        for state in (
+            "review",
+            "review-play-focus",
+            "review-long-names",
+            "review-long-names-second",
+            "review-long-names-details",
+            "review-long-names-second-details",
+            "compact",
+            "compact-actions",
+            "load-failure",
+            "load-failure-22pt",
+            "load-failure-22pt-end",
+            "recovered",
+            "selection-refresh-pending",
+            "selection-refresh-active",
+            "stopping",
+            "stopping-22pt",
+            "stopping-close",
+            "stopping-close-22pt",
+            "stopping-close-22pt-details",
+            "technical-details",
+        ):
+            path = output / "screenshots" / f"authoring-workbench.{state}.png"
+            self.assertGreater(path.stat().st_size, 0)
+        packet = json.loads(
+            (output / "review-packets" / "authoring-workbench.json").read_text()
+        )
+        self.assertEqual(packet["target"]["id"], "authoring-workbench")
+        self.assertEqual(
+            {surface["id"] for surface in packet["related_surfaces"]},
+            {"cohort-review", "missing-voice-review", "failed-reference-review"},
+        )
+        self.assertNotIn("source_path", json.dumps(packet))
+
+    def test_voice_route_catalog_covers_portraits_and_compact_actions(self):
+        output = self.output
+        for state in (
+            "voice-confirmation",
+            "voice-confirmation-portraits",
+            "voice-confirmation-mixed-portraits",
+            "voice-confirmation-compact",
+            "voice-confirmation-compact-scrolled",
+            "voice-confirmation-compact-last-route",
+        ):
+            path = output / "screenshots" / f"offline-preparation.{state}.png"
+            self.assertGreater(path.stat().st_size, 0)
+
+    def test_legacy_reason_review_packet_covers_listening_failure_and_compact(self):
+        output = self.output
+        packet = json.loads(
+            (output / "review-packets" / "legacy-reason-review.json").read_text()
+        )
+        self.assertEqual(
+            {story["id"] for story in packet["target"]["stories"]},
+            {
+                "legacy-reason-review.pending",
+                "legacy-reason-review.heard",
+                "legacy-reason-review.selected",
+                "legacy-reason-review.save-error",
+                "legacy-reason-review.publish-error",
+                "legacy-reason-review.compact",
+                "legacy-reason-review.compact-reasons",
+            },
+        )
+        for story in packet["target"]["stories"]:
+            self.assertGreater(
+                (output / "screenshots" / f"{story['id']}.png").stat().st_size,
+                0,
+            )
+
+    def test_settings_packet_covers_sections_disclosure_and_compact_state(self):
+        output = self.output
+        packet = json.loads((output / "review-packets" / "settings.json").read_text())
+        self.assertEqual(
+            {story["id"] for story in packet["target"]["stories"]},
+            {
+                "settings.speech-and-voices",
+                "settings.models",
+                "settings.shortcuts",
+                "settings.capture",
+                "settings.capture-window",
+                "settings.advanced-capture",
+                "settings.playback",
+                "settings.playback-advanced",
+                "settings.application",
+                "settings.checkbox-focus",
+                "settings.advanced-speech",
+                "settings.compact-capture",
+                "settings.compact-shortcuts",
+                "settings.compact-playback",
+                "settings.compact-application",
+                "settings.compact-advanced-speech",
+                "settings.compact-advanced-speech-scrolled",
+                "settings.validation-error",
+                "settings.shortcuts-windows",
+                "settings.basic-offline-moss",
+                "settings.advanced-offline-moss",
+                "settings.compact-validation-errors",
+                "settings.compact-validation-errors-end",
+                "settings.validation-recovered",
+                "settings.playback-speed-reset-needed",
+                "settings.playback-speed-reset",
+            },
+        )
+        self.assertGreater(
+            (output / "screenshots" / "settings.checkbox-focus.png").stat().st_size,
+            0,
+        )
+
+    def test_readiness_packet_covers_distinct_recovery_states(self):
+        output = self.output
+        packet = json.loads((output / "review-packets" / "readiness.json").read_text())
+        self.assertEqual(
+            {story["id"] for story in packet["target"]["stories"]},
+            {
+                "readiness.loading",
+                "readiness.cancelled",
+                "readiness.probe-failed",
+                "readiness.blocked",
+                "readiness.audio-error",
+                "readiness.warning-selected",
+                "readiness.warning-only",
+                "readiness.non-english-ocr",
+                "readiness.ready",
+                "readiness.full-details",
+                "readiness.long-error",
+                "readiness.long-error-expanded",
+            },
+        )
+        for story in packet["target"]["stories"]:
+            self.assertGreater(
+                (output / "screenshots" / f"{story['id']}.png").stat().st_size,
+                0,
+            )
+
+    def test_onboarding_packet_covers_first_run_and_compact_recovery(self):
+        output = self.output
+        packet = json.loads((output / "review-packets" / "onboarding.json").read_text())
+        self.assertEqual(
+            {story["id"] for story in packet["target"]["stories"]},
+            {
+                "onboarding.game-window",
+                "onboarding.screen-region",
+                "onboarding.game-window-error",
+                "onboarding.game-window-error-compact",
+                "onboarding.diagnostics-loading",
+                "onboarding.diagnostics-error",
+                "onboarding.calibration",
+                "onboarding.calibration-complete",
+                "onboarding.diagnostics-multiple",
+                "onboarding.diagnostics-multiple-last",
+                "onboarding.test",
+                "onboarding.test-success",
+                "onboarding.test-prepared-success",
+                "onboarding.compact-error",
+                "onboarding.diagnostics-complete",
+                "onboarding.diagnostics-warning",
+                "onboarding.diagnostics-audio-error",
+                "onboarding.diagnostics-exception-end",
+                "onboarding.compact-error-end",
+                "onboarding.diagnostics-cancelled",
+                "onboarding.diagnostics-exception",
+                "onboarding.diagnostics-install",
+                "onboarding.diagnostics-disk-space",
+                "onboarding.test-running",
+                "onboarding.test-cancelling",
+                "onboarding.test-failure",
+                "onboarding.test-cancelled",
+                "onboarding.test-long-error",
+                "onboarding.test-long-error-end",
+                "onboarding.first-run-welcome",
+                "onboarding.first-run-test-long-error",
+                "onboarding.first-run-test-long-error-end",
+            },
+        )
+        for story in packet["target"]["stories"]:
+            self.assertGreater(
+                (output / "screenshots" / f"{story['id']}.png").stat().st_size,
+                0,
+            )
+
+    def test_macos_permission_packet_covers_known_unknown_and_compact_states(self):
+        output = self.output
+        packet = json.loads(
+            (output / "review-packets" / "macos-permissions.json").read_text()
+        )
+        self.assertEqual(
+            {story["id"] for story in packet["target"]["stories"]},
+            {
+                "macos-permissions.denied",
+                "macos-permissions.granted",
+                "macos-permissions.unavailable",
+                "macos-permissions.capture-ready",
+                "macos-permissions.accessibility-unknown",
+                "macos-permissions.requesting",
+                "macos-permissions.status-failure",
+                "macos-permissions.request-failure",
+                "macos-permissions.settings-failure",
+                "macos-permissions.settings-opened",
+                "macos-permissions.compact-status-failure",
+                "macos-permissions.compact-requesting",
+                "macos-permissions.compact-request-failure",
+                "macos-permissions.compact-settings-failure",
+                "macos-permissions.compact-settings-opened",
+                "macos-permissions.compact",
+            },
+        )
+        for story in packet["target"]["stories"]:
+            self.assertGreater(
+                (output / "screenshots" / f"{story['id']}.png").stat().st_size,
+                0,
+            )
+
+    def test_asset_packet_covers_voice_and_model_states(self):
+        output = self.output
+        packet = json.loads(
+            (output / "review-packets" / "asset-manager.json").read_text()
+        )
+        story_ids = {story["id"] for story in packet["target"]["stories"]}
+        self.assertTrue(
+            {
+                "asset-manager.voices-empty",
+                "asset-manager.voices-manifest",
+                "asset-manager.voices-validation",
+                "asset-manager.voices-error",
+                "asset-manager.compact-voices",
+                "asset-manager.voice-importing",
+                "asset-manager.voice-import-failure",
+                "asset-manager.voice-import-success",
+                "asset-manager.voice-import-close-pending",
+                "asset-manager.compact-voices-long-error",
+            }
+            <= story_ids
+        )
+        for story in packet["target"]["stories"]:
+            self.assertGreater(
+                (output / "screenshots" / f"{story['id']}.png").stat().st_size,
+                0,
+            )
+
+    def test_diagnostics_catalog_covers_split_ocr_images_and_recovery(self) -> None:
+        output = self.output
+        packet = json.loads(
+            (output / "review-packets" / "diagnostics.json").read_text()
+        )
+        self.assertEqual(
+            {story["id"] for story in packet["target"]["stories"]},
+            {
+                "diagnostics.empty",
+                "diagnostics.snapshot",
+                "diagnostics.missing-images",
+                "diagnostics.technical",
+                "diagnostics.refreshing",
+                "diagnostics.warning",
+                "diagnostics.long-warning",
+                "diagnostics.timeout",
+                "diagnostics.compact",
+                "diagnostics.compact-technical",
+                "diagnostics.enlarged-dialogue",
+                "diagnostics.enlarged-speaker",
+            },
+        )
+        for story in packet["target"]["stories"]:
+            self.assertGreater(
+                (output / "screenshots" / f"{story['id']}.png").stat().st_size,
+                0,
+            )
+        for story_id in (
+            "diagnostics.compact",
+            "diagnostics.compact-technical",
+        ):
+            screenshot = output / "screenshots" / f"{story_id}.png"
+            self.assertEqual(
+                struct.unpack(">II", screenshot.read_bytes()[16:24]),
+                (620, 460),
+            )
+
+    def test_game_profile_packet_covers_selection_and_settings_edge_cases(self):
+        output = self.output
+        packet = json.loads(
+            (output / "review-packets" / "game-profiles.json").read_text()
+        )
+        self.assertEqual(
+            {story["id"] for story in packet["target"]["stories"]},
+            {
+                "game-profiles.empty",
+                "game-profiles.active",
+                "game-profiles.other-selected",
+                "game-profiles.compact",
+                "game-profiles.missing-window",
+                "game-profiles.long-values",
+                "game-profiles.pack-backed",
+            },
+        )
+        for story in packet["target"]["stories"]:
+            self.assertGreater(
+                (output / "screenshots" / f"{story['id']}.png").stat().st_size,
+                0,
+            )
+
+    def test_voice_import_packet_covers_empty_long_and_compact_states(self):
+        output = self.output
+        packet = json.loads(
+            (output / "review-packets" / "voice-import.json").read_text()
+        )
+        self.assertEqual(
+            {story["id"] for story in packet["target"]["stories"]},
+            {
+                "voice-import.empty",
+                "voice-import.selected",
+                "voice-import.long-values",
+                "voice-import.compact",
+                "voice-import.compact-overflow",
+                "voice-import.compact-overflow-end",
+                "voice-import.duplicate-filenames",
+                "voice-import.invalid-name",
+                "voice-import.invalid-alias",
+                "voice-import.compact-invalid-alias",
+                "voice-import.replacement",
+                "voice-import.compact-replacement",
+            },
+        )
+        for story in packet["target"]["stories"]:
+            self.assertGreater(
+                (output / "screenshots" / f"{story['id']}.png").stat().st_size,
+                0,
+            )
+
+    def test_calibration_packet_covers_selection_and_review_outcomes(self):
+        output = self.output
+        packet = json.loads(
+            (output / "review-packets" / "calibration.json").read_text()
+        )
+        self.assertEqual(
+            {story["id"] for story in packet["target"]["stories"]},
+            {
+                "calibration.overlay-default",
+                "calibration.overlay-selected",
+                "calibration.overlay-top-selected",
+                "calibration.overlay-save-failure",
+                "calibration.overlay-keyboard-selection",
+                "calibration.overlay-compact-save-error",
+                "calibration.review-loading",
+                "calibration.review-recognized",
+                "calibration.review-scene-recognized",
+                "calibration.review-empty",
+                "calibration.review-unreadable-name",
+                "calibration.review-failure-compact",
+                "calibration.review-failure",
+                "calibration.review-compact",
+                "calibration.review-long-compact",
+                "calibration.review-long-compact-scrolled",
+                "calibration.review-long-enlarged",
+                "calibration.review-long-enlarged-scrolled",
+            },
+        )
+        for story in packet["target"]["stories"]:
+            self.assertGreater(
+                (output / "screenshots" / f"{story['id']}.png").stat().st_size,
+                0,
+            )
+
+    def test_dashboard_packet_renders_active_and_recovery_states(self):
+        output = self.output
+        packet = json.loads((output / "review-packets" / "dashboard.json").read_text())
+        self.assertEqual(
+            {story["id"] for story in packet["target"]["stories"]},
+            {
+                "dashboard.stories-ready",
+                "dashboard.reading-loading",
+                "dashboard.reading-active",
+                "dashboard.reading-empty",
+                "dashboard.reading-ready",
+                "dashboard.reading-setup-error",
+                "dashboard.reading-live-tts",
+                "dashboard.auto-advance-off",
+                "dashboard.auto-advance-unavailable",
+                "dashboard.auto-advance-manual",
+                "dashboard.auto-advance-unavailable-compact",
+                "dashboard.auto-advance-focus",
+                "dashboard.auto-advance-settings-route",
+                "dashboard.reading-waiting",
+                "dashboard.reading-paused",
+                "dashboard.reading-stopped",
+                "dashboard.reading-line-audio",
+                "dashboard.reading-uncertain",
+                "dashboard.story-position-recovery",
+                "dashboard.reading-long-values",
+                "dashboard.reading-long-capture",
+                "dashboard.reading-long-values-scrolled",
+                "dashboard.story-position-manual",
+                "dashboard.capture-commands",
+            },
+        )
+        for story_id in (
+            "dashboard.reading-paused",
+            "dashboard.reading-long-values",
+            "dashboard.reading-long-capture",
+            "compact-controller.sequence-recovery",
+            "compact-controller.starting",
+            "compact-controller.ready",
+            "compact-controller.reading",
+            "compact-controller.paused",
+            "compact-controller.speaking",
+            "compact-controller.starting-reading",
+            "compact-controller.stopping",
+            "compact-controller.unavailable",
+            "compact-controller.warning",
+            "compact-controller.long-error",
+            "compact-controller.long-error-end",
+            "compact-controller.sequence-choice",
+            "compact-controller.scaled-warning",
+            "compact-controller.scaled-warning-end",
+            "compact-controller.scaled-sequence-recovery",
+        ):
+            self.assertGreater(
+                (output / "screenshots" / f"{story_id}.png").stat().st_size,
+                0,
+            )
+
+    def test_story_match_recovery_renders_both_modes_and_font_sizes(self):
+        output = self.output
+        packet = json.loads(
+            (output / "review-packets" / "story-match-recovery.json").read_text()
+        )
+        self.assertEqual(packet["target"]["id"], "story-match-recovery")
+        self.assertEqual(
+            {story["id"] for story in packet["target"]["stories"]},
+            {
+                "story-match-recovery.awaiting-choice",
+                "story-match-recovery.larger-text",
+                "story-match-recovery.sequence-mode",
+                "story-match-recovery.sequence-larger-text",
+            },
+        )
+        for story in packet["target"]["stories"]:
+            self.assertGreater(
+                (output / "screenshots" / f"{story['id']}.png").stat().st_size,
+                0,
+            )
 
 
 if __name__ == "__main__":

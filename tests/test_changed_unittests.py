@@ -69,6 +69,126 @@ class ChangedUnittestsTest(unittest.TestCase):
             (["tests.reading.test_runtime", "tests.reading.test_session"], None),
         )
 
+    def test_import_cache_reuses_only_unchanged_sources_and_module_inventory(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch("scripts.run_changed_unittests.ROOT", root))
+        (root / "vntts").mkdir()
+        (root / "tests").mkdir()
+        (root / "vntts/one.py").touch()
+        (root / "vntts/two.py").touch()
+        consumer = root / "tests/test_import.py"
+        consumer.write_text("import vntts.one", encoding="utf-8")
+        expected = (["tests.test_import"], None)
+        self.assertEqual(select_test_modules({"vntts/one.py"}), expected)
+        with patch("scripts.run_changed_unittests._imports") as parse:
+            self.assertEqual(select_test_modules({"vntts/one.py"}), expected)
+            parse.assert_not_called()
+
+        consumer.write_text("import vntts.two", encoding="utf-8")
+        self.assertEqual(select_test_modules({"vntts/two.py"}), expected)
+        self.assertIsNone(select_test_modules({"vntts/one.py"})[0])
+        consumer.write_text("import vntts.new", encoding="utf-8")
+        self.assertIsNone(select_test_modules({"vntts/two.py"})[0])
+        (root / "vntts/new.py").touch()
+        self.assertEqual(select_test_modules({"vntts/new.py"}), expected)
+
+        cache = root / "__pycache__/changed-unittests.cache"
+        cache.write_bytes(b"truncated")
+        self.assertEqual(select_test_modules({"vntts/new.py"}), expected)
+        consumer.write_text("import (", encoding="utf-8")
+        self.assertIsNone(select_test_modules({"vntts/new.py"})[0])
+
+    def test_local_imports_follow_callers_and_whole_module_consumers(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        sources = {
+            "vntts": "",
+            "vntts.backend": "VALUE = 1",
+            "vntts.api": (
+                "def _load():\n"
+                "    from .backend import VALUE\n"
+                "    return VALUE\n"
+                "async def fetch(): return _load()\n"
+                "class Reader:\n"
+                "    def read(self): return _load()\n"
+                "def unrelated(): pass\n"
+            ),
+            "vntts.facade": "from .api import fetch as read",
+            "tests.test_alias": "from vntts.facade import read",
+            "tests.test_class": "from vntts.api import Reader",
+            "tests.test_module": "from vntts import api",
+            "tests.test_import": "import vntts.api as service",
+            "tests.test_star": "from vntts.api import *",
+            "tests.test_child": "command = ['python', '-m', 'vntts.api']",
+            "tests.test_inline": (
+                "probe = '    from vntts.api import fetch'\n"
+                "command = ['python', '-c', probe]"
+            ),
+            "vntts.probe": (
+                "module = 'vntts.api'\n"
+                "command = ['python', '-c', f'from {module} import fetch']"
+            ),
+            "tests.test_dynamic": "from vntts.probe import command",
+            "tests.test_unrelated": "from vntts.api import unrelated",
+            "tests.fixture": "def helper(): from vntts.api import fetch",
+            "tests.test_fixture": "from .fixture import helper",
+        }
+        modules = {}
+        for module, source in sources.items():
+            path = root / f"{module}.py"
+            path.write_text(source, encoding="utf-8")
+            modules[module] = path
+
+        consumers = sorted(name for name in modules if name.startswith("tests.test_"))
+        self.assertEqual(
+            select_test_modules({"vntts/api.py"}, modules), (consumers, None)
+        )
+        self.assertEqual(
+            select_test_modules({"vntts/__init__.py"}, modules), (consumers, None)
+        )
+        consumers.remove("tests.test_unrelated")
+        self.assertEqual(
+            select_test_modules({"vntts/backend.py"}, modules), (consumers, None)
+        )
+
+    def test_typing_guard_preserves_runtime_branches_and_uncovered_fallback(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch("scripts.run_changed_unittests.ROOT", root))
+        sources = {
+            "vntts/types.py": "class Model: pass",
+            "vntts/live.py": "VALUE = 1",
+            "vntts/api.py": (
+                "from typing import TYPE_CHECKING\n"
+                "if TYPE_CHECKING:\n"
+                "    from .types import Model\n"
+                "else:\n"
+                "    from .live import VALUE\n"
+            ),
+            "tests/test_api.py": "import vntts.api",
+            "tests/test_other.py": (
+                "from typing import TYPE_CHECKING\n"
+                "if TYPE_CHECKING or __package__: import vntts.live"
+            ),
+        }
+        for name, source in sources.items():
+            path = root / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(source, encoding="utf-8")
+
+        self.assertEqual(
+            select_test_modules({"vntts/live.py"}),
+            (["tests.test_api", "tests.test_other"], None),
+        )
+        self.assertEqual(
+            select_test_modules({"vntts/types.py", "vntts/live.py"}),
+            (None, "no mapped tests for changed module: vntts.types"),
+        )
+        (root / "tests/test_types.py").write_text(
+            "import vntts.types", encoding="utf-8"
+        )
+        self.assertEqual(
+            select_test_modules({"vntts/types.py"}), (["tests.test_types"], None)
+        )
+
     def test_branch_local_changes_and_transitive_imports(self):
         with patch(
             "scripts.run_changed_unittests._git",

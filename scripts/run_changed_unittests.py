@@ -2,17 +2,22 @@
 
 import argparse
 import ast
+import hashlib
 import importlib.util
+import json
 import subprocess
 import sys
 from collections import defaultdict, deque
 from collections.abc import Iterable, Mapping
 from itertools import pairwise
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from textwrap import dedent
+from typing import cast
 
 from scripts.run_ci_unittests import is_test_module
 from scripts.run_ci_unittests import main as run_unittests
-from vntts.path_safety import read_regular_text
+from vntts.path_safety import read_regular_bytes, read_regular_text
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_DIRS = ("vntts", "scripts", "tests")
@@ -118,25 +123,27 @@ def _command_arguments(
     return targets, bool(flags)
 
 
-def _command_edges(
-    tree: ast.Module, module: str, arguments: dict[ast.AST, str]
-) -> Iterable[tuple[str, str]]:
-    # A child process can affect the APIs that launch it without changing
-    # unrelated APIs provided by the same module (such as macOS permissions).
-    definitions = {
-        statement.name
-        for statement in tree.body
-        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-    }
-    for statement in tree.body:
-        name = getattr(statement, "name", None)
-        owner = f"{module}:{name}" if name in definitions else module
-        yield owner, f"{module}:*"
-        for node in ast.walk(statement):
-            if node in arguments:
-                yield arguments[node], owner
-            if isinstance(node, ast.Name) and node.id in definitions:
-                yield f"{module}:{node.id}", owner
+def _runtime_statements(tree: ast.Module) -> Iterable[ast.stmt]:
+    type_checking = False
+    for node in tree.body:
+        if (
+            isinstance(node, ast.ImportFrom)
+            and node.module == "typing"
+            and not node.level
+        ):
+            type_checking |= any(
+                alias.name == "TYPE_CHECKING" and not alias.asname
+                for alias in node.names
+            )
+        if (
+            type_checking
+            and isinstance(node, ast.If)
+            and isinstance(node.test, ast.Name)
+            and node.test.id == "TYPE_CHECKING"
+        ):
+            yield from node.orelse
+        else:
+            yield node
 
 
 def _import_edges(
@@ -187,31 +194,75 @@ def _lookup_owner(tree: ast.Module, module: str, calls: list[ast.Call]) -> str:
     return module
 
 
-def _imports(path: Path, module: str, known: set[str]) -> Iterable[tuple[str, str]]:
-    tree = ast.parse(read_regular_text(path, encoding="utf-8"), filename=str(path))
+def _child_imports(
+    code: str, module: str, known: set[str]
+) -> Iterable[tuple[str, str]]:
+    # Python -c probes are often assigned to a variable before subprocess.run.
+    # A string may also be prose or an incomplete fragment of a generated script.
+    if "import " not in code:
+        return
+    try:
+        tree = ast.parse(dedent(code))
+    except SyntaxError, ValueError:
+        return
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Import)
+            or isinstance(node, ast.ImportFrom)
+            and not node.level
+        ):
+            yield from _import_edges(node, "", module, known)
+
+
+def _imports(
+    source: str, path: Path, module: str, known: set[str]
+) -> Iterable[tuple[str, str]]:
+    tree = ast.parse(source, filename=str(path))
     package = module if path.name == "__init__.py" else module.rpartition(".")[0]
-    nodes = list(ast.walk(tree))
+    statements = list(_runtime_statements(tree))
+    # Imports inside a function affect callers of that API. Keep classes
+    # together, and collect tests and fixtures as whole modules.
+    is_test = module.startswith("tests.")
+    definitions = {
+        node.name
+        for node in statements
+        if not is_test
+        and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    }
+    nodes: list[ast.AST] = []
+    literals: dict[ast.Constant, str] = {}
+    for statement in statements:
+        name = getattr(statement, "name", None)
+        target = f"{module}:{name}" if name in definitions else module
+        if target != module:
+            yield target, f"{module}:*"
+        for node in ast.walk(statement):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                yield from _import_edges(node, package, target, known)
+            elif isinstance(node, ast.Name) and node.id in definitions:
+                yield f"{module}:{node.id}", target
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                literals[node] = target
+                nodes.append(node)
+            elif isinstance(node, (ast.ImportFrom, ast.Call, ast.List, ast.Tuple)):
+                nodes.append(node)
     calls = _loader_calls(nodes)
     commands, indirect_command = _command_arguments(nodes, known)
-    runtime = bool(calls) or indirect_command or module.startswith("tests.")
-    if module.startswith("tests."):
-        commands.clear()  # Collect the entire test module when it runs a child.
+    inline_python = any(node.value == "-c" for node in literals)
+    runtime = bool(calls) or indirect_command or is_test or inline_python
     owner = _lookup_owner(tree, module, calls)
     yield owner, f"{module}:*"
-    if commands:
-        yield from _command_edges(tree, module, commands)
-    for node in nodes:
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            yield from _import_edges(node, package, module, known)
-        elif (
-            isinstance(node, ast.Constant)
-            and isinstance(node.value, str)
-            and node not in commands
-        ):
-            if node.value.startswith(".github/workflows/"):
-                yield node.value, module
-            for name in _import_names(node, package):
-                yield from _literal_edges(name, known, owner, runtime)
+    for literal, target in literals.items():
+        if literal in commands:
+            yield from _literal_edges(commands[literal], known, target, True)
+            continue
+        value = cast(str, literal.value)
+        if inline_python:
+            yield from _child_imports(value, module, known)
+        if value.startswith(".github/workflows/"):
+            yield value, module
+        for name in _import_names(literal, package):
+            yield from _literal_edges(name, known, owner, runtime)
 
 
 def _changed_modules(changed: set[str]) -> tuple[set[str] | None, str | None]:
@@ -242,16 +293,60 @@ def _changed_modules(changed: set[str]) -> tuple[set[str] | None, str | None]:
     return result, None
 
 
+type _ImportCache = dict[str, list[tuple[str, str]]]
+
+
+def _read_cache(path: Path) -> _ImportCache:
+    try:
+        checksum, _, payload = read_regular_bytes(path).partition(b"\n")
+        if checksum == hashlib.sha256(payload).hexdigest().encode():
+            return cast(_ImportCache, json.loads(payload))
+    except OSError, ValueError:
+        pass
+    return {}
+
+
+def _write_cache(path: Path, cache: _ImportCache) -> None:
+    try:
+        path.parent.mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=path.parent) as directory:
+            staged = Path(directory) / path.name
+            payload = json.dumps(cache, separators=(",", ":")).encode()
+            staged.write_bytes(
+                hashlib.sha256(payload).hexdigest().encode() + b"\n" + payload
+            )
+            staged.replace(path)
+    except OSError:
+        pass  # Selection must also work in read-only checkouts.
+
+
 def _reverse_dependencies(
-    modules: Mapping[str, Path], known: set[str]
+    modules: Mapping[str, Path], known: set[str], cache_path: Path | None = None
 ) -> defaultdict[str, set[str]]:
+    # Resolving dotted imports and command arguments depends on all known
+    # names, including deleted modules in the current comparison.
+    context = hashlib.sha256(read_regular_bytes(__file__))
+    context.update(json.dumps([sys.implementation.cache_tag, sorted(known)]).encode())
+    previous = _read_cache(cache_path) if cache_path else {}
+    current: _ImportCache = {}
     reverse: defaultdict[str, set[str]] = defaultdict(set)
     for module, path in modules.items():
         if module.startswith("tests."):
             # Discovery imports the containing test package before each module.
             reverse[module.rpartition(".")[0]].add(module)
-        for imported, dependent in _imports(path, module, known):
+        source = read_regular_text(path, encoding="utf-8")
+        digest = context.copy()
+        digest.update(f"{module}\0{path.name}\0".encode())
+        digest.update(source.encode())
+        key = digest.hexdigest()
+        edges = previous.get(key)
+        if edges is None:
+            edges = sorted(set(_imports(source, path, module, known)))
+        current[key] = edges
+        for imported, dependent in edges:
             reverse[imported].add(dependent)
+    if cache_path and current.keys() != previous.keys():
+        _write_cache(cache_path, current)
     return reverse
 
 
@@ -275,11 +370,14 @@ def select_test_modules(
         return None, reason
     if not changed_modules:
         return [], None
-    modules = _module_files() if modules is None else modules
+    cache_path = None
+    if modules is None:
+        modules = _module_files()
+        cache_path = ROOT / "__pycache__" / "changed-unittests.cache"
 
     known = set(modules) | changed_modules
     try:
-        reverse = _reverse_dependencies(modules, known)
+        reverse = _reverse_dependencies(modules, known, cache_path)
     except (OSError, SyntaxError, ImportError, ValueError) as error:
         return None, f"cannot map Python imports: {error}"
 

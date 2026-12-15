@@ -2,8 +2,8 @@
 
 ## Test selection and runtime
 
-- [ ] Audit test selection with `uv run python -m scripts.run_changed_unittests --list` with and without `--local`. Start with the Stories controller and the shared Pocket fixture in `2f59729b`. Compare each change alone and both together. Trace unexpected inclusions and missed consumers, then cover corrected selection rules and full-suite fallbacks with regression tests.
-- [ ] Run the automatic selection and a focused set in pairs on the same revision. Measure time by shard and test, including setup and teardown. Start with `qt-catalog`. Check for duplicate coverage, repeated renders, fixture rebuilds and unnecessary waits. Verify any speedup with paired reruns while preserving distinct checks and test isolation.
+- [ ] Trace remaining dynamic dependencies in the Stories/Pocket selection from `2f59729b`. Cover computed `patch` targets in `tests/pocket_model_fixtures.py` and package discovery inside subprocess probes without treating sample test IDs as imports. Compare the controller and fixture separately and together.
+- [ ] Profile the remaining broad Stories selection by shard, including Qt setup and teardown. Check fixture rebuilds and unnecessary waits outside `qt-catalog` with paired runs on the same revision. Preserve test isolation and distinct assertions.
 
 ## Windows native crash diagnostics
 

@@ -3809,7 +3809,15 @@ def _render_stories(
             temporary_directory(prefix="vntts-ui-catalog-")
         )
         directory = create_terminal_conflict_review(Path(temporary))
-        dialog = TerminalConflictReviewDialog(directory)
+        pool = CapturedPool()
+        dialog = TerminalConflictReviewDialog(directory, thread_pool=pool)
+
+        def finish_load() -> None:
+            pool.finish_next()
+            if dialog.load_error is not None:
+                raise dialog.load_error
+
+        finish_load()
 
         if state == "heard":
             dialog._heard = {
@@ -3823,6 +3831,7 @@ def _render_stories(
                 directory, current["case_id"], "neither_acceptable"
             )
             dialog._load_next()
+            finish_load()
         elif state == "compact":
             font = dialog.font()
             font.setPointSize(max(font.pointSize() + 3, 16))
