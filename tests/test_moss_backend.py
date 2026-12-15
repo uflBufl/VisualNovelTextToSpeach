@@ -14,6 +14,7 @@ from vntts.audio_store import AudioCatalogError
 from vntts.playback import PlaybackStatus, replay_audio_capture_context
 from vntts.services.tts_engine import TTSConfigurationError, TTSSynthesisError
 from vntts.speech_backend import (
+    MOSS_ANNOUNCEMENT_INSTRUCTION,
     MossTTSVoiceRouterBackend,
     activate_moss_tts_runtime,
     moss_generation_limits,
@@ -855,6 +856,27 @@ class MossTTSBackendTest(unittest.TestCase):
         self.assertEqual(output.streams[0].options["channels"], 2)
         expected_pcm16 = np.floor(expected * 32768) / 32768
         np.testing.assert_array_equal(output.streams[0].writes[0], expected_pcm16)
+
+    def test_name_instruction_reaches_moss_and_separates_both_audio_caches(self):
+        backend, model, _ = self.create_backend()
+        text = "Vertin."
+        ordinary = backend.prepare_playback("Narrator", text)
+        self.assertTrue(backend.play_prepared(ordinary).successful)
+        cue = MOSS_ANNOUNCEMENT_INSTRUCTION
+        name = backend.prepare_playback("Narrator", text, instruction=cue)
+        self.assertEqual(name.cache_source, "fresh-generation")
+        self.assertTrue(backend.play_prepared(name).successful)
+        self.assertNotIn("instruction", model.generate_calls[0])
+        self.assertEqual(model.generate_calls[1]["instruction"], cue)
+        self.assertEqual(model.generate_calls[1]["text"], text)
+        self.assertNotEqual(
+            name.payload.persistent_cache_key, ordinary.payload.persistent_cache_key
+        )
+        reopened, _, _ = self.create_backend()
+        saved = reopened.prepare_playback("Narrator", text, instruction=cue)
+        self.assertEqual(saved.cache_source, "persistent-cache")
+        with self.assertRaises(TTSConfigurationError):
+            reopened.prepare_playback("Narrator", text, instruction="Scene context")
 
     def test_complete_audio_cache_survives_backend_restart(self):
         first_backend, first_model, _output = self.create_backend()

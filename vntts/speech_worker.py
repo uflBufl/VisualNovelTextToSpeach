@@ -77,6 +77,7 @@ from vntts.services.tts_engine import (
     is_fatal_cuda_message,
 )
 from vntts.speech_backend import (
+    MOSS_ANNOUNCEMENT_INSTRUCTION,
     ChatterboxNanoVoiceRouterBackend,
     MossTTSVoiceRouterBackend,
     PocketTTSVoiceRouterBackend,
@@ -304,7 +305,16 @@ def _required_text(document: Mapping[str, object], field: str) -> str:
     return value
 
 
-def _fish_instruction(backend: str, value: object) -> str | None:
+_FISH_ANNOUNCEMENT_INSTRUCTION = (
+    "Read only the speaker's name once, in the calm, natural voice of an audiobook "
+    "narrator. Let the name lead gently into the dialogue that follows, with a "
+    "slight pause and an open, continuing intonation."
+)
+
+
+def _speech_instruction(backend: str, value: object) -> str | None:
+    if backend == "moss-tts" and value == MOSS_ANNOUNCEMENT_INSTRUCTION:
+        return MOSS_ANNOUNCEMENT_INSTRUCTION
     if value is not None and backend != "fish-s2-pro":
         raise TTSConfigurationError("Scene instructions require Fish S2 Pro")
     try:
@@ -818,7 +828,7 @@ def _synthesis_request_from_document(
         cancellation=cancellation,
         generation_profile=_required_text(document, "generation_profile"),
         cache_policy=SynthesisCachePolicy(_required_text(document, "cache_policy")),
-        instruction=_fish_instruction(backend, document.get("instruction")),
+        instruction=_speech_instruction(backend, document.get("instruction")),
     )
 
 
@@ -2468,13 +2478,28 @@ class IsolatedSpeechBackend:
         self, character: str, text: str, *, instruction: str | None = None
     ) -> PreparedPlayback:
         return self._prepare_playback(
-            character, text, instruction=_fish_instruction(self.name, instruction)
+            character, text, instruction=_speech_instruction(self.name, instruction)
         )
 
-    def prepare_speaker_announcement(self, text: str) -> PreparedPlayback:
-        return self._prepare_playback(
-            "Narrator", text, generation_profile=ZONOS_ANNOUNCEMENT_PROFILE
-        )
+    def prepare_speaker_announcement(self, label: str) -> PreparedPlayback:
+        # Keep directions out of the spoken text. With short names, MOSS can
+        # repeat the name or read a longer instruction after a trailing colon.
+        if self.name == "moss-tts":
+            return self._prepare_playback(
+                "Narrator", f"{label}.", instruction=MOSS_ANNOUNCEMENT_INSTRUCTION
+            )
+        if self.name == "fish-s2-pro":
+            return self._prepare_playback(
+                "Narrator", f"{label}:", instruction=_FISH_ANNOUNCEMENT_INSTRUCTION
+            )
+        if self.name == "zonos3-mini":
+            return self._prepare_playback(
+                "Narrator", f"{label}:", generation_profile=ZONOS_ANNOUNCEMENT_PROFILE
+            )
+        # Pocket converts a trailing colon to a period but keeps its
+        # three-dot continuation token.
+        ending = "..." if self.name == "pocket-tts" else ":"
+        return self._prepare_playback("Narrator", label + ending)
 
     def prepare_playback_with_voice(
         self, character: str, text: str, voice: CharacterVoice

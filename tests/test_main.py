@@ -8738,7 +8738,7 @@ class MainTest(unittest.TestCase):
         self.assertIsInstance(prepared, PreparedLiveChunkRoutes)
         self.assertIsInstance(prepared.dialogue.payload, SilentPlayback)
         self.assertIsNotNone(prepared.speaker_announcement)
-        self.assertEqual(backend.prepare_calls, [("Narrator", "Ada.")])
+        self.assertEqual(backend.prepare_calls, [("Narrator", "Ada:")])
 
     def test_nonverbal_cue_skips_announcement_and_mixed_line_speaks_only_dialogue(self):
         offered = Mock()
@@ -8761,7 +8761,7 @@ class MainTest(unittest.TestCase):
         prepared = controller._prepare_live_chunk(mixed)
         self.assertIsInstance(prepared, PreparedLiveChunkRoutes)
         self.assertEqual(
-            backend.prepare_calls, [("Ada", "... Doris..."), ("Narrator", "Ada.")]
+            backend.prepare_calls, [("Ada", "... Doris..."), ("Narrator", "Ada:")]
         )
         controller.error_handler.assert_not_called()
 
@@ -8846,11 +8846,11 @@ class MainTest(unittest.TestCase):
                     self.assertTrue(controller._play_live_chunk(chunk, prepared))
                     self.assertEqual(
                         backend.prepare_calls,
-                        [("Rhiannon", "A line."), ("Narrator", "Rhiannon.")],
+                        [("Rhiannon", "A line."), ("Narrator", "Rhiannon:")],
                     )
                     self.assertEqual(
                         backend.play_calls,
-                        [("Narrator", "Rhiannon."), ("Rhiannon", "A line.")],
+                        [("Narrator", "Rhiannon:"), ("Rhiannon", "A line.")],
                     )
                     if wrapped:
                         wrapper.prepare_route.assert_called_once_with(
@@ -8945,15 +8945,15 @@ class MainTest(unittest.TestCase):
             backend.prepare_calls,
             [
                 ("Rhiannon", "First line."),
-                ("Narrator", "Rhiannon."),
+                ("Narrator", "Rhiannon:"),
                 ("Rhiannon", "Second line."),
                 ("Hotelier", "Welcome."),
-                ("Narrator", "Hotelier."),
+                ("Narrator", "Hotelier:"),
             ],
         )
         self.assertEqual(
             backend.play_calls,
-            [("Narrator", "Rhiannon."), ("Rhiannon", "First line.")],
+            [("Narrator", "Rhiannon:"), ("Rhiannon", "First line.")],
         )
         self.assertEqual(
             [event[0] for event in timeline].count("speaker-announcement-route"),
@@ -9001,7 +9001,7 @@ class MainTest(unittest.TestCase):
         self.assertIsNone(same_speaker)
         self.assertIsNotNone(narrator_announcement)
         self.assertEqual(narrator, "Unknown")
-        self.assertEqual(backend.prepare_calls[-1], ("Narrator", "Unknown."))
+        self.assertEqual(backend.prepare_calls[-1], ("Narrator", "Unknown:"))
 
     def test_fallback_role_mode_announces_only_bound_generated_narrator_roles(self):
         backend = RecordingAnnouncementBackend()
@@ -9105,13 +9105,13 @@ class MainTest(unittest.TestCase):
         self.assertEqual(
             backend.prepare_calls,
             [
-                ("Narrator", "Poacher I."),
-                ("Narrator", "Poacher I."),
-                ("Narrator", "Unknown."),
+                ("Narrator", "Poacher I:"),
+                ("Narrator", "Poacher I:"),
+                ("Narrator", "Unknown:"),
                 ("Narrator", "Fallback line."),
-                ("Narrator", "Aderyn."),
+                ("Narrator", "Aderyn:"),
                 ("Narrator", "Fallback line."),
-                ("Narrator", "Unknown."),
+                ("Narrator", "Unknown:"),
             ],
         )
 
@@ -9187,7 +9187,7 @@ class MainTest(unittest.TestCase):
                     self.assertEqual(announcement is not None, expected is not None)
                     if expected is not None:
                         self.assertEqual(
-                            backend.prepare_calls[-1], ("Narrator", f"{expected}.")
+                            backend.prepare_calls[-1], ("Narrator", f"{expected}:")
                         )
 
     def test_failed_speaker_announcement_does_not_skip_dialogue(self):
@@ -9229,9 +9229,9 @@ class MainTest(unittest.TestCase):
         self.assertEqual(
             backend.play_calls,
             [
-                ("Narrator", "Rhiannon."),
+                ("Narrator", "Rhiannon:"),
                 ("Rhiannon", "Line."),
-                ("Narrator", "Rhiannon."),
+                ("Narrator", "Rhiannon:"),
                 ("Rhiannon", "Next line."),
             ],
         )

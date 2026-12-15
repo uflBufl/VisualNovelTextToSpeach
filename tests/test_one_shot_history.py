@@ -243,7 +243,7 @@ class OneShotHistoryTests(unittest.TestCase):
         reader = controller.live_reader
         text = "Only this dialogue belongs in history."
         announcement = LiveTTSRoute(
-            backend.prepare_playback("Narrator", "Marcus."),
+            backend.prepare_playback("Narrator", "Marcus:"),
             AudioRouteTrace(
                 None,
                 "live-accessibility-announcement",
@@ -292,7 +292,7 @@ class OneShotHistoryTests(unittest.TestCase):
         playback.run_next()
         self.assertEqual(
             before,
-            [(("Narrator", "Marcus."), False, []), (("Marcus", text), False, [])],
+            [(("Narrator", "Marcus:"), False, []), (("Marcus", text), False, [])],
         )
         self.assertEqual(
             spoken,

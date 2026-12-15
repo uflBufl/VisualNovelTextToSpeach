@@ -333,10 +333,11 @@ class ZonosWorkerTests(unittest.TestCase):
         self.assertEqual(backend.generation_profile, "stable")
         self.assertFalse(backend.set_generation_profile("default"))
         self.assertTrue(backend.capabilities.streaming)
-        announcement = backend.prepare_speaker_announcement("Unknown.").payload
+        announcement = backend.prepare_speaker_announcement("Unknown").payload
+        self.assertEqual(announcement.text, "Unknown:")
         self.assertEqual(announcement.voice, "Narrator")
         self.assertEqual(announcement.generation_profile, ZONOS_ANNOUNCEMENT_PROFILE)
-        dialogue = backend.prepare_playback("Narrator", "Unknown.").payload
+        dialogue = backend.prepare_playback("Narrator", "Unknown:").payload
         self.assertEqual(dialogue.generation_profile, "stable")
         backend.runtime_root = Path("runtime")
         self.assertFalse(backend._json_worker_options()["allow_download"])

@@ -8,7 +8,6 @@ from typing import Any, ClassVar, Protocol, cast
 import numpy as np
 
 from vntts.authoring.audio_events import fish_audio_event_text
-from vntts.document_identity import canonical_document_sha256
 from vntts.fish_batch import FISH_BASE_BATCH_SIZE, FISH_MAX_BATCH_SIZE
 from vntts.fish_context import validate_fish_instruction
 from vntts.fish_model import (
@@ -146,33 +145,6 @@ class FishVoiceRouterBase(MossTTSVoiceRouterBackend):
             reference_transcript=transcript,
         )
         return _MossVoiceConditioning(voice_key, source, identity, transcript)
-
-    def _persistent_conditioning_key(
-        self,
-        conditioning: _MossVoiceConditioning,
-        text: str,
-        *,
-        seed: int | None = None,
-        generation_profile: str | None = None,
-        generation_options: Mapping[str, float] | None = None,
-    ) -> str:
-        assert conditioning.source is not None
-        voice_and_text_key = self._persistent_cache_key(
-            conditioning.cache_identity,
-            text,
-            conditioning.source,
-            seed=seed,
-            generation_profile=generation_profile,
-            generation_options=generation_options,
-        )
-        if conditioning.instruction is None:
-            return voice_and_text_key
-        return canonical_document_sha256(
-            {
-                "synthesis_key": voice_and_text_key,
-                "instruction": conditioning.instruction,
-            }
-        )
 
     def _prepare_request(self, request: SynthesisRequest) -> MossTTSPreparedSpeech:
         prepared = super()._prepare_request(request)

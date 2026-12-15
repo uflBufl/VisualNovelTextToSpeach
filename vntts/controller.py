@@ -6401,19 +6401,17 @@ class AppController:
                 self.last_visible_speaker_key = speaker_key
                 return None, None
             backend = getattr(self.speech_backend, "live_backend", self.speech_backend)
-            text = f"{announcement_speaker}."
-            arguments: tuple[str, ...]
-            if getattr(backend, "name", None) == "zonos3-mini":
-                prepare = getattr(backend, "prepare_speaker_announcement", None)
-                arguments = (text,)
+            label = announcement_speaker.rstrip(" .,:;!?…") or announcement_speaker
+            prepare_name = getattr(backend, "prepare_speaker_announcement", None)
+            if callable(prepare_name):
+                prepared = prepare_name(label)
             else:
                 prepare = getattr(backend, "prepare_playback", None)
-                arguments = ("Narrator", text)
-            if not callable(prepare):
-                raise TypeError(
-                    "Live backend does not implement typed speaker announcements"
-                )
-            prepared = prepare(*arguments)
+                if not callable(prepare):
+                    raise TypeError(
+                        "Live backend does not implement typed speaker announcements"
+                    )
+                prepared = prepare("Narrator", f"{label}:")
             if not isinstance(prepared, PreparedPlayback):
                 raise TypeError("Live backend returned an untyped speaker announcement")
             prepared = replace(prepared, speaker_announcement=True)
@@ -6425,10 +6423,10 @@ class AppController:
             "setting-enabled",
             self._voice_reference_identifier("Narrator", payload),
             None,
-            "speaker-announcement-v1",
+            "speaker-announcement-v2",
             chunk_id=f"{chunk.chunk_id or chunk.generation}:speaker-announcement",
             chunk_ordinal=0,
-            chunk_characters=len(announcement_speaker) + 1,
+            chunk_characters=len(label),
         )
         try:
             self.route_trace_handler(trace)

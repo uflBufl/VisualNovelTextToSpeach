@@ -26,6 +26,7 @@ from vntts.audio_output import (
     sanitize_playback_audio,
     stream_underflowed,
 )
+from vntts.document_identity import canonical_document_sha256
 from vntts.numeric_values import optional_finite_number
 from vntts.playback import (
     PlaybackOutcome,
@@ -85,6 +86,8 @@ ProgressCallback = Callable[[int, int, str], object]
 Clock = Callable[[], float]
 AudioArray: TypeAlias = NDArray[np.float32]
 _CacheKey = TypeVar("_CacheKey")
+
+MOSS_ANNOUNCEMENT_INSTRUCTION = "Calm audiobook narration."
 
 
 def _read_cached_audio(
@@ -313,6 +316,7 @@ class MossTTSPreparedSpeech:
     generation_profile: str = "stable"
     generation_options: tuple[tuple[str, float], ...] = ()
     cache_policy: SynthesisCachePolicy = SynthesisCachePolicy.USE
+    instruction: str | None = None
 
 
 default_moss_tts_model = "shraey/MOSS-TTS-Local-Transformer-v1.5-MLX-int8"
@@ -2188,6 +2192,7 @@ class MossTTSVoiceRouterBackend:
             profile,
             tuple(sorted(generation_options.items())),
             cache_policy,
+            instruction=conditioning.instruction,
         )
 
     def _render_prepared(
@@ -2363,6 +2368,9 @@ class MossTTSVoiceRouterBackend:
             random_module = getattr(self._mlx, "random")
             seed = getattr(random_module, "seed")
             seed(prepared.seed)
+        options: dict[str, object] = dict(prepared.generation_options)
+        if prepared.instruction is not None:
+            options["instruction"] = prepared.instruction
         return self.model.generate(
             text=prepared.text,
             prompt_audio_codes=prepared.prompt_audio_codes,
@@ -2373,7 +2381,7 @@ class MossTTSVoiceRouterBackend:
             do_sample=True,
             streaming_first_chunk_frames=self.streaming_first_chunk_frames,
             streaming_interval=self.streaming_interval,
-            **dict(prepared.generation_options),
+            **options,
         )
 
     def speak(
@@ -2798,7 +2806,10 @@ class MossTTSVoiceRouterBackend:
         self, request: SynthesisRequest
     ) -> _MossVoiceConditioning:
         conditioning = self._resolve_conditioning(request.voice)
-        if self.name == "fish-s2-pro":
+        if self.name == "fish-s2-pro" or (
+            self.name == "moss-tts"
+            and request.instruction == MOSS_ANNOUNCEMENT_INSTRUCTION
+        ):
             return replace(conditioning, instruction=request.instruction)
         if request.instruction is not None:
             raise TTSConfigurationError("Scene instructions require Fish S2 Pro")
@@ -2819,13 +2830,21 @@ class MossTTSVoiceRouterBackend:
         generation_options: Mapping[str, float] | None = None,
     ) -> str:
         assert conditioning.source is not None
-        return self._persistent_cache_key(
-            conditioning.voice_key,
+        voice_and_text_key = self._persistent_cache_key(
+            conditioning.cache_identity,
             text,
             conditioning.source,
             seed=seed,
             generation_profile=generation_profile,
             generation_options=generation_options,
+        )
+        if conditioning.instruction is None:
+            return voice_and_text_key
+        return canonical_document_sha256(
+            {
+                "synthesis_key": voice_and_text_key,
+                "instruction": conditioning.instruction,
+            }
         )
 
     def _resolve_prompt_codes(self, character: str) -> tuple[str, object]:

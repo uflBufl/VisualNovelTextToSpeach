@@ -19,7 +19,11 @@ from vntts.live import SpeechChunk
 from vntts.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.services.tts_engine import TTSConfigurationError, TTSSynthesisError
 from vntts.settings import AppSettings
-from vntts.speech_backend import SpeechBackendCapabilities
+from vntts.speech_backend import (
+    MOSS_ANNOUNCEMENT_INSTRUCTION,
+    SpeechBackendCapabilities,
+)
+from vntts.speech_worker import IsolatedSpeechBackend, _synthesis_request_from_document
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 
@@ -177,6 +181,50 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
             object(), None, None, None, "live:pocket-tts"
         )
         return controller
+
+    def test_audiobook_cue_is_separate_from_spoken_text_and_dialogue(self):
+        for name in ("fish-s2-pro", "moss-tts", "pocket-tts", "zonos3-mini"):
+            with self.subTest(backend=name):
+                controller = self.announcement_controller()
+                worker = IsolatedSpeechBackend(
+                    name, CharacterVoiceRegistry(), defer_startup=True
+                )
+                self.addCleanup(worker.shutdown)
+                controller.speech_backend.live_backend = worker
+                route, speaker = controller._prepare_speaker_announcement(
+                    SpeechChunk(1, "Poacher I", "Stay here.", ordinal=1),
+                    PreparedPlayback(object(), None, None, None, "generated"),
+                )
+                self.assertEqual(speaker, "Poacher I")
+                payload = route.prepared.payload
+                expected = {"pocket-tts": "Poacher I...", "moss-tts": "Poacher I."}.get(
+                    name, "Poacher I:"
+                )
+                self.assertEqual(payload.text, expected)
+                self.assertEqual(route.trace.chunk_characters, len(speaker))
+                self.assertEqual(payload.voice, "Narrator")
+                request = _synthesis_request_from_document(
+                    dict(
+                        voice=payload.voice,
+                        text=payload.text,
+                        generation_profile=payload.generation_profile,
+                        cache_policy=payload.cache_policy.value,
+                        instruction=payload.instruction,
+                    ),
+                    name,
+                )
+                if name == "moss-tts":
+                    self.assertEqual(request.instruction, MOSS_ANNOUNCEMENT_INSTRUCTION)
+                    self.assertEqual(request.instruction, "Calm audiobook narration.")
+                elif name == "fish-s2-pro":
+                    self.assertIn("audiobook", request.instruction)
+                    self.assertIn("continuing intonation", request.instruction)
+                else:
+                    self.assertIsNone(request.instruction)
+                ordinary = worker.prepare_playback("Narrator", "Stay here.").payload
+                self.assertEqual(ordinary.text, "Stay here.")
+                self.assertIsNone(ordinary.instruction)
+                self.assertIsNone(worker.process)
 
     def test_only_the_separate_name_route_trims_silence(self):
         controller = self.announcement_controller()

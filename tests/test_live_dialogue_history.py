@@ -192,7 +192,7 @@ class LiveDialogueHistoryTest(unittest.TestCase):
 
         self.backend.play_prepared = playback
         self.assertFalse(self.controller._play_live_chunk(chunk, prepared))
-        self.assertEqual(played, ["Ada.", chunk.text])
+        self.assertEqual(played, ["Ada:", chunk.text])
         self.assertEqual(self.texts(), [])
 
 
