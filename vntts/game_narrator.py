@@ -269,7 +269,6 @@ def game_character_inventory_plan(
             if reference.collection_title
             else (),
             candidate_origin="story_line_route",
-            reference_transcript=reference.transcript,
         )
         for reference in session.references
     )
@@ -306,7 +305,6 @@ def game_character_inventory_plan(
             selected,
             source_speaker=actual.source_speaker,
             reference_sha256s=actual.reference_sha256s,
-            reference_transcript=actual.reference_transcript,
             first_reference_duration_seconds=actual.first_reference_duration_seconds,
         )
         group = replace(
@@ -392,6 +390,24 @@ def merge_voice_plans(primary: VoicePlan, *others: VoicePlan) -> VoicePlan:
                     == sorted(existing.source_line_ids)
                 )
                 if same_origin or same_audio or same_game_reference:
+                    # The library copy can predate subtitle or source metadata.
+                    # Recover the cue without treating its text as verified speech.
+                    if (
+                        candidate.candidate_origin != "saved"
+                        and candidate.source_excerpts
+                        and candidate.source_bank
+                        and candidate.source_line_ids
+                        and existing.source_bank in (None, candidate.source_bank)
+                        and existing.source_line_ids in ((), candidate.source_line_ids)
+                        and existing.source_excerpts in ((), candidate.source_excerpts)
+                    ):
+                        existing = replace(
+                            existing,
+                            source_excerpts=candidate.source_excerpts,
+                            source_bank=candidate.source_bank,
+                            source_line_ids=candidate.source_line_ids,
+                        )
+                        candidates[index] = existing
                     # The imported WAV can arrive before its exact game transcript.
                     # Keep the original route and any explicitly chosen text (even
                     # an empty string). A saved voice is a separate user decision.
@@ -569,6 +585,8 @@ def bind_voice_library_selection(
     rollback: VoiceBindingRollback | None = None,
     reference_transcript: str | None = None,
     source_excerpts: Sequence[str] = (),
+    source_line_ids: Sequence[str] = (),
+    source_bank: str | None = None,
     expected_reference_sha256s: tuple[str, ...] | None = None,
     plan: VoicePlan | None = None,
 ) -> AppSettings:
@@ -618,6 +636,8 @@ def bind_voice_library_selection(
         evidence={"selected_character": character},
         reference_transcript=reference_transcript,
         source_excerpts=source_excerpts,
+        source_line_ids=source_line_ids,
+        source_bank=source_bank,
         algorithm="voice-picker-v1",
         rollback=rollback,
         expected_reference_sha256s=tuple(checked_sha256s),

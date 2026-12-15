@@ -96,6 +96,10 @@ from vntts.pregeneration_voices import (
     voice_catalog_for_manifest,
 )
 from vntts.qt_audio import QtPcmPlayer
+from vntts.reference_transcripts import (
+    TRANSCRIPT_BACKENDS,
+    resolve_candidate_transcript,
+)
 from vntts.role_portrait import role_portrait, role_portraits
 from vntts.section_button import FlatButton
 from vntts.settings import AppSettings
@@ -1334,6 +1338,29 @@ class GameNarratorDialog(QDialog):
                 )
                 or voice_source_label(candidate.source_character)
             )
+        if (
+            plan is not None
+            and plan.synthesis_backend in TRANSCRIPT_BACKENDS
+            and plan.voice_manifest
+        ):
+            group = plan.groups[0]
+            current = group.candidates[0]
+            if current.source_excerpts and current.reference_transcript is None:
+                registry = voice_catalog_for_manifest(
+                    plan.voice_manifest, plan
+                ).registry
+
+                def original() -> bytes:
+                    voice = registry.resolve_source(current.source_id)
+                    if voice is None:
+                        raise ValueError("Current recording is unavailable")
+                    return read_voice_reference_bytes(voice, voice.references[0])
+
+                resolved = resolve_candidate_transcript(
+                    current, original, cancellation=self.cancellation
+                )
+                group = replace(group, candidates=(resolved,), candidate_inventory=())
+                plan = replace(plan, groups=(group,))
         self._check_current_voice_authority(authorities)
         if plan is None:
             raise ValueError("The current voice is unavailable. Choose a voice above.")
@@ -1767,17 +1794,9 @@ class GameNarratorDialog(QDialog):
             COMPARISON_PREVIEW_TEXT,
             voice.reference_transcript,
         )
-        evidence = binding.provenance.get("evidence") if binding is not None else None
-        excerpts = (
-            evidence.get("source_excerpts") if isinstance(evidence, dict) else None
-        )
-        if (
-            isinstance(excerpts, list)
-            and excerpts
-            and all(isinstance(value, str) for value in excerpts)
-        ):
+        if binding is not None:
             group = plan.groups[0]
-            candidate = replace(group.candidates[0], source_excerpts=tuple(excerpts))
+            candidate = group.candidates[0].with_binding(binding)
             plan = replace(plan, groups=(replace(group, candidates=(candidate,)),))
         return plan
 
@@ -2260,6 +2279,8 @@ class GameNarratorDialog(QDialog):
                 rollback=self._voice_binding_rollback,
                 reference_transcript=candidate.reference_transcript,
                 source_excerpts=candidate.source_excerpts,
+                source_line_ids=candidate.source_line_ids,
+                source_bank=candidate.source_bank,
                 expected_reference_sha256s=candidate.reference_sha256s,
                 plan=plan,
             )

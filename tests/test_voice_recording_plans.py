@@ -113,6 +113,25 @@ class VoiceRecordingPlansTest(unittest.TestCase):
             ["First words.", "Other words."],
         )
 
+    def test_duplicate_game_recording_supplies_subtitle_without_overwriting_edit(self):
+        game = self.candidate(
+            "character:game",
+            source_bank="same.bnk",
+            source_line_ids=("line:1",),
+            source_excerpts=("A displayed subtitle.",),
+        )
+        for text in (None, "", "Edited words."):
+            saved = self.candidate(
+                "character:library", candidate_origin="saved", reference_transcript=text
+            )
+            plan = merge_voice_plans(self.plan(saved), self.plan(game))
+            (merged,) = plan.groups[0].candidates
+            self.assertEqual(merged.source_id, saved.source_id)
+            self.assertEqual(merged.reference_transcript, text)
+            self.assertEqual(merged.source_excerpts, game.source_excerpts)
+            self.assertEqual(merged.source_bank, game.source_bank)
+            self.assertEqual(merged.source_line_ids, game.source_line_ids)
+
     def test_merge_recovers_exact_recording_words_without_overriding_saved_choices(
         self,
     ):

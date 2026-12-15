@@ -458,94 +458,162 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.assertFalse(panel.current_voice_box.isHidden())
             self.assertFalse(panel.matches_saved_voice(panel._current_entry()[0]))
 
-    def test_subtitle_only_reference_stays_visible_without_filling_transcript(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            plan, group, _manifest = ambiguous_fixture(root)
-            subtitle = "A sentence from the game."
-            candidate = replace(
-                group.candidates[0],
-                source_excerpts=(subtitle,),
-                reference_transcript=None,
-            )
-            group = replace(
-                group, candidates=(candidate,), candidate_inventory=(candidate,)
-            )
-            plan = replace(plan, groups=(group,), synthesis_backend="fish-s2-pro")
-            service, player, pool = Mock(), Mock(), ManualThreadPool()
-            service.generate.return_value = generated_preview(root)
-            panel = VoiceAuditionPanel(
-                Mock(), preview_service=service, player=player, thread_pool=pool
-            )
-            self.addCleanup(panel.deleteLater)
-            self.addCleanup(panel.shutdown)
-            panel.start(plan, group_id=group.group_id)
+    def test_immediate_preview_waits_for_selected_subtitle_without_an_extra_editor(
+        self,
+    ):
+        with (
+            TemporaryDirectory() as directory,
+            patch("vntts.reference_transcripts.cached_observation") as cached,
+        ):
+            panel, pool, service = self._draft_panel(Path(directory), subtitles=True)
+            selected = panel._current_entry()[0]
+            subtitle = selected.source_excerpts[0]
+            cached.return_value = subtitle.lower().rstrip(".")
+            panel.a_play.click()
+            cached.assert_not_called()
+            self.assertEqual(len(pool.tasks), 1)
+            self.assertEqual(panel.a_reason.text(), f"Game subtitle\n{subtitle}")
+            self.assertTrue(panel.reference_transcript.isHidden())
+            self.finish_task(pool.tasks.pop(0))
+            service.reference_audio.assert_not_called()
+            cached.assert_called_once_with(selected.reference_sha256s[0])
             self.assertEqual(panel.a_reason.text(), f"Game subtitle\n{subtitle}")
             self.assertFalse(panel.a_reason.isHidden())
             self.assertTrue(panel.reference_transcript.isHidden())
             self.assertTrue(panel.reference_transcript_label.isHidden())
-            self.assertTrue(panel.a_original.isEnabled())
+            self.assertTrue(panel.add_reference_transcript.isHidden())
+            self.assertEqual(
+                panel.reference_model.horizontalHeaderItem(ReferenceColumn.TEXT).text(),
+                "Game subtitle",
+            )
+            self.finish_task(pool.tasks.pop(0))
+            preview = service.generate.call_args.args[1]
+            self.assertEqual(preview.candidates[0].reference_transcript, subtitle)
+            self.assertEqual(
+                preview.candidate_inventory[0].reference_transcript, subtitle
+            )
+            self.assertIsNone(preview.candidate_inventory[1].reference_transcript)
+            panel.player.play_bytes.assert_called_once()
+
+    def test_immediate_save_uses_spoken_words_from_deferred_reference(self):
+        with (
+            TemporaryDirectory() as directory,
+            patch(
+                "vntts.reference_transcripts.get_local_data_directory",
+                return_value=Path(directory),
+            ),
+            patch(
+                "vntts.reference_transcripts.ReferenceTranscriber.recognize"
+            ) as recognize,
+        ):
+            defer = Mock(side_effect=lambda plan, group, *_args, **_kw: (plan, group))
+            panel, pool, service = self._draft_panel(
+                Path(directory), deferred=defer, subtitles=True, backend="qwen-tts"
+            )
+            selected = panel._current_entry()[0]
+            self.assertFalse(selected.reference_sha256s)
+            spoken = "Something else entirely."
+            recognize.return_value = spoken
+            panel.a_use.click()
+            self.assertEqual(len(pool.tasks), 1)
+            defer.assert_not_called()
+            recognize.assert_not_called()
+            self.finish_task(pool.tasks.pop(0))
+            recognize.assert_called_once_with(
+                service.reference_audio.return_value.payload, ANY
+            )
+            self.assertFalse(defer.call_args.kwargs["for_cloning"])
+            self.assertEqual(defer.call_args.args[2], selected.source_id)
+            self.assertEqual(
+                panel.a_reason.text(), f"Game subtitle\n{selected.source_excerpts[0]}"
+            )
+            self.assertEqual(panel.reference_transcript.toPlainText(), spoken)
+            self.assertFalse(panel.reference_transcript.isHidden())
+            self.finish_task(pool.tasks.pop(0))
+            ((saved, source),) = panel.decisions.remember_many.call_args.args[0]
+            self.assertEqual(source, selected.source_id)
+            self.assertEqual(saved.candidate_inventory[0].reference_transcript, spoken)
+            service.generate.assert_not_called()
+
+    def test_manual_transcript_or_clear_survives_switch_and_late_resolution(self):
+        for edit in ("", "Corrected words."):
+            with (
+                self.subTest(edit=edit),
+                TemporaryDirectory() as directory,
+                patch(
+                    "vntts.pregeneration_audition_ui.resolve_candidate_transcript"
+                ) as resolve,
+            ):
+                panel, pool, service = self._draft_panel(
+                    Path(directory), subtitles=True
+                )
+                first = panel._current_entry()[0]
+                resolve.return_value = replace(
+                    first, reference_transcript="Actual words."
+                )
+                self.finish_task(pool.tasks.pop(0))
+                self.assertTrue(panel.reference_transcript.isEnabled())
+                panel.reference_transcript.setPlainText(edit)
+                select_reference(panel, 1)
+                second = panel._current_entry()[0]
+                resolve.return_value = replace(
+                    second, reference_transcript="Stale words."
+                )
+                panel.a_use.click()
+                select_reference(panel, 0)
+                self.finish_task(pool.tasks.pop(0))
+                self.assertTrue(resolve.call_args.kwargs["cancellation"].is_set())
+                self.assertEqual(pool.tasks, [])
+                self.assertEqual(
+                    panel.a_reason.text(), f"Game subtitle\n{first.source_excerpts[0]}"
+                )
+                self.assertEqual(panel.reference_transcript.isHidden(), not edit)
+                self.assertEqual(panel.reference_transcript.toPlainText(), edit)
+                self.assertTrue(panel.add_reference_transcript.isHidden())
+                self.assertTrue(panel.a_use.isEnabled())
+                panel.a_use.click()
+                self.finish_task(pool.tasks.pop(0))
+                ((saved, source),) = panel.decisions.remember_many.call_args.args[0]
+                self.assertEqual(source, first.source_id)
+                self.assertEqual(saved.candidates[0].reference_transcript, edit)
+                service.generate.assert_not_called()
+
+    def test_stopped_preview_is_not_resumed_after_transcription(self):
+        with (
+            TemporaryDirectory() as directory,
+            patch(
+                "vntts.pregeneration_audition_ui.resolve_candidate_transcript"
+            ) as resolve,
+        ):
+            panel, pool, service = self._draft_panel(Path(directory), subtitles=True)
+            selected = panel._current_entry()[0]
+            resolve.return_value = replace(
+                selected, reference_transcript="Actual words."
+            )
+            panel.a_play.click()
             panel.a_play.click()
             self.finish_task(pool.tasks.pop(0))
-            self.assertIsNone(
-                service.generate.call_args.args[1].candidates[0].reference_transcript
-            )
-            self.assertTrue(panel.add_reference_transcript.isHidden())
-            self.assertEqual(panel.reference_transcript.toPlainText(), "")
-            self.assertIsNone(
-                panel.current_selection[1].candidates[0].reference_transcript
-            )
+            self.assertEqual(pool.tasks, [])
+            self.assertTrue(panel.a_play.isEnabled())
+            self.assertTrue(panel.a_use.isEnabled())
+            service.generate.assert_not_called()
 
-    def test_game_text_survives_transcript_clear_and_reference_switch(self):
-        for backend in ("qwen-tts", "fish-s2-pro"):
-            with self.subTest(backend=backend), TemporaryDirectory() as directory:
-                plan, group, _manifest = ambiguous_fixture(Path(directory))
-                plan, group = with_second_candidate(plan, group)
-                subtitle = "The complete game line."
-                candidates = (
-                    replace(
-                        group.candidates[0],
-                        source_excerpts=(subtitle,),
-                        reference_transcript=subtitle,
-                    ),
-                    replace(
-                        group.candidates[1],
-                        source_excerpts=("Another game line.",),
-                        reference_transcript="Exact recorded words.",
-                    ),
-                )
-                group = replace(
-                    group, candidates=candidates, candidate_inventory=candidates
-                )
-                panel = VoiceAuditionPanel(
-                    Mock(), preview_service=Mock(), thread_pool=ManualThreadPool()
-                )
-                self.addCleanup(panel.deleteLater)
-                self.addCleanup(panel.shutdown)
-                panel.start(
-                    replace(plan, groups=(group,), synthesis_backend=backend),
-                    group_id=group.group_id,
-                )
-                self.assertEqual(panel.reference_transcript.toPlainText(), subtitle)
-                self.assertFalse(panel.reference_transcript.isHidden())
-                self.assertIn("Game subtitle", panel.reference_transcript_label.text())
-                self.assertTrue(panel.a_reason.isHidden())
-                panel.reference_transcript.clear()
-                self.assertEqual(panel.a_reason.text(), f"Game subtitle\n{subtitle}")
-                self.assertFalse(panel.a_reason.isHidden())
-                select_reference(panel, 1)
-                self.assertEqual(
-                    panel.a_reason.text(), "Game subtitle\nAnother game line."
-                )
-                self.assertEqual(
-                    panel.reference_transcript.toPlainText(), "Exact recorded words."
-                )
-                select_reference(panel, 0)
-                self.assertEqual(panel.a_reason.text(), f"Game subtitle\n{subtitle}")
-                self.assertFalse(panel.a_reason.isHidden())
-                self.assertTrue(panel.reference_transcript.isHidden())
-                self.assertTrue(panel.add_reference_transcript.isHidden())
-                self.assertEqual(panel._current_entry()[0].reference_transcript, "")
+    def test_reference_read_failure_leaves_subtitle_and_actions_available(self):
+        with (
+            TemporaryDirectory() as directory,
+            patch(
+                "vntts.pregeneration_audition_ui.resolve_candidate_transcript",
+                side_effect=ValueError("internal detail"),
+            ),
+        ):
+            panel, pool, _ = self._draft_panel(Path(directory), subtitles=True)
+            subtitle = panel._current_entry()[0].source_excerpts[0]
+            self.finish_task(pool.tasks.pop(0))
+            self.assertEqual(panel.a_reason.text(), f"Game subtitle\n{subtitle}")
+            self.assertTrue(panel.reference_transcript.isHidden())
+            self.assertTrue(panel.a_play.isEnabled())
+            self.assertTrue(panel.a_use.isEnabled())
+            self.assertNotIn("internal detail", panel.status.toPlainText())
 
     def test_unknown_reference_text_is_optional_for_transcript_backends_only(self):
         for backend in ("qwen-tts", "fish-s2-pro", "pocket-tts", "moss-tts"):
@@ -582,12 +650,25 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                     self.assertIn("Transcript unavailable", panel.a_reason.text())
                 self.assertIsNone(panel._current_entry()[0].reference_transcript)
 
-    def _draft_panel(self, root, *, deferred=None):
+    def _draft_panel(
+        self, root, *, deferred=None, subtitles=False, backend="fish-s2-pro"
+    ):
         plan, group, manifest = ambiguous_fixture(root)
         plan, group = with_second_candidate(plan, group)
-        plan = replace(
-            plan, synthesis_backend="fish-s2-pro", deferred_reference=deferred
-        )
+        if subtitles:
+            candidates = tuple(
+                replace(
+                    candidate,
+                    source_excerpts=(f"Game line {index}.",),
+                    reference_sha256s=() if deferred else candidate.reference_sha256s,
+                )
+                for index, candidate in enumerate(group.candidates)
+            )
+            group = replace(
+                group, candidates=candidates, candidate_inventory=candidates
+            )
+            plan = replace(plan, groups=(group,))
+        plan = replace(plan, synthesis_backend=backend, deferred_reference=deferred)
         service = Mock(spec=VoiceAuditionPreviewService)
         path = manifest.parent / "references" / "rhiannon.wav"
         service.reference_audio.return_value = VoiceAuditionReference(
@@ -663,7 +744,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                     return "Stale words"
 
                 with patch(
-                    "vntts.pregeneration_audition.ReferenceTranscriber.draft",
+                    "vntts.reference_transcripts.ReferenceTranscriber.draft",
                     side_effect=finish_late,
                 ):
                     panel.add_reference_transcript.click()
@@ -681,7 +762,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
         with (
             TemporaryDirectory() as directory,
             patch(
-                "vntts.pregeneration_audition.ReferenceTranscriber.draft",
+                "vntts.reference_transcripts.ReferenceTranscriber.draft",
                 side_effect=RuntimeError("internal detail"),
             ),
             self.assertLogs("vntts.async_ui", level="ERROR"),

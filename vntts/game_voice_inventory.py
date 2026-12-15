@@ -544,6 +544,7 @@ class GameVoiceReferenceSession:
             "source_sha256": hashlib.sha256(payload).hexdigest(),
             "media_id": media_id,
             "line_ids": list(reference.line_ids),
+            "subtitle": reference.transcript,
             "decode_version": REFERENCE_DECODE_VERSION,
             "admission_policy": self.admission_policy,
         }
@@ -564,7 +565,6 @@ class GameVoiceReferenceSession:
             "aliases": [],
             "references": ["reference.wav"],
             "vntts.source_character": reference.character,
-            "vntts.reference_transcript": reference.transcript,
             "vntts.game_reference": evidence,
         }
         expected = {"version": 2, "voices": [voice]}

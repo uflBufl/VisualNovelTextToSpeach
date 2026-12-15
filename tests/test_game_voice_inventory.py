@@ -211,7 +211,9 @@ class GameVoiceReferenceSessionTest(unittest.TestCase):
             )
             (voice,) = CharacterVoiceRegistry.from_file(manifest).unique_voices()
             self.assertEqual(voice.source_character, "Rhiannon")
-            self.assertEqual(voice.reference_transcript, self.text)
+            self.assertIsNone(voice.reference_transcript)
+            saved = json.loads(manifest.read_text())["voices"][0]
+            self.assertEqual(saved["vntts.game_reference"]["subtitle"], self.text)
             self.assertEqual(
                 CharacterVoiceRegistry.from_file(manifest).resolve_source(
                     reference.source_id

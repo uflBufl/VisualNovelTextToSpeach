@@ -2504,6 +2504,17 @@ def _voice_choice(
         raise PregenerationQueueError(
             f"The selected voice reference changed for {group.character}"
         )
+    selected = (
+        group.narrator_candidate
+        if group.route in {"narrator", "needs-audition"}
+        else group.candidates_by_source.get(source_id)
+    )
+    if selected is not None and selected.reference_transcript is not None:
+        voice = replace(
+            voice,
+            reference_transcript=selected.reference_transcript or None,
+            pending_subtitles=None,
+        )
     return (voice, group.reference_sha256s, voice.speaker)
 
 

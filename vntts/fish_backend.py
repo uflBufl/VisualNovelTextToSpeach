@@ -134,7 +134,7 @@ class FishVoiceRouterBase(MossTTSVoiceRouterBackend):
             and voice.references
             and Path(voice.references[0]).expanduser().resolve() == source
         ):
-            transcript = (voice.reference_transcript or "").strip() or None
+            transcript = (voice.conditioning_transcript or "").strip() or None
         else:
             transcript = reference_transcript_for_source(self.registry, source)
         identity = self.persistent_cache_keys.key(

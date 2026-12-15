@@ -5,10 +5,11 @@ import re
 import stat
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
+from functools import cached_property
 from pathlib import Path, PurePosixPath
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from vntts_artifacts.voice_manifest import (
     VoiceManifestEntry,
@@ -35,6 +36,9 @@ from vntts.voice_library import (
     VoiceLibraryReadSnapshot,
     VoiceSelection,
 )
+
+if TYPE_CHECKING:
+    from vntts.reference_transcripts import ReferenceTranscriber
 
 default_voice_choice_id = "default"
 ZONOS_AUTO_SPEAKER = "ZONOS3-Mini default voice"
@@ -132,6 +136,35 @@ class CharacterVoice:
     reference_root: Path | None = None
     source_character: str | None = None
     reference_transcript: str | None = None
+    pending_subtitles: tuple[VoiceBinding, "ReferenceTranscriber"] | None = field(
+        default=None, repr=False, compare=False
+    )
+
+    @cached_property
+    def conditioning_transcript(self) -> str | None:
+        """Resolve an older or audio-only assignment only when it is actually read."""
+        if self.reference_transcript is not None or self.pending_subtitles is None:
+            return self.reference_transcript
+        from vntts.pregeneration_voices import (
+            VoiceCandidate,
+            _reference_duration_seconds,
+        )
+        from vntts.reference_transcripts import resolve_candidate_transcript
+
+        binding, transcriber = self.pending_subtitles
+        source = self.references[0]
+        candidate = VoiceCandidate(
+            self.character,
+            self.character,
+            self.speaker,
+            binding.source_sha256s,
+            first_reference_duration_seconds=_reference_duration_seconds(source),
+        ).with_binding(binding)
+        return resolve_candidate_transcript(
+            candidate,
+            lambda: read_voice_reference_bytes(self, source),
+            transcriber=transcriber,
+        ).reference_transcript
 
     @property
     def donor_name(self) -> str:
@@ -392,6 +425,11 @@ def voice_binding_source_id(binding: VoiceBinding | None) -> str | None:
     transcript = _binding_reference_transcript(binding)
     if transcript:
         identity.update(b"\0reference_transcript\0" + transcript.encode("utf-8"))
+    else:
+        evidence = binding.provenance.get("evidence")
+        if isinstance(evidence, dict) and evidence.get("reference_transcript") == "":
+            # A role with an explicit clear must not inherit another role's subtitle.
+            identity.update(b"\0reference_transcript\0")
     return f"character:voicelibrary{identity.hexdigest()[:16]}"
 
 
@@ -472,6 +510,8 @@ def remember_voice_binding(
     evidence: object | None = None,
     reference_transcript: str | None = None,
     source_excerpts: Sequence[str] = (),
+    source_line_ids: Sequence[str] = (),
+    source_bank: str | None = None,
     algorithm: str | None = None,
     only_if_unbound: bool = False,
     expected_binding: VoiceBinding | None = None,
@@ -544,8 +584,14 @@ def remember_voice_binding(
     }
     if source_excerpts:
         source_evidence["source_excerpts"] = list(source_excerpts)
+        if source_line_ids:
+            source_evidence["source_line_ids"] = list(source_line_ids)
+        if source_bank:
+            source_evidence["source_bank"] = source_bank
     if reference_transcript is not None:
         source_evidence["reference_transcript"] = reference_transcript.strip()
+        if method == "automatic":
+            source_evidence["reference_transcript_from_source"] = True
     elif voice.reference_transcript:
         source_evidence["reference_transcript"] = voice.reference_transcript
         source_evidence["reference_transcript_from_source"] = True
@@ -619,7 +665,7 @@ def registry_with_voice_library(
         for voice in registry.unique_voices()
     }
     _project_library_voices(library, archives, voices)
-    sources = _project_library_voices(library, bindings, voices)
+    sources = _project_library_voices(library, bindings, voices, backend=backend)
     if backend is not None:
         available = built_in_speakers(backend, model_name)
         # Custom Coqui models validate their named speakers against the loaded runtime.
@@ -687,8 +733,13 @@ def _project_library_voices(
     library: VoiceLibrary,
     bindings: tuple[VoiceBinding, ...],
     voices: dict[str, CharacterVoice],
+    *,
+    backend: str | None = None,
 ) -> dict[tuple[str, str | None], str]:
+    from vntts.reference_transcripts import TRANSCRIPT_BACKENDS, ReferenceTranscriber
+
     sources: dict[tuple[str, str | None], str] = {}
+    transcriber: ReferenceTranscriber | None = None
     for binding in bindings:
         key = (normalize_character_name(binding.role), binding.variant_key)
         if binding.route != "voice":
@@ -700,6 +751,16 @@ def _project_library_voices(
         if source_id is None:
             continue
         voice = recorded_library_voice(library, binding, source_id)
+        evidence = binding.provenance.get("evidence")
+        if (
+            backend in TRANSCRIPT_BACKENDS
+            and isinstance(evidence, dict)
+            and "reference_transcript" not in evidence
+            and evidence.get("source_excerpts")
+        ):
+            if transcriber is None:
+                transcriber = ReferenceTranscriber()
+            voice = replace(voice, pending_subtitles=(binding, transcriber))
         normalized_name = normalize_character_name(voice.character)
         # A current choice replaces a matching archive entry at the end.
         voices.pop(normalized_name, None)
@@ -1205,9 +1266,9 @@ def reference_transcript_for_source(
     ]
     preferred = [voice for voice in candidates if voice.speaker == voice_key]
     transcripts = {
-        voice.reference_transcript.strip()
+        transcript.strip()
         for voice in preferred or candidates
-        if voice.reference_transcript and voice.reference_transcript.strip()
+        if (transcript := voice.conditioning_transcript) and transcript.strip()
     }
     # Ambiguous metadata cannot safely condition an exact reference transcript.
     return next(iter(transcripts)) if len(transcripts) == 1 else None

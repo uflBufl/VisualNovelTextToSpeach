@@ -76,6 +76,32 @@ def normalize_speech_text(text: str) -> tuple[str, ...]:
     )
 
 
+def transcript_discrepancy(
+    expected: str, observed: str | None
+) -> dict[str, str | int | float | None]:
+    left = normalize_speech_text(expected)
+    right = normalize_speech_text(observed or "")
+    if not left or not right:
+        return {"status": "unknown", "token_edits": None, "edit_fraction": None}
+    edits = sum(
+        max(end - start, other_end - other_start)
+        for tag, start, end, other_start, other_end in SequenceMatcher(
+            None, left, right, autojunk=False
+        ).get_opcodes()
+        if tag != "equal"
+    )
+    fraction = edits / max(len(left), len(right))
+    return {
+        "status": "material"
+        if edits >= 3 and fraction >= 0.25
+        else "lexical_match"
+        if not edits
+        else "minor_or_uncertain",
+        "token_edits": edits,
+        "edit_fraction": fraction,
+    }
+
+
 def _protected_numbers(text: str) -> tuple[str, ...]:
     return tuple(
         match[0]

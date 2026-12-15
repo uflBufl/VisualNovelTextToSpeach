@@ -14,6 +14,7 @@ from vntts.pregeneration_voices import (
     VoiceCandidate,
     VoiceGroup,
     VoicePlan,
+    automatic_reference_candidates,
 )
 from vntts.preview_content_advisor import (
     PreviewContentAdvisor,
@@ -58,23 +59,28 @@ def qualify_story_references(
     """Keep character identity authoritative and checker failures unknown."""
     notify = progress or (lambda _message: None)
     selections: dict[str, str] = {}
-    total = sum(_automatic_group(group) for group in plan.groups)
+    groups = [
+        (group, candidates)
+        for group in plan.groups
+        if (
+            candidates := automatic_reference_candidates(
+                group.candidates, group.route, group.resolution
+            )
+        )
+    ]
+    total = len(groups)
     if total:
         notify(f"Checking automatic voice references. Characters: {total}.")
-    index = 0
     with open_preview_content_worker(content_advisor.root) as worker:
-        for group in plan.groups:
+        _check_cancelled(cancellation)
+        for index, (group, candidates) in enumerate(groups, start=1):
             _check_cancelled(cancellation)
-            if not _automatic_group(group):
-                continue
-            index += 1
             context = f"Checking voice {index} of {total}: {group.character}"
 
             def notify_group(message: str, context: str = context) -> object:
                 return notify(f"{context}. {message}")
 
             notify(context)
-            candidates = group.candidates[:3]
             baseline = candidates[0].source_id
             selections[group.group_id] = baseline
             if len(candidates) < 2 or plan.synthesis_language not in {
@@ -136,15 +142,6 @@ def qualify_story_references(
                 recommended_reference(candidates, checks) or baseline
             )
     return selections
-
-
-def _automatic_group(group: VoiceGroup) -> bool:
-    return bool(
-        group.candidates
-        and not group.resolution.startswith("saved-")
-        and group.route in {"voice", "needs-audition"}
-        and (group.route == "voice" or group.candidates[0].match_score >= 90)
-    )
 
 
 def _prepare_previews(

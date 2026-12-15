@@ -1690,6 +1690,34 @@ class GameNarratorTest(unittest.TestCase):
         self.assertTrue(panel.a_use.isEnabled())
         self.assertEqual(self.library.bindings(), before)
 
+    @patch(
+        "vntts.reference_transcripts.cached_observation", return_value="Stop the train!"
+    )
+    def test_current_story_voice_uses_resolved_speech_for_preview(self, _cached):
+        plan, group, _manifest = ambiguous_fixture(self.root / "current-reference")
+        candidate = replace(
+            group.candidate_inventory[0],
+            source_excerpts=("A complete line from the game.",),
+            reference_transcript=None,
+        )
+        group = replace(
+            group,
+            route="voice",
+            source_id=candidate.source_id,
+            candidates=(candidate,),
+            candidate_inventory=(candidate,),
+        )
+        plan = replace(plan, groups=(group,), synthesis_backend="fish-s2-pro")
+        dialog = self.editor(
+            settings=self.settings.updated(speech_backend="fish-s2-pro")
+        )
+        current, _, _ = dialog._resolve_current_voice(
+            dialog.settings_value, group.character, None, None, plan, group, None
+        )
+        source = current.groups[0].candidates_by_source[candidate.source_id]
+        self.assertEqual(source.reference_transcript, "Stop the train!")
+        self.assertEqual(source.source_excerpts, candidate.source_excerpts)
+
     def test_game_reference_text_survives_clearing_an_exact_transcript(self):
         subtitle = "A complete line from the game."
         plan, group, _manifest = ambiguous_fixture(self.root / "game-transcript")

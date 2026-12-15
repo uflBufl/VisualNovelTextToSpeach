@@ -2313,7 +2313,13 @@ class VoicePlanStoreTest(unittest.TestCase):
             self.assertEqual(selected.source_id, voice_binding_source_id(binding))
             self.assertEqual(selected.reference_sha256s, binding.source_sha256s)
 
-    def test_fish_replans_saved_player_and_narrator_with_current_reference_text(self):
+    @patch(
+        "vntts.reference_transcripts.cached_observation",
+        return_value="original line one",
+    )
+    def test_fish_replans_saved_player_and_narrator_with_current_reference_text(
+        self, _cached
+    ):
         for qualified, original in ((False, None), (True, "Previous transcript.")):
             with self.subTest(qualified=qualified), TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -2354,6 +2360,7 @@ class VoicePlanStoreTest(unittest.TestCase):
                     selected = plan.prepared_registry().resolve_source(group.source_id)
                     self.assertEqual(selected.reference_transcript, expected)
                     self.assertTrue(group.candidates[0].source_excerpts)
+                    expected = expected or "Original line 1."
                     self.assertEqual(group.candidates[0].reference_transcript, expected)
                     prepared = inputs.materialize(job, plan)
                     voices = CharacterVoiceRegistry.from_file(prepared.voice_manifest)
@@ -2372,6 +2379,62 @@ class VoicePlanStoreTest(unittest.TestCase):
                 del voice["vntts.reference_transcript"]
                 manifest.write_text(json.dumps(document))
                 self.assertNotEqual(prepare(None), updated)
+
+    @patch(
+        "vntts.reference_transcripts.cached_observation",
+        return_value="We must hurry now!",
+    )
+    def test_replan_preserves_distinct_transcripts_and_clear_on_the_same_recording(
+        self, _cached
+    ):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, jobs = self.create_fixture(root)
+            manifest = write_player_candidate_manifest(
+                root / "voices", job.story_index_sha256, quality_scores=(99,)
+            )
+            library = VoiceLibrary(root / "library")
+            registry = CharacterVoiceRegistry.from_file(manifest)
+            planner = VoicePlanStore(jobs, voice_library=library)
+            settings = AppSettings(speech_backend="fish-s2-pro", tts_model=MODEL_GGUF)
+            inputs = PregenerationInputStore(jobs)
+
+            def save(role, text):
+                remember_voice_binding(
+                    library,
+                    registry,
+                    role,
+                    "character:playercandidaterhiannon1",
+                    reference_transcript=text,
+                    source_excerpts=("Original line 1.",),
+                )
+
+            def prepare(expected):
+                plan = planner.create(job, settings, manifest_path=manifest)
+                group = next(g for g in plan.groups if g.character == "Rhiannon")
+                self.assertEqual(group.candidates[0].reference_transcript, expected)
+                binding = library.binding("Rhiannon")
+                self.assertEqual(
+                    binding.provenance["evidence"]["reference_transcript"], expected
+                )
+                prepared = inputs.materialize(job, plan)
+                voices = CharacterVoiceRegistry.from_file(prepared.voice_manifest)
+                self.assertEqual(
+                    voices.resolve("Rhiannon").reference_transcript, expected or None
+                )
+                self.assertEqual(
+                    voices.resolve("Narrator").reference_transcript, "Please hurry!"
+                )
+                return prepared.identity
+
+            save("Narrator", "Please hurry!")
+            prepare("We must hurry now!")
+            automatic = prepare("We must hurry now!")
+            save("Rhiannon", "Hurry now!")
+            edited = prepare("Hurry now!")
+            self.assertNotEqual(edited, automatic)
+            save("Rhiannon", "")
+            self.assertNotEqual(prepare(""), edited)
 
     def test_replanning_does_not_take_a_transcript_from_replaced_audio(self):
         with TemporaryDirectory() as directory:

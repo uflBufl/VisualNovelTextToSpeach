@@ -78,6 +78,11 @@ from vntts.pregeneration_setup import (
 )
 from vntts.preparation_catalog import PreparationCatalog, PreparationCatalogError
 from vntts.reference_quality import cloning_duration_rejection_reason
+from vntts.reference_transcripts import (
+    TRANSCRIPT_BACKENDS,
+    ReferenceTranscriber,
+    resolve_candidate_transcript,
+)
 from vntts.services.tts_engine import default_tts_profile, get_tts_profile
 from vntts.settings import AppSettings
 from vntts.story_voice_references import (
@@ -228,6 +233,17 @@ class _VoiceReferenceFacts:
                 ((path, library.root), fact)
                 for path, fact in library.validated_references.items()
             )
+        self.bindings = (
+            {
+                voice_binding_source_id(binding): binding
+                for binding in library.bindings()
+                if binding.source_sha256s
+            }
+            if library
+            else {}
+        )
+        self.transcriber = ReferenceTranscriber()
+        self.variants_by_reference: dict[str, JsonObject] = {}
         self.files_read = self.bytes_read = 0
         self.catalog: dict[Path, tuple[str, float | None]] = {}
         self.choices: list[tuple[VoiceChoice, float | None]] = []
@@ -239,6 +255,27 @@ class _VoiceReferenceFacts:
         self.files_read += 1
         self.bytes_read += len(payload)
         return payload
+
+    def with_transcript(
+        self,
+        candidate: VoiceCandidate,
+        registry: CharacterVoiceRegistry,
+        cancellation: Cancellation | None,
+    ) -> VoiceCandidate:
+        if candidate.reference_transcript is not None or not candidate.source_excerpts:
+            return candidate
+
+        def original() -> bytes:
+            voice = _candidate_from_source(candidate.source_id, registry)
+            if voice is None or not voice.references:
+                raise PregenerationVoiceError("Selected reference is unavailable")
+            return self.read(voice, voice.references[0])
+
+        result = resolve_candidate_transcript(
+            candidate, original, cancellation=cancellation, transcriber=self.transcriber
+        )
+        _raise_if_cancelled(cancellation)
+        return result
 
     def remember_managed(
         self,
@@ -427,6 +464,26 @@ class VoiceCandidate:
     # Nano conditions on the first clip. Keep its exact duration alongside the display total.
     first_reference_duration_seconds: float | None = None
 
+    def with_binding(self, binding: VoiceBinding) -> VoiceCandidate:
+        evidence = binding.provenance.get("evidence")
+        if not isinstance(evidence, dict) or not voice_binding_matches_references(
+            binding, self.reference_sha256s
+        ):
+            return self
+        # An empty string records an explicit choice to use only the audio.
+        return replace(
+            self,
+            reference_transcript=evidence.get(
+                "reference_transcript", self.reference_transcript
+            ),
+            source_excerpts=self.source_excerpts
+            or _text_values(evidence.get("source_excerpts")),
+            source_line_ids=self.source_line_ids
+            or _text_values(evidence.get("source_line_ids")),
+            source_bank=self.source_bank
+            or _optional_variant(evidence.get("source_bank")),
+        )
+
     def supports_cloning_with(self, speech_backend: str) -> bool:
         return not cloning_duration_rejection_reason(
             speech_backend, self.first_reference_duration_seconds
@@ -447,6 +504,22 @@ class VoiceCandidate:
         ):
             value[field] = list(value[field])
         return value
+
+
+def automatic_reference_candidates(
+    candidates: tuple[VoiceCandidate, ...], route: str, resolution: str
+) -> tuple[VoiceCandidate, ...]:
+    """The same shortlist supplies original speech and the qualification previews."""
+    if (
+        candidates
+        and not resolution.startswith("saved-")
+        and (
+            route == "voice"
+            or (route == "needs-audition" and candidates[0].match_score >= 90)
+        )
+    ):
+        return candidates[:_MAX_AUDITION_CANDIDATES]
+    return ()
 
 
 @dataclass(frozen=True)
@@ -808,6 +881,10 @@ def _voice_library_selection(
         )
         if selected.source_excerpts:
             evidence["source_excerpts"] = list(selected.source_excerpts)
+            if selected.source_line_ids:
+                evidence["source_line_ids"] = list(selected.source_line_ids)
+            if selected.source_bank:
+                evidence["source_bank"] = selected.source_bank
         if selected.reference_sha256s and selected.reference_transcript is not None:
             evidence["reference_transcript"] = selected.reference_transcript.strip()
     references = selected.reference_sha256s if selected is not None else ()
@@ -1395,6 +1472,12 @@ class VoicePlanStore:
             if isinstance(variant, dict):
                 key = normalize_character_name(variant.get("character", ""))
                 variants_by_role.setdefault(key, []).append((index, variant))
+        # A saved narrator can name the library copy of a catalog recording.
+        if settings.speech_backend in TRANSCRIPT_BACKENDS:
+            for variant in candidate_variants:
+                digest = variant.get("reference_sha256")
+                if isinstance(digest, str):
+                    reference_facts.variants_by_reference[digest] = variant
         narrator: VoiceCandidate | None = None
         refresh_narrator = True
         cache_hits = cache_misses = registry_builds = 0
@@ -1552,6 +1635,8 @@ class VoicePlanStore:
                 or (tuple(identity["references"]) != candidate.reference_sha256s)
             ):
                 raise PregenerationVoiceError("Qualified voice reference changed")
+            if candidate.reference_transcript:
+                identity["reference_transcript"] = candidate.reference_transcript
             resolution = (
                 "automatic-content-suggestion"
                 if source_id != group.candidates[0].source_id
@@ -1989,6 +2074,37 @@ class VoicePlanStore:
                 if narrator_candidate is not None
                 else None
             )
+        resolved: dict[str, VoiceCandidate] = {}
+        if settings.speech_backend in TRANSCRIPT_BACKENDS:
+            targets = (
+                automatic_reference_candidates(eligible_candidates, route, resolution)
+                if defer_automatic_bindings
+                else ()
+            )
+            if not targets:
+                targets = tuple(
+                    row for row in eligible_candidates if row.source_id == source_id
+                )
+            resolved = {
+                row.source_id: reference_facts.with_transcript(
+                    row, registry, cancellation
+                )
+                for row in targets
+            }
+            if narrator_candidate is not None and route in {
+                "narrator",
+                "needs-audition",
+            }:
+                narrator_candidate = reference_facts.with_transcript(
+                    narrator_candidate, registry, cancellation
+                )
+                resolved[narrator_candidate.source_id] = narrator_candidate
+            eligible_candidates = tuple(
+                resolved.get(row.source_id, row) for row in eligible_candidates
+            )
+            candidate_inventory = tuple(
+                resolved.get(row.source_id, row) for row in candidate_inventory
+            )
         if self.voice_library is not None and assignment_source is None:
             if route == "voice" and not defer_automatic_bindings:
                 _save_automatic_reference(
@@ -2019,6 +2135,10 @@ class VoicePlanStore:
                         variant_key=variant_key,
                         method="automatic",
                         evidence={"resolution": resolution},
+                        reference_transcript=narrator_candidate.reference_transcript,
+                        source_excerpts=narrator_candidate.source_excerpts,
+                        source_line_ids=narrator_candidate.source_line_ids,
+                        source_bank=narrator_candidate.source_bank,
                         algorithm="voice-plan-v1",
                         expected_reference_sha256s=narrator_candidate.reference_sha256s,
                         only_if_unbound=True,
@@ -2026,6 +2146,17 @@ class VoicePlanStore:
                     )
                     source_id = narrator_candidate.source_id
                     candidate = _candidate_from_source(source_id, registry)
+        if settings.speech_backend in TRANSCRIPT_BACKENDS and candidate is not None:
+            effective = (
+                narrator_candidate
+                if route in {"narrator", "needs-audition"}
+                else resolved.get(source_id)
+            )
+            if effective is not None:
+                candidate = replace(
+                    candidate,
+                    reference_transcript=effective.reference_transcript or None,
+                )
         selected_identity = _candidate_identity(
             (source_id, candidate) if candidate is not None else None, reference_facts
         )
@@ -2102,6 +2233,9 @@ def _save_automatic_reference(
         method="automatic",
         evidence={"resolution": resolution},
         source_excerpts=candidate.source_excerpts,
+        source_line_ids=candidate.source_line_ids,
+        source_bank=candidate.source_bank,
+        reference_transcript=candidate.reference_transcript,
         algorithm=algorithm,
         expected_reference_sha256s=candidate.reference_sha256s,
         only_if_unbound=previous is None,
@@ -2670,15 +2804,22 @@ def _saved_original_source(
         return None
     if voice is None:
         return None
+    if evidence.get("reference_transcript") == "":
+        # Keep the explicit audio-only choice even when the catalog has just a subtitle.
+        return None
     saved = evidence.get("reference_transcript") or None
     if voice.reference_transcript != saved:
-        # A supplied transcript, including an explicit clear, overrides the catalog.
+        # Edited text overrides the catalog.
         if (
             "reference_transcript" in evidence
             and evidence.get("reference_transcript_from_source") is not True
         ):
             return None
-    elif binding.provenance.get("method") == "automatic" or is_narrator(binding.role):
+    elif (
+        binding.provenance.get("method") == "automatic"
+        or is_narrator(binding.role)
+        or (not saved and evidence.get("source_excerpts"))
+    ):
         # Keep the library identity stable when the conditioning is unchanged.
         return None
     try:
@@ -2738,17 +2879,19 @@ def _ranked_candidate(
     variant: Mapping[str, object] | None = None,
     reference_facts: _VoiceReferenceFacts,
 ) -> VoiceCandidate:
+    facts = [reference_facts.reference(voice, path) for path in voice.references]
+    if variant is None and len(facts) == 1:
+        variant = reference_facts.variants_by_reference.get(facts[0][0])
     variant = variant or {}
     source_excerpts = variant.get("source_excerpts", ())
     if not isinstance(source_excerpts, (list, tuple)):
         raise PregenerationVoiceError("Voice candidate source excerpts are invalid")
-    facts = [reference_facts.reference(voice, path) for path in voice.references]
     duration = None
     if facts and all(value is not None for _checksum, value in facts):
         duration = round(
             sum(value for _checksum, value in facts if value is not None), 3
         )
-    return VoiceCandidate(
+    candidate = VoiceCandidate(
         source_id=source_id,
         source_character=voice.source_character or voice.character,
         source_speaker=voice.speaker,
@@ -2774,6 +2917,8 @@ def _ranked_candidate(
         candidate_origin=_optional_variant(variant.get("candidate_origin")),
         reference_transcript=voice.reference_transcript,
     )
+    binding = reference_facts.bindings.get(source_id)
+    return candidate.with_binding(binding) if binding is not None else candidate
 
 
 def _reference_duration_seconds(reference: Path) -> float | None:

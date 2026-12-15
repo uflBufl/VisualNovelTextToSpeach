@@ -28,7 +28,6 @@ import io
 import json
 import re
 from collections.abc import Callable
-from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, cast
 
@@ -45,32 +44,8 @@ from vntts.reference_selection import (
     steady_delivery_pool,
     steady_text_pass,
 )
-from vntts.speech_content_advice import normalize_speech_text
+from vntts.speech_content_advice import transcript_discrepancy
 from vntts.voices import normalize_character_name
-
-
-def transcript_discrepancy(expected: str, observed: str | None) -> dict[str, Any]:
-    left = normalize_speech_text(expected)
-    right = normalize_speech_text(observed or "")
-    if not left or not right:
-        return {"status": "unknown", "token_edits": None, "edit_fraction": None}
-    edits = sum(
-        max(end - start, other_end - other_start)
-        for tag, start, end, other_start, other_end in SequenceMatcher(
-            None, left, right, autojunk=False
-        ).get_opcodes()
-        if tag != "equal"
-    )
-    fraction = edits / max(len(left), len(right))
-    return {
-        "status": "material"
-        if edits >= 3 and fraction >= 0.25
-        else "lexical_match"
-        if not edits
-        else "minor_or_uncertain",
-        "token_edits": edits,
-        "edit_fraction": fraction,
-    }
 
 
 def acoustic_candidates(

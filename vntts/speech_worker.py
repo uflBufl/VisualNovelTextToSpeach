@@ -124,6 +124,7 @@ from vntts.voices import (
     CharacterVoice,
     CharacterVoiceRegistry,
     normalize_character_name,
+    synthesis_character,
 )
 from vntts.zonos_backend import (
     ZONOS_ANNOUNCEMENT_PROFILE,
@@ -755,11 +756,33 @@ def _serialize_voice(voice: CharacterVoice) -> VoiceDocument:
     }
 
 
-def _serialize_registry(registry: CharacterVoiceRegistry) -> RegistryDocument:
+def _serialize_registry(
+    registry: CharacterVoiceRegistry,
+    active_characters: tuple[str, ...] = (),
+) -> RegistryDocument:
+    # Live libraries may also contain unverified voices from audio-only engines.
+    # Run recognition in the host, never on every voice when the worker boots.
+    active: set[str] = set()
+    for character in active_characters:
+        key = normalize_character_name(synthesis_character(character))
+        voice = registry.assignments.get(key, registry.voices.get(key))
+        if voice is None:
+            voice = registry.assignments.get(
+                "narrator", registry.voices.get("narrator")
+            )
+        if voice is not None and voice.pending_subtitles is not None:
+            active.add(voice.character)
+
+    def serialize(voice: CharacterVoice) -> VoiceDocument:
+        document = _serialize_voice(voice)
+        if voice.character in active:
+            document["reference_transcript"] = voice.conditioning_transcript
+        return document
+
     return {
-        "voices": [_serialize_voice(voice) for voice in registry.unique_voices()],
+        "voices": [serialize(voice) for voice in registry.unique_voices()],
         "assignments": {
-            character: None if voice is None else _serialize_voice(voice)
+            character: None if voice is None else serialize(voice)
             for character, voice in registry.assignments.items()
         },
     }
@@ -2098,7 +2121,9 @@ class IsolatedSpeechBackend:
             {
                 "type": "render-batch",
                 "request_id": request_id,
-                "registry": _serialize_registry(self.registry),
+                "registry": _serialize_registry(
+                    self.registry, tuple(request.voice for request in requests)
+                ),
                 "narrator_reference": (
                     str(self.narrator_reference)
                     if isinstance(self.narrator_reference, Path)
@@ -2242,7 +2267,7 @@ class IsolatedSpeechBackend:
             if self._mlx_cache is not None:
                 return (yield from self._render_chatterbox(request, self._mlx_cache))
             voice_options = {
-                "registry": _serialize_registry(self.registry),
+                "registry": _serialize_registry(self.registry, (request.voice,)),
                 "pocket_voice_source": (
                     None
                     if voice_source is None
@@ -2855,7 +2880,10 @@ class IsolatedSpeechBackend:
             {
                 "type": command_type,
                 "request_id": request_id,
-                "registry": _serialize_registry(self.registry),
+                "registry": _serialize_registry(
+                    self.registry,
+                    (str(values["voice"]),) if values.get("voice") else (),
+                ),
                 "narrator_reference": (
                     str(self.narrator_reference)
                     if isinstance(self.narrator_reference, Path)

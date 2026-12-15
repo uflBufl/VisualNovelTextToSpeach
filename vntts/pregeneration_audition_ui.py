@@ -78,7 +78,6 @@ from vntts.playback_button import set_playback_button_state
 from vntts.pregeneration_audition import (
     COMPARISON_PREVIEW_TEXT,
     PreviewChunkListener,
-    ReferenceTranscriber,
     VoiceAuditionCancelled,
     VoiceAuditionError,
     VoiceAuditionPreview,
@@ -99,6 +98,11 @@ from vntts.pregeneration_voices import (
 )
 from vntts.qt_audio import QtPcmPlayer as QMediaPlayer
 from vntts.reference_quality import duration_rejection_reason
+from vntts.reference_transcripts import (
+    TRANSCRIPT_BACKENDS,
+    ReferenceTranscriber,
+    resolve_candidate_transcript,
+)
 from vntts.voices import (
     built_in_speaker_label,
     default_voice_choice_id,
@@ -288,13 +292,39 @@ def _candidate_name(candidate: VoiceCandidate) -> str:
     )
 
 
-def _reference_text(candidate: VoiceCandidate, *, identify_source: bool) -> str:
+def _resolve_subtitle(
+    candidate: VoiceCandidate,
+    read_original: Callable[[], VoiceAuditionReference | None],
+    cancellation: Event,
+    transcriber: ReferenceTranscriber,
+) -> str | None:
+    def read_audio() -> bytes | None:
+        original = read_original()
+        return original.payload if original is not None else None
+
+    return resolve_candidate_transcript(
+        candidate, read_audio, cancellation=cancellation, transcriber=transcriber
+    ).reference_transcript
+
+
+def _reference_text_parts(candidate: VoiceCandidate) -> tuple[str, str]:
+    """Keep the original subtitle and only a distinct spoken transcript."""
     transcript = candidate.reference_transcript or ""
     subtitle = "\n".join(candidate.source_excerpts)
+    if transcript and (
+        transcript.strip() == subtitle.strip()
+        or transcript in candidate.source_excerpts
+    ):
+        return subtitle, ""
+    return subtitle, transcript
+
+
+def _reference_text(candidate: VoiceCandidate, *, identify_source: bool) -> str:
+    subtitle, transcript = _reference_text_parts(candidate)
     if not identify_source or not subtitle:
         return transcript or subtitle
     text = f"Game subtitle\n{subtitle}"
-    if transcript and transcript.strip() != subtitle.strip():
+    if transcript:
         text += f"\n\nReference transcript\n{transcript}"
     return text
 
@@ -1116,6 +1146,8 @@ class VoiceAuditionPanel(QGroupBox):
         self.transcript_runner = LatestTaskRunner(self, thread_pool=thread_pool)
         self.transcript_runner.finished.connect(self._transcript_finished)
         self._transcript_cancel = Event()
+        self._checking_subtitle = False
+        self._save_after_transcript = False
         self._transcriber: ReferenceTranscriber | None = None
         self.decision_runner = LatestTaskRunner(self, thread_pool=thread_pool)
         self.decision_runner.finished.connect(self._decision_finished)
@@ -1157,7 +1189,10 @@ class VoiceAuditionPanel(QGroupBox):
 
     def _refresh_progress(self) -> None:
         message = (
-            self._playback_progress or self._preview_progress or self._progress_hint
+            self._playback_progress
+            or self._preview_progress
+            or ("Checking reference transcript…" if self._checking_subtitle else "")
+            or self._progress_hint
         )
         self.preview_progress.setText(
             " ".join(message.split()) if self._progress_hint else message
@@ -1265,6 +1300,11 @@ class VoiceAuditionPanel(QGroupBox):
             or not self._sample_text
         ):
             return
+        if self._checking_subtitle:
+            self._stop_player()
+            self._pending_playback_source = "preview"
+            self._set_playing_source(None)
+            return
         if self.original_runner.active:
             self._stop_player()
         self._request_playback(self._start_candidate_preview, source="preview")
@@ -1371,6 +1411,7 @@ class VoiceAuditionPanel(QGroupBox):
             and not self._shutdown_requested
             and not self._terminal_emitted
             and not self._pending_decisions
+            and not self._save_after_transcript
             and not self.decision_runner.active
             and self.current_selection is not None
             and (self.can_save_selection is None or self.can_save_selection())
@@ -1381,6 +1422,11 @@ class VoiceAuditionPanel(QGroupBox):
         self.refresh_save_action()
         selection = self.current_selection
         if self.a_use.isEnabled() and selection is not None:
+            if self._checking_subtitle:
+                self._stop_player()
+                self._save_after_transcript = True
+                self.refresh_save_action()
+                return
             self._record_choice(selection[2])
 
     def cancel(self) -> None:
@@ -1712,7 +1758,7 @@ class VoiceAuditionPanel(QGroupBox):
             and candidate.source_id == self._current_original_reference_source_id
         )
         return (same_recording or same_deferred_recording) and (
-            backend not in {"qwen-tts", "fish-s2-pro"}
+            backend not in TRANSCRIPT_BACKENDS
             or (candidate.reference_transcript or "").strip()
             == (saved.reference_transcript or "").strip()
         )
@@ -1852,6 +1898,9 @@ class VoiceAuditionPanel(QGroupBox):
         self._refresh_reference_text()
         self.reference_transcript.setFocus()
         self._set_transcript_label("Transcribing English locally…")
+        self._start_transcription(self._current_entry()[0])
+
+    def _start_transcription(self, candidate: VoiceCandidate) -> None:
         if self._transcriber is None:
             self._transcriber = ReferenceTranscriber()
         self._transcript_cancel = Event()
@@ -1860,16 +1909,33 @@ class VoiceAuditionPanel(QGroupBox):
             self.preview_service,
             self._require_plan(),
             self.current_group(),
-            self._current_entry()[0].source_id,
+            candidate.source_id,
             self._transcript_cancel,
         )
+        if candidate.source_excerpts:
+            self._checking_subtitle = True
+            self._refresh_progress()
+            self.transcript_runner.start(
+                _resolve_subtitle,
+                candidate,
+                read_original,
+                self._transcript_cancel,
+                self._transcriber,
+            )
+            return
         self.transcript_runner.start(
             self._transcriber.draft, read_original, self._transcript_cancel
         )
 
     def _cancel_transcription(self) -> None:
+        self._save_after_transcript = False
         if self.transcript_runner.cancel():
             self._transcript_cancel.set()
+            if self._checking_subtitle:
+                self._checking_subtitle = False
+                if self._pending_playback_source == "preview":
+                    self._stop_player()
+                self._refresh_progress()
             self._set_transcript_label("Reference transcript (optional)")
 
     def _set_transcript_label(self, text: str) -> None:
@@ -1877,6 +1943,18 @@ class VoiceAuditionPanel(QGroupBox):
         self.reference_transcript.setAccessibleName(text)
 
     def _transcript_finished(self, text: str | None, error: Exception | None) -> None:
+        if self._checking_subtitle:
+            self._checking_subtitle = False
+            self._refresh_progress()
+            if text is not None:
+                self._apply_reference_transcript(text, automatic=True)
+            if self._save_after_transcript:
+                self._save_after_transcript = False
+                self.use_a()
+            elif self._pending_playback_source == "preview":
+                self._pending_playback_source = None
+                self.play_a()
+            return
         if error is not None or not text:
             self._set_transcript_label(
                 "No draft available. Type the words or leave blank."
@@ -1884,6 +1962,20 @@ class VoiceAuditionPanel(QGroupBox):
             return
         self.reference_transcript.setPlainText(text)
         self._set_transcript_label("Whisper draft (check against Original)")
+
+    def _show_reference_text(
+        self, candidate: VoiceCandidate, *, can_edit: bool
+    ) -> None:
+        subtitle, transcript = _reference_text_parts(candidate)
+        show_editor = can_edit and bool(transcript)
+        with QSignalBlocker(self.reference_transcript):
+            self.reference_transcript.setPlainText(transcript if show_editor else "")
+        self.add_reference_transcript.setVisible(
+            can_edit and not show_editor and not subtitle
+        )
+        self.reference_transcript.setVisible(show_editor)
+        self.reference_transcript_label.setVisible(show_editor)
+        self._refresh_reference_text()
 
     def _refresh_reference_text(self) -> None:
         candidate = self._current_entry()[0]
@@ -1923,16 +2015,19 @@ class VoiceAuditionPanel(QGroupBox):
         self._cancel_transcription()
         if self.decision_runner.active or not self._candidate_entries:
             return
-        candidate = self._current_entry()[0]
         transcript = self.reference_transcript.toPlainText().strip()
-        if (candidate.reference_transcript or "") == transcript:
+        if (self._current_entry()[0].reference_transcript or "") == transcript:
             return
-        was_saved_reference = self.matches_saved_voice(candidate)
         preview = self._queued_preview_request or self._preview_request
         if preview is not None and not preview.current_voice:
             self._cancel_preview_request()
         if "preview" in (self._playing_source, self._pending_playback_source):
             self._stop_player()
+        self._apply_reference_transcript(transcript, automatic=False)
+
+    def _apply_reference_transcript(self, transcript: str, *, automatic: bool) -> None:
+        candidate = self._current_entry()[0]
+        was_saved_reference = self.matches_saved_voice(candidate)
         candidate = replace(candidate, reference_transcript=transcript)
 
         def updated(value: VoiceCandidate) -> VoiceCandidate:
@@ -1961,13 +2056,17 @@ class VoiceAuditionPanel(QGroupBox):
             (updated(value), entry_choice, fallback)
             for value, entry_choice, fallback in self._candidate_entries
         )
-        self._refresh_reference_text()
         self._previews.clear()
         if self._preview_key(candidate) in self._preview_errors:
             self._set_status("")
         self._preview_errors.clear()
         self._cache_cancel.set()
         self.cache_runner.cancel()
+        if automatic:
+            self._show_reference_text(candidate, can_edit=True)
+            self._refresh_reference_state()
+        else:
+            self._refresh_reference_text()
         if was_saved_reference != self.matches_saved_voice(candidate):
             self._refresh_saved_reference()
             self.selectionChanged.emit()
@@ -1988,20 +2087,18 @@ class VoiceAuditionPanel(QGroupBox):
         candidate, _choice, _narrator = self._current_entry()
         self.candidate_voice_label.setText(_candidate_name(candidate))
         self.candidate_voice_label.show()
-        with QSignalBlocker(self.reference_transcript):
-            self.reference_transcript.setPlainText(candidate.reference_transcript or "")
         reference_count = len(candidate.reference_sha256s)
         has_reference = self._candidate_has_reference(candidate)
         backend = self._require_plan().synthesis_backend
-        uses_transcript = backend in {"qwen-tts", "fish-s2-pro"}
-        can_edit_transcript = uses_transcript and has_reference
-        show_editor = can_edit_transcript and bool(candidate.reference_transcript)
-        self.add_reference_transcript.setVisible(
-            can_edit_transcript and not show_editor and not candidate.source_excerpts
-        )
-        self.reference_transcript.setVisible(show_editor)
-        self.reference_transcript_label.setVisible(show_editor)
-        self._refresh_reference_text()
+        uses_transcript = backend in TRANSCRIPT_BACKENDS
+        can_edit = uses_transcript and has_reference
+        self._show_reference_text(candidate, can_edit=can_edit)
+        if (
+            can_edit
+            and candidate.source_excerpts
+            and candidate.reference_transcript is None
+        ):
+            self._start_transcription(candidate)
         self.a_play.setEnabled(bool(self._sample_text))
         self.a_original.setVisible(has_reference)
         self.a_original.setEnabled(has_reference)
@@ -2271,7 +2368,8 @@ class VoiceAuditionPanel(QGroupBox):
         subtitles_only = any(
             candidate.source_excerpts for candidate, *_ in self._candidate_entries
         ) and not any(
-            candidate.reference_transcript for candidate, *_ in self._candidate_entries
+            _reference_text_parts(candidate)[1]
+            for candidate, *_ in self._candidate_entries
         )
         heading = self.reference_model.horizontalHeaderItem(ReferenceColumn.TEXT)
         heading.setText("Game subtitle" if subtitles_only else "Text")
