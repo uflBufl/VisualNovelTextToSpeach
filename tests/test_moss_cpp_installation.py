@@ -164,7 +164,9 @@ class MossCppInstallationTest(unittest.TestCase):
 
         with (
             TemporaryDirectory() as directory,
-            patch.dict(setup.os.environ, {}, clear=True),
+            patch.dict(
+                setup.os.environ, {"HF_HUB_DISABLE_IMPLICIT_TOKEN": "1"}, clear=True
+            ),
             patch.object(setup.sys, "platform", "win32"),
             patch.object(setup.platform, "machine", return_value="AMD64"),
             patch.object(

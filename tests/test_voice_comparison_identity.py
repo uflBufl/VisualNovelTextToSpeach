@@ -4,7 +4,7 @@ from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -16,7 +16,14 @@ from tests.pregeneration_fixtures import (  # noqa: E402
     clean_wav_bytes,
 )
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
-from vntts.fish_model import MODEL_IDENTITY, MODEL_REPO  # noqa: E402
+from vntts.fish_model import (  # noqa: E402
+    MODEL_GGUF,
+    MODEL_GGUF_IDENTITY,
+    MODEL_GGUF_Q8,
+    MODEL_GGUF_Q8_IDENTITY,
+    MODEL_IDENTITY,
+    MODEL_REPO,
+)
 from vntts.pregeneration_audition_ui import VoiceAuditionPanel  # noqa: E402
 
 
@@ -203,13 +210,26 @@ class VoiceComparisonIdentityTest(unittest.TestCase):
             synthesis_profile="stable",
         )
         self.panel.set_current_voice(plan, "Current story voice")
-        for model in (None, MODEL_REPO, MODEL_IDENTITY, "local-fish-model"):
-            with self.subTest(model=model):
+        for windows, model, different in (
+            (False, None, False),
+            (False, MODEL_REPO, False),
+            (False, MODEL_IDENTITY, False),
+            (False, "local-fish-model", True),
+            (True, None, False),
+            (True, "local-fish-model", False),
+            (True, MODEL_GGUF, False),
+            (True, MODEL_GGUF_IDENTITY, False),
+            (True, MODEL_GGUF_Q8, True),
+            (True, MODEL_GGUF_Q8_IDENTITY, True),
+        ):
+            with (
+                self.subTest(windows=windows, model=model),
+                patch("vntts.fish_model.is_windows_x64", return_value=windows),
+            ):
                 self.panel.start(
                     replace(plan, synthesis_model=model, synthesis_profile="default"),
                     group_id=group.group_id,
                 )
-                different = model == "local-fish-model"
                 self.assertEqual(self.panel.current_voice_box.isHidden(), not different)
                 self.assertEqual(
                     self.panel.title(), "New voice" if different else "Current voice"

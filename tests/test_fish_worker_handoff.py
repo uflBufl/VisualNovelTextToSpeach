@@ -160,6 +160,9 @@ class FishWorkerHandoffTests(unittest.TestCase):
             preview=True,
             cancellation=self.preview_cancel,
         )
+        # A Windows venv launcher can have a different PID from its interpreter.
+        worker_pid = json.loads(self.preview.synthesis_key(preview))["pid"]
+        self.assertNotEqual(worker_pid, os.getpid())
         stream = self.preview.render(preview)
         next(stream)
         self.preview_cancel.set()
@@ -187,7 +190,7 @@ class FishWorkerHandoffTests(unittest.TestCase):
             self.assertEqual(
                 state,
                 {
-                    "pid": process.pid,
+                    "pid": worker_pid,
                     "cancelled": True,
                     "cache": str(session.cache_root / "audio"),
                     "entries": 0,
@@ -207,9 +210,9 @@ class FishWorkerHandoffTests(unittest.TestCase):
                 **{**options, "model_name": None},
             )
             self.assertIs(retry.process, process)
-            self.assertEqual(
-                json.loads(retry.synthesis_key(line))["transcript"], "Updated."
-            )
+            retry_state = json.loads(retry.synthesis_key(line))
+            self.assertEqual(retry_state["pid"], worker_pid)
+            self.assertEqual(retry_state["transcript"], "Updated.")
             self.assertIsNone(process.poll())
         self.assertIsNotNone(process.poll())
         self.process_factory.assert_called_once()

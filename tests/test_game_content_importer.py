@@ -382,7 +382,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                 side_effect=source_signature,
             ):
                 first = checksum(source, source_signature(source))
-                checksum.cache_clear()
+                Reverse1999GameImporter._cached_narrator_source_sha256.cache_clear()
                 with patch.object(
                     hashlib, "file_digest", side_effect=AssertionError("rehash")
                 ):
@@ -397,10 +397,12 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                 second = checksum(source, source_signature(source))
                 self.assertNotEqual(second, first)
 
-                # In-place writes can also preserve size and mtime.
-                source.write_bytes(b"modified")
-                os.utime(source, ns=(previous.st_atime_ns, previous.st_mtime_ns))
-                self.assertNotEqual(checksum(source, source_signature(source)), second)
+            # Use the real platform policy: ctime can be birth time on Windows.
+            source.write_bytes(b"modified")
+            os.utime(source, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+            self.assertEqual(
+                checksum(source, source_signature(source)), sha256_file(source)
+            )
 
     def test_narrator_list_cold_reopening_uses_persisted_source_identity(self):
         with TemporaryDirectory() as directory:
@@ -421,7 +423,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
             ):
                 importer = Reverse1999GameImporter(output_root=root)
                 expected = importer.narrator_characters()
-                Reverse1999GameImporter._narrator_source_sha256.cache_clear()
+                Reverse1999GameImporter._cached_narrator_source_sha256.cache_clear()
                 Reverse1999GameImporter._cached_narrator_characters.cache_clear()
                 with (
                     patch.object(
@@ -448,7 +450,6 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                 side_effect=source_signature,
             ):
                 expected = checksum(source, source_signature(source))
-            checksum.cache_clear()
             with (
                 patch(
                     "r1999extractor.index_checksums.reusable_index_signature",
@@ -482,7 +483,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                 ):
                     with self.subTest(payload=payload):
                         cache.write_text(json.dumps(payload), encoding="utf-8")
-                        checksum.cache_clear()
+                        Reverse1999GameImporter._cached_narrator_source_sha256.cache_clear()
                         self.assertEqual(
                             checksum(source, signature), sha256_file(source)
                         )

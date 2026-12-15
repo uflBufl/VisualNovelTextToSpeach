@@ -22,8 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, TypeAlias
 
 from durable_file import atomic_write_json
-from r1999extractor import STORY_TEXT_POLICY
-from r1999extractor.index_checksums import verified_index_sha256
+from r1999extractor import STORY_TEXT_POLICY, index_checksums
 from r1999extractor.source_audio_policy import (
     SOURCE_AUDIO_COMPLETENESS_POLICY,
     apply_main_story_source_audio_policy,
@@ -1452,7 +1451,19 @@ class Reverse1999GameImporter:
         )
         return result
 
-    _narrator_source_sha256 = staticmethod(lru_cache(maxsize=8)(verified_index_sha256))
+    _cached_narrator_source_sha256 = staticmethod(
+        lru_cache(maxsize=8)(index_checksums.verified_index_sha256)
+    )
+
+    @classmethod
+    def _narrator_source_sha256(cls, path: Path, signature: SourceSignature) -> str:
+        # The in-memory cache needs the same change-time guarantee as the sidecar.
+        checksum: Callable[[Path, SourceSignature], str] = (
+            cls._cached_narrator_source_sha256
+            if index_checksums.reusable_index_signature(path) == signature
+            else index_checksums.verified_index_sha256
+        )
+        return checksum(path, signature)
 
     @staticmethod
     @lru_cache(maxsize=4)
@@ -2190,9 +2201,13 @@ def _covering_voice_catalog(
         or report.get("schema_version") != REPORT_VERSION
         or report.get("admission_policy_version") != CANDIDATE_ADMISSION_POLICY_VERSION
         or report.get("story_index_sha256")
-        != verified_index_sha256(indexes / "narrator-index.jsonl", narrator)
+        != index_checksums.verified_index_sha256(
+            indexes / "narrator-index.jsonl", narrator
+        )
         or report.get("bank_index_sha256")
-        != verified_index_sha256(indexes / "english-bank-index.json", bank)
+        != index_checksums.verified_index_sha256(
+            indexes / "english-bank-index.json", bank
+        )
         or report.get("roles") != sorted(roles, key=str.casefold)
         or report.get("reference_admission_policy")
         != reference_admission_policy(backend)

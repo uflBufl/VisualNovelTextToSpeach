@@ -2309,10 +2309,8 @@ class VoiceLibraryReadCacheTest(unittest.TestCase):
             library.select("Role", route="narrator", timestamp="before")
             snapshot = library.read_snapshot()
             before = library.path.stat()
-            payload = library.path.read_text(encoding="utf-8")
-            library.path.write_text(
-                payload.replace("before", "after!"), encoding="utf-8"
-            )
+            payload = library.path.read_bytes()
+            library.path.write_bytes(payload.replace(b"before", b"after!"))
             os.utime(library.path, ns=(before.st_atime_ns, before.st_mtime_ns))
             self.assertEqual(library.path.stat().st_size, before.st_size)
             peer = VoiceLibrary(directory)
