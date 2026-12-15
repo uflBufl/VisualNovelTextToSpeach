@@ -11,8 +11,8 @@ from numpy.typing import NDArray
 from vntts.audio.cache import PersistentAudioCache
 from vntts.bounded_cache import BoundedCache
 from vntts.numeric_values import optional_finite_number
+from vntts.speech.cache import SpeechCacheKeyFactory
 from vntts.speech.errors import TTSConfigurationError
-from vntts.speech.runtime import SpeechCacheKeyFactory
 from vntts.speech.synthesis import SynthesisCachePolicy
 
 PlaybackGuard = Callable[[], bool] | None

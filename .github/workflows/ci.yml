@@ -55,7 +55,7 @@ jobs:
           import sys
           from pathlib import Path
           sys.path.insert(0, str(Path.cwd()))
-          from vntts.runtime_layout import create_generation, generation_environment, runtime_storage_location
+          from vntts.speech.runtime.layout import create_generation, generation_environment, runtime_storage_location
 
           root = Path(os.environ["LOCALAPPDATA"]) / "Preview тест" / "VisualNovelTextToSpeech"
           recipe = root / "speech-runtimes" / "qwen-tts" / "${{ hashFiles('backends/qwen-tts/pyproject.toml', 'backends/qwen-tts/uv.lock') }}"

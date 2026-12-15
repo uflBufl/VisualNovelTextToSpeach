@@ -17,12 +17,9 @@ from vntts.speech.backends.streaming import (
     StreamingVoiceRouterBackend,
     VoiceConditioning,
 )
+from vntts.speech.cache import _source_identity, voice_artifact_cache_path
 from vntts.speech.errors import TTSConfigurationError
-from vntts.speech.runtime import (
-    _source_identity,
-    activate_backend_runtime,
-    voice_artifact_cache_path,
-)
+from vntts.speech.runtime.activation import activate_backend_runtime
 from vntts.speech.synthesis import SynthesisRequest
 from vntts.voices import resolve_required_voice_reference
 

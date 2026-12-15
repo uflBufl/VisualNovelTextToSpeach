@@ -4,7 +4,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from vntts.runtime_platform import runtime_project_name, runtime_python_version
+from vntts.speech.runtime.platform import runtime_project_name, runtime_python_version
 
 BACKENDS = ("pocket-tts", "moss-tts", "fish-s2-pro", "zonos3-mini", "chatterbox-nano")
 

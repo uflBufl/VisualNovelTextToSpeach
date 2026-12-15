@@ -107,10 +107,14 @@ class VoicePlanStoreTest(unittest.TestCase):
         from vntts.speech.backends.chatterbox.mlx_host import MODEL_IDENTITY
 
         settings = AppSettings(speech_backend="chatterbox-nano")
-        with patch("vntts.runtime_platform.uses_chatterbox_mlx", return_value=True):
+        with patch(
+            "vntts.speech.runtime.platform.uses_chatterbox_mlx", return_value=True
+        ):
             controls = _synthesis_controls(settings)
             self.assertEqual(controls["model_identity"], MODEL_IDENTITY)
-        with patch("vntts.runtime_platform.uses_chatterbox_mlx", return_value=False):
+        with patch(
+            "vntts.speech.runtime.platform.uses_chatterbox_mlx", return_value=False
+        ):
             self.assertNotIn("model_identity", _synthesis_controls(settings))
 
     def test_failed_and_cancelled_plan_trace_restores_its_operation_context(self):
@@ -1137,7 +1141,7 @@ class VoicePlanStoreTest(unittest.TestCase):
         self.assertEqual(invalid_profile.speech_backend, "coqui-xtts")
         self.assertEqual(invalid_profile.tts_profile, "stable")
 
-    @patch("vntts.runtime_platform.sys", SimpleNamespace(platform="darwin"))
+    @patch("vntts.speech.runtime.platform.sys", SimpleNamespace(platform="darwin"))
     def test_self_service_uses_fish_profile_for_selected_offline_engine(self):
         settings = resolve_pregeneration_settings(
             AppSettings(
@@ -1150,7 +1154,7 @@ class VoicePlanStoreTest(unittest.TestCase):
         self.assertIsNone(settings.effective_tts_model)
         self.assertEqual(settings.tts_profile, "stable")
 
-    @patch("vntts.runtime_platform.sys", SimpleNamespace(platform="darwin"))
+    @patch("vntts.speech.runtime.platform.sys", SimpleNamespace(platform="darwin"))
     def test_fish_voice_plan_pins_model_for_reuse_and_generation(self):
         from vntts.pregeneration_queue import _generation_controls_match
         from vntts.speech.backends.fish.model import (

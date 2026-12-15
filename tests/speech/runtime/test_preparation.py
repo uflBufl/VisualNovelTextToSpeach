@@ -7,9 +7,12 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from unittest.mock import Mock, patch
 
-from vntts.runtime_ownership import RuntimeUse, read_record
-from vntts.runtime_preparation import RuntimePreparationCancelled, run_runtime_command
 from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
+from vntts.speech.runtime.ownership import RuntimeUse, read_record
+from vntts.speech.runtime.preparation import (
+    RuntimePreparationCancelled,
+    run_runtime_command,
+)
 
 
 class RuntimePreparationTest(unittest.TestCase):
@@ -35,7 +38,9 @@ class RuntimePreparationTest(unittest.TestCase):
                 return process
 
             with (
-                patch("vntts.runtime_preparation.launch_process", side_effect=spawn),
+                patch(
+                    "vntts.speech.runtime.preparation.launch_process", side_effect=spawn
+                ),
                 self.assertRaises(RuntimePreparationCancelled),
             ):
                 run_runtime_command(
@@ -55,10 +60,10 @@ class RuntimePreparationTest(unittest.TestCase):
         actions = Mock()
         with (
             patch("psutil.Process") as identity,
-            patch("vntts.runtime_preparation.sys.platform", "win32"),
-            patch("vntts.runtime_preparation.RecorderJob") as job,
+            patch("vntts.speech.runtime.preparation.sys.platform", "win32"),
+            patch("vntts.speech.runtime.preparation.RecorderJob") as job,
             patch(
-                "vntts.runtime_preparation.launch_process", return_value=process
+                "vntts.speech.runtime.preparation.launch_process", return_value=process
             ) as launch,
         ):
             actions.attach_mock(job.return_value.assign, "assign")
@@ -82,8 +87,10 @@ class RuntimePreparationTest(unittest.TestCase):
 
         process.communicate.side_effect = wait
         with (
-            patch("vntts.runtime_preparation.launch_process", return_value=process),
-            patch("vntts.runtime_preparation.RecorderJob"),
+            patch(
+                "vntts.speech.runtime.preparation.launch_process", return_value=process
+            ),
+            patch("vntts.speech.runtime.preparation.RecorderJob"),
             patch("psutil.Process"),
             patch("vntts.subprocess_utils.terminate_process") as terminate,
             self.assertRaisesRegex(TTSSynthesisError, "cancelled") as caught,
@@ -101,8 +108,10 @@ class RuntimePreparationTest(unittest.TestCase):
         process.poll.return_value = 0
         process.communicate.return_value = (b"stdout\n", b"stderr\n")
         with (
-            patch("vntts.runtime_preparation.launch_process", return_value=process),
-            patch("vntts.runtime_preparation.RecorderJob"),
+            patch(
+                "vntts.speech.runtime.preparation.launch_process", return_value=process
+            ),
+            patch("vntts.speech.runtime.preparation.RecorderJob"),
             patch("psutil.Process"),
         ):
             self.assertEqual(
@@ -144,8 +153,10 @@ class RuntimePreparationTest(unittest.TestCase):
             updates.append((line, process.communicate.call_count))
 
         with (
-            patch("vntts.runtime_preparation.launch_process", side_effect=launch),
-            patch("vntts.runtime_preparation.RecorderJob"),
+            patch(
+                "vntts.speech.runtime.preparation.launch_process", side_effect=launch
+            ),
+            patch("vntts.speech.runtime.preparation.RecorderJob"),
             patch("psutil.Process"),
         ):
             result = run_runtime_command(
@@ -180,7 +191,9 @@ class RuntimePreparationTest(unittest.TestCase):
             cancellation.set()
 
         with (
-            patch("vntts.runtime_preparation.launch_process", side_effect=launch),
+            patch(
+                "vntts.speech.runtime.preparation.launch_process", side_effect=launch
+            ),
             self.assertRaises(RuntimePreparationCancelled),
         ):
             run_runtime_command(
@@ -240,10 +253,12 @@ class RuntimePreparationTest(unittest.TestCase):
         process.poll.return_value = None
         use = Mock()
         with (
-            patch("vntts.runtime_preparation.launch_process", return_value=process),
-            patch("vntts.runtime_preparation.RecorderJob"),
+            patch(
+                "vntts.speech.runtime.preparation.launch_process", return_value=process
+            ),
+            patch("vntts.speech.runtime.preparation.RecorderJob"),
             patch("psutil.Process"),
-            patch("vntts.runtime_preparation.monotonic", side_effect=(0, 2)),
+            patch("vntts.speech.runtime.preparation.monotonic", side_effect=(0, 2)),
             patch("vntts.subprocess_utils.terminate_process") as terminate,
             self.assertRaisesRegex(TTSConfigurationError, "timed out"),
         ):
@@ -262,10 +277,12 @@ class RuntimePreparationTest(unittest.TestCase):
         cleanup_error = ValueError("termination failed")
         cleanup_error.add_note("termination context")
         with (
-            patch("vntts.runtime_preparation.launch_process", return_value=process),
-            patch("vntts.runtime_preparation.RecorderJob"),
+            patch(
+                "vntts.speech.runtime.preparation.launch_process", return_value=process
+            ),
+            patch("vntts.speech.runtime.preparation.RecorderJob"),
             patch("psutil.Process"),
-            patch("vntts.runtime_preparation.monotonic") as clock,
+            patch("vntts.speech.runtime.preparation.monotonic") as clock,
             patch(
                 "vntts.subprocess_utils.terminate_process", side_effect=cleanup_error
             ) as terminate,
@@ -301,9 +318,12 @@ class RuntimePreparationTest(unittest.TestCase):
             try:
                 with (
                     patch(
-                        "vntts.runtime_preparation.launch_process", side_effect=spawn
+                        "vntts.speech.runtime.preparation.launch_process",
+                        side_effect=spawn,
                     ),
-                    patch("vntts.runtime_preparation.monotonic", side_effect=clock),
+                    patch(
+                        "vntts.speech.runtime.preparation.monotonic", side_effect=clock
+                    ),
                     self.assertRaises(OSError) as raised,
                 ):
                     run_runtime_command(
@@ -329,7 +349,7 @@ class RuntimePreparationTest(unittest.TestCase):
         use = Mock()
         with (
             patch(
-                "vntts.runtime_preparation.launch_process",
+                "vntts.speech.runtime.preparation.launch_process",
                 side_effect=OSError("missing"),
             ),
             self.assertRaisesRegex(OSError, "missing"),
@@ -343,7 +363,7 @@ class RuntimePreparationTest(unittest.TestCase):
         use.launched.side_effect = OSError("launch marker unavailable")
         with (
             patch(
-                "vntts.runtime_preparation.launch_process",
+                "vntts.speech.runtime.preparation.launch_process",
                 side_effect=OSError("missing executable"),
             ),
             self.assertRaisesRegex(OSError, "missing executable") as raised,

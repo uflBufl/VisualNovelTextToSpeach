@@ -296,7 +296,7 @@ class QwenBackendTest(unittest.TestCase):
             with self.subTest(options=options):
                 with (
                     patch(
-                        "vntts.runtime_installation.ensure_speech_runtime"
+                        "vntts.speech.runtime.installation.ensure_speech_runtime"
                     ) as prepare,
                     patch(
                         "vntts.speech.worker.factories._isolated_backend_constructor"
@@ -336,7 +336,7 @@ class QwenBackendTest(unittest.TestCase):
         with (
             patch("vntts.speech.worker.factories.sys.platform", "darwin"),
             patch(
-                "vntts.runtime_installation.ensure_speech_runtime",
+                "vntts.speech.runtime.installation.ensure_speech_runtime",
                 return_value=(root, None, None),
             ) as prepare,
             patch(
@@ -357,7 +357,7 @@ class QwenBackendTest(unittest.TestCase):
                 "vntts.speech.backends.qwen.model.resolve_qwen_runtime_paths",
                 return_value=(root, root / "python", root / "site"),
             ) as resolve,
-            patch("vntts.runtime_installation.ensure_speech_runtime") as install,
+            patch("vntts.speech.runtime.installation.ensure_speech_runtime") as install,
             patch(
                 "vntts.speech.worker.factories._isolated_backend_constructor"
             ) as construct,
@@ -383,7 +383,7 @@ class QwenBackendTest(unittest.TestCase):
                 "vntts.speech.backends.qwen.model.resolve_qwen_runtime_paths",
                 return_value=(root, root / "python", root / "site"),
             ) as resolve,
-            patch("vntts.runtime_installation.ensure_speech_runtime") as install,
+            patch("vntts.speech.runtime.installation.ensure_speech_runtime") as install,
         ):
             backend._prepare_runtime(None)
         resolve.assert_called_once_with(None)
@@ -398,7 +398,7 @@ class QwenBackendTest(unittest.TestCase):
                 patch.dict(os.environ, {"VNTTS_QWEN_RUNTIME": str(root)}),
                 patch("vntts.speech.worker.factories.sys.platform", "darwin"),
                 patch(
-                    "vntts.runtime_installation.ensure_speech_runtime",
+                    "vntts.speech.runtime.installation.ensure_speech_runtime",
                     return_value=(root, root / "python", root / "site"),
                 ) as ensure,
             ):
@@ -430,7 +430,7 @@ class QwenBackendTest(unittest.TestCase):
                 with self.subTest(option=option, runtime_options=runtime_options):
                     with (
                         patch(
-                            "vntts.runtime_installation.ensure_speech_runtime"
+                            "vntts.speech.runtime.installation.ensure_speech_runtime"
                         ) as prepare,
                         patch(
                             "vntts.speech.worker.factories._isolated_backend_constructor"
@@ -449,7 +449,7 @@ class QwenBackendTest(unittest.TestCase):
         with (
             patch("vntts.speech.worker.factories.sys.platform", "win32"),
             patch(
-                "vntts.runtime_installation.ensure_speech_runtime",
+                "vntts.speech.runtime.installation.ensure_speech_runtime",
                 return_value=(root, None, None),
             ) as prepare,
             patch(

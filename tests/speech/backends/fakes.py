@@ -181,7 +181,7 @@ def check_prompt_replacement(test, backend, reference):
     utime(copy, ns=(stat.st_atime_ns, stat.st_mtime_ns))
     with (
         patch("vntts.content_revision.reusable_file_signature", return_value=None),
-        patch("vntts.speech.runtime.file_sha256", wraps=file_sha256) as reads,
+        patch("vntts.speech.cache.file_sha256", wraps=file_sha256) as reads,
     ):
         replaced = backend.render(request).collect()
         reads.assert_called_once()

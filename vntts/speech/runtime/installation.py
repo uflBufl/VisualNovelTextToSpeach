@@ -13,43 +13,43 @@ from typing import Literal, TypeAlias
 
 from durable_file import atomic_write_json
 
+from vntts.application_bundle import get_bundle_root
 from vntts.authoring.advisory_lock import (
     AdvisoryLockBusyError,
     exclusive_advisory_lock,
 )
-from vntts.runtime_layout import (
+from vntts.speech.errors import TTSConfigurationError
+from vntts.speech.runtime.layout import (
     create_generation,
     generation_environment,
     runtime_storage_location,
 )
-from vntts.runtime_ownership import (
+from vntts.speech.runtime.ownership import (
     OWNER_SCHEMA,
     RuntimeUse,
     cleanup_managed_runtimes,
     owned_generation,
     remove_inactive_generation,
 )
-from vntts.runtime_paths import (
-    RUNTIME_ENVIRONMENT_VARIABLES,
-    get_bundle_root,
+from vntts.speech.runtime.paths import (
+    RuntimePaths,
     managed_runtime_location,
     source_runtime_project,
 )
-from vntts.runtime_platform import (
+from vntts.speech.runtime.platform import (
+    RUNTIME_ENVIRONMENT_VARIABLES,
     is_windows_x64,
     runtime_python_version,
     uses_chatterbox_mlx,
 )
-from vntts.runtime_preparation import (
+from vntts.speech.runtime.preparation import (
     Cancellation,
     ProgressCallback,
     check_runtime_cancelled,
     run_runtime_command,
 )
-from vntts.speech.errors import TTSConfigurationError
 
 PathInput: TypeAlias = str | Path
-RuntimePaths: TypeAlias = tuple[Path, Path, Path]
 
 
 def _runtime_install_progress(line: str, report: ProgressCallback) -> None:
@@ -160,10 +160,8 @@ def _ensure_speech_runtime(
     progress: ProgressCallback | None = None,
 ) -> RuntimePaths:
     """Return a usable runtime, installing only when no user runtime is present."""
-    from vntts.speech.worker.runtime import (
-        probe_speech_runtime,
-        resolve_speech_runtime_paths,
-    )
+    from vntts.speech.runtime.paths import resolve_speech_runtime_paths
+    from vntts.speech.worker.runtime import probe_speech_runtime
 
     report: ProgressCallback = progress or (lambda _message: None)
     check_runtime_cancelled(cancellation)
@@ -198,10 +196,8 @@ def _install_runtime_generation(
     report: ProgressCallback,
 ) -> RuntimePaths:
     """Install and publish one verified generation under the recipe lock."""
-    from vntts.speech.worker.runtime import (
-        probe_speech_runtime,
-        resolve_speech_runtime_paths,
-    )
+    from vntts.speech.runtime.paths import resolve_speech_runtime_paths
+    from vntts.speech.worker.runtime import probe_speech_runtime
 
     location = runtime_storage_location(recipe)
     try:

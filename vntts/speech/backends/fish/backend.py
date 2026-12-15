@@ -22,8 +22,8 @@ from vntts.speech.backends.streaming import (
     StreamingVoiceRouterBackend,
     VoiceConditioning,
 )
+from vntts.speech.cache import _source_identity
 from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
-from vntts.speech.runtime import _source_identity
 from vntts.speech.synthesis import (
     SynthesisCachePolicy,
     SynthesisCompletion,

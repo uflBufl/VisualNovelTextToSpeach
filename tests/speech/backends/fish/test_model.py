@@ -187,9 +187,7 @@ class FishModelTest(unittest.TestCase):
                 "vntts.speech.catalog.packaged_speech_backend_available",
                 return_value=True,
             ),
-            patch(
-                "vntts.speech.worker.runtime.resolve_speech_runtime_paths"
-            ) as runtime,
+            patch("vntts.speech.runtime.paths.resolve_speech_runtime_paths") as runtime,
             patch("vntts.speech.catalog.fish_model_directory") as model,
         ):
             self.assertTrue(configured_speech_ready("fish-s2-pro"))
@@ -206,7 +204,7 @@ class FishModelTest(unittest.TestCase):
 
         cancelled, progress = Event(), Mock()
         with (
-            patch("vntts.runtime_installation.ensure_speech_runtime") as runtime,
+            patch("vntts.speech.runtime.installation.ensure_speech_runtime") as runtime,
             patch("vntts.speech.catalog._prepare_remote") as download,
             patch("vntts.speech.catalog.fish_model_directory") as model,
             patch("vntts.speech.catalog.configured_speech_ready", return_value=True),
@@ -308,9 +306,11 @@ class FourBitFishInstallTest(unittest.TestCase):
                 return_value=(self.cache,),
             )
         )
-        self.enterContext(patch("vntts.runtime_installation.ensure_speech_runtime"))
         self.enterContext(
-            patch("vntts.speech.worker.runtime.resolve_speech_runtime_paths")
+            patch("vntts.speech.runtime.installation.ensure_speech_runtime")
+        )
+        self.enterContext(
+            patch("vntts.speech.runtime.paths.resolve_speech_runtime_paths")
         )
         self.enterContext(
             patch(

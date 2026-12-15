@@ -17,7 +17,7 @@ from textwrap import dedent
 from vntts.cleanup import temporary_directory
 from vntts.document_identity import sha256_file
 from vntts.path_safety import copy_regular_file
-from vntts.runtime_platform import runtime_project_name, runtime_python_version
+from vntts.speech.runtime.platform import runtime_project_name, runtime_python_version
 
 BACKEND = "pocket-tts"
 PYTHON_VERSION = "3.14"

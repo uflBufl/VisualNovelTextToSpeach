@@ -82,7 +82,7 @@ from vntts.speech.backends.pocket.model import (
     pocket_model_ready,
     pocket_public_assets_status,
 )
-from vntts.speech.runtime import shutdown_speech_backend
+from vntts.speech.lifecycle import shutdown_speech_backend
 from vntts.speech.synthesis import (
     SynthesisCachePolicy,
     SynthesisChunk,
@@ -1405,10 +1405,8 @@ def preview_identity(
         "profile": profile,
         "seed": 0 if supports_generation_seed(backend) else None,
     }
-    from vntts.runtime_paths import (
-        RUNTIME_ENVIRONMENT_VARIABLES,
-        source_runtime_project,
-    )
+    from vntts.speech.runtime.paths import source_runtime_project
+    from vntts.speech.runtime.platform import RUNTIME_ENVIRONMENT_VARIABLES
 
     runtime_project = None if native_fish else source_runtime_project(backend)
     if runtime_project is not None:
@@ -1423,7 +1421,7 @@ def preview_identity(
         os.environ.get(runtime_variable, "") if runtime_variable else None
     )
     if backend == "chatterbox-nano":
-        from vntts.runtime_platform import uses_chatterbox_mlx
+        from vntts.speech.runtime.platform import uses_chatterbox_mlx
 
         if uses_chatterbox_mlx():
             from vntts.speech.backends.chatterbox.mlx_host import MODEL_IDENTITY
@@ -1455,7 +1453,7 @@ def preview_identity(
         if moss_cpp_requested(model):
             document["native_generation_contract"] = NATIVE_GENERATION_CONTRACT
             from vntts.speech.backends.moss.cpp_installation import configured_paths
-            from vntts.speech.runtime import _source_identity
+            from vntts.speech.cache import _source_identity
 
             document["native_files"] = [
                 _source_identity(path) for path in configured_paths(model)

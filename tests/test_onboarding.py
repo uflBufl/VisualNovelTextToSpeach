@@ -281,7 +281,7 @@ class OnboardingDiagnosticsTest(unittest.TestCase):
                         self.assertEqual(result.remediation, "settings")
 
     def test_capture_readiness_honors_cancellation_before_and_during_native_probe(self):
-        from vntts.runtime_preparation import RuntimePreparationCancelled
+        from vntts.speech.runtime.preparation import RuntimePreparationCancelled
 
         for kind in ("event", "callback"):
             for phase in ("before", "during"):
@@ -388,7 +388,7 @@ class OnboardingDiagnosticsTest(unittest.TestCase):
                     )
                     with (
                         patch(
-                            "vntts.runtime_installation.ensure_speech_runtime",
+                            "vntts.speech.runtime.installation.ensure_speech_runtime",
                             side_effect=lambda *_args, **_kwargs: (
                                 cancelled.set() if phase == "prepared" else None
                             ),
@@ -415,7 +415,9 @@ class OnboardingDiagnosticsTest(unittest.TestCase):
                 self.subTest(source=source),
                 patch("sys.platform", "win32"),
                 patch("platform.machine", return_value="AMD64"),
-                patch("vntts.runtime_installation.ensure_speech_runtime") as prepare,
+                patch(
+                    "vntts.speech.runtime.installation.ensure_speech_runtime"
+                ) as prepare,
                 patch("vntts.onboarding.resolve_speech_runtime_paths") as resolve,
                 patch(
                     "vntts.speech.backends.fish.gguf_installation.fish_gguf_paths"
@@ -448,7 +450,9 @@ class OnboardingDiagnosticsTest(unittest.TestCase):
             with (
                 self.subTest(platform=platform),
                 patch("vntts.onboarding.sys.platform", platform),
-                patch("vntts.runtime_installation.ensure_speech_runtime") as prepare,
+                patch(
+                    "vntts.speech.runtime.installation.ensure_speech_runtime"
+                ) as prepare,
                 patch.object(diagnostics, "run", return_value=()),
                 patch(
                     "vntts.onboarding.packaged_speech_backend_available",

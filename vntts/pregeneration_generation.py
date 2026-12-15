@@ -90,7 +90,7 @@ from vntts.pregeneration_voices import VoicePlan
 from vntts.speech.backends.fish.batch import fish_batch_capacity
 from vntts.speech.backends.fish.model import fish_gguf_requested
 from vntts.speech.backends.moss.cpp_installation import moss_cpp_requested
-from vntts.speech.runtime import shutdown_speech_backend
+from vntts.speech.lifecycle import shutdown_speech_backend
 from vntts.speech.worker.factories import (
     FishWorkerHandoff,
     RetainedWorkerRuntime,

@@ -8216,7 +8216,7 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertEqual(dialog.original_settings, original)
             download.assert_not_called()
 
-    @patch("vntts.runtime_platform.sys", SimpleNamespace(platform="darwin"))
+    @patch("vntts.speech.runtime.platform.sys", SimpleNamespace(platform="darwin"))
     @patch("vntts.release_backends.sys", SimpleNamespace(platform="darwin"))
     @patch("platform.machine", lambda: "arm64")
     def test_settings_mlx_variants_switch_from_catalog_and_model_menus(self):
@@ -8227,7 +8227,7 @@ class TrayApplicationTest(unittest.TestCase):
             "fish-s2-pro", None, FISH_4BIT_CHOICE, MODEL_4BIT_REPO
         )
 
-    @patch("vntts.runtime_platform.sys", SimpleNamespace(platform="win32"))
+    @patch("vntts.speech.runtime.platform.sys", SimpleNamespace(platform="win32"))
     @patch("vntts.release_backends.sys", SimpleNamespace(platform="win32"))
     @patch("platform.machine", lambda: "AMD64")
     def test_settings_gguf_variants_switch_from_catalog_and_model_menus(self):

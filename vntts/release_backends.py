@@ -4,12 +4,9 @@ import os
 import platform
 import sys
 
-from vntts.runtime_paths import (
-    PathInput,
-    find_bundled_speech_runtime,
-    get_bundle_root,
-)
-from vntts.runtime_platform import is_windows_x64, uses_chatterbox_mlx
+from vntts.application_bundle import get_bundle_root
+from vntts.speech.runtime.paths import PathInput, find_bundled_speech_runtime
+from vntts.speech.runtime.platform import is_windows_x64, uses_chatterbox_mlx
 
 SPEECH_BACKEND_LABELS = {
     "pocket-tts": "Pocket TTS",

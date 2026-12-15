@@ -5,8 +5,8 @@ from unittest.mock import Mock, patch
 
 from vntts.audio.runtime import AudioRuntimeUnavailable
 from vntts.onboarding import OnboardingDiagnostics, probe_tesseract
-from vntts.runtime_preparation import RuntimePreparationCancelled
 from vntts.settings import AppSettings
+from vntts.speech.runtime.preparation import RuntimePreparationCancelled
 
 
 class ReadinessCancellationTest(unittest.TestCase):

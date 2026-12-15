@@ -27,8 +27,8 @@ from vntts.path_safety import ensure_separate_output
 from vntts.speech.backends.coqui.backend import XTTSVoiceRouterBackend
 from vntts.speech.backends.coqui.engine import TTSEngine
 from vntts.speech.contracts import RenderableBackend, is_renderable_backend
+from vntts.speech.lifecycle import shutdown_speech_backend
 from vntts.speech.profiles import default_tts_profile, get_tts_profile
-from vntts.speech.runtime import shutdown_speech_backend
 from vntts.speech.synthesis import (
     SynthesisCachePolicy,
     SynthesisCompletion,

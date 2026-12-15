@@ -621,7 +621,10 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
 
             with (
                 patch.dict(os.environ, {}, clear=True),
-                patch("vntts.runtime_paths.source_runtime_project", return_value=None),
+                patch(
+                    "vntts.speech.runtime.paths.source_runtime_project",
+                    return_value=None,
+                ),
                 patch(
                     "vntts.speech.backends.moss.cpp_installation.moss_cpp_requested",
                     return_value=False,
@@ -656,7 +659,10 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
 
             with (
                 patch.dict(os.environ, {}, clear=True),
-                patch("vntts.runtime_paths.source_runtime_project", return_value=None),
+                patch(
+                    "vntts.speech.runtime.paths.source_runtime_project",
+                    return_value=None,
+                ),
                 patch(
                     "vntts.speech.backends.moss.cpp_installation.moss_cpp_requested",
                     return_value=False,

@@ -10,9 +10,12 @@ from unittest.mock import Mock, patch
 
 import pytesseract
 
-from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
 from tests.symlink_support import symlink_or_skip
-from vntts import runtime_paths
+from vntts.application_bundle import (
+    configure_bundled_dependencies,
+    find_bundled_espeak,
+    get_bundle_root,
+)
 from vntts.package_self_test import (
     probe_bundled_capture_worker,
     probe_bundled_pocket_render,
@@ -21,110 +24,11 @@ from vntts.package_self_test import (
     run_package_ocr_self_test,
     run_package_self_test,
 )
-from vntts.runtime_paths import (
-    configure_bundled_dependencies,
-    find_bundled_espeak,
-    find_bundled_speech_runtime,
-    get_bundle_root,
-)
+from vntts.speech.runtime.paths import find_bundled_speech_runtime
 from vntts.speech.synthesis import SynthesisCompletion
 
 
-class RuntimePathsTest(unittest.TestCase):
-    def test_apple_chatterbox_uses_separate_recipe_and_preserves_legacy_venv(self):
-        with (
-            TemporaryDirectory() as directory,
-            patch("vntts.runtime_platform.sys.platform", "darwin"),
-            patch("vntts.runtime_platform.platform.machine", return_value="arm64"),
-            patch("vntts.runtime_paths.get_bundle_root", return_value=None),
-        ):
-            root = Path(directory).resolve()
-            with patch.object(
-                runtime_paths, "__file__", str(root / "vntts/runtime_paths.py")
-            ):
-                legacy = root / "backends/chatterbox-nano/.venv"
-                legacy.mkdir(parents=True)
-                project = root / "backends/chatterbox-nano-mlx"
-                project.mkdir()
-                for name in ("pyproject.toml", "uv.lock"):
-                    (project / name).write_text("recipe")
-                self.assertEqual(
-                    runtime_paths.source_runtime_project("chatterbox-nano"), project
-                )
-                self.assertEqual(
-                    runtime_paths.default_source_speech_runtime("chatterbox-nano"),
-                    project / ".venv",
-                )
-                self.assertTrue(legacy.is_dir())
-                (project / ".venv").mkdir()
-                self.assertEqual(
-                    runtime_paths.default_source_speech_runtime("chatterbox-nano"),
-                    project / ".venv",
-                )
-
-    @unittest.skipUnless(
-        hasattr(os, "mkfifo") and hasattr(os, "O_NONBLOCK"), "POSIX FIFO"
-    )
-    def test_runtime_recipe_capture_refuses_fifo_without_creating_runtime_and_recovers(
-        self,
-    ):
-        for role in ("pyproject.toml", "uv.lock"):
-            with self.subTest(role=role), TemporaryDirectory() as directory:
-                root = Path(directory).resolve()
-                project = root / "project"
-                project.mkdir()
-                payloads = {
-                    "pyproject.toml": b"project recipe",
-                    "uv.lock": b"locked sources",
-                }
-                for name, payload in payloads.items():
-                    (project / name).write_bytes(payload)
-                selected = project / role
-                selected.chmod(0o444)
-                mode = selected.stat().st_mode
-                original = runtime_paths.read_regular_bytes
-                refused = []
-
-                def capture(candidate):
-                    if candidate != selected:
-                        return original(candidate)
-                    gate: RegularFileGate = {"path": selected, "armed": True}
-                    with (
-                        swap_at_acquisition(self, gate),
-                        self.assertRaisesRegex(OSError, "regular file") as caught,
-                    ):
-                        original(candidate)
-                    refused.append(caught.exception)
-                    raise caught.exception
-
-                with (
-                    patch.object(
-                        runtime_paths, "source_runtime_project", return_value=project
-                    ),
-                    patch(
-                        "vntts.application_directories.get_local_data_directory",
-                        return_value=root / "data",
-                    ),
-                ):
-                    expected = runtime_paths.managed_runtime_location("pocket-tts")
-                    with (
-                        patch.object(runtime_paths, "read_regular_bytes", capture),
-                        self.assertRaisesRegex(OSError, "regular file") as caught,
-                    ):
-                        runtime_paths.managed_runtime_location("pocket-tts")
-                    self.assertEqual(len(refused), 1)
-                    self.assertIs(caught.exception, refused[0])
-                    self.assertFalse((root / "data").exists())
-                    self.assertEqual(selected.stat().st_mode, mode)
-                    self.assertEqual(
-                        {path.name: path.read_bytes() for path in project.iterdir()},
-                        payloads,
-                    )
-                    self.assertEqual(
-                        runtime_paths.managed_runtime_location("pocket-tts"), expected
-                    )
-                    self.assertFalse((root / "data").exists())
-
+class ApplicationBundleTest(unittest.TestCase):
     @staticmethod
     def _speech_runtime_report():
         return {"executable": "python", "modules": {}}
@@ -132,20 +36,6 @@ class RuntimePathsTest(unittest.TestCase):
     @staticmethod
     def _speech_render_report():
         return {"samples": 42, "sample_rate": 24_000, "artifacts": []}
-
-    def test_finds_allowlisted_speech_runtime_in_bundle(self):
-        with TemporaryDirectory() as temporary_directory:
-            bundle_root = Path(temporary_directory)
-            runtime = bundle_root / "speech-runtimes" / "pocket-tts"
-            runtime.mkdir(parents=True)
-
-            self.assertEqual(
-                find_bundled_speech_runtime("pocket-tts", bundle_root),
-                runtime.resolve(),
-            )
-            self.assertIsNone(
-                find_bundled_speech_runtime("unknown-backend", bundle_root)
-            )
 
     def test_bundled_dependency_lookup_rejects_paths_outside_bundle(self):
         with (

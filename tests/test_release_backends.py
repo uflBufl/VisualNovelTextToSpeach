@@ -178,15 +178,17 @@ class ReleaseBackendsTest(unittest.TestCase):
     def test_frozen_apple_chatterbox_requires_the_bundled_runtime(self):
         with (
             TemporaryDirectory() as directory,
-            patch("vntts.runtime_platform.sys.platform", "darwin"),
-            patch("vntts.runtime_platform.platform.machine", return_value="arm64"),
+            patch("vntts.speech.runtime.platform.sys.platform", "darwin"),
+            patch(
+                "vntts.speech.runtime.platform.platform.machine", return_value="arm64"
+            ),
         ):
             root = Path(directory)
             self.assertFalse(packaged_speech_backend_available("chatterbox-nano", root))
             (root / "speech-runtimes/chatterbox-nano").mkdir(parents=True)
             self.assertTrue(packaged_speech_backend_available("chatterbox-nano", root))
             with patch(
-                "vntts.runtime_platform.platform.machine", return_value="x86_64"
+                "vntts.speech.runtime.platform.platform.machine", return_value="x86_64"
             ):
                 self.assertFalse(
                     packaged_speech_backend_available("chatterbox-nano", root)

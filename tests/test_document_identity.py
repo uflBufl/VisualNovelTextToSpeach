@@ -18,7 +18,7 @@ from vntts import (
 from vntts.authoring import bulk_generation, publication
 from vntts.authoring import managed_model_installation as managed
 from vntts.authoring.generation_lease import GenerationLease
-from vntts.speech import runtime as speech_runtime
+from vntts.speech import cache as speech_cache
 from vntts.voices import CharacterVoiceRegistry
 
 
@@ -304,9 +304,9 @@ class ChecksumAdmissionTest(unittest.TestCase):
                     invoke = partial(managed._tree_sha256, root)
                     error_type = OSError
                 else:
-                    speech_runtime._file_content_identity.cache_clear()
-                    self.addCleanup(speech_runtime._file_content_identity.cache_clear)
-                    invoke = partial(speech_runtime._source_identity, path)
+                    speech_cache._file_content_identity.cache_clear()
+                    self.addCleanup(speech_cache._file_content_identity.cache_clear)
+                    invoke = partial(speech_cache._source_identity, path)
                     error_type = None
                 self._assert_fifo_admission(path, invoke, error_type)
                 result = invoke()

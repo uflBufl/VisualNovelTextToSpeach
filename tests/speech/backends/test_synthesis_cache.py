@@ -11,7 +11,7 @@ from vntts.speech.backends.moss.backend import MossTTSVoiceRouterBackend
 from vntts.speech.backends.pocket.backend import PocketTTSVoiceRouterBackend
 from vntts.speech.backends.qwen.backend import QwenTTSVoiceRouterBackend
 from vntts.speech.backends.zonos.backend import ZonosTTSVoiceRouterBackend
-from vntts.speech.runtime import SpeechCacheKeyFactory
+from vntts.speech.cache import SpeechCacheKeyFactory
 from vntts.speech.synthesis import SynthesisCachePolicy, SynthesisRequest
 from vntts.voices import CharacterVoiceRegistry
 
@@ -59,9 +59,7 @@ class SynthesisKeyTest(unittest.TestCase):
                         "vntts.content_revision.reusable_file_signature",
                         return_value=None,
                     ),
-                    patch(
-                        "vntts.speech.runtime.file_sha256", wraps=file_sha256
-                    ) as reads,
+                    patch("vntts.speech.cache.file_sha256", wraps=file_sha256) as reads,
                 ):
                     memory, saved = identities()
                     reads.assert_called_once()

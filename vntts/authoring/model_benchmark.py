@@ -57,7 +57,7 @@ from vntts.path_safety import (
 )
 from vntts.settings import get_local_data_directory
 from vntts.speech.contracts import RenderableBackend, is_renderable_backend
-from vntts.speech.runtime import shutdown_speech_backend
+from vntts.speech.lifecycle import shutdown_speech_backend
 from vntts.speech.synthesis import (
     SynthesisCachePolicy,
     SynthesisCompletion,

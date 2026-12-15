@@ -22,7 +22,7 @@ from vntts.speech.errors import (
     TTSInputError,
     is_fatal_cuda_message,
 )
-from vntts.speech.runtime import clear_voice_memory_caches
+from vntts.speech.lifecycle import clear_voice_memory_caches
 from vntts.speech.synthesis import (
     SynthesisChunkStream,
     SynthesisRequest,

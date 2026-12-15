@@ -11,10 +11,13 @@ from zipfile import ZipFile
 
 from vntts.document_identity import sha256_file
 from vntts.huggingface_assets import AssetProgress
-from vntts.runtime_preparation import RuntimePreparationCancelled, run_runtime_command
 from vntts.speech.backends.fish import gguf_installation as fish
 from vntts.speech.backends.fish.model import MODEL_GGUF_Q8, MODEL_GGUF_Q8_IDENTITY
 from vntts.speech.errors import TTSConfigurationError
+from vntts.speech.runtime.preparation import (
+    RuntimePreparationCancelled,
+    run_runtime_command,
+)
 
 FILES = {
     "tokenizer.json": b'{"tokenizer":true}',

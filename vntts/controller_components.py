@@ -84,7 +84,7 @@ from vntts.speech.backends.moss.cpp_installation import MossCppInstallRequired
 from vntts.speech.backends.pocket.model import pocket_model_ready
 from vntts.speech.contracts import SpeechBackendCapabilities
 from vntts.speech.errors import SpeechRuntimeError
-from vntts.speech.runtime import clear_voice_memory_caches
+from vntts.speech.lifecycle import clear_voice_memory_caches
 from vntts.speech.synthesis import SynthesisCachePolicy
 from vntts.voice_library import VoiceLibraryReadSnapshot
 from vntts.voices import (

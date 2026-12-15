@@ -46,6 +46,7 @@ from vntts.speech.backends.common import (
     _streaming_samples,
     _to_float32_array,
 )
+from vntts.speech.cache import SpeechCacheKeyFactory, _source_identity
 from vntts.speech.contracts import SpeechBackendCapabilities
 from vntts.speech.errors import (
     AudioPlaybackError,
@@ -57,10 +58,6 @@ from vntts.speech.profiles import (
     resolve_generation_profile,
     validate_speed,
     validate_volume,
-)
-from vntts.speech.runtime import (
-    SpeechCacheKeyFactory,
-    _source_identity,
 )
 from vntts.speech.synthesis import (
     SynthesisCachePolicy,

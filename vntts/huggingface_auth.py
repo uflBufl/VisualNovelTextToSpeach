@@ -17,8 +17,8 @@ from urllib.parse import urlsplit
 from vntts.application_directories import get_local_data_directory
 from vntts.huggingface_assets import AssetProgress
 from vntts.path_safety import read_regular_text
-from vntts.runtime_preparation import check_runtime_cancelled
 from vntts.speech.errors import TTSConfigurationError
+from vntts.speech.runtime.preparation import check_runtime_cancelled
 from vntts.subprocess_utils import terminate_running_process
 
 _HUB = "https://huggingface.co"
@@ -245,8 +245,8 @@ def run_hub_setup(
     authorize: Callable[[str, str, int], None],
     runtime: tuple[Path, Path] | None = None,
 ) -> None:
-    from vntts.runtime_ownership import claim_runtime
-    from vntts.runtime_paths import get_bundle_root
+    from vntts.application_bundle import get_bundle_root
+    from vntts.speech.runtime.ownership import claim_runtime
 
     check_runtime_cancelled(cancel_event)
     environment = _setup_environment(sign_in_only=runtime is None)

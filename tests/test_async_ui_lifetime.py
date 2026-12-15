@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from vntts.async_ui import _Task
-from vntts.runtime_preparation import RuntimePreparationCancelled
+from vntts.speech.runtime.preparation import RuntimePreparationCancelled
 from vntts.support import PerformanceLog
 
 

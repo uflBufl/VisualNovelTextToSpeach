@@ -11,9 +11,9 @@ from vntts.application_directories import get_local_data_directory
 from vntts.audio.cache import PersistentAudioCache
 from vntts.bounded_cache import BoundedCache
 from vntts.speech.backends.common import _read_cached_audio, _store_cached_audio
+from vntts.speech.cache import SpeechCacheKeyFactory, resolved_file_identity
 from vntts.speech.catalog import CHATTERBOX_REPO, PINNED_REVISIONS
 from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
-from vntts.speech.runtime import SpeechCacheKeyFactory, resolved_file_identity
 from vntts.speech.synthesis import SynthesisCachePolicy, SynthesisRequest
 from vntts.voices import CharacterVoiceRegistry, is_narrator
 

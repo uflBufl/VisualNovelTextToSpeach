@@ -13,9 +13,9 @@ from unittest.mock import Mock, patch
 from huggingface_hub import constants
 
 from vntts import huggingface_auth as auth
-from vntts.runtime_preparation import RuntimePreparationCancelled
 from vntts.speech.backends.pocket.model_worker import main
 from vntts.speech.errors import TTSConfigurationError
+from vntts.speech.runtime.preparation import RuntimePreparationCancelled
 
 
 class HuggingFaceAuthTest(unittest.TestCase):
@@ -222,9 +222,11 @@ class HuggingFaceAuthTest(unittest.TestCase):
             authorize = Mock()
             with (
                 self.subTest(bundle=bundle),
-                patch("vntts.runtime_paths.get_bundle_root", return_value=bundle),
+                patch("vntts.application_bundle.get_bundle_root", return_value=bundle),
                 patch.object(auth, "launch_process", return_value=process) as launch,
-                patch("vntts.runtime_installation.ensure_speech_runtime") as install,
+                patch(
+                    "vntts.speech.runtime.installation.ensure_speech_runtime"
+                ) as install,
             ):
                 auth.sign_in_to_hub(
                     cancel_event=Event(), progress=Mock(), authorize=authorize

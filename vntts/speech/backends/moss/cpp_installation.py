@@ -19,12 +19,12 @@ from vntts.authoring.advisory_lock import AdvisoryLockBusyError, exclusive_advis
 from vntts.huggingface_assets import AssetProgress
 from vntts.model_assets import model_download_request
 from vntts.path_safety import open_regular_binary
-from vntts.runtime_preparation import (
+from vntts.speech.errors import TTSConfigurationError
+from vntts.speech.runtime.preparation import (
     Cancellation,
     check_runtime_cancelled,
     run_runtime_command,
 )
-from vntts.speech.errors import TTSConfigurationError
 
 RELEASE = "v0.3.0-vntts-timing-2"
 ARCHIVE = (

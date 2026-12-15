@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from scripts import sync_speech_runtimes as sync
 from tests.symlink_support import symlink_or_skip
-from vntts import runtime_paths
+from vntts import application_bundle
 
 
 class SyncSpeechRuntimesTest(unittest.TestCase):
@@ -17,7 +17,9 @@ class SyncSpeechRuntimesTest(unittest.TestCase):
         )
         self.enterContext(
             patch.object(
-                runtime_paths, "__file__", str(self.root / "vntts/runtime_paths.py")
+                application_bundle,
+                "__file__",
+                str(self.root / "vntts/application_bundle.py"),
             )
         )
         self.enterContext(patch.dict(os.environ, {}, clear=True))
@@ -49,7 +51,7 @@ class SyncSpeechRuntimesTest(unittest.TestCase):
         with (
             patch.object(sync.sys, "platform", "win32"),
             patch("platform.machine", return_value="AMD64"),
-            patch("vntts.runtime_installation.shutil.which", return_value="uv"),
+            patch("vntts.speech.runtime.installation.shutil.which", return_value="uv"),
         ):
             self.assertEqual(sync.main(), 0)
         self.run.assert_called_once()

@@ -11,7 +11,6 @@ from uuid import uuid4
 
 from durable_file import atomic_write_json
 
-from vntts import application_directories
 from vntts.authoring.advisory_lock import AdvisoryLockBusyError, exclusive_advisory_lock
 from vntts.authoring.generation_lease import (
     inspect_process_status,
@@ -19,13 +18,14 @@ from vntts.authoring.generation_lease import (
 )
 from vntts.json_types import decode_json
 from vntts.path_safety import open_regular_binary
-from vntts.runtime_layout import (
+from vntts.speech.errors import TTSConfigurationError
+from vntts.speech.runtime.layout import (
     generation_environment,
+    managed_runtime_root,
     valid_generation_name,
     valid_recipe_directory,
 )
-from vntts.runtime_paths import RUNTIME_ENVIRONMENT_VARIABLES
-from vntts.speech.errors import TTSConfigurationError
+from vntts.speech.runtime.platform import RUNTIME_ENVIRONMENT_VARIABLES
 
 OWNER_SCHEMA = "vntts.managed-runtime-generation-v1"
 _RUNTIME_RECORD_READ_LIMIT = 64 * 1024
@@ -78,11 +78,8 @@ def owned_generation(backend: str, runtime: PathInput) -> Path | None:
     """Recognise exact owned directories, never aliases into user/bundled data."""
     if backend not in RUNTIME_ENVIRONMENT_VARIABLES:
         return None
-    base = (
-        application_directories.get_local_data_directory().resolve()
-        / "speech-runtimes"
-        / backend
-    )
+    # Keep both storage components visible for the link checks below.
+    base = managed_runtime_root(backend)
     runtime = Path(runtime).absolute()
     try:
         recipe, folder, generation, _environment = runtime.relative_to(base).parts

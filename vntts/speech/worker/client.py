@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Protocol, TypeAlias, TypeGuard, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from vntts import runtime_platform
+from vntts.application_bundle import get_bundle_root, source_root
 from vntts.audio.observer import playback_preparation_context
 from vntts.audio.output import (
     AudioOutput,
@@ -45,8 +45,6 @@ from vntts.audio.playback import (
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.huggingface_assets import AssetProgress
 from vntts.model_activity import ModelActivity, begin_model_activity
-from vntts.runtime_paths import get_bundle_root, source_root
-from vntts.runtime_preparation import Cancellation, check_runtime_cancelled
 from vntts.speaker_announcements import announcement_cue
 from vntts.speech.backends.fish.batch import FISH_MAX_BATCH_SIZE
 from vntts.speech.backends.fish.model import (
@@ -69,6 +67,9 @@ from vntts.speech.errors import (
     TTSSynthesisError,
 )
 from vntts.speech.profiles import validate_speed, validate_volume
+from vntts.speech.runtime import paths as runtime_paths
+from vntts.speech.runtime import platform as runtime_platform
+from vntts.speech.runtime.preparation import Cancellation, check_runtime_cancelled
 from vntts.speech.synthesis import (
     SynthesisCachePolicy,
     SynthesisChunk,
@@ -80,7 +81,6 @@ from vntts.speech.synthesis import (
     SynthesisResult,
     SynthesisTiming,
 )
-from vntts.speech.worker import runtime as worker_runtime
 from vntts.speech.worker.bootstrap import (
     WritableBinaryStream,
     write_frame,
@@ -119,8 +119,8 @@ WarmupProgress: TypeAlias = Callable[[int, int, str], None]
 StartupProgress: TypeAlias = Callable[[str], None] | None
 
 if TYPE_CHECKING:
-    from vntts.runtime_ownership import RuntimeUse
     from vntts.speech.backends.chatterbox import mlx_host
+    from vntts.speech.runtime.ownership import RuntimeUse
 
 
 class FatalSpeechWorkerError(TTSSynthesisError):
@@ -423,7 +423,7 @@ class IsolatedSpeechBackend:
     def _prepare_runtime(self, cancellation: Cancellation) -> None:
         if self._runtime_prepared:
             return
-        from vntts.runtime_installation import ensure_speech_runtime
+        from vntts.speech.runtime.installation import ensure_speech_runtime
 
         check_runtime_cancelled(cancellation)
         if self.name == "qwen-tts" and self.startup_progress is not None:
@@ -454,9 +454,7 @@ class IsolatedSpeechBackend:
         else:
             # The playback worker verifies imports itself before loading weights.
             try:
-                paths = worker_runtime.resolve_speech_runtime_paths(
-                    self.name, directory
-                )
+                paths = runtime_paths.resolve_speech_runtime_paths(self.name, directory)
             except (OSError, TTSConfigurationError) as error:
                 raise SpeechRuntimeError(str(error)) from error
         self.runtime_root, self.interpreter, self.runtime_site = paths
@@ -575,7 +573,7 @@ class IsolatedSpeechBackend:
         self._ensure_worker()
 
     def _start_worker(self, *, cancellation: Callable[[], bool] | None = None) -> None:
-        from vntts.runtime_ownership import claim_runtime
+        from vntts.speech.runtime.ownership import claim_runtime
 
         if self._runtime_use is None:
             self._runtime_use = claim_runtime(self.name, self.runtime_root)
@@ -1694,7 +1692,7 @@ class IsolatedSpeechBackend:
             or self.model_name
             != fish_runtime_source(cast(str | None, options.get("model_name")))
             or (self.runtime_root, self.interpreter, self.runtime_site)
-            != worker_runtime.resolve_speech_runtime_paths(self.name)
+            != runtime_paths.resolve_speech_runtime_paths(self.name)
         ):
             return False
         # RetainedWorkerRuntime validates the per-call options before invoking

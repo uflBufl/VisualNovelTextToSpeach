@@ -72,7 +72,7 @@ The [source build](development.md#source-build) updates existing
 `backends/*/.venv` directories for the current platform. If the app manages
 an installed engine in local app data, it verifies a replacement before
 switching when dependencies change. Update linked environments and those
-selected by [environment variables](../vntts/runtime_platform.py) separately.
+selected by [environment variables](../vntts/speech/runtime/platform.py) separately.
 
 A packaged app with a missing bundled runtime requires a complete compatible
 bundle.

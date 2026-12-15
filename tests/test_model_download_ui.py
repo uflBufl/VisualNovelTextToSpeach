@@ -1247,7 +1247,9 @@ class ModelDownloadUITest(unittest.TestCase):
         self.addCleanup(setup.shutdown)
         setup.runner.thread_pool = ManualThreadPool()
         with (
-            patch("vntts.runtime_platform.sys", SimpleNamespace(platform="win32")),
+            patch(
+                "vntts.speech.runtime.platform.sys", SimpleNamespace(platform="win32")
+            ),
             patch("vntts.speech.catalog.sys", SimpleNamespace(platform="win32")),
             patch("platform.machine", return_value="AMD64"),
             patch(
@@ -1382,7 +1384,9 @@ class ModelDownloadUITest(unittest.TestCase):
         }
         installed = set()
         with (
-            patch("vntts.runtime_platform.sys", SimpleNamespace(platform="win32")),
+            patch(
+                "vntts.speech.runtime.platform.sys", SimpleNamespace(platform="win32")
+            ),
             patch("platform.machine", return_value="AMD64"),
             patch("vntts.speech.catalog.speech_catalog_entries", return_value=entries),
             patch(
@@ -1433,7 +1437,9 @@ class ModelDownloadUITest(unittest.TestCase):
 
         setup = self.make_setup()
         with (
-            patch("vntts.runtime_platform.sys", SimpleNamespace(platform="win32")),
+            patch(
+                "vntts.speech.runtime.platform.sys", SimpleNamespace(platform="win32")
+            ),
             patch("platform.machine", return_value="AMD64"),
             patch(
                 "vntts.model_download_ui.packaged_speech_backend_available",
@@ -2243,13 +2249,14 @@ class ModelDownloadUITest(unittest.TestCase):
                 return_value=PocketPublicAssetsStatus(True, "Ready"),
             ),
             patch(
-                "vntts.runtime_installation.ensure_speech_runtime", return_value=paths
+                "vntts.speech.runtime.installation.ensure_speech_runtime",
+                return_value=paths,
             ),
             patch(
-                "vntts.runtime_installation.runtime_installation_available",
+                "vntts.speech.runtime.installation.runtime_installation_available",
                 return_value=False,
             ),
-            patch("vntts.runtime_ownership.owned_generation", return_value=None),
+            patch("vntts.speech.runtime.ownership.owned_generation", return_value=None),
             patch(
                 "vntts.speech.worker.runtime.probe_speech_runtime",
                 side_effect=TTSConfigurationError("Pocket worker import failed"),
@@ -2334,7 +2341,7 @@ class ModelDownloadUITest(unittest.TestCase):
                 return_value=PocketPublicAssetsStatus(True, "Ready"),
             ),
             patch(
-                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                 return_value=paths,
             ),
             patch(
@@ -2342,24 +2349,29 @@ class ModelDownloadUITest(unittest.TestCase):
                 side_effect=TTSConfigurationError("Managed runtime import failed"),
             ),
             # Import the installer before mocking the function it imports.
-            patch("vntts.runtime_installation.owned_generation", return_value=object()),
-            patch("vntts.runtime_ownership.owned_generation", return_value=object()),
             patch(
-                "vntts.runtime_installation.runtime_installation_available",
+                "vntts.speech.runtime.installation.owned_generation",
+                return_value=object(),
+            ),
+            patch(
+                "vntts.speech.runtime.ownership.owned_generation", return_value=object()
+            ),
+            patch(
+                "vntts.speech.runtime.installation.runtime_installation_available",
                 return_value=True,
             ),
             patch(
-                "vntts.runtime_installation.managed_runtime_location",
+                "vntts.speech.runtime.installation.managed_runtime_location",
                 return_value=Path("managed"),
             ),
             patch(
-                "vntts.runtime_installation.source_runtime_project",
+                "vntts.speech.runtime.installation.source_runtime_project",
                 return_value=Path("recipe"),
             ),
-            patch("vntts.runtime_installation.shutil.which", return_value="uv"),
-            patch("vntts.runtime_installation.cleanup_managed_runtimes"),
+            patch("vntts.speech.runtime.installation.shutil.which", return_value="uv"),
+            patch("vntts.speech.runtime.installation.cleanup_managed_runtimes"),
             patch(
-                "vntts.runtime_installation._install_runtime_generation",
+                "vntts.speech.runtime.installation._install_runtime_generation",
                 side_effect=installed,
             ) as install,
             patch("vntts.model_download_ui.prepare_pocket_public_assets") as weights,
@@ -2582,7 +2594,7 @@ class ModelDownloadUITest(unittest.TestCase):
                             self.assertEqual(setup._operation, "download")
                             setup.remove_backend("zonos3-mini")
                             self.assertEqual(setup._operation, "download")
-                            from vntts.runtime_preparation import (
+                            from vntts.speech.runtime.preparation import (
                                 check_runtime_cancelled,
                             )
 

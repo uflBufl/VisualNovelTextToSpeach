@@ -181,7 +181,8 @@ class ModelActivityTests(unittest.TestCase):
                 try:
                     with (
                         patch(
-                            "vntts.runtime_ownership.claim_runtime", return_value=None
+                            "vntts.speech.runtime.ownership.claim_runtime",
+                            return_value=None,
                         ),
                         patch.object(backend, "_next_frame", side_effect=read),
                     ):

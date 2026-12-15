@@ -45,10 +45,10 @@ from vntts.speech.backends.native_process import (
     _WindowsKillOnCloseJob,
 )
 from vntts.speech.backends.streaming import PreparedStreamingSpeech, VoiceConditioning
+from vntts.speech.cache import _source_identity
 from vntts.speech.contracts import SpeechBackendCapabilities
 from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
 from vntts.speech.profiles import validate_volume
-from vntts.speech.runtime import _source_identity
 from vntts.speech.synthesis import (
     SynthesisChunk,
     SynthesisCompletion,
@@ -725,7 +725,7 @@ class MossCppVoiceRouterBackend(MossTTSVoiceRouterBackend):
             self._source_identity.encode()
         ).hexdigest()[:24]
         try:
-            from vntts.runtime_preparation import run_runtime_command
+            from vntts.speech.runtime.preparation import run_runtime_command
 
             help_output = run_runtime_command(
                 [str(self.executable), "--help"],

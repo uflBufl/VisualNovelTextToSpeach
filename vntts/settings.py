@@ -20,7 +20,7 @@ from vntts.release_backends import (
     speech_model_profile,
     speech_model_selection,
 )
-from vntts.runtime_platform import is_windows_x64
+from vntts.speech.runtime.platform import is_windows_x64
 from vntts.versioned_json import load_versioned_json, write_versioned_json
 
 if TYPE_CHECKING:

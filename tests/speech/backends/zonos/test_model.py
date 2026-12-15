@@ -8,7 +8,6 @@ from unittest.mock import Mock, patch
 
 from vntts.asset_integrity import model_file_identity
 from vntts.huggingface_assets import AssetProgress
-from vntts.runtime_preparation import RuntimePreparationCancelled
 from vntts.speech.backends.zonos.model import (
     MODEL_REPO,
     MODEL_REVISION,
@@ -17,6 +16,7 @@ from vntts.speech.backends.zonos.model import (
     zonos_model_files,
 )
 from vntts.speech.errors import TTSConfigurationError
+from vntts.speech.runtime.preparation import RuntimePreparationCancelled
 
 
 class ZonosModelTest(unittest.TestCase):

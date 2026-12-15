@@ -6,17 +6,20 @@ import sys
 from pathlib import Path
 
 from scripts.dependency_report import RUNTIME_PLATFORMS
-from vntts.runtime_installation import (
+from vntts.speech.errors import TTSConfigurationError
+from vntts.speech.runtime.installation import (
     ensure_speech_runtime,
     runtime_installation_available,
 )
-from vntts.runtime_paths import (
+from vntts.speech.runtime.paths import (
     managed_runtime_needs_update,
     source_runtime_is_linked,
     source_runtime_project,
 )
-from vntts.runtime_platform import RUNTIME_ENVIRONMENT_VARIABLES, runtime_python_version
-from vntts.speech.errors import TTSConfigurationError
+from vntts.speech.runtime.platform import (
+    RUNTIME_ENVIRONMENT_VARIABLES,
+    runtime_python_version,
+)
 
 
 def _sync_source_runtime(backend: str, project: Path) -> None:

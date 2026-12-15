@@ -5,7 +5,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from vntts.runtime_platform import RUNTIME_ENVIRONMENT_VARIABLES
+from vntts.speech.runtime.platform import RUNTIME_ENVIRONMENT_VARIABLES
 from vntts.speech.worker.registry import _REQUIRED_MODULES, backend_class
 
 
@@ -20,10 +20,14 @@ class WorkerImportTest(unittest.TestCase):
         self.run_probe(
             """
 from vntts.speech.profiles import validate_speed
-from vntts.speech.worker.runtime import resolve_speech_runtime_paths
+from vntts.speech.worker.runtime import _worker_bootstrap
+from vntts.speech.runtime.paths import resolve_speech_runtime_paths
 from vntts.speech.errors import TTSConfigurationError
 
 assert validate_speed(1) == 1
+assert "vntts.speech.worker.bootstrap" in _worker_bootstrap("pocket-tts")
+for name in ("vntts.speech.runtime.installation", "vntts.speech.runtime.ownership", "psutil"):
+    assert name not in sys.modules, name
 try:
     resolve_speech_runtime_paths("unknown")
 except TTSConfigurationError:

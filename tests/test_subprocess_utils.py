@@ -7,13 +7,10 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from unittest.mock import Mock, call, patch
 
-from vntts import (
-    game_content_importer,
-    pregeneration_generation,
-    runtime_preparation,
-)
+from vntts import game_content_importer, pregeneration_generation
 from vntts.reading.sequence import prepare as prepared_sequence
 from vntts.speech.errors import TTSSynthesisError
+from vntts.speech.runtime import preparation as runtime_preparation
 from vntts.subprocess_utils import terminate_process, terminate_running_process
 
 
@@ -182,8 +179,10 @@ class TerminateProcessTest(unittest.TestCase):
                         "success": ValueError,
                     }[outcome]
                     with (
-                        patch("vntts.runtime_preparation.launch_process", factory),
-                        patch("vntts.runtime_preparation.RecorderJob"),
+                        patch(
+                            "vntts.speech.runtime.preparation.launch_process", factory
+                        ),
+                        patch("vntts.speech.runtime.preparation.RecorderJob"),
                         patch("psutil.Process"),
                         patch(
                             "vntts.subprocess_utils.terminate_process", side_effect=stop

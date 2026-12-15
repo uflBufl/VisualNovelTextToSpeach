@@ -56,7 +56,7 @@ from vntts.path_safety import (
     safe_relative_path,
 )
 from vntts.reading.speaker_corpus import LiveSpeakerCorpus
-from vntts.runtime_ownership import read_record
+from vntts.speech.runtime.ownership import read_record
 from vntts.voice_library import VoiceLibrary, VoiceLibraryError
 from vntts.voices import VoiceManifestError, _read_owned_voice_reference
 

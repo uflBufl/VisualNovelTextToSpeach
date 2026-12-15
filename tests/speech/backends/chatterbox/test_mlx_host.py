@@ -16,11 +16,11 @@ from vntts.pregeneration_voices import (
     _synthesis_controls,
     resolve_pregeneration_settings,
 )
-from vntts.runtime_platform import runtime_project_name, runtime_python_version
 from vntts.settings import AppSettings
 from vntts.speech.backends.chatterbox.backend import ChatterboxNanoVoiceRouterBackend
 from vntts.speech.backends.chatterbox.mlx_host import MODEL_IDENTITY
-from vntts.speech.runtime import SpeechCacheKeyFactory
+from vntts.speech.cache import SpeechCacheKeyFactory
+from vntts.speech.runtime.platform import runtime_project_name, runtime_python_version
 from vntts.speech.synthesis import (
     SynthesisCachePolicy,
     SynthesisCompletion,
@@ -123,7 +123,7 @@ class ChatterboxMlxHostTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.platform_patch = patch(
-            "vntts.runtime_platform.uses_chatterbox_mlx", return_value=True
+            "vntts.speech.runtime.platform.uses_chatterbox_mlx", return_value=True
         )
         self.platform_patch.start()
         self.addCleanup(self.platform_patch.stop)
@@ -163,8 +163,11 @@ class ChatterboxMlxHostTests(unittest.TestCase):
         ):
             with (
                 self.subTest(system=system, machine=machine),
-                patch("vntts.runtime_platform.sys.platform", system),
-                patch("vntts.runtime_platform.platform.machine", return_value=machine),
+                patch("vntts.speech.runtime.platform.sys.platform", system),
+                patch(
+                    "vntts.speech.runtime.platform.platform.machine",
+                    return_value=machine,
+                ),
             ):
                 self.assertEqual(
                     runtime_project_name("chatterbox-nano"),
@@ -238,7 +241,7 @@ class ChatterboxMlxHostTests(unittest.TestCase):
         os.utime(first, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
         with (
             patch("vntts.content_revision.reusable_file_signature", return_value=None),
-            patch("vntts.speech.runtime.file_sha256", wraps=file_sha256) as reads,
+            patch("vntts.speech.cache.file_sha256", wraps=file_sha256) as reads,
         ):
             result = backend.render(request).collect()
             reads.assert_called_once()
@@ -387,13 +390,17 @@ class ChatterboxMlxHostTests(unittest.TestCase):
 
         with (
             patch.dict(os.environ, {}, clear=True),
-            patch("vntts.runtime_paths.source_runtime_project", return_value=None),
+            patch(
+                "vntts.speech.runtime.paths.source_runtime_project", return_value=None
+            ),
         ):
             with patch(
-                "vntts.runtime_platform.uses_chatterbox_mlx", return_value=False
+                "vntts.speech.runtime.platform.uses_chatterbox_mlx", return_value=False
             ):
                 legacy = identity()
-            with patch("vntts.runtime_platform.uses_chatterbox_mlx", return_value=True):
+            with patch(
+                "vntts.speech.runtime.platform.uses_chatterbox_mlx", return_value=True
+            ):
                 mlx = identity()
                 self.assertNotEqual(mlx, legacy)
                 self.assertEqual(identity(), mlx)

@@ -73,7 +73,6 @@ from vntts.release_backends import (
     speech_model_choice,
     speech_model_selection,
 )
-from vntts.runtime_preparation import check_runtime_cancelled
 from vntts.settings import AppSettings
 from vntts.speech.backends.moss.cpp_backend import moss_cpp_paths
 from vntts.speech.backends.moss.cpp_installation import (
@@ -97,6 +96,7 @@ from vntts.speech.backends.qwen.model import (
     qwen_assets_status,
 )
 from vntts.speech.errors import TTSConfigurationError
+from vntts.speech.runtime.preparation import check_runtime_cancelled
 
 QWEN_BACKEND = "qwen-tts"
 POCKET_BACKEND = "pocket-tts"

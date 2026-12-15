@@ -86,6 +86,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from vntts.action_icons import set_action_icon
+from vntts.application_bundle import configure_bundled_dependencies
 from vntts.application_lifecycle import ApplicationLifecycle, QuitPhase, ReadingStart
 from vntts.asset_ui import AssetManagerDialog
 from vntts.async_ui import LatestTaskRunner
@@ -229,7 +230,6 @@ from vntts.release_smoke_test import (
     run_release_smoke_test,
 )
 from vntts.runtime_config import get_hotkey, get_live_hotkey
-from vntts.runtime_paths import configure_bundled_dependencies
 from vntts.section_button import SectionButton
 from vntts.settings import (
     AppSettings,

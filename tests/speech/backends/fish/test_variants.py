@@ -79,7 +79,7 @@ class FishVariantTests(unittest.TestCase):
 
     def test_worker_reports_precision_without_starting_or_reading_model_assets(self):
         with patch(
-            "vntts.speech.worker.runtime.resolve_speech_runtime_paths"
+            "vntts.speech.runtime.paths.resolve_speech_runtime_paths"
         ) as runtime:
             for model, identity in (
                 (None, MODEL_IDENTITY),
@@ -122,7 +122,9 @@ class FishVariantTests(unittest.TestCase):
                 profile="stable",
             )
 
-        with patch("vntts.runtime_paths.source_runtime_project", return_value=None):
+        with patch(
+            "vntts.speech.runtime.paths.source_runtime_project", return_value=None
+        ):
             self.assertEqual(identity(None), identity(MODEL_IDENTITY))
             self.assertEqual(identity(MODEL_4BIT_REPO), identity(MODEL_4BIT_IDENTITY))
             self.assertNotEqual(identity(None), identity(MODEL_4BIT_REPO))

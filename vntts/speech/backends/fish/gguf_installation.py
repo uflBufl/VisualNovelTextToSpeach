@@ -17,18 +17,11 @@ from zipfile import BadZipFile, ZipFile
 
 from durable_file import atomic_write_bytes
 
+from vntts.application_bundle import source_root
 from vntts.application_directories import get_local_data_directory
 from vntts.authoring.advisory_lock import AdvisoryLockBusyError, exclusive_advisory_lock
 from vntts.huggingface_assets import AssetProgress, SnapshotSize
 from vntts.path_safety import open_regular_binary, read_regular_bytes
-from vntts.runtime_paths import source_root
-from vntts.runtime_platform import is_windows_x64
-from vntts.runtime_preparation import (
-    Cancellation,
-    ProgressCallback,
-    check_runtime_cancelled,
-    run_runtime_command,
-)
 from vntts.speech.backends.fish.model import (
     GGUF_REVISION,
     GGUF_VERSION,
@@ -37,6 +30,13 @@ from vntts.speech.backends.fish.model import (
     fish_model_source,
 )
 from vntts.speech.errors import TTSConfigurationError
+from vntts.speech.runtime.platform import is_windows_x64
+from vntts.speech.runtime.preparation import (
+    Cancellation,
+    ProgressCallback,
+    check_runtime_cancelled,
+    run_runtime_command,
+)
 
 RELEASE = f"https://github.com/0xShug0/audio.cpp/releases/download/v{GGUF_VERSION}/"
 ARCHIVES = {

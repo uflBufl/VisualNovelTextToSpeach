@@ -29,15 +29,15 @@ from vntts.release_backends import (
     SPEECH_MODEL_LABELS,
     packaged_speech_backend_available,
 )
-from vntts.runtime_preparation import (
+from vntts.settings import AppSettings
+from vntts.speech.backends.coqui.models import COQUI_MODEL_SOURCES
+from vntts.speech.runtime.paths import resolve_speech_runtime_paths
+from vntts.speech.runtime.preparation import (
     Cancellation,
     CancellationToken,
     ProgressCallback,
     check_runtime_cancelled,
 )
-from vntts.settings import AppSettings
-from vntts.speech.backends.coqui.models import COQUI_MODEL_SOURCES
-from vntts.speech.worker.runtime import resolve_speech_runtime_paths
 from vntts.voices import CharacterVoiceRegistry, VoiceManifestError
 
 
@@ -201,8 +201,8 @@ class OnboardingDiagnostics:
         selected_window: WindowInfo | None = None,
     ) -> tuple[DiagnosticResult, ...]:
         """Only the setup journey provisions dependencies; ordinary probes stay read-only."""
-        from vntts.runtime_installation import ensure_speech_runtime
         from vntts.speech.backends.moss.cpp_installation import moss_cpp_requested
+        from vntts.speech.runtime.installation import ensure_speech_runtime
 
         check_runtime_cancelled(cancellation)
         if settings.speech_backend == "moss-tts" and moss_cpp_requested(

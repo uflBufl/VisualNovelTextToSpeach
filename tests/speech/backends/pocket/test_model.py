@@ -59,20 +59,23 @@ class PocketModelTests(unittest.TestCase):
         with (
             patch.dict(os.environ, {"VNTTS_POCKET_TTS_RUNTIME": ""}),
             patch(
-                "vntts.runtime_installation.ensure_speech_runtime",
+                "vntts.speech.runtime.installation.ensure_speech_runtime",
                 side_effect=TTSConfigurationError("old package"),
             ),
             patch(
-                "vntts.runtime_installation.runtime_installation_available",
+                "vntts.speech.runtime.installation.runtime_installation_available",
                 return_value=False,
             ),
-            patch("vntts.runtime_paths.source_runtime_project", return_value=self.root),
+            patch(
+                "vntts.speech.runtime.paths.source_runtime_project",
+                return_value=self.root,
+            ),
         ):
             for linked in (False, True):
                 with (
                     self.subTest(linked=linked),
                     patch(
-                        "vntts.runtime_paths.source_runtime_is_linked",
+                        "vntts.speech.runtime.paths.source_runtime_is_linked",
                         return_value=linked,
                     ),
                     self.assertRaises(TTSConfigurationError) as raised,
@@ -157,7 +160,7 @@ class PocketModelTests(unittest.TestCase):
                 "vntts.speech.backends.pocket.model.cache_roots",
                 return_value=(self.root,),
             ),
-            patch("vntts.speech.worker.runtime.resolve_speech_runtime_paths"),
+            patch("vntts.speech.runtime.paths.resolve_speech_runtime_paths"),
         ):
             self.assertTrue(pocket_model_ready())
             self.assertFalse(pocket_model_ready(POCKET_18M_MODEL))
@@ -176,7 +179,7 @@ class PocketModelTests(unittest.TestCase):
         self.fixture_asset_sizes.update(PINNED_ASSET_SIZES)
         assets = public_model_assets(POCKET_18M_MODEL)
         with (
-            patch("vntts.runtime_installation.ensure_speech_runtime"),
+            patch("vntts.speech.runtime.installation.ensure_speech_runtime"),
             patch(
                 "vntts.speech.backends.pocket.model.cache_roots",
                 return_value=(self.root,),
@@ -263,7 +266,9 @@ class PocketModelTests(unittest.TestCase):
         authorize.assert_not_called()
 
     def test_invalid_selection_fails_before_preparing_a_runtime(self):
-        with patch("vntts.runtime_installation.ensure_speech_runtime") as prepare:
+        with patch(
+            "vntts.speech.runtime.installation.ensure_speech_runtime"
+        ) as prepare:
             with self.assertRaises(ValueError):
                 prepare_pocket_public_assets(
                     cancelled=Event(), progress=Mock(), model_name="unsupported"
@@ -390,7 +395,7 @@ class PocketModelTests(unittest.TestCase):
                     "vntts.speech.backends.pocket.model.cache_roots",
                     return_value=(self.root,),
                 ),
-                patch("vntts.speech.worker.runtime.resolve_speech_runtime_paths"),
+                patch("vntts.speech.runtime.paths.resolve_speech_runtime_paths"),
                 patch(
                     "huggingface_hub.HfApi.repo_info",
                     side_effect=AssertionError("network"),
@@ -506,7 +511,7 @@ class PocketModelTests(unittest.TestCase):
                 "vntts.speech.backends.pocket.model.cache_roots",
                 return_value=(self.root,),
             ),
-            patch("vntts.speech.worker.runtime.resolve_speech_runtime_paths"),
+            patch("vntts.speech.runtime.paths.resolve_speech_runtime_paths"),
             patch(
                 "huggingface_hub.HfApi.repo_info", side_effect=AssertionError("network")
             ),
@@ -529,7 +534,7 @@ class PocketModelTests(unittest.TestCase):
         progress = Mock()
         cancelled = Event()
         with (
-            patch("vntts.runtime_installation.ensure_speech_runtime") as runtime,
+            patch("vntts.speech.runtime.installation.ensure_speech_runtime") as runtime,
             patch(
                 "vntts.model_download_worker.download_model_snapshot",
                 side_effect=lambda *args, **kwargs: kwargs["progress"](event),
@@ -590,7 +595,7 @@ class PocketModelTests(unittest.TestCase):
                     progress(event)
 
         with (
-            patch("vntts.runtime_installation.ensure_speech_runtime"),
+            patch("vntts.speech.runtime.installation.ensure_speech_runtime"),
             patch(
                 "vntts.speech.backends.pocket.model._existing_cloning_cache",
                 return_value=None,
@@ -1026,12 +1031,12 @@ class PocketSetupProcessTests(unittest.TestCase):
         self.continue_event = Event()
         self.enterContext(
             patch(
-                "vntts.runtime_installation.ensure_speech_runtime",
+                "vntts.speech.runtime.installation.ensure_speech_runtime",
                 return_value=(self.root, self.root / "python", self.root / "site"),
             )
         )
         self.enterContext(
-            patch("vntts.runtime_ownership.claim_runtime", return_value=None)
+            patch("vntts.speech.runtime.ownership.claim_runtime", return_value=None)
         )
         self.enterContext(
             patch("vntts.huggingface_auth._app_home", return_value=self.root)
@@ -1146,7 +1151,7 @@ class PocketSetupProcessTests(unittest.TestCase):
         self.terminate.assert_called_once_with(process)
 
     def test_cancel_while_waiting_for_model_terms_stops_child(self):
-        from vntts.runtime_preparation import RuntimePreparationCancelled
+        from vntts.speech.runtime.preparation import RuntimePreparationCancelled
 
         process = self.process([{"kind": "terms"}])
         with (
@@ -1167,7 +1172,7 @@ class PocketSetupProcessTests(unittest.TestCase):
         process.stdin.close.assert_called_once_with()
 
     def test_cancel_takes_precedence_over_terms_continuation(self):
-        from vntts.runtime_preparation import RuntimePreparationCancelled
+        from vntts.speech.runtime.preparation import RuntimePreparationCancelled
 
         process = self.process([{"kind": "terms"}])
 
@@ -1200,7 +1205,7 @@ class PocketSetupProcessTests(unittest.TestCase):
     def test_cancel_while_polling_sign_in_stops_child_without_delivering_queued_events(
         self,
     ):
-        from vntts.runtime_preparation import RuntimePreparationCancelled
+        from vntts.speech.runtime.preparation import RuntimePreparationCancelled
 
         process = self.process(
             [

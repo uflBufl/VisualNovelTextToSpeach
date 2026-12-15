@@ -14,8 +14,8 @@ from vntts.huggingface_assets import (
 )
 from vntts.path_safety import copy_regular_file
 from vntts.release_backends import FISH_GGUF_CHOICE, FISH_GGUF_Q8_CHOICE
-from vntts.runtime_platform import is_windows_x64
 from vntts.speech.errors import TTSConfigurationError
+from vntts.speech.runtime.platform import is_windows_x64
 
 FISH_NARRATOR = "Fish S2 Pro reference voice"
 MODEL_GGUF = FISH_GGUF_CHOICE

@@ -6,9 +6,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from vntts.huggingface_assets import SnapshotSize, inspect_snapshot
-from vntts.runtime_paths import RUNTIME_ENVIRONMENT_VARIABLES
-from vntts.runtime_preparation import Cancellation, ProgressCallback
 from vntts.speech.errors import TTSConfigurationError
+from vntts.speech.runtime.platform import RUNTIME_ENVIRONMENT_VARIABLES
+from vntts.speech.runtime.preparation import Cancellation, ProgressCallback
 
 QWEN_MODEL = "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit"
 QWEN_REVISION = "e7dd0585652209fa0d7783659aad4e8a324de11c"
@@ -30,7 +30,7 @@ def _runtime_selection(
 def resolve_qwen_runtime_paths(
     runtime_directory: str | Path | None = None,
 ) -> tuple[Path, Path, Path]:
-    from vntts.speech.worker.runtime import resolve_speech_runtime_paths
+    from vntts.speech.runtime.paths import resolve_speech_runtime_paths
 
     backend, directory = _runtime_selection(runtime_directory)
     return resolve_speech_runtime_paths(backend, directory)
@@ -42,7 +42,7 @@ def ensure_qwen_runtime(
     cancellation: Cancellation = None,
     progress: ProgressCallback | None = None,
 ) -> tuple[Path, Path, Path]:
-    from vntts.runtime_installation import ensure_speech_runtime
+    from vntts.speech.runtime.installation import ensure_speech_runtime
 
     backend, directory = _runtime_selection(runtime_directory)
     return ensure_speech_runtime(

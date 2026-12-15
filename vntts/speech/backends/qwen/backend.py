@@ -26,10 +26,10 @@ from vntts.speech.backends.streaming import (
     VoiceConditioning,
     streaming_options,
 )
+from vntts.speech.cache import _source_identity
 from vntts.speech.contracts import SpeechBackendCapabilities
 from vntts.speech.errors import TTSConfigurationError
 from vntts.speech.profiles import validate_volume
-from vntts.speech.runtime import _source_identity
 from vntts.speech.synthesis import SynthesisRequest, moss_generation_limits
 from vntts.voices import (
     CharacterVoiceRegistry,

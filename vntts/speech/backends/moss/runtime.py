@@ -10,7 +10,7 @@ from typing import Protocol, TypeAlias, TypeGuard
 from vntts.application_directories import get_local_data_directory
 from vntts.audio.playback import PreparedPlayback
 from vntts.speech.backends.moss.cpp_installation import moss_cpp_requested
-from vntts.speech.runtime import shutdown_speech_backend
+from vntts.speech.lifecycle import shutdown_speech_backend
 from vntts.speech.synthesis import (
     SynthesisChunk,
     SynthesisChunkStream,

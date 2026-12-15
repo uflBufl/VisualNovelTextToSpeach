@@ -102,9 +102,9 @@ class FishGgufCatalogTest(unittest.TestCase):
 
     def test_windows_catalog_independent_of_python_runtime(self):
         with (
-            patch("vntts.runtime_platform.sys.platform", "win32"),
+            patch("vntts.speech.runtime.platform.sys.platform", "win32"),
             patch(
-                "vntts.runtime_platform.platform.machine", return_value="AMD64"
+                "vntts.speech.runtime.platform.platform.machine", return_value="AMD64"
             ) as arch,
             patch(
                 "vntts.release_backends.get_bundle_root", return_value=self.root
@@ -182,9 +182,11 @@ class FishGgufCatalogTest(unittest.TestCase):
                     "vntts.speech.backends.fish.gguf_installation.remove_fish_gguf"
                 ) as remove,
                 patch("vntts.speech.catalog.hub_cache") as cache,
-                patch("vntts.runtime_installation.ensure_speech_runtime") as runtime,
                 patch(
-                    "vntts.speech.worker.runtime.resolve_speech_runtime_paths"
+                    "vntts.speech.runtime.installation.ensure_speech_runtime"
+                ) as runtime,
+                patch(
+                    "vntts.speech.runtime.paths.resolve_speech_runtime_paths"
                 ) as resolve,
             ):
                 self.assertTrue(configured_speech_ready("fish-s2-pro", identity))

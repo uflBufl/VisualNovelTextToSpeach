@@ -58,7 +58,6 @@ from vntts.speech.worker.protocol import (
     _serialize_registry,
 )
 from vntts.speech.worker.registry import _REQUIRED_MODULES
-from vntts.speech.worker.runtime import resolve_speech_runtime_paths
 from vntts.speech.worker.server import (
     _backend_runtime_metadata,
     _is_worker_backend,
@@ -326,7 +325,9 @@ class DeferredWorkerStartupTests(unittest.TestCase):
         backend.health = {"type": "health"}
 
     def test_configuration_and_prepared_request_do_not_install_or_launch(self):
-        with patch("vntts.runtime_installation.ensure_speech_runtime") as install:
+        with patch(
+            "vntts.speech.runtime.installation.ensure_speech_runtime"
+        ) as install:
             process_factory = MagicMock()
             backend = self.backend(process_factory=process_factory)
             prepared = backend.prepare_playback("Bob", "Prepared line")
@@ -682,7 +683,7 @@ class DeferredWorkerStartupTests(unittest.TestCase):
 
         with (
             patch.object(backend, "_prepare_runtime"),
-            patch("vntts.runtime_ownership.claim_runtime", return_value=None),
+            patch("vntts.speech.runtime.ownership.claim_runtime", return_value=None),
             patch.object(
                 backend, "_launch_worker", side_effect=lambda **_: self.ready(backend)
             ),
@@ -796,7 +797,7 @@ class DeferredWorkerStartupTests(unittest.TestCase):
 
         with (
             patch.object(backend, "_prepare_runtime"),
-            patch("vntts.runtime_ownership.claim_runtime", return_value=None),
+            patch("vntts.speech.runtime.ownership.claim_runtime", return_value=None),
             patch.object(backend, "_launch_worker", side_effect=launch),
         ):
             future = backend.load_in_background()
@@ -992,7 +993,7 @@ class DeferredWorkerStartupTests(unittest.TestCase):
         from vntts.speech.worker.factories import create_qwen_worker_backend
 
         with (
-            patch("vntts.runtime_installation.ensure_speech_runtime") as install,
+            patch("vntts.speech.runtime.installation.ensure_speech_runtime") as install,
             patch(
                 "vntts.speech.worker.factories._isolated_backend_constructor"
             ) as constructor,
@@ -1008,7 +1009,7 @@ class WorkerRenderCancellationTests(unittest.TestCase):
         with (
             patch.object(IsolatedSpeechBackend, "_start_worker"),
             patch(
-                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                 return_value=SYNTHETIC_RUNTIME_PATHS,
             ),
         ):
@@ -1332,10 +1333,10 @@ class FishBatchWorkerTests(unittest.TestCase):
         with (
             patch("vntts.support.performance_log", log),
             patch(
-                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                 return_value=paths,
             ),
-            patch("vntts.runtime_ownership.claim_runtime", return_value=None),
+            patch("vntts.speech.runtime.ownership.claim_runtime", return_value=None),
         ):
             backend = IsolatedSpeechBackend(
                 "fish-s2-pro",
@@ -1372,7 +1373,7 @@ class FishBatchWorkerTests(unittest.TestCase):
         with (
             patch.object(IsolatedSpeechBackend, "_start_worker"),
             patch(
-                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                 return_value=SYNTHETIC_RUNTIME_PATHS,
             ),
         ):
@@ -2052,7 +2053,7 @@ class SpeechWorkerTest(unittest.TestCase):
                 with (
                     patch.object(IsolatedSpeechBackend, "_start_worker"),
                     patch(
-                        "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                        "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                         return_value=SYNTHETIC_RUNTIME_PATHS,
                     ),
                 ):
@@ -2155,7 +2156,7 @@ class SpeechWorkerTest(unittest.TestCase):
                     with (
                         patch.object(IsolatedSpeechBackend, "_start_worker"),
                         patch(
-                            "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                            "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                             return_value=(
                                 Path("runtime"),
                                 Path("runtime/python"),
@@ -2300,10 +2301,10 @@ class SpeechWorkerTest(unittest.TestCase):
     def test_installed_only_startup_never_installs_missing_runtime(self):
         with (
             patch(
-                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                 side_effect=TTSConfigurationError("not installed"),
             ),
-            patch("vntts.runtime_installation.ensure_speech_runtime") as install,
+            patch("vntts.speech.runtime.installation.ensure_speech_runtime") as install,
             self.assertRaisesRegex(TTSConfigurationError, "not installed"),
         ):
             IsolatedSpeechBackend(
@@ -2332,7 +2333,7 @@ class SpeechWorkerTest(unittest.TestCase):
                 )
 
             with patch(
-                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                 return_value=paths,
             ):
                 backend = IsolatedSpeechBackend(
@@ -2360,11 +2361,13 @@ class SpeechWorkerTest(unittest.TestCase):
             launch = MagicMock(return_value=process)
             with (
                 patch(
-                    "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                    "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                     return_value=paths,
                 ),
                 patch("vntts.speech.worker.runtime.probe_speech_runtime") as probe,
-                patch("vntts.runtime_installation.ensure_speech_runtime") as prepare,
+                patch(
+                    "vntts.speech.runtime.installation.ensure_speech_runtime"
+                ) as prepare,
                 self.assertRaisesRegex(SpeechRuntimeError, "invalid installed"),
             ):
                 IsolatedSpeechBackend(
@@ -2417,7 +2420,7 @@ class SpeechWorkerTest(unittest.TestCase):
             with (
                 self.subTest(field=field),
                 patch(
-                    "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                    "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                     return_value=SYNTHETIC_RUNTIME_PATHS,
                 ),
                 self.assertRaisesRegex(TTSConfigurationError, f"unexpected {field}"),
@@ -2452,7 +2455,7 @@ class SpeechWorkerTest(unittest.TestCase):
                 )
 
             with patch(
-                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                 return_value=paths,
             ):
                 backend = IsolatedSpeechBackend(
@@ -2536,7 +2539,7 @@ print("worker-import-ready")
             with (
                 patch.dict(os.environ, overrides),
                 patch(
-                    "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                    "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                     return_value=paths,
                 ),
                 self.assertLogs("vntts.speech.worker.client", level="INFO") as logs,
@@ -2583,7 +2586,7 @@ print("worker-import-ready")
                     return_value=root / "appdata",
                 ),
                 patch(
-                    "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                    "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                     return_value=paths,
                 ),
                 self.assertLogs("vntts.speech.worker.client", level="INFO") as logs,
@@ -2619,7 +2622,7 @@ print("worker-import-ready")
                     factory = MagicMock()
                     with (
                         patch(
-                            "vntts.runtime_installation.ensure_speech_runtime"
+                            "vntts.speech.runtime.installation.ensure_speech_runtime"
                         ) as prepare,
                         self.assertRaises(TTSConfigurationError),
                     ):
@@ -2723,7 +2726,7 @@ print("worker-import-ready")
         with (
             TemporaryDirectory() as directory,
             patch(
-                "vntts.runtime_installation.ensure_speech_runtime",
+                "vntts.speech.runtime.installation.ensure_speech_runtime",
                 return_value=tuple(
                     Path(directory) / name for name in ("runtime", "python", "site")
                 ),
@@ -3039,7 +3042,7 @@ print("worker-import-ready")
             )
             process.stdout.seek(0)
             with patch(
-                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                 return_value=paths,
             ):
                 backend = IsolatedSpeechBackend(
@@ -3326,226 +3329,6 @@ print("worker-import-ready")
             ):
                 _module_health(runtime_site, ("numpy",))
 
-    def test_runtime_path_uses_the_selected_environment_python_version(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory).resolve()
-            interpreter = root / (
-                "Scripts/python.exe" if sys.platform == "win32" else "bin/python"
-            )
-            interpreter.parent.mkdir(parents=True)
-            interpreter.touch()
-            site_packages = (
-                root / "Lib/site-packages"
-                if sys.platform == "win32"
-                else root / "lib/python9.9/site-packages"
-            )
-            site_packages.mkdir(parents=True)
-
-            resolved_root, resolved_python, resolved_site = (
-                resolve_speech_runtime_paths("pocket-tts", root)
-            )
-
-            self.assertEqual(resolved_root, root.resolve())
-            self.assertEqual(resolved_python, interpreter)
-            self.assertEqual(resolved_site, site_packages.resolve())
-
-    def test_windows_runtime_prefers_portable_base_interpreter(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory).resolve()
-            interpreter = root / "python.exe"
-            interpreter.touch()
-            site_packages = root / "Lib/site-packages"
-            site_packages.mkdir(parents=True)
-
-            with patch("vntts.speech.worker.runtime.sys.platform", "win32"):
-                resolved_root, resolved_python, resolved_site = (
-                    resolve_speech_runtime_paths("pocket-tts", root)
-                )
-
-            self.assertEqual(resolved_root, root)
-            self.assertEqual(resolved_python, interpreter)
-            self.assertEqual(resolved_site, site_packages.resolve())
-
-    def test_runtime_path_prefers_frozen_bundle_over_source_checkout(self):
-        with TemporaryDirectory() as directory:
-            bundle_root = Path(directory).resolve()
-            root = bundle_root / "speech-runtimes" / "pocket-tts"
-            interpreter = root / (
-                "Scripts/python.exe" if sys.platform == "win32" else "bin/python"
-            )
-            interpreter.parent.mkdir(parents=True)
-            interpreter.touch()
-            site_packages = (
-                root / "Lib/site-packages"
-                if sys.platform == "win32"
-                else root / "lib/python9.9/site-packages"
-            )
-            site_packages.mkdir(parents=True)
-
-            with (
-                patch.dict(os.environ, {}, clear=True),
-                patch(
-                    "vntts.runtime_paths.find_bundled_speech_runtime",
-                    return_value=root,
-                ),
-                patch("vntts.runtime_paths.get_bundle_root", return_value=bundle_root),
-            ):
-                resolved_root, resolved_python, resolved_site = (
-                    resolve_speech_runtime_paths("pocket-tts")
-                )
-
-            self.assertEqual(resolved_root, root)
-            self.assertEqual(resolved_python, interpreter)
-            self.assertEqual(resolved_site, site_packages)
-
-    def test_missing_frozen_runtime_does_not_recommend_developer_uv_command(self):
-        with TemporaryDirectory() as directory:
-            bundle_root = Path(directory).resolve()
-            with (
-                patch.dict(os.environ, {}, clear=True),
-                patch(
-                    "vntts.runtime_paths.find_bundled_speech_runtime",
-                    return_value=None,
-                ),
-                patch("vntts.runtime_paths.get_bundle_root", return_value=bundle_root),
-                self.assertRaisesRegex(
-                    TTSConfigurationError, "complete release package"
-                ) as raised,
-            ):
-                resolve_speech_runtime_paths("pocket-tts")
-
-            self.assertNotIn("uv sync", str(raised.exception))
-
-    def test_frozen_runtime_cannot_escape_the_application_bundle(self):
-        with TemporaryDirectory() as bundle_directory, TemporaryDirectory() as outside:
-            bundle_root = Path(bundle_directory).resolve()
-            runtime = Path(outside).resolve()
-            interpreter = runtime / "bin/python"
-            site_packages = runtime / "lib/python3.14/site-packages"
-            interpreter.parent.mkdir(parents=True)
-            interpreter.touch()
-            site_packages.mkdir(parents=True)
-            with (
-                patch.dict(os.environ, {}, clear=True),
-                patch(
-                    "vntts.runtime_paths.find_bundled_speech_runtime",
-                    return_value=runtime,
-                ),
-                patch("vntts.runtime_paths.get_bundle_root", return_value=bundle_root),
-                self.assertRaisesRegex(TTSConfigurationError, "outside.*package"),
-            ):
-                resolve_speech_runtime_paths("pocket-tts")
-
-    def test_bundled_runtime_accepts_only_contained_nested_paths(self):
-        for escape, inside in (
-            ("interpreter", False),
-            ("site-packages", False),
-            ("interpreter", True),
-            ("site-packages", True),
-        ):
-            with (
-                self.subTest(escape=escape, inside=inside),
-                TemporaryDirectory() as directory,
-            ):
-                base = Path(directory).resolve()
-                bundle = base / "bundle"
-                root = bundle / "speech-runtimes/pocket-tts"
-                interpreter = root / (
-                    "python.exe" if sys.platform == "win32" else "bin/python"
-                )
-                site = root / (
-                    "Lib/site-packages"
-                    if sys.platform == "win32"
-                    else "lib/python3.14/site-packages"
-                )
-                interpreter.parent.mkdir(parents=True)
-                site.mkdir(parents=True)
-                interpreter.touch()
-                outside = (bundle if inside else base) / "shared"
-                if escape == "interpreter":
-                    outside.touch()
-                    interpreter.unlink()
-                    symlink_or_skip(interpreter, outside)
-                else:
-                    outside.mkdir()
-                    site.rmdir()
-                    symlink_or_skip(site, outside, target_is_directory=True)
-                with (
-                    patch.dict(os.environ, {}, clear=True),
-                    patch("vntts.runtime_paths.get_bundle_root", return_value=bundle),
-                ):
-                    if inside:
-                        self.assertEqual(
-                            resolve_speech_runtime_paths("pocket-tts"),
-                            (root, interpreter, site.resolve()),
-                        )
-                    else:
-                        with self.assertRaisesRegex(
-                            TTSConfigurationError, "owning directory"
-                        ):
-                            resolve_speech_runtime_paths("pocket-tts")
-
-    def test_macos_runtime_uses_relocated_venv_in_the_same_app(self):
-        with TemporaryDirectory() as directory:
-            base = Path(directory).resolve()
-            contents = base / "Reader.app/Contents"
-            frameworks = contents / "Frameworks"
-            frameworks.mkdir(parents=True)
-            runtimes = contents / "Resources/speech-runtimes"
-            runtime = runtimes / "pocket-tts"
-            site = runtime / "lib/python3.14/site-packages"
-            site.mkdir(parents=True)
-            interpreter = runtime / "bin/python"
-            interpreter.parent.mkdir()
-            managed_python = runtimes / "_python/bin/python3.14"
-            managed_python.parent.mkdir(parents=True)
-            managed_python.touch()
-            symlink_or_skip(
-                frameworks / "speech-runtimes", runtimes, target_is_directory=True
-            )
-            symlink_or_skip(interpreter, Path("../../_python/bin/python3.14"))
-            with (
-                patch.dict(os.environ, {}, clear=True),
-                patch("vntts.runtime_paths.sys.platform", "darwin"),
-                patch("vntts.runtime_paths.get_bundle_root", return_value=frameworks),
-            ):
-                self.assertEqual(
-                    resolve_speech_runtime_paths("pocket-tts"),
-                    (runtime, interpreter, site),
-                )
-                external = base / "Other.app/Contents/Resources/python3.14"
-                external.parent.mkdir(parents=True)
-                external.touch()
-                interpreter.unlink()
-                symlink_or_skip(interpreter, external)
-                with self.assertRaisesRegex(TTSConfigurationError, "owning directory"):
-                    resolve_speech_runtime_paths("pocket-tts")
-
-    def test_explicit_runtime_keeps_external_interpreter_symlink(self):
-        with TemporaryDirectory() as directory:
-            base = Path(directory).resolve()
-            root = base / "explicit"
-            interpreter = root / (
-                "python.exe" if sys.platform == "win32" else "bin/python"
-            )
-            site = root / (
-                "Lib/site-packages"
-                if sys.platform == "win32"
-                else "lib/python3.14/site-packages"
-            )
-            interpreter.parent.mkdir(parents=True)
-            site.mkdir(parents=True)
-            outside = base / "python"
-            outside.touch()
-            symlink_or_skip(interpreter, outside)
-            with patch(
-                "vntts.runtime_paths.get_bundle_root", return_value=base / "bundle"
-            ):
-                self.assertEqual(
-                    resolve_speech_runtime_paths("pocket-tts", root),
-                    (root, interpreter, site),
-                )
-
     def test_parent_launches_isolated_interpreter_without_host_support_paths(self):
         registry = CharacterVoiceRegistry()
         with TemporaryDirectory() as directory:
@@ -3571,7 +3354,7 @@ print("worker-import-ready")
 
             with (
                 patch(
-                    "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                    "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                     return_value=(root, interpreter, runtime_site),
                 ),
             ):
@@ -3622,7 +3405,7 @@ print("worker-import-ready")
 
             with (
                 patch(
-                    "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                    "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                     return_value=(runtime_root, interpreter, runtime_site),
                 ),
                 patch(
@@ -3686,7 +3469,7 @@ print("worker-import-ready")
 
             with (
                 patch(
-                    "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                    "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                     return_value=(runtime_root, interpreter, runtime_site),
                 ),
                 patch(
@@ -3727,7 +3510,7 @@ print("worker-import-ready")
 
         with patch.object(IsolatedSpeechBackend, "_start_worker"):
             with patch(
-                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                 return_value=SYNTHETIC_RUNTIME_PATHS,
             ):
                 IsolatedSpeechBackend.__init__(
@@ -3746,7 +3529,7 @@ print("worker-import-ready")
         with (
             patch.object(IsolatedSpeechBackend, "_start_worker"),
             patch(
-                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                 return_value=SYNTHETIC_RUNTIME_PATHS,
             ),
         ):
@@ -3795,7 +3578,7 @@ print("worker-import-ready")
         with (
             patch.object(IsolatedSpeechBackend, "_start_worker"),
             patch(
-                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                 return_value=SYNTHETIC_RUNTIME_PATHS,
             ),
         ):
@@ -3832,7 +3615,7 @@ print("worker-import-ready")
         with (
             patch.object(IsolatedSpeechBackend, "_start_worker"),
             patch(
-                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                 return_value=SYNTHETIC_RUNTIME_PATHS,
             ),
         ):
@@ -3881,7 +3664,7 @@ print("worker-import-ready")
 
         with patch.object(IsolatedSpeechBackend, "_start_worker"):
             with patch(
-                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                 return_value=SYNTHETIC_RUNTIME_PATHS,
             ):
                 IsolatedSpeechBackend.__init__(
@@ -3898,7 +3681,7 @@ print("worker-import-ready")
         backend = object.__new__(IsolatedSpeechBackend)
         with patch.object(IsolatedSpeechBackend, "_start_worker"):
             with patch(
-                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                 return_value=SYNTHETIC_RUNTIME_PATHS,
             ):
                 IsolatedSpeechBackend.__init__(
@@ -3927,7 +3710,7 @@ print("worker-import-ready")
                 with (
                     patch.object(IsolatedSpeechBackend, "_start_worker"),
                     patch(
-                        "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                        "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                         return_value=SYNTHETIC_RUNTIME_PATHS,
                     ),
                 ):
@@ -3984,7 +3767,7 @@ print("worker-import-ready")
                 with (
                     patch.object(IsolatedSpeechBackend, "_start_worker"),
                     patch(
-                        "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                        "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                         return_value=SYNTHETIC_RUNTIME_PATHS,
                     ),
                 ):
@@ -4019,7 +3802,7 @@ print("worker-import-ready")
         backend = object.__new__(IsolatedSpeechBackend)
         with patch.object(IsolatedSpeechBackend, "_start_worker"):
             with patch(
-                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                 return_value=SYNTHETIC_RUNTIME_PATHS,
             ):
                 IsolatedSpeechBackend.__init__(
@@ -4043,7 +3826,7 @@ print("worker-import-ready")
         with (
             patch.object(IsolatedSpeechBackend, "_start_worker"),
             patch(
-                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                 return_value=SYNTHETIC_RUNTIME_PATHS,
             ),
         ):
@@ -4089,7 +3872,7 @@ print("worker-import-ready")
         with (
             patch.object(IsolatedSpeechBackend, "_start_worker"),
             patch(
-                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                 return_value=SYNTHETIC_RUNTIME_PATHS,
             ),
         ):
@@ -4140,7 +3923,7 @@ print("worker-import-ready")
                 with (
                     patch.object(IsolatedSpeechBackend, "_start_worker"),
                     patch(
-                        "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                        "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                         return_value=SYNTHETIC_RUNTIME_PATHS,
                     ),
                 ):
@@ -4218,7 +4001,7 @@ print("worker-import-ready")
         with (
             patch.object(IsolatedSpeechBackend, "_start_worker"),
             patch(
-                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                 return_value=SYNTHETIC_RUNTIME_PATHS,
             ),
         ):
@@ -4296,7 +4079,7 @@ print("worker-import-ready")
         with (
             patch.object(IsolatedSpeechBackend, "_start_worker"),
             patch(
-                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                 return_value=SYNTHETIC_RUNTIME_PATHS,
             ),
         ):
@@ -4327,7 +4110,7 @@ print("worker-import-ready")
         with (
             patch.object(IsolatedSpeechBackend, "_start_worker"),
             patch(
-                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                 return_value=SYNTHETIC_RUNTIME_PATHS,
             ),
         ):
@@ -4361,7 +4144,7 @@ print("worker-import-ready")
                 with (
                     patch.object(IsolatedSpeechBackend, "_start_worker"),
                     patch(
-                        "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                        "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                         return_value=SYNTHETIC_RUNTIME_PATHS,
                     ),
                 ):
@@ -4420,7 +4203,7 @@ print("worker-import-ready")
                 with self.subTest(field=name, negative=value < 0):
                     with (
                         patch(
-                            "vntts.runtime_installation.ensure_speech_runtime"
+                            "vntts.speech.runtime.installation.ensure_speech_runtime"
                         ) as prepare,
                         self.assertRaisesRegex(
                             TTSConfigurationError, "timeout must be positive and finite"
@@ -4442,7 +4225,7 @@ print("worker-import-ready")
                 self.subTest(value=value),
                 patch.object(IsolatedSpeechBackend, "_start_worker"),
                 patch(
-                    "vntts.runtime_installation.ensure_speech_runtime",
+                    "vntts.speech.runtime.installation.ensure_speech_runtime",
                     return_value=SYNTHETIC_RUNTIME_PATHS,
                 ),
             ):
@@ -4472,7 +4255,7 @@ print("worker-import-ready")
 
             with (
                 patch(
-                    "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                    "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                     return_value=(root, interpreter, runtime_site),
                 ),
                 self.assertRaisesRegex(TTSSynthesisError, "cancelled"),

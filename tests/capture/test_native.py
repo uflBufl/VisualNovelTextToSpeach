@@ -21,7 +21,7 @@ from vntts.capture.native import (
     worker_command,
     worker_executable,
 )
-from vntts.runtime_preparation import (
+from vntts.speech.runtime.preparation import (
     RuntimePreparationCancelled,
     check_runtime_cancelled,
 )

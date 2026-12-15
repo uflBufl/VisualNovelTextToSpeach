@@ -32,7 +32,6 @@ from vntts.release_backends import (
     speech_model_choice,
     speech_model_selection,
 )
-from vntts.runtime_platform import runtime_project_name, uses_chatterbox_mlx
 from vntts.speech.backends.coqui.models import COQUI_MODEL_SOURCES, XTTS_V2_SPEAKERS
 from vntts.speech.backends.coqui.models import DEFAULT_XTTS as DEFAULT_XTTS
 from vntts.speech.backends.fish.model import (
@@ -65,6 +64,7 @@ from vntts.speech.backends.moss.cpp_installation import (
     moss_cpp_requested,
 )
 from vntts.speech.errors import TTSConfigurationError
+from vntts.speech.runtime.platform import runtime_project_name, uses_chatterbox_mlx
 
 if TYPE_CHECKING:
     from huggingface_hub.utils import DeleteCacheStrategy
@@ -645,7 +645,7 @@ def configured_speech_ready(backend: str | None, model_name: str | None = None) 
 
                 return fish_gguf_ready(model_name)
 
-            from vntts.speech.worker.runtime import resolve_speech_runtime_paths
+            from vntts.speech.runtime.paths import resolve_speech_runtime_paths
 
             resolve_speech_runtime_paths(backend)
             fish_model_directory(model_name, verify=False)
@@ -655,7 +655,7 @@ def configured_speech_ready(backend: str | None, model_name: str | None = None) 
                 MODEL_REPO,
                 zonos_files_match_record,
             )
-            from vntts.speech.worker.runtime import resolve_speech_runtime_paths
+            from vntts.speech.runtime.paths import resolve_speech_runtime_paths
 
             resolve_speech_runtime_paths(backend)
             record = json.loads(_record_path(MODEL_REPO).read_text(encoding="utf-8"))
@@ -679,7 +679,7 @@ def configured_speech_ready(backend: str | None, model_name: str | None = None) 
                 for path in paths[1:]
                 if path.parent.resolve() == managed.resolve() and path.name in expected
             )
-        from vntts.speech.worker.runtime import resolve_speech_runtime_paths
+        from vntts.speech.runtime.paths import resolve_speech_runtime_paths
 
         if backend not in {"moss-tts", "chatterbox-nano"}:
             return False
@@ -777,8 +777,8 @@ def prepare_configured_speech(
     if backend == "fish-s2-pro":
         model_name = fish_runtime_source(model_name)
     if backend == "zonos3-mini":
-        from vntts.runtime_installation import ensure_speech_runtime
         from vntts.speech.backends.zonos.model import MODEL_REPO, zonos_model_files
+        from vntts.speech.runtime.installation import ensure_speech_runtime
 
         ensure_speech_runtime(
             backend,
@@ -824,8 +824,8 @@ def prepare_configured_speech(
         )
         moss_cpp_paths(model_name)
     else:
-        from vntts.runtime_installation import ensure_speech_runtime
-        from vntts.speech.worker.runtime import resolve_speech_runtime_paths
+        from vntts.speech.runtime.installation import ensure_speech_runtime
+        from vntts.speech.runtime.paths import resolve_speech_runtime_paths
 
         if backend == "chatterbox-nano":
             if uses_chatterbox_mlx():

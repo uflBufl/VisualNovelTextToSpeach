@@ -1057,7 +1057,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
         pack.write_text(json.dumps(binding))
         return pack, line_id, text, text_hash, generated_wav
 
-    @patch("vntts.runtime_platform.sys", SimpleNamespace(platform="darwin"))
+    @patch("vntts.speech.runtime.platform.sys", SimpleNamespace(platform="darwin"))
     def test_newest_take_wins_within_selected_model_and_missing_take_falls_back(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -1090,7 +1090,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 sources[1].library.index.entries[0].audio,
             )
 
-    @patch("vntts.runtime_platform.sys", SimpleNamespace(platform="darwin"))
+    @patch("vntts.speech.runtime.platform.sys", SimpleNamespace(platform="darwin"))
     def test_selected_stories_model_wins_before_other_playable_recordings(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -1144,7 +1144,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             broken = PreparedAudioSnapshot((moss, fish)).library_for(current)
             self.assertEqual(broken.find(line_id, digest).provider, "moss-tts")
 
-    @patch("vntts.runtime_platform.sys", SimpleNamespace(platform="win32"))
+    @patch("vntts.speech.runtime.platform.sys", SimpleNamespace(platform="win32"))
     @patch("platform.machine", lambda: "AMD64")
     def test_windows_prefers_selected_gguf_but_can_still_play_mlx(self):
         from vntts.speech.backends.fish.model import (

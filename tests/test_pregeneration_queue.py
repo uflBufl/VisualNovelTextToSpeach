@@ -3408,7 +3408,9 @@ class PregenerationInputStoreTest(unittest.TestCase):
     def _fish_inputs(self, root, *, one_word=False, evidence=False):
         # Scene instructions are an MLX feature. Keep the host filesystem native.
         self.enterContext(
-            patch("vntts.runtime_platform.sys", SimpleNamespace(platform="darwin"))
+            patch(
+                "vntts.speech.runtime.platform.sys", SimpleNamespace(platform="darwin")
+            )
         )
         story_path = write_content(root / "content")
         story = load_story_index_document(story_path)

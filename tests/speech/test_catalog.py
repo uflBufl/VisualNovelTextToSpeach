@@ -156,9 +156,7 @@ class SpeechCatalogTest(unittest.TestCase):
         from vntts.speech.catalog import _record_path
 
         with (
-            patch(
-                "vntts.speech.worker.runtime.resolve_speech_runtime_paths"
-            ) as runtime,
+            patch("vntts.speech.runtime.paths.resolve_speech_runtime_paths") as runtime,
             patch(
                 "vntts.speech.backends.zonos.model.zonos_files_match_record",
                 return_value=True,
@@ -179,7 +177,7 @@ class SpeechCatalogTest(unittest.TestCase):
     def test_zonos_prepare_is_explicit_and_checks_final_readiness(self):
         cancelled, progress = Event(), Mock()
         with (
-            patch("vntts.runtime_installation.ensure_speech_runtime") as runtime,
+            patch("vntts.speech.runtime.installation.ensure_speech_runtime") as runtime,
             patch("vntts.speech.backends.zonos.model.zonos_model_files") as files,
             patch("vntts.speech.catalog.configured_speech_ready", return_value=True),
         ):
@@ -226,7 +224,7 @@ class SpeechCatalogTest(unittest.TestCase):
         )
         with (
             patch("vntts.speech.catalog.moss_cpp_requested", return_value=False),
-            patch("vntts.speech.worker.runtime.resolve_speech_runtime_paths"),
+            patch("vntts.speech.runtime.paths.resolve_speech_runtime_paths"),
             patch("vntts.speech.catalog._prepare_remote") as download,
         ):
             self.assertTrue(configured_speech_ready("moss-tts", str(model)))
@@ -241,13 +239,13 @@ class SpeechCatalogTest(unittest.TestCase):
         )
         with (
             patch("vntts.speech.catalog.moss_cpp_requested", return_value=False),
-            patch("vntts.speech.worker.runtime.resolve_speech_runtime_paths"),
+            patch("vntts.speech.runtime.paths.resolve_speech_runtime_paths"),
         ):
             self.assertFalse(configured_speech_ready("moss-tts", str(model)))
         with (
             patch("vntts.speech.catalog.moss_cpp_requested", return_value=False),
             patch(
-                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                 side_effect=TTSConfigurationError("missing runtime"),
             ),
         ):
@@ -260,7 +258,7 @@ class SpeechCatalogTest(unittest.TestCase):
         cancel, progress = Event(), Mock()
         with (
             patch("vntts.speech.catalog.moss_cpp_requested", return_value=False),
-            patch("vntts.runtime_installation.ensure_speech_runtime"),
+            patch("vntts.speech.runtime.installation.ensure_speech_runtime"),
             patch(
                 "vntts.speech.catalog._prepare_remote", return_value=model
             ) as download,
@@ -276,7 +274,7 @@ class SpeechCatalogTest(unittest.TestCase):
         with (
             patch("vntts.speech.catalog.uses_chatterbox_mlx", return_value=False),
             patch(
-                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                 side_effect=TTSConfigurationError("Install the locked runtime"),
             ),
             patch("vntts.speech.catalog._prepare_remote") as download,
@@ -315,7 +313,7 @@ class SpeechCatalogTest(unittest.TestCase):
                 "vntts.speech.catalog.CHATTERBOX_CONDITIONALS_SHA256",
                 hashlib.sha256(b"present").hexdigest(),
             ),
-            patch("vntts.speech.worker.runtime.resolve_speech_runtime_paths"),
+            patch("vntts.speech.runtime.paths.resolve_speech_runtime_paths"),
             patch(
                 "vntts.speech.catalog.inspect_snapshot",
                 side_effect=AssertionError("No metadata requests"),
@@ -331,7 +329,7 @@ class SpeechCatalogTest(unittest.TestCase):
         cancel, progress = Event(), Mock()
         with (
             patch("vntts.speech.catalog.uses_chatterbox_mlx", return_value=True),
-            patch("vntts.runtime_installation.ensure_speech_runtime") as prepare,
+            patch("vntts.speech.runtime.installation.ensure_speech_runtime") as prepare,
             patch(
                 "vntts.speech.catalog.cached_chatterbox_model", return_value=self.local
             ),
@@ -480,7 +478,7 @@ class SpeechCatalogTest(unittest.TestCase):
         (codec / "model.safetensors").write_bytes(b"codec")
         with (
             patch("vntts.speech.catalog.moss_cpp_requested", return_value=False),
-            patch("vntts.speech.worker.runtime.resolve_speech_runtime_paths"),
+            patch("vntts.speech.runtime.paths.resolve_speech_runtime_paths"),
         ):
             self.assertTrue(configured_speech_ready("moss-tts", str(model)))
 

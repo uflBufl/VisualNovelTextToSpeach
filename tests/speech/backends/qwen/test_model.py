@@ -35,7 +35,7 @@ class QwenModelTests(unittest.TestCase):
                 self.subTest(platform=platform),
                 patch("vntts.speech.backends.qwen.model.sys.platform", platform),
                 patch(
-                    "vntts.speech.worker.runtime.resolve_speech_runtime_paths"
+                    "vntts.speech.runtime.paths.resolve_speech_runtime_paths"
                 ) as resolve,
             ):
                 resolve_qwen_runtime_paths()
@@ -44,9 +44,7 @@ class QwenModelTests(unittest.TestCase):
     def test_explicit_runtime_and_qwen_override_precede_shared_moss_runtime(self):
         with (
             patch("vntts.speech.backends.qwen.model.sys.platform", "darwin"),
-            patch(
-                "vntts.speech.worker.runtime.resolve_speech_runtime_paths"
-            ) as resolve,
+            patch("vntts.speech.runtime.paths.resolve_speech_runtime_paths") as resolve,
         ):
             os.environ["VNTTS_QWEN_RUNTIME"] = str(self.root / "configured")
             resolve_qwen_runtime_paths()
@@ -59,7 +57,7 @@ class QwenModelTests(unittest.TestCase):
         progress = Mock()
         with (
             patch("vntts.speech.backends.qwen.model.sys.platform", "darwin"),
-            patch("vntts.runtime_installation.ensure_speech_runtime") as ensure,
+            patch("vntts.speech.runtime.installation.ensure_speech_runtime") as ensure,
         ):
             ensure_qwen_runtime(cancellation=cancelled, progress=progress)
         ensure.assert_called_once_with(

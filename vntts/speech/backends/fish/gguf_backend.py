@@ -17,12 +17,6 @@ import soundfile as sf
 import soxr
 
 from vntts.audio.pcm import decode_pcm16
-from vntts.runtime_platform import is_windows_x64
-from vntts.runtime_preparation import (
-    Cancellation,
-    RuntimePreparationCancelled,
-    check_runtime_cancelled,
-)
 from vntts.speech.backends.common import ProgressCallback
 from vntts.speech.backends.fish.backend import FishVoiceRouterBase, _FishChunk
 from vntts.speech.backends.fish.gguf_installation import (
@@ -39,6 +33,12 @@ from vntts.speech.backends.fish.model import (
 from vntts.speech.backends.streaming import PreparedStreamingSpeech, VoiceConditioning
 from vntts.speech.errors import TTSConfigurationError, TTSInputError, TTSSynthesisError
 from vntts.speech.profiles import validate_volume
+from vntts.speech.runtime.platform import is_windows_x64
+from vntts.speech.runtime.preparation import (
+    Cancellation,
+    RuntimePreparationCancelled,
+    check_runtime_cancelled,
+)
 from vntts.speech.synthesis import (
     SynthesisCachePolicy,
     SynthesisRequest,

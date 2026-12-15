@@ -14,28 +14,29 @@ from unittest.mock import Mock, patch
 from scripts import sync_speech_runtimes
 from tests.symlink_support import symlink_or_skip
 from vntts.authoring.advisory_lock import exclusive_advisory_lock
-from vntts.runtime_installation import (
+from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
+from vntts.speech.runtime.installation import (
     _nvidia_driver_status,
     _runtime_install_progress,
     ensure_speech_runtime,
     runtime_installation_available,
 )
-from vntts.runtime_layout import runtime_storage_location
-from vntts.runtime_ownership import (
+from vntts.speech.runtime.layout import runtime_storage_location
+from vntts.speech.runtime.ownership import (
     OWNER_SCHEMA,
     RuntimeUse,
     claim_runtime,
     cleanup_managed_runtimes,
     read_record,
 )
-from vntts.runtime_paths import find_managed_speech_runtime, managed_runtime_location
-from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
-from vntts.speech.worker.bootstrap import write_frame
-from vntts.speech.worker.protocol import _read_frame
-from vntts.speech.worker.runtime import (
-    probe_speech_runtime,
+from vntts.speech.runtime.paths import (
+    find_managed_speech_runtime,
+    managed_runtime_location,
     resolve_speech_runtime_paths,
 )
+from vntts.speech.worker.bootstrap import write_frame
+from vntts.speech.worker.protocol import _read_frame
+from vntts.speech.worker.runtime import probe_speech_runtime
 from vntts.speech.worker.server import worker_main
 
 
@@ -79,18 +80,20 @@ class RuntimeInstallationTest(unittest.TestCase):
         (self.project / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
         for patcher in (
             patch(
-                "vntts.runtime_paths.__file__",
-                str(self.root / "vntts/runtime_paths.py"),
+                "vntts.application_bundle.__file__",
+                str(self.root / "vntts/application_bundle.py"),
             ),
-            patch("vntts.runtime_paths.get_bundle_root", return_value=None),
-            patch("vntts.runtime_installation.get_bundle_root", return_value=None),
+            patch("vntts.speech.runtime.paths.get_bundle_root", return_value=None),
+            patch(
+                "vntts.speech.runtime.installation.get_bundle_root", return_value=None
+            ),
             patch(
                 "vntts.application_directories.get_local_data_directory",
                 return_value=self.root / "data",
             ),
-            patch("vntts.runtime_installation.shutil.which", return_value="uv"),
+            patch("vntts.speech.runtime.installation.shutil.which", return_value="uv"),
             patch(
-                "vntts.runtime_installation._nvidia_driver_status",
+                "vntts.speech.runtime.installation._nvidia_driver_status",
                 return_value="unknown",
             ),
             patch.dict(os.environ, {}, clear=True),
@@ -117,7 +120,7 @@ class RuntimeInstallationTest(unittest.TestCase):
     def prepared_runtime(self):
         with (
             patch(
-                "vntts.runtime_installation.run_runtime_command",
+                "vntts.speech.runtime.installation.run_runtime_command",
                 side_effect=self.install,
             ),
             patch("vntts.speech.worker.runtime.probe_speech_runtime", return_value={}),
@@ -126,10 +129,13 @@ class RuntimeInstallationTest(unittest.TestCase):
 
     def test_source_update_replaces_only_a_previously_installed_managed_runtime(self):
         with (
-            patch("vntts.runtime_layout.sys.platform", "win32"),
-            patch("vntts.runtime_installation.platform.machine", return_value="AMD64"),
+            patch("vntts.speech.runtime.layout.sys.platform", "win32"),
             patch(
-                "vntts.runtime_installation.run_runtime_command",
+                "vntts.speech.runtime.installation.platform.machine",
+                return_value="AMD64",
+            ),
+            patch(
+                "vntts.speech.runtime.installation.run_runtime_command",
                 side_effect=self.install,
             ) as sync,
             patch("vntts.speech.worker.runtime.probe_speech_runtime", return_value={}),
@@ -172,7 +178,7 @@ class RuntimeInstallationTest(unittest.TestCase):
         self.assertTrue(old[0].is_dir())
         child.poll.return_value = 0
         use.close()
-        with self.assertLogs("vntts.runtime_ownership", level="INFO") as logged:
+        with self.assertLogs("vntts.speech.runtime.ownership", level="INFO") as logged:
             cleanup_managed_runtimes("pocket-tts", new[0])
         self.assertFalse(old[0].exists())
         self.assertIn("Removed 1", logged.output[-1])
@@ -185,20 +191,20 @@ class RuntimeInstallationTest(unittest.TestCase):
         old[1].unlink()
         new = self.prepared_runtime()
         with patch(
-            "vntts.runtime_ownership.inspect_process_status", return_value="dead"
+            "vntts.speech.runtime.ownership.inspect_process_status", return_value="dead"
         ):
             cleanup_managed_runtimes("pocket-tts", new[0])
         self.assertTrue(old[0].exists())
         child = Mock(pid=987654, poll=Mock(return_value=0))
         use.launched(child)
         with patch(
-            "vntts.runtime_ownership.inspect_process_status",
+            "vntts.speech.runtime.ownership.inspect_process_status",
             side_effect=lambda pid: "live" if pid == child.pid else "dead",
         ):
             cleanup_managed_runtimes("pocket-tts", new[0])
         self.assertTrue(old[0].exists())
         with patch(
-            "vntts.runtime_ownership.inspect_process_status", return_value="dead"
+            "vntts.speech.runtime.ownership.inspect_process_status", return_value="dead"
         ):
             cleanup_managed_runtimes("pocket-tts", new[0])
         self.assertFalse(old[0].exists())
@@ -247,7 +253,7 @@ class RuntimeInstallationTest(unittest.TestCase):
                         self.assertEqual(read_record(marker), {})
                         if marker == use.path:
                             with patch(
-                                "vntts.runtime_ownership.inspect_process_status",
+                                "vntts.speech.runtime.ownership.inspect_process_status",
                                 return_value="dead",
                             ):
                                 cleanup_managed_runtimes("pocket-tts", new[0])
@@ -320,7 +326,8 @@ class RuntimeInstallationTest(unittest.TestCase):
         with (
             patch("vntts.authoring.generation_lease.native_os", "nt"),
             patch(
-                "vntts.runtime_ownership.inspect_process_status", return_value="dead"
+                "vntts.speech.runtime.ownership.inspect_process_status",
+                return_value="dead",
             ),
         ):
             cleanup_managed_runtimes("pocket-tts", new[0])
@@ -333,7 +340,7 @@ class RuntimeInstallationTest(unittest.TestCase):
         original = selected.read_bytes()
         with (
             patch(
-                "vntts.runtime_installation.run_runtime_command",
+                "vntts.speech.runtime.installation.run_runtime_command",
                 side_effect=self.install,
             ),
             patch(
@@ -359,7 +366,7 @@ class RuntimeInstallationTest(unittest.TestCase):
 
         with (
             patch(
-                "vntts.runtime_installation.run_runtime_command",
+                "vntts.speech.runtime.installation.run_runtime_command",
                 side_effect=self.install,
             ),
             patch(
@@ -376,8 +383,11 @@ class RuntimeInstallationTest(unittest.TestCase):
 
     def test_windows_compact_repair_preserves_claimed_legacy_v2_generation(self):
         with (
-            patch("vntts.runtime_layout.sys.platform", "win32"),
-            patch("vntts.runtime_installation.platform.machine", return_value="AMD64"),
+            patch("vntts.speech.runtime.layout.sys.platform", "win32"),
+            patch(
+                "vntts.speech.runtime.installation.platform.machine",
+                return_value="AMD64",
+            ),
         ):
             location = managed_runtime_location("pocket-tts")
             generation = location / "generations" / ("0123456789abcdef" * 2)
@@ -396,7 +406,7 @@ class RuntimeInstallationTest(unittest.TestCase):
             self.assertEqual(find_managed_speech_runtime("pocket-tts"), old[0])
             self.assertEqual(resolve_speech_runtime_paths("pocket-tts"), old)
             with (
-                patch("vntts.runtime_installation.run_runtime_command") as run,
+                patch("vntts.speech.runtime.installation.run_runtime_command") as run,
                 patch(
                     "vntts.speech.worker.runtime.probe_speech_runtime", return_value={}
                 ),
@@ -414,7 +424,7 @@ class RuntimeInstallationTest(unittest.TestCase):
 
             with (
                 patch(
-                    "vntts.runtime_installation.run_runtime_command",
+                    "vntts.speech.runtime.installation.run_runtime_command",
                     side_effect=self.install,
                 ),
                 patch(
@@ -490,7 +500,7 @@ class RuntimeInstallationTest(unittest.TestCase):
 
                 with (
                     patch(
-                        "vntts.runtime_installation.run_runtime_command",
+                        "vntts.speech.runtime.installation.run_runtime_command",
                         side_effect=self.install,
                     ),
                     patch(
@@ -498,7 +508,7 @@ class RuntimeInstallationTest(unittest.TestCase):
                         side_effect=probe,
                     ),
                     patch(
-                        "vntts.runtime_installation.atomic_write_json",
+                        "vntts.speech.runtime.installation.atomic_write_json",
                         side_effect=publish,
                     ),
                     self.assertRaises((TTSSynthesisError, PermissionError)),
@@ -531,7 +541,7 @@ class RuntimeInstallationTest(unittest.TestCase):
                 process.pid = os.getpid()
                 with (
                     patch(
-                        "vntts.runtime_installation.ensure_speech_runtime",
+                        "vntts.speech.runtime.installation.ensure_speech_runtime",
                         return_value=paths,
                     ),
                     patch(
@@ -565,10 +575,13 @@ class RuntimeInstallationTest(unittest.TestCase):
         (project / "uv.lock").write_text("version = 1\n", encoding="utf-8")
         (project / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
         with (
-            patch("vntts.runtime_installation.sys", SimpleNamespace(platform="darwin")),
+            patch(
+                "vntts.speech.runtime.installation.sys",
+                SimpleNamespace(platform="darwin"),
+            ),
             patch("platform.machine", return_value="arm64"),
             patch(
-                "vntts.runtime_installation.run_runtime_command",
+                "vntts.speech.runtime.installation.run_runtime_command",
                 side_effect=self.install,
             ),
             patch("vntts.speech.worker.runtime.probe_speech_runtime", return_value={}),
@@ -607,7 +620,9 @@ class RuntimeInstallationTest(unittest.TestCase):
         use = Mock()
         with (
             patch("vntts.speech.worker.client.sys", SimpleNamespace(platform="darwin")),
-            patch("vntts.runtime_ownership.claim_runtime", return_value=use) as claim,
+            patch(
+                "vntts.speech.runtime.ownership.claim_runtime", return_value=use
+            ) as claim,
             patch.object(IsolatedSpeechBackend, "_launch_worker"),
         ):
             worker._start_worker()
@@ -628,15 +643,15 @@ class RuntimeInstallationTest(unittest.TestCase):
         messages = []
         with (
             patch(
-                "vntts.runtime_installation.run_runtime_command",
+                "vntts.speech.runtime.installation.run_runtime_command",
                 side_effect=self.install,
             ),
             patch("vntts.speech.worker.runtime.probe_speech_runtime", return_value={}),
             patch(
-                "vntts.runtime_ownership.shutil.rmtree",
+                "vntts.speech.runtime.ownership.shutil.rmtree",
                 side_effect=PermissionError("in use"),
             ),
-            self.assertLogs("vntts.runtime_ownership", level="INFO") as logged,
+            self.assertLogs("vntts.speech.runtime.ownership", level="INFO") as logged,
         ):
             new = ensure_speech_runtime("pocket-tts", progress=messages.append)
         self.assertTrue(new[0].exists())
@@ -645,6 +660,35 @@ class RuntimeInstallationTest(unittest.TestCase):
             any("cleanup deferred: in use" in message for message in logged.output)
         )
         self.assertFalse(any("cleanup" in message for message in messages))
+
+    def test_external_generations_behind_storage_links_are_not_managed(self):
+        for name in ("speech-runtimes", "speech-runtimes/pocket-tts"):
+            with (
+                self.subTest(storage=name),
+                TemporaryDirectory(dir=self.root) as folder,
+            ):
+                data = Path(folder) / "data"
+                with patch(
+                    "vntts.application_directories.get_local_data_directory",
+                    return_value=data,
+                ):
+                    old, interpreter, _ = self.prepared_runtime()
+                    use = claim_runtime("pocket-tts", old)
+                    try:
+                        interpreter.unlink()
+                        current = self.prepared_runtime()[0]
+                    finally:
+                        use.close()
+                    storage = data / name
+                    external = storage.rename(Path(folder) / "external")
+                    symlink_or_skip(storage, external, target_is_directory=True)
+
+                    # An explicit override can name the physical location directly.
+                    selected = current.resolve()
+                    cleanup_managed_runtimes("pocket-tts", selected)
+                    self.assertTrue(old.is_dir())
+                    self.assertIsNone(claim_runtime("pocket-tts", selected))
+                    self.assertIsNone(find_managed_speech_runtime("pocket-tts"))
 
     def test_cleanup_skips_unknown_ownership_and_junctions(self):
         old = self.prepared_runtime()
@@ -687,7 +731,7 @@ class RuntimeInstallationTest(unittest.TestCase):
             "import sys; from pathlib import Path; "
             "from vntts import application_directories; "
             "application_directories.get_local_data_directory=lambda:Path(sys.argv[1]); "
-            "from vntts.runtime_ownership import claim_runtime; "
+            "from vntts.speech.runtime.ownership import claim_runtime; "
             "use=claim_runtime('pocket-tts',Path(sys.argv[2])); "
             "assert use is not None; print('ready',flush=True); "
             "sys.stdin.readline(); use.close()"
@@ -725,11 +769,11 @@ class RuntimeInstallationTest(unittest.TestCase):
             child.communicate()
 
     def test_direct_import_keeps_runtime_claim_for_process_lifetime(self):
-        from vntts.speech.runtime import activate_backend_runtime
+        from vntts.speech.runtime.activation import activate_backend_runtime
 
         old = self.prepared_runtime()
         with (
-            patch("vntts.speech.runtime._managed_runtime_uses", {}) as uses,
+            patch("vntts.speech.runtime.activation._managed_runtime_uses", {}) as uses,
             patch("sys.path", list(sys.path)),
         ):
             activate_backend_runtime(
@@ -751,7 +795,7 @@ class RuntimeInstallationTest(unittest.TestCase):
         progress = []
         with (
             patch(
-                "vntts.runtime_installation.run_runtime_command",
+                "vntts.speech.runtime.installation.run_runtime_command",
                 side_effect=self.install,
             ) as run,
             patch(
@@ -849,7 +893,7 @@ class RuntimeInstallationTest(unittest.TestCase):
     def test_failed_probe_is_not_discovered_and_retry_can_finish(self):
         with (
             patch(
-                "vntts.runtime_installation.run_runtime_command",
+                "vntts.speech.runtime.installation.run_runtime_command",
                 side_effect=self.install,
             ),
             patch(
@@ -876,7 +920,8 @@ class RuntimeInstallationTest(unittest.TestCase):
 
         with (
             patch(
-                "vntts.runtime_installation.run_runtime_command", side_effect=cancelled
+                "vntts.speech.runtime.installation.run_runtime_command",
+                side_effect=cancelled,
             ),
             patch("vntts.speech.worker.runtime.probe_speech_runtime", return_value={}),
             self.assertRaisesRegex(TTSSynthesisError, "cancelled"),
@@ -892,7 +937,8 @@ class RuntimeInstallationTest(unittest.TestCase):
         location = runtime_storage_location(managed_runtime_location("pocket-tts"))
         with (
             patch(
-                "vntts.runtime_installation.run_runtime_command", side_effect=changed
+                "vntts.speech.runtime.installation.run_runtime_command",
+                side_effect=changed,
             ),
             patch("vntts.speech.worker.runtime.probe_speech_runtime", return_value={}),
             self.assertRaisesRegex(TTSConfigurationError, "recipe changed"),
@@ -907,7 +953,7 @@ class RuntimeInstallationTest(unittest.TestCase):
         (location / "verified.json").write_text("{}", encoding="utf-8")
         with (
             patch(
-                "vntts.runtime_installation.run_runtime_command",
+                "vntts.speech.runtime.installation.run_runtime_command",
                 side_effect=self.install,
             ),
             patch("vntts.speech.worker.runtime.probe_speech_runtime", return_value={}),
@@ -919,13 +965,13 @@ class RuntimeInstallationTest(unittest.TestCase):
     def test_already_cancelled_preparation_never_launches_a_child(self):
         cancellation = Event()
         cancellation.set()
-        with patch("vntts.runtime_preparation.launch_process") as popen:
+        with patch("vntts.speech.runtime.preparation.launch_process") as popen:
             with self.assertRaisesRegex(TTSSynthesisError, "cancelled"):
                 ensure_speech_runtime("pocket-tts", cancellation=cancellation)
             popen.assert_not_called()
 
     def test_user_source_explicit_and_packaged_environments_are_not_modified(self):
-        with patch("vntts.runtime_installation.run_runtime_command") as run:
+        with patch("vntts.speech.runtime.installation.run_runtime_command") as run:
             source = self.make_environment(self.project / ".venv")
             self.assertEqual(ensure_speech_runtime("pocket-tts"), source)
             explicit = self.make_environment(self.root / "explicit")
@@ -944,14 +990,15 @@ class RuntimeInstallationTest(unittest.TestCase):
                     ensure_speech_runtime("pocket-tts")
             with (
                 patch(
-                    "vntts.runtime_paths.get_bundle_root",
+                    "vntts.speech.runtime.paths.get_bundle_root",
                     return_value=self.root / "bundle",
                 ),
                 patch(
-                    "vntts.runtime_paths.find_bundled_speech_runtime", return_value=None
+                    "vntts.speech.runtime.paths.find_bundled_speech_runtime",
+                    return_value=None,
                 ),
                 patch(
-                    "vntts.runtime_installation.get_bundle_root",
+                    "vntts.speech.runtime.installation.get_bundle_root",
                     return_value=self.root / "bundle",
                 ),
                 self.assertRaisesRegex(
@@ -983,13 +1030,19 @@ class RuntimeInstallationTest(unittest.TestCase):
         ):
             with (
                 self.subTest(host=host, machine=machine, backend=backend),
-                patch("vntts.runtime_installation.sys", SimpleNamespace(platform=host)),
-                patch("vntts.runtime_platform.sys", SimpleNamespace(platform=host)),
                 patch(
-                    "vntts.runtime_installation.platform.machine", return_value=machine
+                    "vntts.speech.runtime.installation.sys",
+                    SimpleNamespace(platform=host),
                 ),
                 patch(
-                    "vntts.runtime_installation.source_runtime_project",
+                    "vntts.speech.runtime.platform.sys", SimpleNamespace(platform=host)
+                ),
+                patch(
+                    "vntts.speech.runtime.installation.platform.machine",
+                    return_value=machine,
+                ),
+                patch(
+                    "vntts.speech.runtime.installation.source_runtime_project",
                     return_value=self.project,
                 ),
             ):
@@ -1001,10 +1054,10 @@ class RuntimeInstallationTest(unittest.TestCase):
             patch("sys.platform", "win32"),
             patch("platform.machine", return_value="AMD64"),
             patch(
-                "vntts.runtime_installation._nvidia_driver_status",
+                "vntts.speech.runtime.installation._nvidia_driver_status",
                 return_value="not-detected",
             ),
-            patch("vntts.runtime_installation.run_runtime_command") as run,
+            patch("vntts.speech.runtime.installation.run_runtime_command") as run,
             self.assertRaisesRegex(
                 TTSConfigurationError,
                 "Qwen3-TTS requires a working NVIDIA driver on Windows",
@@ -1018,7 +1071,7 @@ class RuntimeInstallationTest(unittest.TestCase):
             patch("sys.platform", "win32"),
             patch("platform.machine", return_value="AMD64"),
             patch("vntts.speech.worker.runtime.probe_speech_runtime") as probe,
-            patch("vntts.runtime_installation.run_runtime_command") as run,
+            patch("vntts.speech.runtime.installation.run_runtime_command") as run,
         ):
             runtime = self.make_environment(self.root / "fish")[0]
             with self.assertRaisesRegex(TTSConfigurationError, "GGUF"):
@@ -1033,13 +1086,15 @@ class RuntimeInstallationTest(unittest.TestCase):
             patch("sys.platform", "darwin"),
             patch("platform.machine", return_value="arm64"),
             patch(
-                "vntts.runtime_installation.run_runtime_command",
+                "vntts.speech.runtime.installation.run_runtime_command",
                 side_effect=self.install,
             ) as run,
             patch(
                 "vntts.speech.worker.runtime.probe_speech_runtime", return_value={}
             ) as probe,
-            self.assertLogs("vntts.runtime_installation", level="INFO") as logged,
+            self.assertLogs(
+                "vntts.speech.runtime.installation", level="INFO"
+            ) as logged,
         ):
             paths = ensure_speech_runtime("fish-s2-pro")
         command = run.call_args.args[0]
@@ -1051,20 +1106,22 @@ class RuntimeInstallationTest(unittest.TestCase):
         self.assertNotIn("Pocket TTS", logged.output[0])
 
     def test_apple_chatterbox_install_selects_python312_without_using_legacy_venv(self):
-        from vntts.runtime_platform import runtime_python_version
+        from vntts.speech.runtime.platform import runtime_python_version
 
         with (
-            patch("vntts.runtime_platform.sys.platform", "darwin"),
-            patch("vntts.runtime_platform.platform.machine", return_value="arm64"),
+            patch("vntts.speech.runtime.platform.sys.platform", "darwin"),
             patch(
-                "vntts.runtime_installation.source_runtime_project",
+                "vntts.speech.runtime.platform.platform.machine", return_value="arm64"
+            ),
+            patch(
+                "vntts.speech.runtime.installation.source_runtime_project",
                 return_value=self.project,
             ),
         ):
             self.assertTrue(runtime_installation_available("chatterbox-nano"))
             self.assertEqual(runtime_python_version("chatterbox-nano"), "3.12")
             with patch(
-                "vntts.runtime_platform.platform.machine", return_value="x86_64"
+                "vntts.speech.runtime.platform.platform.machine", return_value="x86_64"
             ):
                 self.assertFalse(runtime_installation_available("chatterbox-nano"))
                 self.assertEqual(runtime_python_version("chatterbox-nano"), "3.14")
@@ -1073,7 +1130,7 @@ class RuntimeInstallationTest(unittest.TestCase):
         location = runtime_storage_location(managed_runtime_location("pocket-tts"))
         with (
             exclusive_advisory_lock(location / "installation.lock"),
-            patch("vntts.runtime_installation.run_runtime_command") as run,
+            patch("vntts.speech.runtime.installation.run_runtime_command") as run,
             self.assertRaisesRegex(TTSConfigurationError, "Another window"),
         ):
             ensure_speech_runtime("pocket-tts")
@@ -1081,9 +1138,12 @@ class RuntimeInstallationTest(unittest.TestCase):
 
     def test_nvidia_discovery_is_bounded_and_never_swallows_cancellation(self):
         with (
-            patch("vntts.runtime_installation.sys", SimpleNamespace(platform="win32")),
             patch(
-                "vntts.runtime_installation.run_runtime_command",
+                "vntts.speech.runtime.installation.sys",
+                SimpleNamespace(platform="win32"),
+            ),
+            patch(
+                "vntts.speech.runtime.installation.run_runtime_command",
                 return_value=b"580.88\n",
             ) as run,
         ):
@@ -1094,7 +1154,9 @@ class RuntimeInstallationTest(unittest.TestCase):
             run.side_effect = TTSSynthesisError("cancelled")
             with self.assertRaises(TTSSynthesisError):
                 _nvidia_driver_status(None)
-            with patch("vntts.runtime_installation.shutil.which", return_value=None):
+            with patch(
+                "vntts.speech.runtime.installation.shutil.which", return_value=None
+            ):
                 self.assertEqual(_nvidia_driver_status(None), "unknown")
 
     def test_worker_runtime_probe_never_constructs_model(self):
@@ -1136,7 +1198,7 @@ class RuntimeInstallationTest(unittest.TestCase):
         )
         with (
             patch(
-                "vntts.runtime_preparation.run_runtime_command",
+                "vntts.speech.runtime.preparation.run_runtime_command",
                 return_value=output.getvalue(),
             ),
             self.assertRaisesRegex(TTSConfigurationError, "verification failed"),
@@ -1169,7 +1231,7 @@ class RuntimeInstallationTest(unittest.TestCase):
                     "vntts.speech.worker.runtime.get_bundle_root", return_value=bundle
                 ),
                 patch(
-                    "vntts.runtime_preparation.run_runtime_command",
+                    "vntts.speech.runtime.preparation.run_runtime_command",
                     return_value=output.getvalue(),
                 ) as run,
             ):
@@ -1180,7 +1242,7 @@ class RuntimeInstallationTest(unittest.TestCase):
                 self.assertEqual(command[-1], "" if bundle else str(self.root))
 
     def test_pocket_lock_is_cpu_only(self):
-        project = Path(__file__).resolve().parents[1] / "backends/pocket-tts"
+        project = Path(__file__).resolve().parents[3] / "backends/pocket-tts"
         lock = tomllib.loads((project / "uv.lock").read_text(encoding="utf-8"))
         torch = [package for package in lock["package"] if package["name"] == "torch"]
         self.assertTrue(torch)

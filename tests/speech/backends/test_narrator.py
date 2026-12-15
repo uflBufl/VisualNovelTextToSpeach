@@ -13,7 +13,7 @@ from vntts.speech.backends.moss.backend import MossTTSVoiceRouterBackend
 from vntts.speech.backends.pocket.backend import PocketTTSVoiceRouterBackend
 from vntts.speech.backends.qwen.backend import QwenTTSVoiceRouterBackend
 from vntts.speech.backends.zonos.backend import ZonosTTSVoiceRouterBackend
-from vntts.speech.runtime import SpeechCacheKeyFactory
+from vntts.speech.cache import SpeechCacheKeyFactory
 from vntts.speech.worker.client import IsolatedSpeechBackend
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 

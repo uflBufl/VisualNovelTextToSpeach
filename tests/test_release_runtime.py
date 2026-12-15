@@ -596,8 +596,10 @@ class ReleaseRuntimeTest(unittest.TestCase):
     ):
         with (
             TemporaryDirectory() as directory,
-            patch("vntts.runtime_platform.sys.platform", "darwin"),
-            patch("vntts.runtime_platform.platform.machine", return_value="arm64"),
+            patch("vntts.speech.runtime.platform.sys.platform", "darwin"),
+            patch(
+                "vntts.speech.runtime.platform.platform.machine", return_value="arm64"
+            ),
             patch("vntts.release_runtime._probe_relocated_runtime", return_value={}),
         ):
             root = Path(directory).resolve()

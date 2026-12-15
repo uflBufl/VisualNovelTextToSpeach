@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from typing import Literal, Never, TypedDict
 
 from vntts.cleanup import temporary_directory
-from vntts.runtime_platform import (
+from vntts.speech.runtime.platform import (
     RUNTIME_ENVIRONMENT_VARIABLES,
     runtime_project_name,
     uses_chatterbox_mlx,
@@ -119,10 +119,8 @@ def check_runtime(
             report["unavailable_metal"] = str(error)
     else:
         from vntts.speech.errors import TTSConfigurationError
-        from vntts.speech.worker.runtime import (
-            probe_speech_runtime,
-            resolve_speech_runtime_paths,
-        )
+        from vntts.speech.runtime.paths import resolve_speech_runtime_paths
+        from vntts.speech.worker.runtime import probe_speech_runtime
 
         paths = resolve_speech_runtime_paths(backend, runtime)
         try:

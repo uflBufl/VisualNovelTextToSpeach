@@ -21,8 +21,8 @@ from vntts.speech.backends.streaming import (
     VoiceConditioning,
 )
 from vntts.speech.backends.zonos.model import ZONOS_MODEL, ZONOS_MODEL_IDENTITY
+from vntts.speech.cache import _source_identity
 from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
-from vntts.speech.runtime import _source_identity
 from vntts.speech.synthesis import SynthesisRequest
 from vntts.voices import ZONOS_AUTO_SPEAKER, CharacterVoiceRegistry, is_narrator
 

@@ -10,7 +10,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, TypeGuard, cast
 
-from vntts.runtime_preparation import Cancellation
 from vntts.speech.backends.fish.model import (
     fish_gguf_requested,
     fish_runtime_source,
@@ -18,6 +17,7 @@ from vntts.speech.backends.fish.model import (
 from vntts.speech.backends.qwen.model import QWEN_CUDA_MODEL, QWEN_MODEL
 from vntts.speech.errors import TTSConfigurationError
 from vntts.speech.profiles import validate_volume
+from vntts.speech.runtime.preparation import Cancellation
 from vntts.speech.worker.client import (
     IsolatedSpeechBackend,
     StartupProgress,

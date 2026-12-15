@@ -110,7 +110,7 @@ class FishWorkerHandoffTests(unittest.TestCase):
         self.paths = (Path(sys.prefix), Path(sys.executable), self.root)
         self.enterContext(
             patch(
-                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                 return_value=self.paths,
             )
         )

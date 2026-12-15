@@ -3739,7 +3739,7 @@ def _synthesis_controls(settings: AppSettings) -> SynthesisControls:
 
         controls["model_identity"] = ZONOS_MODEL_IDENTITY
     if settings.speech_backend == "chatterbox-nano":
-        from vntts.runtime_platform import uses_chatterbox_mlx
+        from vntts.speech.runtime.platform import uses_chatterbox_mlx
 
         if uses_chatterbox_mlx():
             from vntts.speech.backends.chatterbox.mlx_host import MODEL_IDENTITY

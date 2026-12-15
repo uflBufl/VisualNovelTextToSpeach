@@ -31,7 +31,6 @@ from vntts.authoring.generation_failures import (
 from vntts.onboarding import OnboardingDiagnostics
 from vntts.path_safety import open_regular_binary
 from vntts.pregeneration_voices import resolve_pregeneration_settings
-from vntts.runtime_preparation import run_runtime_command
 from vntts.settings import AppSettings
 from vntts.speech.backends.moss.cpp_backend import (
     MossCppVoiceRouterBackend,
@@ -45,6 +44,7 @@ from vntts.speech.backends.moss.cpp_backend import (
 )
 from vntts.speech.backends.native_process import _launch_owned_process
 from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
+from vntts.speech.runtime.preparation import run_runtime_command
 from vntts.speech.synthesis import SynthesisCompletion, SynthesisRequest
 from vntts.speech.worker.factories import create_moss_worker_backend
 from vntts.support import NativeSpeechLog, RuntimeSupportLog, SupportBundleBuilder
@@ -386,7 +386,9 @@ class MossCppStartupAdmissionTest(unittest.TestCase):
                         patch(
                             "vntts.speech.backends.moss.cpp_backend.moss_cpp_paths"
                         ) as paths,
-                        patch("vntts.runtime_preparation.run_runtime_command") as probe,
+                        patch(
+                            "vntts.speech.runtime.preparation.run_runtime_command"
+                        ) as probe,
                         patch.object(
                             MossCppVoiceRouterBackend, "_start_server"
                         ) as start,
@@ -419,7 +421,9 @@ class MossCppStartupAdmissionTest(unittest.TestCase):
                         patch(
                             "vntts.speech.backends.moss.cpp_backend.moss_cpp_paths"
                         ) as paths,
-                        patch("vntts.runtime_preparation.run_runtime_command") as probe,
+                        patch(
+                            "vntts.speech.runtime.preparation.run_runtime_command"
+                        ) as probe,
                         patch.object(
                             MossCppVoiceRouterBackend, "_start_server"
                         ) as start,
@@ -452,7 +456,9 @@ class MossCppStartupAdmissionTest(unittest.TestCase):
                     patch(
                         "vntts.speech.backends.moss.cpp_backend.moss_cpp_paths"
                     ) as paths,
-                    patch("vntts.runtime_preparation.run_runtime_command") as probe,
+                    patch(
+                        "vntts.speech.runtime.preparation.run_runtime_command"
+                    ) as probe,
                     patch.object(MossCppVoiceRouterBackend, "_start_server") as start,
                     self.assertRaisesRegex(
                         TTSConfigurationError, name + " exceeds the " + limit + " range"
@@ -523,7 +529,9 @@ class MossCppStartupAdmissionTest(unittest.TestCase):
                     patch(
                         "vntts.speech.backends.moss.cpp_backend.moss_cpp_paths"
                     ) as paths,
-                    patch("vntts.runtime_preparation.run_runtime_command") as probe,
+                    patch(
+                        "vntts.speech.runtime.preparation.run_runtime_command"
+                    ) as probe,
                     patch.object(MossCppVoiceRouterBackend, "_start_server") as start,
                     self.assertRaisesRegex(error_type, re.escape(message)),
                 ):
@@ -610,7 +618,9 @@ class MossCppBackendTest(unittest.TestCase):
         patch(
             "vntts.speech.backends.native_process.launch_process", side_effect=launch
         ).start()
-        patch("vntts.runtime_preparation.launch_process", side_effect=launch).start()
+        patch(
+            "vntts.speech.runtime.preparation.launch_process", side_effect=launch
+        ).start()
 
     def test_fixture_launchers_leave_foreign_subprocesses_real(self):
         backend = self.backend()
@@ -2346,7 +2356,9 @@ class MossCppBackendTest(unittest.TestCase):
     def test_onboarding_checks_cpp_files_without_installing_mlx(self):
         settings = AppSettings(speech_backend="moss-tts", tts_model=str(self.model))
         diagnostics = OnboardingDiagnostics()
-        with patch("vntts.runtime_installation.ensure_speech_runtime") as install:
+        with patch(
+            "vntts.speech.runtime.installation.ensure_speech_runtime"
+        ) as install:
             with patch.object(diagnostics, "run", return_value=()):
                 diagnostics.prepare_and_run(
                     settings, cancellation=Event(), progress=lambda _: None

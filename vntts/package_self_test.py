@@ -12,6 +12,11 @@ from typing import TypeAlias
 
 from durable_file import atomic_write_json
 
+from vntts.application_bundle import (
+    configure_bundled_dependencies,
+    find_bundled_espeak,
+    get_bundle_root,
+)
 from vntts.capture.native import worker_command
 from vntts.cleanup import cleanup_on_exit, temporary_directory
 from vntts.cli import CLIReportResult
@@ -25,19 +30,14 @@ from vntts.json_types import is_json_object
 from vntts.onboarding import probe_tesseract
 from vntts.package_ocr_probe import probe_caption_ocr, probe_dialogue_ocr
 from vntts.release_runtime import runtime_probe_script, validate_runtime_provenance
-from vntts.runtime_paths import (
-    configure_bundled_dependencies,
-    find_bundled_espeak,
-    get_bundle_root,
-)
 from vntts.settings import get_local_data_directory
+from vntts.speech.runtime.paths import resolve_speech_runtime_paths
 from vntts.speech.synthesis import (
     SynthesisCachePolicy,
     SynthesisCompletion,
     SynthesisRequest,
 )
 from vntts.speech.worker.client import IsolatedSpeechBackend
-from vntts.speech.worker.runtime import resolve_speech_runtime_paths
 from vntts.voices import CharacterVoiceRegistry
 
 required_modules: tuple[str, ...] = (

@@ -17,8 +17,8 @@ from vntts.huggingface_assets import (
     with_model_download_progress,
 )
 from vntts.release_backends import POCKET_18M_MODEL, POCKET_DEFAULT_MODEL
-from vntts.runtime_preparation import check_runtime_cancelled
 from vntts.speech.backends.model_cache import asset_path, cache_roots
+from vntts.speech.runtime.preparation import check_runtime_cancelled
 
 MODEL_REPO = "kyutai/pocket-tts"
 RUNTIME_VERSION = "4.0.1"
@@ -210,7 +210,7 @@ def pocket_public_assets_status(
     model_name: str | None = None,
 ) -> PocketPublicAssetsStatus:
     from vntts.speech.errors import TTSConfigurationError
-    from vntts.speech.worker.runtime import resolve_speech_runtime_paths
+    from vntts.speech.runtime.paths import resolve_speech_runtime_paths
 
     model_name = normalize_pocket_model_name(model_name)
     try:
@@ -289,12 +289,12 @@ def repair_pocket_runtime(
     *, cancelled: threading.Event, progress: Callable[[AssetProgress], None]
 ) -> None:
     """Verify runtime explicitly; only application-owned runtimes may be rebuilt."""
-    from vntts.runtime_installation import (
+    from vntts.speech.errors import TTSConfigurationError
+    from vntts.speech.runtime.installation import (
         ensure_speech_runtime,
         runtime_installation_available,
     )
-    from vntts.runtime_ownership import owned_generation
-    from vntts.speech.errors import TTSConfigurationError
+    from vntts.speech.runtime.ownership import owned_generation
     from vntts.speech.worker.runtime import probe_speech_runtime
 
     check_runtime_cancelled(cancelled)
@@ -314,8 +314,8 @@ def repair_pocket_runtime(
     except (OSError, TTSConfigurationError, EOFError) as error:
         if runtime_installation_available("pocket-tts"):
             raise
-        from vntts.runtime_paths import (
-            get_bundle_root,
+        from vntts.application_bundle import get_bundle_root
+        from vntts.speech.runtime.paths import (
             source_runtime_is_linked,
             source_runtime_project,
         )
@@ -352,8 +352,8 @@ def prepare_pocket_public_assets(
 ) -> None:
     """Prepare public preset speech without requiring sign-in or cloning access."""
     from vntts.model_download_worker import download_model_snapshot
-    from vntts.runtime_installation import ensure_speech_runtime
     from vntts.speech.errors import TTSConfigurationError
+    from vntts.speech.runtime.installation import ensure_speech_runtime
 
     model_name = normalize_pocket_model_name(model_name)
     check_runtime_cancelled(cancelled)
@@ -514,8 +514,8 @@ def prepare_pocket_model(
 ) -> None:
     """Run the pinned runtime's HF client without changing the application's environment."""
     from vntts.huggingface_auth import run_hub_setup
-    from vntts.runtime_installation import ensure_speech_runtime
     from vntts.speech.errors import TTSConfigurationError
+    from vntts.speech.runtime.installation import ensure_speech_runtime
 
     model_name = normalize_pocket_model_name(model_name)
     check_runtime_cancelled(cancel_event)

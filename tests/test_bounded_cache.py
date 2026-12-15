@@ -6,6 +6,20 @@ from vntts.bounded_cache import BoundedCache
 
 
 class BoundedCacheTest(unittest.TestCase):
+    def test_bounded_cache_evicts_the_least_recently_used_value(self):
+        for first in (1, None):
+            with self.subTest(first=first):
+                cache = BoundedCache(2)
+                cache.put("first", first)
+                cache.put("second", 2)
+                self.assertEqual(cache.get("first"), first)
+
+                cache.put("third", 3)
+
+                self.assertIsNone(cache.get("second"))
+                self.assertEqual(cache.get("first"), first)
+                self.assertEqual(cache.get("third"), 3)
+
     def test_read_keeps_its_value_until_concurrent_eviction_or_clear(self):
         for clear in (False, True):
             with self.subTest(clear=clear):

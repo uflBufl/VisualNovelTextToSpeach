@@ -7,6 +7,12 @@ from tempfile import mkdtemp
 from uuid import uuid4
 
 
+def managed_runtime_root(backend: str) -> Path:
+    from vntts.application_directories import get_local_data_directory
+
+    return get_local_data_directory() / "speech-runtimes" / backend
+
+
 def runtime_storage_location(recipe: Path) -> Path:
     # Keep the full digest in verified.json. CUDA appends long DLL names here.
     return recipe.with_name(recipe.name[:24]) if sys.platform == "win32" else recipe

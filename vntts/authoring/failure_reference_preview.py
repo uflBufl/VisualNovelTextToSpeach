@@ -32,7 +32,7 @@ from vntts.authoring.workbench import (
 from vntts.document_identity import sha256_file
 from vntts.json_types import is_json_object
 from vntts.path_safety import read_regular_bytes
-from vntts.speech.runtime import shutdown_speech_backend
+from vntts.speech.lifecycle import shutdown_speech_backend
 from vntts.speech.synthesis import (
     SynthesisCachePolicy,
     SynthesisChunkStream,

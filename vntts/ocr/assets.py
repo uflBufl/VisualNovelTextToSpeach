@@ -2,9 +2,9 @@
 
 from pathlib import Path
 
+from vntts.application_bundle import get_bundle_root
 from vntts.asset_integrity import asset_manifest_name
 from vntts.model_assets import ModelAssetManager
-from vntts.runtime_paths import get_bundle_root
 
 
 def _source_staging_directory() -> Path | None:

@@ -20,7 +20,7 @@ from vntts.subprocess_utils import terminate_running_process
 from vntts.windows_recording_process import RecorderJob
 
 if TYPE_CHECKING:
-    from vntts.runtime_ownership import RuntimeUse
+    from vntts.speech.runtime.ownership import RuntimeUse
 
 ProgressCallback: TypeAlias = Callable[[str], None]
 

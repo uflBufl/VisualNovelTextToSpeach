@@ -10,9 +10,9 @@ from vntts.huggingface_assets import (
     SnapshotSize,
     with_model_download_progress,
 )
-from vntts.runtime_preparation import Cancellation, check_runtime_cancelled
 from vntts.speech.backends.model_cache import asset_path, cache_roots
 from vntts.speech.errors import TTSConfigurationError
+from vntts.speech.runtime.preparation import Cancellation, check_runtime_cancelled
 
 MODEL_REPO = "Zyphra/ZONOS3-Mini"
 MODEL_REVISION = "2921b8821772b0bd10a04456863d21abf9d2f283"

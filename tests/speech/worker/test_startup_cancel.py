@@ -77,7 +77,8 @@ class ModelDownloadCancellationTests(unittest.TestCase):
                     with (
                         patch.object(backend, "_prepare_runtime"),
                         patch(
-                            "vntts.runtime_ownership.claim_runtime", return_value=None
+                            "vntts.speech.runtime.ownership.claim_runtime",
+                            return_value=None,
                         ),
                     ):
                         startup = backend.load_in_background()

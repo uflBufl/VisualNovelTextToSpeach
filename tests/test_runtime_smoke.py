@@ -11,7 +11,7 @@ import yaml
 from scripts import smoke_macos_speech_runtimes as macos
 from scripts.smoke_speech_runtime import ROOT, check_runtime, main
 from tests.cuda_fixtures import FakeTorch
-from vntts.runtime_platform import runtime_project_name
+from vntts.speech.runtime.platform import runtime_project_name
 
 
 class RuntimeSmokeTest(unittest.TestCase):
@@ -20,7 +20,7 @@ class RuntimeSmokeTest(unittest.TestCase):
         with (
             patch("sys.prefix", str(runtime)),
             patch(
-                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                 return_value=(runtime,),
             ),
             patch(
@@ -52,7 +52,7 @@ class RuntimeSmokeTest(unittest.TestCase):
                 patch("sys.prefix", str(ROOT / "backends" / backend / ".venv")),
                 patch("scripts.smoke_speech_runtime.version", return_value="0.1.0"),
                 patch(
-                    "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                    "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                     return_value=(),
                 ),
                 patch(
@@ -124,7 +124,7 @@ class RuntimeSmokeTest(unittest.TestCase):
                 self.subTest(backend=backend),
                 patch("sys.prefix", str(ROOT / "backends" / backend / ".venv")),
                 patch(
-                    "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                    "vntts.speech.runtime.paths.resolve_speech_runtime_paths",
                     return_value=(),
                 ),
                 patch("vntts.speech.worker.runtime.probe_speech_runtime") as probe,
@@ -177,7 +177,9 @@ class RuntimeSmokeTest(unittest.TestCase):
             "${{ runner.temp }}/runtime-smoke/*.json",
         )
         rows = list(job["strategy"]["matrix"]["include"])
-        with patch("vntts.runtime_platform.uses_chatterbox_mlx", return_value=True):
+        with patch(
+            "vntts.speech.runtime.platform.uses_chatterbox_mlx", return_value=True
+        ):
             rows.extend(
                 {
                     "backend": name,
@@ -227,7 +229,9 @@ class RuntimeSmokeTest(unittest.TestCase):
 
     def test_macos_smokes_keep_isolated_versions_reports_and_failures(self):
         with (
-            patch("vntts.runtime_platform.uses_chatterbox_mlx", return_value=True),
+            patch(
+                "vntts.speech.runtime.platform.uses_chatterbox_mlx", return_value=True
+            ),
             patch("builtins.print"),
             patch.object(macos.subprocess, "run") as run,
         ):
@@ -271,8 +275,10 @@ class RuntimeSmokeTest(unittest.TestCase):
         runtime = ROOT / "backends/chatterbox-nano-mlx/.venv"
         with (
             patch("sys.prefix", str(runtime)),
-            patch("vntts.runtime_platform.sys.platform", "darwin"),
-            patch("vntts.runtime_platform.platform.machine", return_value="arm64"),
+            patch("vntts.speech.runtime.platform.sys.platform", "darwin"),
+            patch(
+                "vntts.speech.runtime.platform.platform.machine", return_value="arm64"
+            ),
             patch(
                 "vntts.speech.backends.chatterbox.mlx_worker.runtime_health",
                 return_value={"device": "metal"},
