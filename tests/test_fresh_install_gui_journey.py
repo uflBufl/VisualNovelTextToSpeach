@@ -509,7 +509,7 @@ def _second_process(root):
             tray.prepare_reading()
             _wait_until(
                 application,
-                lambda: not tray.initial_start_runner.active,
+                lambda: not tray.reading_startup.runner.active,
                 "Restart did not finish loading Reading",
             )
             QTest.qWait(300)

@@ -194,15 +194,16 @@ class ReadingRecognitionStartupTest(unittest.TestCase):
             layout.assert_not_called()
 
     def test_cold_attach_leaves_content_preparation_to_reading_worker(self):
-        from vntts.app import TrayApplication
+        from PySide6.QtCore import QObject
 
-        tray = Mock(controller=Mock(is_ready=False))
+        from vntts.reading.ui.startup import ReadingStartupController
 
-        self.assertFalse(
-            TrayApplication._attach_preparation_reading(
-                tray, AppSettings(), start_live=True
-            )
-        )
+        tray = QObject()
+        tray.controller = Mock(is_ready=False)
+        tray._begin_controller_lifecycle = Mock()
+        tray.session_owner = Mock()
+        startup = ReadingStartupController(tray)
+        self.assertFalse(startup.attach(AppSettings(), start_live=True))
 
         tray._begin_controller_lifecycle.assert_not_called()
         tray.session_owner.attach.assert_not_called()

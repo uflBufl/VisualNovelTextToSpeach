@@ -142,6 +142,7 @@ from vntts.settings import (  # noqa: E402
     load_app_settings,
     preserve_loaded_runtime_settings,
     settings_schema_version,
+    user_preferences,
 )
 from vntts.speaker_mapping_ui import SpeakerPrompt  # noqa: E402
 from vntts.speech.backends.moss.cpp_installation import (
@@ -306,7 +307,7 @@ class TrayApplicationTest(unittest.TestCase):
                 "_runtime_control_state",
                 return_value=RuntimeControlState(ready=True),
             ),
-            patch.object(tray, "_reading_source_choice") as prepare,
+            patch.object(tray.reading_startup, "source_settings") as prepare,
             patch.object(tray.live_scope, "start", return_value=True) as start,
             patch.object(tray, "show_error") as show_error,
             patch.object(tray, "set_status") as status,
@@ -356,7 +357,7 @@ class TrayApplicationTest(unittest.TestCase):
         with (
             patch.object(tray, "open_pregeneration") as library,
             patch.object(tray, "show_error") as show_error,
-            patch.object(tray.initial_start_runner, "start") as start,
+            patch.object(tray.reading_startup.runner, "start") as start,
         ):
             tray._load_initial_library()
         self.assertIn("cargo build", show_error.call_args.args[0])
@@ -1862,7 +1863,7 @@ class TrayApplicationTest(unittest.TestCase):
         )
         tray.lifecycle.reading_start = ReadingStart(tray._begin_controller_lifecycle())
 
-        tray._initial_start_finished(None, RuntimeError("model file is missing"))
+        tray.reading_startup.finished(None, RuntimeError("model file is missing"))
 
         self.assertIn("model file is missing", tray.dashboard.status.text())
         for controls in (tray.dashboard, tray.compact_controller):
@@ -2679,7 +2680,7 @@ class TrayApplicationTest(unittest.TestCase):
                 self.assertTrue(tray.dashboard.live_button.isEnabled())
                 self.assertEqual(state.ready, loaded)
                 self.assertEqual(state.can_initialize, not loaded)
-                with patch.object(tray.initial_start_runner, "start") as start:
+                with patch.object(tray.reading_startup.runner, "start") as start:
                     tray.prepare_reading()
                 if loaded:
                     start.assert_not_called()
@@ -2742,12 +2743,15 @@ class TrayApplicationTest(unittest.TestCase):
                     selected = controller.settings
                     with (
                         patch.object(tray, "toggle_live") as start,
-                        patch.object(tray.initial_start_runner, "start") as initialize,
+                        patch.object(
+                            tray.reading_startup.runner, "start"
+                        ) as initialize,
                         patch.object(tray.session_owner, "attach") as attach,
                     ):
-                        self.assertEqual(
-                            tray._reading_source_choice(require_preparation=True),
-                            (None, False),
+                        self.assertIsNone(
+                            tray.reading_startup.source_settings(
+                                require_preparation=True
+                            )
                         )
                         tray._read_prepared_story(True)
                     start.assert_not_called()
@@ -2765,15 +2769,15 @@ class TrayApplicationTest(unittest.TestCase):
             )
             preparation.runtime_playback_settings.return_value = None
             self.assertEqual(
-                tray._reading_source_choice(),
-                (tray._automatic_reading_settings(), True),
+                tray.reading_startup.source_settings(),
+                user_preferences(tray.settings),
             )
-            self.assertEqual(
-                tray._reading_source_choice(require_preparation=True), (None, False)
+            self.assertIsNone(
+                tray.reading_startup.source_settings(require_preparation=True)
             )
             with (
                 patch.object(tray, "toggle_live") as start,
-                patch.object(tray.initial_start_runner, "start") as initialize,
+                patch.object(tray.reading_startup.runner, "start") as initialize,
                 patch.object(tray.session_owner, "attach") as attach,
             ):
                 tray._read_prepared_story(True)
@@ -2815,8 +2819,8 @@ class TrayApplicationTest(unittest.TestCase):
                         reading_pack_identity(progress),
                     )
                     self.assertEqual(
-                        tray._reading_source_choice(),
-                        (tray._automatic_reading_settings(), True),
+                        tray.reading_startup.source_settings(),
+                        user_preferences(tray.settings),
                     )
                     self.assertEqual(
                         tray._runtime_control_state().ready,
@@ -2914,7 +2918,9 @@ class TrayApplicationTest(unittest.TestCase):
                     )
                     with (
                         patch.object(tray, "_save_settings_candidate"),
-                        patch.object(tray.initial_start_runner, "start") as initialize,
+                        patch.object(
+                            tray.reading_startup.runner, "start"
+                        ) as initialize,
                     ):
                         tray.toggle_auto_advance(True)
                         self.assertEqual(
@@ -2974,7 +2980,7 @@ class TrayApplicationTest(unittest.TestCase):
                 setattr(controller, "is_ready", True) or True
             )
             pool = ManualThreadPool()
-            tray.initial_start_runner.thread_pool = pool
+            tray.reading_startup.runner.thread_pool = pool
             with patch.object(tray, "schedule_hotkeys"):
                 tray.prepare_reading(require_preparation=True)
                 self.assertTrue(pool.tasks)
@@ -3035,7 +3041,7 @@ class TrayApplicationTest(unittest.TestCase):
                 setattr(controller, "is_ready", True) or True
             )
             pool = ManualThreadPool()
-            tray.initial_start_runner.thread_pool = pool
+            tray.reading_startup.runner.thread_pool = pool
             with patch.object(tray, "schedule_hotkeys"):
                 tray._read_prepared_story(True)
                 self.assertLessEqual(len(pool.tasks), 1)
@@ -3076,8 +3082,8 @@ class TrayApplicationTest(unittest.TestCase):
                 live_sequence_plan=None,
             )
             preparation.runtime_playback_settings.return_value = progress
-            self.assertEqual(tray._reading_source_choice(), (saved, True))
-            with patch.object(tray.initial_start_runner, "start") as load:
+            self.assertEqual(tray.reading_startup.source_settings(), saved)
+            with patch.object(tray.reading_startup.runner, "start") as load:
                 tray.prepare_reading()
             load.assert_not_called()
             controller.apply_settings.assert_called_once_with(saved, cancellation=ANY)
@@ -3099,16 +3105,16 @@ class TrayApplicationTest(unittest.TestCase):
             tray, controller, preparation, progress = (
                 self._progressive_pack_reading_tray(Path(directory))
             )
-            ordinary = tray._automatic_reading_settings()
+            ordinary = user_preferences(tray.settings)
             self.assertEqual(tray._runtime_settings(), progress)
             with (
-                patch.object(tray.initial_start_runner, "start") as start,
+                patch.object(tray.reading_startup.runner, "start") as start,
                 patch.object(tray, "schedule_hotkeys"),
             ):
                 tray.prepare_reading()
                 self.assertEqual(start.call_args.args[2], ordinary)
                 controller.settings = ordinary
-                tray._initial_start_finished(True, None)
+                tray.reading_startup.finished(True, None)
             self.assertIsNone(tray.preparation_reading.selected)
             self.assertIsNone(tray.preparation_reading.progressive_settings())
             self.assertFalse(tray.preparation_reading.preparing)
@@ -3175,7 +3181,7 @@ class TrayApplicationTest(unittest.TestCase):
                     tray = TrayApplication(self.application, controller_factory=factory)
                     runtime = factory.call_args.args[0]
                     self.assertIsNone(runtime.game_pack)
-                    self.assertEqual(tray._reading_source_choice(), (runtime, True))
+                    self.assertEqual(tray.reading_startup.source_settings(), runtime)
                     reader = AppController(
                         runtime,
                         prepared_audio_discovery_factory=lambda *_args, **_kwargs: (
@@ -3206,7 +3212,7 @@ class TrayApplicationTest(unittest.TestCase):
                 tray._apply_controller_action_state()
                 self.assertTrue(tray.dashboard.prepare_reading_button.isEnabled())
                 self.assertFalse(tray._runtime_control_state().ready)
-                with patch.object(tray.initial_start_runner, "start") as start:
+                with patch.object(tray.reading_startup.runner, "start") as start:
                     tray.prepare_reading()
                 start.assert_called_once()
                 tray.pregeneration_dialog = None
@@ -4699,7 +4705,7 @@ class TrayApplicationTest(unittest.TestCase):
                     side_effect=lambda _settings: calls.append("focus"),
                 ) as reveal,
                 patch.object(
-                    tray.initial_start_runner,
+                    tray.reading_startup.runner,
                     "start",
                     side_effect=lambda *_args: calls.append("load"),
                 ),
@@ -4708,7 +4714,7 @@ class TrayApplicationTest(unittest.TestCase):
             ):
                 tray.prepare_reading(start_live=True, reveal_game=True)
                 self.assertEqual(calls, ["focus", "load"])
-                tray._initial_start_finished(True, None)
+                tray.reading_startup.finished(True, None)
             reveal.assert_called_once()
             start.assert_called_once_with(window_checked=True)
             tray.pregeneration_dialog = None
@@ -10529,7 +10535,7 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertTrue(cancellation.is_set())
             self.assertFalse(tray.session_owner.is_current(generation))
             self.assertIsNone(tray.lifecycle.reading_start)
-            tray._initial_start_finished(True, None)
+            tray.reading_startup.finished(True, None)
             pool.run_next()
             self.wait_until(lambda: apply.called)
         controller.toggle_live.assert_not_called()
@@ -10614,12 +10620,12 @@ class TrayApplicationTest(unittest.TestCase):
             ),
         )
         pool = ManualThreadPool()
-        tray.initial_start_runner.thread_pool = pool
+        tray.reading_startup.runner.thread_pool = pool
         tray.live_stop_runner.thread_pool = pool
         generation = tray._begin_controller_lifecycle()
         tray.lifecycle.reading_start = ReadingStart(generation, start_live=True)
-        tray.initial_start_runner.start(
-            tray._initialize_controller, generation, original
+        tray.reading_startup.runner.start(
+            tray.reading_startup.initialize, generation, original
         )
         chosen = WindowInfo(42, "Chosen game", 123)
         with (
@@ -10758,9 +10764,6 @@ class TrayApplicationTest(unittest.TestCase):
                 )
                 self.assertFalse(tray.dashboard.prepare_reading_button.isHidden())
                 with (
-                    patch.object(
-                        tray, "_reading_source_choice", return_value=(None, False)
-                    ),
                     patch.object(tray, "run_onboarding") as setup,
                     patch.object(tray.live_scope, "start") as start,
                 ):
@@ -11855,8 +11858,10 @@ class TrayApplicationTest(unittest.TestCase):
         with patch("vntts.app.QTimer.singleShot") as single_shot:
             generation = tray_application._begin_controller_lifecycle()
             tray_application.lifecycle.reading_start = ReadingStart(generation)
-            ready = tray_application._initialize_controller(generation)
-            tray_application._initial_start_finished(ready, None)
+            ready = tray_application.reading_startup.initialize(
+                generation, tray_application._runtime_settings()
+            )
+            tray_application.reading_startup.finished(ready, None)
 
         single_shot.assert_called_once_with(
             250,
@@ -11985,7 +11990,7 @@ class TrayApplicationTest(unittest.TestCase):
             self.application, settings, controller_factory=Mock(return_value=controller)
         )
         pool = ManualThreadPool()
-        tray.initial_start_runner.thread_pool = pool
+        tray.reading_startup.runner.thread_pool = pool
         return tray, controller, pool
 
     def test_read_initializes_once_then_starts_from_all_entry_points(self):
@@ -12120,7 +12125,7 @@ class TrayApplicationTest(unittest.TestCase):
         requested = tray.settings.updated(
             capture_mode="window", game_window_title="New game"
         )
-        with patch.object(tray.initial_start_runner, "start") as initialize:
+        with patch.object(tray.reading_startup.runner, "start") as initialize:
             tray.prepare_reading(start_live=True, reading_settings=requested)
             controller.check_reading_window.assert_called_once_with(
                 "New game", retry=False
@@ -12129,7 +12134,7 @@ class TrayApplicationTest(unittest.TestCase):
         tray._finish_controller_lifecycle(tray.session_owner.generation)
         controller.check_reading_window.reset_mock()
         controller.check_reading_window.side_effect = WindowNotFoundError("Gone")
-        with patch.object(tray.initial_start_runner, "start") as initialize:
+        with patch.object(tray.reading_startup.runner, "start") as initialize:
             tray.prepare_reading()
             controller.check_reading_window.assert_not_called()
             initialize.assert_called_once()
@@ -12197,7 +12202,7 @@ class TrayApplicationTest(unittest.TestCase):
         controller.toggle_live.assert_not_called()
         tray.report_controller_error(RuntimeError("Model failed"))
         self.assertEqual(tray._notification_recovery, "support")
-        self.assertIsNone(tray._reading_window_retry_settings)
+        self.assertIsNone(tray.reading_startup.retry_settings)
         tray.shutdown()
 
     def test_changing_capture_in_settings_releases_window_recovery_block(self):
@@ -12218,7 +12223,7 @@ class TrayApplicationTest(unittest.TestCase):
         pool.run_next()
         self.application.processEvents()
         self.assertTrue(tray.dashboard.live_button.isEnabled())
-        self.assertIsNone(tray._reading_window_retry_settings)
+        self.assertIsNone(tray.reading_startup.retry_settings)
         controller.capture_target.get_geometry.assert_not_called()
         tray.shutdown()
 
@@ -12232,7 +12237,7 @@ class TrayApplicationTest(unittest.TestCase):
             "Game window is unavailable"
         )
         tray.prepare_reading(start_live=True, reading_settings=selected)
-        self.assertEqual(tray._reading_window_retry_settings, selected)
+        self.assertEqual(tray.reading_startup.retry_settings, selected)
         self.assertEqual(pool.tasks, [])
         controller.check_reading_window.side_effect = None
         with patch.object(tray, "run_onboarding") as setup:
@@ -12253,7 +12258,7 @@ class TrayApplicationTest(unittest.TestCase):
         tray.prepare_reading(start_live=True, reading_settings=selected)
         pool.run_next()
         self.application.processEvents()
-        self.assertEqual(tray._reading_window_retry_settings, selected)
+        self.assertEqual(tray.reading_startup.retry_settings, selected)
         self.assertEqual(tray.status_action.text(), "")
         self.assertEqual(
             tray._runtime_control_state().window_hint,
@@ -12276,7 +12281,7 @@ class TrayApplicationTest(unittest.TestCase):
         selected = tray.settings.updated(
             story_index=str(story), generated_audio_manifest=str(manifest)
         )
-        tray._reading_window_retry_settings = selected
+        tray.reading_startup.retry_settings = selected
         panel = Mock()
         panel.runtime_playback_settings.return_value = selected
         panel.has_pending_work.return_value = True
@@ -12286,7 +12291,7 @@ class TrayApplicationTest(unittest.TestCase):
             )
         self.assertTrue(tray.preparation_reading.preparing)
         self.assertEqual(tray._runtime_settings().story_index, str(story))
-        tray._reading_window_hint = "Open the game or choose another window."
+        tray.reading_startup.window_hint = "Open the game or choose another window."
         pool = ManualThreadPool()
         tray.configuration_runner.thread_pool = pool
         chosen = WindowInfo(42, "Another game", 123)
@@ -12294,7 +12299,7 @@ class TrayApplicationTest(unittest.TestCase):
             tray._apply_capture_source(chosen)
         pool.run_next()
         self.application.processEvents()
-        self.assertIsNone(tray._reading_window_retry_settings)
+        self.assertIsNone(tray.reading_startup.retry_settings)
         self.assertIsNone(tray.preparation_reading.selected)
         self.assertIsNone(tray.preparation_reading.sequence_reason)
         self.assertFalse(tray.preparation_reading.preparing)
@@ -12311,8 +12316,8 @@ class TrayApplicationTest(unittest.TestCase):
 
     def test_window_hint_yields_to_unrelated_voice_selection_blocker(self):
         tray, controller, _pool = self._cold_reading_tray()
-        tray._reading_window_retry_settings = controller.settings
-        tray._reading_window_hint = "Open the game or choose another window."
+        tray.reading_startup.retry_settings = controller.settings
+        tray.reading_startup.window_hint = "Open the game or choose another window."
         tray.voice_editor.attach(Mock(), initial=tray.settings)
         try:
             state = tray._runtime_control_state()
@@ -12360,12 +12365,14 @@ class TrayApplicationTest(unittest.TestCase):
                 target.bind_window(original)
                 target._process_identity = (original.process_id, "old process")
                 selected = settings.updated(story_index="selected-story.jsonl")
-                self.assertFalse(tray._reading_window_available(selected))
+                self.assertFalse(tray.reading_startup.window_available(selected))
                 backend.list_windows.return_value = windows
                 backend.get_window.side_effect = lambda handle: next(
                     (window for window in windows if window.handle == handle), None
                 )
-                self.assertEqual(tray._reading_window_available(selected), expected)
+                self.assertEqual(
+                    tray.reading_startup.window_available(selected), expected
+                )
                 if expected:
                     rebound = tray.controller.capture_target
                     self.assertIs(rebound, target)
@@ -12378,7 +12385,7 @@ class TrayApplicationTest(unittest.TestCase):
                 else:
                     self.assertIs(tray.controller.capture_target, target)
                     self.assertIsNone(tray.controller.selected_game_window)
-                    self.assertEqual(tray._reading_window_retry_settings, selected)
+                    self.assertEqual(tray.reading_startup.retry_settings, selected)
                 tray.shutdown()
 
     def test_background_window_error_notifies_once_and_keeps_diagnostics(self):
@@ -12466,7 +12473,7 @@ class TrayApplicationTest(unittest.TestCase):
                     getattr(tray, interruption)()
                     pool.run_next()
                     self.application.processEvents()
-                    tray._initial_start_finished(True, None)
+                    tray.reading_startup.finished(True, None)
                 controller.toggle_live.assert_not_called()
                 tray.shutdown()
 
@@ -12510,7 +12517,7 @@ class TrayApplicationTest(unittest.TestCase):
         )
         tray.signals.ready_changed.connect(lambda _ready: tray.emergency_stop())
         with patch.object(tray, "toggle_live") as start:
-            tray._initial_start_finished(True, None)
+            tray.reading_startup.finished(True, None)
             start.assert_not_called()
         self.assertFalse(tray.lifecycle.busy)
 
@@ -12529,10 +12536,10 @@ class TrayApplicationTest(unittest.TestCase):
             patch.object(tray, "schedule_hotkeys"),
             patch.object(tray, "toggle_live", side_effect=initialize_again) as start,
         ):
-            tray._initial_start_finished(True, None)
+            tray.reading_startup.finished(True, None)
             self.assertTrue(tray.lifecycle.reading_start.start_live)
             start.side_effect = None
-            tray._initial_start_finished(True, None)
+            tray.reading_startup.finished(True, None)
             self.assertEqual(start.call_count, 2)
         self.assertIsNone(tray.lifecycle.reading_start)
         self.assertFalse(tray.lifecycle.busy)
@@ -12595,7 +12602,7 @@ class TrayApplicationTest(unittest.TestCase):
             pool.run_next()
             self.application.processEvents()
         controller.apply_settings.assert_called_once_with(
-            tray._automatic_reading_settings(), cancellation=ANY
+            user_preferences(tray.settings), cancellation=ANY
         )
         controller.start.assert_called_once_with()
         controller.toggle_live.assert_called_once_with()
@@ -12641,7 +12648,7 @@ class TrayApplicationTest(unittest.TestCase):
                     return True
 
                 controller.apply_settings.side_effect = attach
-                reading = tray._automatic_reading_settings()
+                reading = user_preferences(tray.settings)
                 with patch.object(tray, "schedule_hotkeys"):
                     tray._apply_controller_action_state()
                     state = tray._runtime_control_state()
@@ -15733,8 +15740,8 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(onboarding_completed=False),
             controller_factory=Mock(return_value=controller),
         )
-        tray_application._reading_window_retry_settings = tray_application.settings
-        tray_application._reading_window_hint = (
+        tray_application.reading_startup.retry_settings = tray_application.settings
+        tray_application.reading_startup.window_hint = (
             "Open the game or choose another window."
         )
         tray_application.run_onboarding()
@@ -15756,7 +15763,7 @@ class TrayApplicationTest(unittest.TestCase):
             self.application.processEvents()
 
         self.assertIsNone(tray_application.onboarding_wizard)
-        self.assertIsNone(tray_application._reading_window_retry_settings)
+        self.assertIsNone(tray_application.reading_startup.retry_settings)
         self.assertIsNone(tray_application._runtime_control_state().window_hint)
         self.assertTrue(tray_application.dashboard.isVisible())
         self.assertIs(

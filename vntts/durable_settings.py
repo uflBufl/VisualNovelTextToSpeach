@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from vntts.application_lifecycle import ApplicationLifecycle
     from vntts.configuration_apply import _Controller, _Dashboard, _Signals
     from vntts.reading.ui.preparation import PreparationReadingSession
+    from vntts.reading.ui.startup import ReadingStartupController
     from vntts.support import RuntimeSupportLog
 
 
@@ -288,8 +289,7 @@ class DurableSettingsMixin:
         _onboarding_preview_settings: AppSettings | None
         _onboarding_reading_settings: AppSettings | None
         _onboarding_start_live: bool
-        _reading_window_retry_settings: AppSettings | None
-        _reading_window_hint: str | None
+        reading_startup: ReadingStartupController
         _settings_path: Path
         _settings_revision: bytes | None
         _settings_commit_lock: Lock
@@ -715,8 +715,7 @@ class DurableSettingsMixin:
             self._restore_onboarding_runtime(wizard.initial_window)
             return
         self._onboarding_preview_settings = None
-        self._reading_window_retry_settings = None
-        self._reading_window_hint = None
+        self.reading_startup.clear_retry()
         if (
             isinstance(wizard.draft_window, WindowInfo)
             and candidate.capture_mode == "window"

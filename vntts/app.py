@@ -87,7 +87,7 @@ from shiboken6 import isValid
 
 from vntts.action_icons import set_action_icon
 from vntts.application_bundle import configure_bundled_dependencies
-from vntts.application_lifecycle import ApplicationLifecycle, QuitPhase, ReadingStart
+from vntts.application_lifecycle import ApplicationLifecycle, QuitPhase
 from vntts.asset_ui import AssetManagerDialog
 from vntts.async_ui import LatestTaskRunner
 from vntts.audio.control import PcmAdmission, pcm_admission_context
@@ -106,12 +106,9 @@ from vntts.capture.screenshot import ScreenCaptureError
 from vntts.capture.targets import WindowCaptureTarget, list_windows
 from vntts.capture.ui.picker import GameWindowPicker
 from vntts.capture.window import (
-    WindowAmbiguousError,
     WindowCaptureError,
     WindowGeometry,
     WindowInfo,
-    WindowMinimizedError,
-    WindowNotFoundError,
 )
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.configuration_apply import EDIT_READING_AREAS, ConfigurationApplyMixin
@@ -208,7 +205,6 @@ from vntts.reading.auto_advance_policy import (
     auto_advance_next_step,
 )
 from vntts.reading.live import ScreenObservation
-from vntts.reading.sequence.status import SequenceUnavailableReason
 from vntts.reading.stop import ReadingStop, ReadingStopCoordinator, stop_reading
 from vntts.reading.ui.areas import ReadingAreas, ReadingAreasSummary
 from vntts.reading.ui.preparation import (
@@ -216,9 +212,9 @@ from vntts.reading.ui.preparation import (
     ordinary_runtime_settings,
     playback_source,
     preparation_audio_identity,
-    reading_pack_identity,
 )
 from vntts.reading.ui.scope import LiveScopeController
+from vntts.reading.ui.startup import ReadingStartupController, window_recovery_hint
 from vntts.reading_diagnostics import (
     DiagnosticSessionEntry,
     ReadingDiagnosticSession,
@@ -248,7 +244,6 @@ from vntts.settings import (
     get_settings_path,
     is_live_sequence_audio_mode,
     load_app_settings,
-    restart_required_setting_changes,
     theme_modes,
     user_preferences,
 )
@@ -350,17 +345,6 @@ def create_application_icon(style: QStyle, *, platform: str | None = None) -> QI
     icon = QIcon(pixmap)
     icon.setIsMask(True)
     return icon
-
-
-def _window_recovery_hint(error: BaseException) -> str | None:
-    for cause in (error, error.__cause__):
-        if isinstance(cause, WindowMinimizedError):
-            return "Restore the game window or choose another window."
-        if isinstance(cause, WindowAmbiguousError):
-            return "Close duplicate game windows or choose another window."
-        if isinstance(cause, WindowNotFoundError):
-            return "Open the game or choose another window."
-    return None
 
 
 class AppSignals(QObject):
@@ -1907,8 +1891,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._initialize_session_state(profile_store, correction_store)
         self._onboarding_reading_settings: AppSettings | None = None
         self._onboarding_start_live = False
-        self._reading_window_retry_settings: AppSettings | None = None
-        self._reading_window_hint: str | None = None
         self._build_actions()
         self._build_main_menu()
         self._build_setup_and_support_menus()
@@ -2085,8 +2067,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
         self.profile_restart_runner = LatestTaskRunner(self)
         self.profile_restart_runner.finished.connect(self._profile_restart_finished)
-        self.initial_start_runner = LatestTaskRunner(self)
-        self.initial_start_runner.finished.connect(self._initial_start_finished)
+        self.reading_startup = ReadingStartupController(self)
         self.onboarding_test_runner = LatestTaskRunner(self)
         self.onboarding_test_runner.finished.connect(self._onboarding_test_finished)
         self._onboarding_test_generation: int | None = None
@@ -2423,6 +2404,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.dashboard.reading_setup_requested.connect(
             lambda: self.prepare_reading(
                 start_live=True,
+                reading_settings=self.reading_startup.retry_settings,
                 reveal_game=self.dashboard.focus_game_on_start.isChecked(),
             )
         )
@@ -2571,13 +2553,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         except (OSError, ValueError) as error:
             self.show_error(f"Unable to save the selected capture source: {error}")
             return
-        retry_settings = self._reading_window_retry_settings
-        if retry_settings is not None and capture_target_identity(
-            retry_settings.capture_mode, retry_settings.game_window_title
-        ) != capture_target_identity(
-            candidate.capture_mode, candidate.game_window_title
-        ):
-            retry_settings = None
+        retry_settings = self.reading_startup.retry_for_capture(candidate)
         self.settings = candidate
         self._capture_setup_pending = not candidate.onboarding_completed
         if window is not None:
@@ -2605,12 +2581,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             ),
         )
         if retry_settings is not None:
-            self._reading_window_retry_settings = retry_settings.updated(
-                capture_mode=candidate.capture_mode,
-                game_window_title=candidate.game_window_title,
-                active_profile_id=candidate.active_profile_id,
-                onboarding_completed=candidate.onboarding_completed,
-            )
+            self.reading_startup.retry_settings = retry_settings
 
     def _start_runtime_timer(self) -> None:
         self.speech_runtime_timer = QTimer(self)
@@ -2825,24 +2796,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def _runtime_settings(self, settings: AppSettings | None = None) -> AppSettings:
         return self.preparation_reading.runtime_settings(settings)
 
-    def _reading_source_choice(
-        self, *, require_preparation: bool = False
-    ) -> tuple[AppSettings | None, bool]:
-        if require_preparation:
-            candidate = self.preparation_reading.available_settings()
-            return candidate, candidate is not None
-        return self._automatic_reading_settings(), True
-
-    def _automatic_reading_settings(self) -> AppSettings:
-        return user_preferences(self.settings)
-
-    def _show_preparation_reading(self, runtime_settings: AppSettings | None) -> None:
-        if runtime_settings is None:
-            self.dashboard.show_reading()
-            return
-        with QSignalBlocker(self.dashboard.sections):
-            self.dashboard.show_reading()
-
     def prepare_reading(
         self,
         *,
@@ -2851,131 +2804,12 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         reading_settings: AppSettings | None = None,
         reveal_game: bool = False,
     ) -> None:
-        if not self.lifecycle.accepting_actions:
-            self._set_reading_status(
-                "VNTTS is shutting down."
-                if self.lifecycle.closing
-                else "Reading controls are updating. Try Read again when ready."
-            )
-            return
-        if self.narrator_dialog is not None:
-            self._set_reading_status(
-                "Save or cancel your voice selection before reading."
-            )
-            self.dashboard.show_voices()
-            return
-        if start_live:
-            self.session_timings.begin_reading(monotonic())
-        if not self._audio_runtime_available():
-            self._set_reading_status(
-                self._audio_runtime_error or "Select Audio setup before reading."
-            )
-            return
-        if reading_settings is None and not require_preparation:
-            reading_settings = self._reading_window_retry_settings
-        runtime_settings, source_available = (
-            (reading_settings, True)
-            if reading_settings is not None
-            else self._reading_source_choice(require_preparation=require_preparation)
+        self.reading_startup.prepare(
+            start_live=start_live,
+            require_preparation=require_preparation,
+            reading_settings=reading_settings,
+            reveal_game=reveal_game,
         )
-        if not source_available and require_preparation:
-            self._set_reading_status(
-                "Resume generation to make Read available for this story."
-            )
-            self.dashboard.show_stories()
-            return
-        self.voice_auditions.suspend()
-        sequence_reason = None
-        if runtime_settings is not None:
-            sequence_reason = self.preparation_reading.reason_for(
-                runtime_settings, require_preparation=require_preparation
-            )
-        self._show_preparation_reading(runtime_settings)
-        if not self.settings.onboarding_completed:
-            self._set_reading_status(
-                "Finish Reading setup to read this story. Background preparation will continue."
-                if require_preparation
-                else "Finish Reading setup before starting to read."
-            )
-            self.run_onboarding(
-                reading_settings=(
-                    runtime_settings
-                    if require_preparation or reading_settings is not None
-                    else None
-                ),
-                start_live=start_live,
-            )
-            return
-        reading = runtime_settings or self._runtime_settings()
-        if start_live and not self._reading_window_available(reading):
-            return
-        if (
-            not reading.story_index or reading.audio_source_policy == "live-tts-only"
-        ) and (
-            not reading.live_model_selected
-            or not self.model_setup.is_ready_for_use(
-                reading.speech_backend, model_name=reading.tts_model
-            )
-        ):
-            self._set_reading_status(
-                "Choose an installed live reading model in Settings. Manage downloads under Models."
-            )
-            return
-        if start_live and reveal_game:
-            self._reveal_reading_window(reading)
-        if (
-            runtime_settings is not None
-            and isinstance(self.controller.settings, AppSettings)
-            and not restart_required_setting_changes(
-                self.controller.settings, runtime_settings
-            )
-            and self.controller.settings.live_sequence_mode
-            == runtime_settings.live_sequence_mode
-            and self._attach_preparation_reading(
-                runtime_settings, start_live=start_live, sequence_reason=sequence_reason
-            )
-        ):
-            return
-        generation = self._begin_controller_lifecycle()
-        self.lifecycle.reading_start = ReadingStart(
-            generation, start_live, runtime_settings, sequence_reason
-        )
-        self._set_reading_status(
-            "Preparing reading; it will start automatically when ready."
-            if start_live
-            else "Loading the speech model and voices; controls will unlock "
-            "automatically when ready"
-        )
-        self._apply_runtime_control_state(self._runtime_control_state())
-        self.initial_start_runner.start(
-            self._initialize_controller,
-            generation,
-            reading,
-        )
-
-    def _reading_window_available(self, settings: AppSettings) -> bool:
-        if settings.capture_mode != "window":
-            self._reading_window_retry_settings = None
-            self._reading_window_hint = None
-            return True
-        try:
-            self.controller.check_reading_window(
-                settings.game_window_title,
-                retry=self._reading_window_retry_settings is not None,
-            )
-        except (WindowNotFoundError, WindowMinimizedError) as error:
-            self._reading_window_retry_settings = settings
-            self.report_controller_error(error)
-            return False
-        except (WindowCaptureError, OSError) as error:
-            self.report_controller_error(error)
-            return False
-        if self._reading_window_retry_settings is not None:
-            self.last_controller_error = None
-            self._reading_window_retry_settings = None
-            self._reading_window_hint = None
-            self._apply_controller_action_state()
-        return True
 
     def _set_reading_status(self, message: str) -> None:
         if self.settings.onboarding_completed and self.settings.discover_text_layouts:
@@ -2991,114 +2825,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.set_status(message)
         if self.pregeneration_dialog is not None:
             self.pregeneration_dialog.set_reading_status(message)
-
-    def _attach_preparation_reading(
-        self,
-        runtime_settings: AppSettings,
-        *,
-        start_live: bool,
-        sequence_reason: SequenceUnavailableReason | None = None,
-    ) -> bool:
-        if not self.controller.is_ready:
-            # Cold startup applies these settings in the reading worker, where
-            # recognition can warm up alongside the content preparation.
-            return False
-        generation = self._begin_controller_lifecycle(preserve_runtime=True)
-        failure = "Unable to connect in-progress prepared audio"
-        try:
-            applied = self.session_owner.attach(generation, runtime_settings)
-        except Exception as error:
-            applied = False
-            failure = f"{failure}: {error}"
-        finally:
-            current = self._finish_controller_lifecycle(generation)
-        if not current:
-            return True
-        if not applied:
-            self.show_error(failure)
-            self._set_reading_status(
-                "Unable to connect prepared audio. Start reading to try again."
-            )
-            return True
-        self.preparation_reading.retain(
-            runtime_settings, sequence_reason=sequence_reason
-        )
-        if self.controller.is_ready:
-            self.lifecycle.ready = True
-            self.preparation_reading.bind()
-            self._apply_controller_action_state()
-            if self.preparation_reading.preparing:
-                self._set_reading_status(
-                    "Reading uses finished recordings while preparation continues. "
-                    "If you catch up, it waits for that dialogue instead of starting "
-                    "a second TTS generation."
-                )
-            elif not start_live:
-                self._set_reading_status("Reading is ready. Select Start reading.")
-            if (
-                start_live
-                and self.lifecycle.may_resume(generation)
-                and not self.controller.is_live_running
-            ):
-                self.toggle_live(window_checked=True)
-            return True
-        return False
-
-    def _initialize_controller(
-        self, generation: int, runtime_settings: AppSettings | None = None
-    ) -> bool:
-        runtime_settings = runtime_settings or self._runtime_settings()
-        loaded = getattr(self.controller, "settings", None)
-        if isinstance(loaded, AppSettings) and (
-            reading_pack_identity(loaded) != reading_pack_identity(runtime_settings)
-            or loaded.live_sequence_mode != runtime_settings.live_sequence_mode
-            or restart_required_setting_changes(loaded, runtime_settings)
-        ):
-            return self.session_owner.start(generation, settings=runtime_settings)
-        return self.session_owner.start(generation)
-
-    def _initial_start_finished(
-        self, ready: bool | None, error: Exception | None
-    ) -> None:
-        start = self.lifecycle.take_reading_start()
-        if start is None:
-            return
-        settings = start.settings
-        if ready and error is None and settings is not None:
-            self.preparation_reading.retain(
-                settings, sequence_reason=start.sequence_reason
-            )
-        if not self._finish_controller_lifecycle(start.generation):
-            return
-        if error is not None:
-            if _window_recovery_hint(error) is not None:
-                self._reading_window_retry_settings = settings
-                self.report_controller_error(error)
-            else:
-                self.last_controller_error = f"Unable to initialize controller: {error}"
-                self.show_error(self.last_controller_error)
-            ready = False
-        if not ready and not self.last_controller_error:
-            self.last_controller_error = "Unable to initialize reading."
-        if not ready and settings is not None and self._reading_window_hint is None:
-            self._set_reading_status(
-                self.last_controller_error or "Unable to initialize reading."
-            )
-        self.signals.ready_changed.emit(ready)
-        if not ready or not self.lifecycle.may_continue(start.generation):
-            return
-        if settings is not None and not (
-            start.start_live and self.lifecycle.may_resume(start.generation)
-        ):
-            self._set_reading_status("Reading is ready. Select Start reading.")
-        if self.hotkey_listener is None:
-            self.schedule_hotkeys()
-        if (
-            start.start_live
-            and self.lifecycle.may_resume(start.generation)
-            and not self.controller.is_live_running
-        ):
-            self.toggle_live(window_checked=True)
 
     def schedule_hotkeys(self) -> None:
         if self.lifecycle.closing:
@@ -3250,27 +2976,12 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return False
         if not state.can_toggle_live:
             return False
-        if not window_checked:
-            self.session_timings.begin_reading(monotonic())
-        pending = self._reading_window_retry_settings
-        if state.can_initialize and not (
-            self.lifecycle.ready and pending == self.controller.settings
-        ):
-            self.prepare_reading(
-                start_live=True, reading_settings=pending, reveal_game=reveal_game
-            )
-            return False
-        if not self._audio_runtime_available():
-            return False
-        if not window_checked and not self._reading_window_available(
-            self.controller.settings
-        ):
-            return False
-        if reveal_game:
-            self._reveal_reading_window(self.controller.settings)
-        if from_ocr:
-            return self._start_live_from_ocr()
-        return self.live_scope.start()
+        return self.reading_startup.start_live(
+            can_initialize=state.can_initialize,
+            window_checked=window_checked,
+            from_ocr=from_ocr,
+            reveal_game=reveal_game,
+        )
 
     def _reveal_reading_window(self, settings: AppSettings) -> None:
         if sys.platform != "darwin" or settings.capture_mode != "window":
@@ -4681,10 +4392,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return
         self.settings = candidate
         self.controller.update_recording_preference(candidate)
-        if self._reading_window_retry_settings is not None:
-            self._reading_window_retry_settings = (
-                self._reading_window_retry_settings.with_offline_preferences(candidate)
-            )
+        self.reading_startup.update_offline_preferences(candidate)
         self.dashboard.set_configuration(candidate)
 
     def _read_prepared_story(self, require_preparation: bool) -> None:
@@ -5408,7 +5116,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 and not self.controller.is_live_running
             ):
                 if paused:
-                    if self._reading_window_available(self.controller.settings):
+                    if self.reading_startup.window_available(self.controller.settings):
                         running = (
                             self.controller.start_live_from_ocr(paused=True)
                             if from_ocr
@@ -5700,26 +5408,16 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         enabled: bool | None = None,
         unavailable_reason: str | None = None,
     ) -> RuntimeControlState:
-        initialization_needed = (
-            not self.lifecycle.ready or self._reading_window_retry_settings is not None
-        )
+        retrying_window = self.reading_startup.retry_settings is not None
+        initialization_needed = not self.lifecycle.ready or retrying_window
         if enabled is None:
             enabled = self.lifecycle.controller_available
         if self._capture_setup_pending and not self.settings.onboarding_completed:
             enabled = False
-        loaded = getattr(self.controller, "settings", None)
-        if enabled and isinstance(loaded, AppSettings):
-            runtime_settings = (
-                self.preparation_reading.loaded_settings()
-                or self._automatic_reading_settings()
-            )
-            if (
-                reading_pack_identity(loaded) != reading_pack_identity(runtime_settings)
-                or loaded.live_sequence_mode != runtime_settings.live_sequence_mode
-            ):
-                enabled = False
-                initialization_needed = True
-        if self._reading_window_retry_settings is not None:
+        if enabled and not self.reading_startup.loaded_source_matches():
+            enabled = False
+            initialization_needed = True
+        if retrying_window:
             enabled = False
         snapshot = None
         reader = getattr(self.controller, "live_reader", None)
@@ -5761,10 +5459,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 and not enabled
                 and self.settings.onboarding_completed
                 and self.lifecycle.accepting_actions
-                and (
-                    not self.last_controller_error
-                    or self._reading_window_retry_settings is not None
-                )
+                and (not self.last_controller_error or retrying_window)
                 and not unavailable_reason
             ),
             indexed_current=indexed_current,
@@ -5781,7 +5476,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             loading_voice=self.lifecycle.loading_voice,
             finding_current_line=self.live_scope.pending,
             window_hint=(
-                self._reading_window_hint
+                self.reading_startup.window_hint
                 if not unavailable_reason and self.lifecycle.accepting_actions
                 else None
             ),
@@ -5803,8 +5498,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 else None
             ),
             needs_readiness_check=bool(
-                self.last_controller_error
-                and self._reading_window_retry_settings is None
+                self.last_controller_error and not retrying_window
             ),
             unavailable_reason=(
                 unavailable_reason
@@ -5814,7 +5508,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 else unavailable_reason or "VNTTS is shutting down."
                 if self.lifecycle.shutting_down
                 else unavailable_reason
-                or self._reading_window_hint
+                or self.reading_startup.window_hint
                 or (
                     f"{self.last_controller_error} Select Check readiness to recover."
                     if self.last_controller_error
@@ -6004,8 +5698,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
         self.last_controller_error = None
         self._speech_runtime_failure = ""
-        self._reading_window_retry_settings = None
-        self._reading_window_hint = None
+        self.reading_startup.clear_retry()
         self._apply_controller_action_state()
         self._update_auto_advance_action()
         return generation
@@ -6039,7 +5732,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if ready:
             self.last_controller_error = None
         self._apply_controller_action_state()
-        if not ready and self._reading_window_hint is None:
+        if not ready and self.reading_startup.window_hint is None:
             self.set_status(self.last_controller_error or "Unable to start")
 
     def set_live(self, running: bool) -> None:
@@ -6085,6 +5778,10 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.signals.error_reported.emit(error)
             return
         message = format_runtime_error(error)
+        hint = window_recovery_hint(error)
+        if hint is not None:
+            self.reading_startup.report_window_error(hint, message)
+            return
         self.last_controller_error = message
         self._moss_setup_required = isinstance(error, MossCppInstallRequired)
         self._speech_runtime_failure = (
@@ -6106,37 +5803,31 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.support_log.add("error", message)
             self._set_reading_status("Pocket TTS needs repair. Open Settings > Models.")
             return
-        hint = _window_recovery_hint(error)
-        if hint is not None:
-            if self._reading_window_retry_settings is None:
-                loaded = self.controller.settings
-                self._reading_window_retry_settings = (
-                    loaded
-                    if isinstance(loaded, AppSettings)
-                    else self._runtime_settings()
+        self.reading_startup.clear_retry()
+        self.show_error(message)
+        self._apply_controller_action_state()
+
+    def _show_window_recovery(self, hint: str, message: str, *, notify: bool) -> None:
+        self.last_controller_error = message
+        self._moss_setup_required = False
+        self._speech_runtime_failure = ""
+        if notify:
+            self.support_log.add("error", message)
+            reading_visible = (
+                self.dashboard.game_window.isVisible()
+                and not self.dashboard.isMinimized()
+            )
+            if not reading_visible:
+                self._show_tray_notification(
+                    f"{application_name} needs attention",
+                    hint,
+                    QSystemTrayIcon.MessageIcon.Warning,
+                    recovery="reading",
                 )
-            if hint != self._reading_window_hint:
-                self.support_log.add("error", message)
-                reading_visible = (
-                    self.dashboard.game_window.isVisible()
-                    and not self.dashboard.isMinimized()
-                )
-                if not reading_visible:
-                    self._show_tray_notification(
-                        f"{application_name} needs attention",
-                        hint,
-                        QSystemTrayIcon.MessageIcon.Warning,
-                        recovery="reading",
-                    )
-            self._reading_window_hint = hint
-            if self.status_action.text():
-                self.set_status("")
-            if self.pregeneration_dialog is not None:
-                self.pregeneration_dialog.set_reading_status(hint)
-        else:
-            self._reading_window_retry_settings = None
-            self._reading_window_hint = None
-            self.show_error(message)
+        if self.status_action.text():
+            self.set_status("")
+        if self.pregeneration_dialog is not None:
+            self.pregeneration_dialog.set_reading_status(hint)
         self._apply_controller_action_state()
 
     def _dispose_tray(self) -> None:
@@ -6227,7 +5918,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.live_stop_runner.cancel()
         self._cancel_calibration()
         self._cancel_diagnostics_refresh()
-        self.initial_start_runner.cancel()
+        self.reading_startup.runner.cancel()
         self.profile_restart_runner.cancel()
         self.configuration_runner.cancel()
         self.onboarding_test_runner.cancel()
