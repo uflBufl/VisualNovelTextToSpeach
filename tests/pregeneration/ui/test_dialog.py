@@ -415,7 +415,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 dialog.selection_panel.engine_choice.currentText(),
                 "MOSS custom-model.gguf",
             )
-            self.assertIn(model, dialog._full_narrator_configuration())
+            self.assertIn(model, dialog.narrator.configuration_label())
             self.assertTrue(dialog._generation_engine_available())
 
             replacement = str(root / "models" / "replacement-model.gguf")
@@ -430,7 +430,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 dialog.selection_panel.engine_choice.currentText(),
                 "MOSS replacement-model.gguf",
             )
-            self.assertIn(replacement, dialog._full_narrator_configuration())
+            self.assertIn(replacement, dialog.narrator.configuration_label())
 
     def test_selection_estimate_and_engine_remedy_are_visible_in_the_shared_flow(self):
         with TemporaryDirectory() as directory:
@@ -2599,8 +2599,8 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog.workflow.finish()
             dialog.show()
             with patch.object(
-                dialog,
-                "_voice_choices",
+                dialog.narrator,
+                "choices",
                 side_effect=OSError("Voice data could not be read"),
             ):
                 dialog._show_voice_confirmation(empty_voice_plan())
@@ -4083,7 +4083,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                     if index + 1 in chapters
                     else Qt.CheckState.Unchecked,
                 )
-            with patch.object(dialog.summary_voice_preview, "prepare") as previews:
+            with patch.object(dialog.previews.summary, "prepare") as previews:
                 (dialog.edit_story_voices if edit else dialog.continue_button).click()
                 self.run_next_task(pool)
                 self.run_next_task(pool)
@@ -4114,7 +4114,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         )
         self.assertTrue(expanded.voice_confirmation.narrator_panel.isHidden())
         self._voice_library.select("Guest", route="voice", source_id="preset:marius")
-        with patch.object(expanded.summary_voice_preview, "prepare"):
+        with patch.object(expanded.previews.summary, "prepare"):
             expanded.apply_narrator_settings(expanded.settings, voice_changed=True)
             self.run_next_task(pool)
             self.run_next_task(pool)
@@ -4179,7 +4179,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                     dialog.selection_panel.stories.item(1).setCheckState(
                         0, Qt.CheckState.Unchecked
                     )
-                    with patch.object(dialog.summary_voice_preview, "prepare"):
+                    with patch.object(dialog.previews.summary, "prepare"):
                         if rematch:
                             ready = StoryAudioCoverage(
                                 "Main story", None, original=1, generated=1
@@ -4728,7 +4728,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                 story_index_sha256=content.story_index_sha256,
                 ready_items=3,
             )
-            dialog._generation_configuration = dialog._narrator_configuration_values()
+            dialog._generation_configuration = dialog.narrator.configuration()
             dialog._progress_snapshot = OfflineGenerationProgress(
                 generated=3, ready_line_ids=("reverse1999:1",)
             )
@@ -5815,7 +5815,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
             self.assertGreater(dialog.voice_confirmation.routes.count(), 0)
             self.assertTrue(dialog.voice_confirmation.routes.isVisible())
-            self.assertFalse(dialog.character_voices.plan_needs_update())
+            self.assertFalse(dialog._voice_review().needs_update(dialog.voice_library))
             self.assertTrue(dialog.continue_button.isEnabled())
             self.assertEqual(dialog.continue_button.text(), "Generate audio")
             with patch.object(dialog, "_start_generation_input") as prepare_input:
@@ -5871,7 +5871,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             readiness.return_value = True
             dialog.selection_panel.pocket_setup.refresh()
             with patch(
-                "vntts.pregeneration.ui.dialog.CharacterVoiceRegistry.from_file"
+                "vntts.pregeneration.ui.narrator.CharacterVoiceRegistry.from_file"
             ) as load:
                 dialog.continue_button.click()
                 load.assert_not_called()

@@ -2,24 +2,17 @@
 
 import logging
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QDialog, QInputDialog, QMessageBox
 
 from vntts.person_link_suggestions import PersonLinkSuggestion
-from vntts.pregeneration.jobs.setup import GameContent, PregenerationJob
-from vntts.pregeneration.jobs.voices import (
-    VoiceGroup,
-    VoicePlan,
-    pregeneration_narrator_source_id,
-    resolve_pregeneration_settings,
-)
+from vntts.pregeneration.jobs.setup import PregenerationJob
+from vntts.pregeneration.jobs.voices import VoiceGroup, VoicePlan
 from vntts.pregeneration.ui.confirmation import VoiceConfirmationPanel
 from vntts.pregeneration.ui.selection import story_title
+from vntts.pregeneration.ui.voice_review import VoiceReview
 from vntts.pregeneration.ui.voice_routes import voice_route_row
-from vntts.settings import AppSettings
-from vntts.speech.backends.pocket.model import pocket_model_ready
 from vntts.voice_library import (
     VoiceLibrary,
     VoiceLibraryError,
@@ -33,26 +26,6 @@ from vntts.voices import (
 )
 
 
-@dataclass(frozen=True)
-class CharacterVoiceReview:
-    plan: VoicePlan | None
-    job: PregenerationJob | None
-    content: GameContent | None
-    settings: AppSettings
-    unconfirmed_groups: frozenset[str] | None
-    editable: bool
-
-    def groups(self) -> tuple[VoiceGroup, ...]:
-        plan = self.plan
-        if plan is None or not isinstance(plan.groups, (tuple, list)):
-            return ()
-        if self.unconfirmed_groups is None:
-            return plan.groups
-        return tuple(
-            group for group in plan.groups if group.group_id in self.unconfirmed_groups
-        )
-
-
 class CharacterVoiceController(QObject):
     editRequested = Signal(str)
     bindingsChanged = Signal()
@@ -63,7 +36,7 @@ class CharacterVoiceController(QObject):
         owner: QDialog,
         panel: VoiceConfirmationPanel,
         library: VoiceLibrary,
-        current_review: Callable[[], CharacterVoiceReview],
+        current_review: Callable[[], VoiceReview],
     ) -> None:
         super().__init__(owner)
         self._owner = owner
@@ -83,31 +56,9 @@ class CharacterVoiceController(QObject):
         self._snapshot = self._library.read_snapshot(self._snapshot)
         return self._snapshot
 
-    def plan_needs_update(
-        self,
-        *,
-        review: CharacterVoiceReview | None = None,
-        library: VoiceLibrary | None = None,
-    ) -> bool:
-        review = review or self._current_review()
-        plan = review.plan
-        source_id = self._panel.narrator_choice.currentData()
-        return (
-            source_id is not None
-            and source_id
-            != pregeneration_narrator_source_id(
-                resolve_pregeneration_settings(review.settings),
-                voice_library=library or self._library,
-            )
-        ) or (
-            plan is not None
-            and plan.synthesis_backend == "pocket-tts"
-            and plan.pocket_voice_cloning != pocket_model_ready(plan.synthesis_model)
-        )
-
-    def _editable_role(self, review: CharacterVoiceReview) -> str | None:
+    def _editable_role(self, review: VoiceReview) -> str | None:
         role = self._panel.selected_routing_role()
-        if not role or not review.editable or self.plan_needs_update(review=review):
+        if not role or not review.editable or review.needs_update(self._library):
             return None
         return role
 
@@ -125,7 +76,7 @@ class CharacterVoiceController(QObject):
         if library is None:
             library = self.read_library()
         if changed is None:
-            changed = self.plan_needs_update(review=review, library=library)
+            changed = review.needs_update(library)
         available = review.editable and not changed
         can_change = role is not None and available
         panel.rematch_voices.setEnabled(
@@ -215,9 +166,7 @@ class CharacterVoiceController(QObject):
             return None
         return target
 
-    def _confirm_link(
-        self, review: CharacterVoiceReview, role: str, target: str
-    ) -> bool:
+    def _confirm_link(self, review: VoiceReview, role: str, target: str) -> bool:
         plan = review.plan
         assert plan is not None
         affected_line_ids = {
@@ -317,15 +266,12 @@ class CharacterVoiceController(QObject):
         if library is None:
             library = self.read_library()
         narrator_choice = self._panel.narrator_choice
-        source = narrator_choice.currentData()
+        source = review.narrator_source
         narrator = narrator_choice.currentText() if source is not None else None
         saved_narrator = (
             source is not None
             and any(group.route in {"needs-audition", "narrator"} for group in groups)
-            and source
-            == pregeneration_narrator_source_id(
-                resolve_pregeneration_settings(review.settings), voice_library=library
-            )
+            and not review.narrator_changed(library)
         )
         if labels is None:
             labels = self.selection_labels(groups, library=library)

@@ -19,8 +19,8 @@ def pocket_model_readiness(ready: bool) -> Iterator[Mock]:
             "speech.backends.pocket.model",
             "pocket_setup_ui",
             "pregeneration.playback.audition",
-            "pregeneration.ui.character_voices",
-            "pregeneration.ui.dialog",
+            "pregeneration.ui.narrator",
+            "pregeneration.ui.voice_review",
             "pregeneration.jobs.voices",
             "speech.presentation",
         ):

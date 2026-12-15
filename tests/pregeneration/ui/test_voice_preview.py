@@ -108,7 +108,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
             voice_library=library,
         )
         self.addCleanup(self.dialog.deleteLater)
-        self.addCleanup(self.dialog.summary_voice_preview.close)
+        self.addCleanup(self.dialog.previews.summary.close)
         self.dialog._voice_plan = self.plan
         self.dialog._show_voice_confirmation(self.plan)
         self.pool.tasks.clear()
@@ -161,7 +161,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
         self.service.generate.assert_called_once()
 
     def test_unavailable_runtime_fails_before_generation_and_retry_can_start(self):
-        preview = self.dialog.summary_voice_preview
+        preview = self.dialog.previews.summary
         preview.player = None
         self.select(self.group)
         message = "Rust audio worker is missing. Run cargo build --release --locked"
@@ -213,8 +213,10 @@ class StoryVoicePreviewTest(unittest.TestCase):
         controller = FakeClipController(sample_rate=16000, channels=1)
         pcm = PersistentPcmPlayer(controller)
         self.addCleanup(pcm.close)
-        dialog._narrator_player = QtPcmPlayer(dialog, player_factory=lambda: pcm)
-        self.addCleanup(dialog._narrator_player.stop)
+        dialog.previews.reference_player = QtPcmPlayer(
+            dialog, player_factory=lambda: pcm
+        )
+        self.addCleanup(dialog.previews.reference_player.stop)
         dialog.voice_confirmation.narrator_choice.addItem(
             "Rhiannon", "character:rhiannon"
         )
@@ -231,16 +233,23 @@ class StoryVoicePreviewTest(unittest.TestCase):
         np.testing.assert_allclose(controller.samples[:, 0], samples, atol=1e-6)
         self.service.generate.assert_not_called()
         controller.pump(1)
-        dialog._narrator_player._poll()
+        dialog.previews.reference_player._poll()
         self.assertEqual(button.property("playbackState"), "playing")
         button.click()
         self.assertFalse(controller.state["playing"])
         self.assertEqual(button.property("playbackState"), "idle")
-        dialog._narrator_player.playbackStateChanged.emit(
+        dialog.previews.reference_player.playbackStateChanged.emit(
             QtPcmPlayer.PlaybackState.PlayingState
         )
         self.assertEqual(button.property("playbackState"), "idle")
         self.assertEqual(button.text(), "Reference")
+
+        dialog.show()
+        button.click()
+        self.assertEqual(button.property("playbackState"), "preparing")
+        dialog.voice_confirmation.hide()
+        self.assertEqual(button.property("playbackState"), "idle")
+        self.assertFalse(controller.state["playing"])
 
     def test_original_reference_error_restores_play_and_keeps_visible_error(self):
         dialog = self.dialog
@@ -251,10 +260,10 @@ class StoryVoicePreviewTest(unittest.TestCase):
             dialog.voice_confirmation.narrator_choice.count() - 1
         )
         with patch(
-            "vntts.pregeneration.ui.dialog.load_original_reference",
+            "vntts.pregeneration.ui.confirmation_preview.load_original_reference",
             side_effect=ValueError("invalid recording"),
         ):
-            dialog._play_narrator_reference()
+            dialog.previews.play_reference()
         self.assertEqual(
             dialog.voice_confirmation.play_narrator_reference.property("playbackState"),
             "idle",
@@ -264,7 +273,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
         )
 
     def test_worker_crash_during_start_clears_summary_busy_state(self):
-        preview = self.dialog.summary_voice_preview
+        preview = self.dialog.previews.summary
         preview.player = QtPcmPlayer(
             preview,
             player_factory=Mock(
@@ -329,7 +338,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
         ]
         self.row_button(self.group).click()
         self.run_tasks()
-        self.dialog.summary_voice_preview.statusChanged.emit(
+        self.dialog.previews.summary.statusChanged.emit(
             "Playing selected voice preview. " * 20
         )
         self.application.processEvents()
@@ -485,7 +494,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
         self.service.new_session.return_value = session
         self.dialog._prepare_summary_previews()
         self.pool.run_next()
-        current = self.dialog.summary_voice_preview.preparation_cancellation
+        current = self.dialog.previews.summary.preparation_cancellation
         self.dialog.set_voice_editor_open(True)
         self.application.sendEvent(
             self.dialog.voice_confirmation, QEvent(QEvent.Type.Hide)
@@ -520,7 +529,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
         session = Mock(supports_prefetch=True)
         self.service.supports_prefetch = True
         self.service.new_session.return_value = session
-        preview = self.dialog.summary_voice_preview
+        preview = self.dialog.previews.summary
         candidate = self.group.candidates[0]
         request = (self.plan, self.group, candidate.source_id, "First.")
         preview.prepare((request, (*request[:3], "Old.")))
@@ -646,7 +655,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
         self.service.supports_prefetch = True
         self.service.new_session.return_value = session
         self.dialog._prepare_summary_previews()
-        cancellation = self.dialog.summary_voice_preview.preparation_cancellation
+        cancellation = self.dialog.previews.summary.preparation_cancellation
 
         self.application.sendEvent(
             self.dialog.voice_confirmation, QEvent(QEvent.Type.Hide)
@@ -658,7 +667,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
         self.assertFalse(cancellation.stop_requested)
         session.generate.assert_not_called()
         self.player.play_bytes.assert_not_called()
-        self.dialog.summary_voice_preview.close()
+        self.dialog.previews.summary.close()
         session.close.assert_called_once()
 
     def test_opening_voices_during_fish_synthesis_keeps_the_worker_warm(self):
@@ -677,7 +686,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
                 )
                 owner = VoiceAuditionCoordinator(service)
                 self.addCleanup(owner.close)
-                preview = self.dialog.summary_voice_preview
+                preview = self.dialog.previews.summary
                 preview.service = owner.session()
                 plan = replace(self.plan, synthesis_backend="fish-s2-pro")
                 source = self.group.candidates[0].source_id
@@ -727,7 +736,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
                     )
                 )
                 self.addCleanup(owner.close)
-                preview = self.dialog.summary_voice_preview
+                preview = self.dialog.previews.summary
                 preview.service = owner.session()
                 plan = replace(self.plan, synthesis_backend="fish-s2-pro")
                 source = self.group.candidates[0].source_id
@@ -775,7 +784,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
         self.service.supports_prefetch = True
         self.service.new_session.return_value = session
         self.dialog._prepare_summary_previews()
-        cancellation = self.dialog.summary_voice_preview.preparation_cancellation
+        cancellation = self.dialog.previews.summary.preparation_cancellation
 
         self.select(self.other)
         self.assertFalse(cancellation.is_set())
@@ -845,7 +854,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
             self.dialog.voice_confirmation.play_summary_narrator.toolTip(),
         )
         self.dialog.voice_confirmation.play_summary_narrator.click()
-        self.assertFalse(self.dialog.summary_voice_preview.active)
+        self.assertFalse(self.dialog.previews.summary.active)
         self.assertEqual(
             self.dialog.voice_confirmation.play_summary_narrator.text(), "Play"
         )
@@ -861,7 +870,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
     def test_switching_roles_discards_old_result_and_cancels_old_request(self):
         self.select(self.group)
         self.row_button(self.group).click()
-        cancelled = self.dialog.summary_voice_preview.cancellation
+        cancelled = self.dialog.previews.summary.cancellation
 
         self.select(self.other)
         self.assertTrue(cancelled.is_set())
@@ -877,7 +886,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
 
     def test_row_stop_cancels_queued_result_without_playback(self):
         self.row_button(self.group).click()
-        cancellation = self.dialog.summary_voice_preview.cancellation
+        cancellation = self.dialog.previews.summary.cancellation
         self.assertEqual(self.row_button(self.group).text(), "Stop")
         self.assertEqual(self.row_button(self.other).text(), "Play")
         self.assertEqual(
@@ -889,7 +898,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
         self.run_tasks()
 
         self.assertTrue(cancellation.is_set())
-        self.assertFalse(self.dialog.summary_voice_preview.active)
+        self.assertFalse(self.dialog.previews.summary.active)
         self.assertTrue(cancellation.stop_requested)
         self.assertEqual(self.row_button(self.group).text(), "Play")
         self.assertEqual(self.row_status(self.group), "")
@@ -898,7 +907,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
 
     def test_clicking_another_row_does_not_attribute_old_result_to_new_row(self):
         self.row_button(self.group).click()
-        cancellation = self.dialog.summary_voice_preview.cancellation
+        cancellation = self.dialog.previews.summary.cancellation
 
         self.row_button(self.other).click()
 
@@ -925,7 +934,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
 
     def test_replacing_plan_cancels_old_result_and_uses_updated_assignment(self):
         self.row_button(self.group).click()
-        cancellation = self.dialog.summary_voice_preview.cancellation
+        cancellation = self.dialog.previews.summary.cancellation
         updated_group = replace(self.group, source_id="preset:alba")
         updated_plan = replace(self.plan, groups=(updated_group, self.other))
         self.dialog._voice_plan = updated_plan
@@ -989,19 +998,21 @@ class StoryVoicePreviewTest(unittest.TestCase):
         self.enterContext(pocket_model_readiness(not self.plan.pocket_voice_cloning))
         self.dialog._narrator_choice_changed()
 
-        self.assertTrue(self.dialog.character_voices.plan_needs_update())
+        self.assertTrue(
+            self.dialog._voice_review().needs_update(self.dialog.voice_library)
+        )
         for group in (self.group, self.other):
             self.assertFalse(self.row_button(group).isEnabled())
             self.row_button(group).click()
-            self.dialog._play_summary_voice(group.group_id)
+            self.dialog.previews.play(group.group_id)
         self.assertFalse(
             self.dialog.voice_confirmation.play_summary_narrator.isEnabled()
         )
         self.dialog.voice_confirmation.play_summary_narrator.click()
-        self.dialog._play_summary_voice("narrator")
+        self.dialog.previews.play("narrator")
         self.run_tasks()
 
-        self.assertFalse(self.dialog.summary_voice_preview.active)
+        self.assertFalse(self.dialog.previews.summary.active)
         self.service.generate.assert_not_called()
         self.player.play_bytes.assert_not_called()
 
@@ -1013,7 +1024,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
         self.service.new_session.return_value = session
         self.select(self.group)
         self.row_button(self.group).click()
-        old_request = self.dialog.summary_voice_preview.cancellation
+        old_request = self.dialog.previews.summary.cancellation
         self.assertEqual(len(self.pool.tasks), 1)
 
         self.select(self.other)
@@ -1033,7 +1044,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
     def test_leaving_summary_cancels_and_suppresses_autoplay(self):
         self.select(self.group)
         self.row_button(self.group).click()
-        cancellation = self.dialog.summary_voice_preview.cancellation
+        cancellation = self.dialog.previews.summary.cancellation
 
         self.application.sendEvent(
             self.dialog.voice_confirmation, QEvent(QEvent.Type.Hide)
@@ -1042,7 +1053,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
 
         self.assertTrue(cancellation.is_set())
         self.player.play_bytes.assert_not_called()
-        self.assertFalse(self.dialog.summary_voice_preview.active)
+        self.assertFalse(self.dialog.previews.summary.active)
 
     def test_manifest_change_before_queued_result_is_delivered_blocks_playback(self):
         plan, group, manifest = ambiguous_fixture(self.root / "late")
@@ -1052,7 +1063,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
             backend_factory=lambda *_args, **_kwargs: backend,
         )
         self.addCleanup(service.close)
-        preview = self.dialog.summary_voice_preview
+        preview = self.dialog.previews.summary
         preview.service = service
         preview.play(plan, group, group.candidates[0].source_id, group.sample_text)
         with ThreadPoolExecutor() as pool:
@@ -1157,9 +1168,9 @@ class StoryVoicePreviewTest(unittest.TestCase):
         self.assertNotIn(
             model, self.dialog.voice_confirmation.confirmed_narrator.text()
         )
-        self.assertIn(model, self.dialog._full_narrator_configuration())
+        self.assertIn(model, self.dialog.narrator.configuration_label())
         self.dialog._narrator_choice_changed()
-        self.assertIn(model, self.dialog._full_narrator_configuration())
+        self.assertIn(model, self.dialog.narrator.configuration_label())
 
 
 if __name__ == "__main__":

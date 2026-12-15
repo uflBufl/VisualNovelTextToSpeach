@@ -792,8 +792,8 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 quit_application.assert_not_called()
                 with (
                     patch.object(
-                        dialog,
-                        "_restore_provisional_bindings",
+                        dialog.narrator,
+                        "rollback_choice",
                         return_value=OSError("Cannot restore voices")
                         if failure == "rollback"
                         else None,

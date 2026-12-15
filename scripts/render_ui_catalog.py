@@ -1362,7 +1362,7 @@ def _voice_audition_story(
         importer=dialog.importer,
         preview_service=audition_service,
         thread_pool=dialog.voice_runner.thread_pool,
-        player=dialog._narrator_player,
+        player=dialog.previews.reference_player,
         voice_library=dialog.voice_library,
     )
     editor._suppress_auto_discovery = True

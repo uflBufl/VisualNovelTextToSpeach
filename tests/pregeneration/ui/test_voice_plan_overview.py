@@ -82,7 +82,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
             thread_pool=self.pool,
         )
         self.addCleanup(self.dialog.deleteLater)
-        self.addCleanup(self.dialog.summary_voice_preview.close)
+        self.addCleanup(self.dialog.previews.summary.close)
 
     def show_plan(self, groups=None):
         plan = replace(self.plan, groups=tuple(groups)) if groups else self.plan
@@ -118,11 +118,11 @@ class VoicePlanOverviewTest(unittest.TestCase):
         (references / "rhiannon.wav").write_bytes(clean_wav_bytes(seconds=5.0))
 
         plan = replace(self.plan, synthesis_backend="chatterbox-nano")
-        ids = {choice.id for choice in self.dialog._voice_choices(plan)}
+        ids = {choice.id for choice in self.dialog.narrator.choices(plan)}
         self.assertIn("character:centurion", ids)
         self.assertNotIn("character:rhiannon", ids)
 
-        ids = {choice.id for choice in self.dialog._voice_choices(self.plan)}
+        ids = {choice.id for choice in self.dialog.narrator.choices(self.plan)}
         self.assertIn("character:rhiannon", ids)
 
     def test_prepared_narrator_choices_match_the_catalog_without_reopening_it(self):
@@ -140,24 +140,24 @@ class VoicePlanOverviewTest(unittest.TestCase):
         plan = self.dialog.voice_plan_store.create(
             job, AppSettings(speech_backend="chatterbox-nano"), manifest_path=manifest
         )
-        expected = self.dialog._voice_choices(replace(plan, catalog=None))
+        expected = self.dialog.narrator.choices(replace(plan, catalog=None))
         self.assertIn("character:centurion", {item.id for item in expected})
         self.assertNotIn("character:rhiannon", {item.id for item in expected})
         with patch.object(
             CharacterVoiceRegistry, "from_file", side_effect=AssertionError("reread")
         ):
-            choices = self.dialog._voice_choices(plan)
+            choices = self.dialog.narrator.choices(plan)
         self.assertEqual(choices, expected)
-        self.dialog._populate_narrator_choices(choices)
+        self.dialog.narrator.set_choices(choices)
         combo = self.dialog.voice_confirmation.narrator_choice
         with patch.object(combo, "setItemText", wraps=combo.setItemText) as update:
-            self.dialog._populate_narrator_choices(choices)
+            self.dialog.narrator.set_choices(choices)
             update.assert_not_called()
             changed = replace(choices[0], label="New label")
-            self.dialog._populate_narrator_choices((changed, *choices[1:]))
+            self.dialog.narrator.set_choices((changed, *choices[1:]))
             update.assert_called_once_with(1, "New label")
         self.assertEqual(combo.itemText(1), "New label")
-        self.dialog._populate_narrator_choices(())
+        self.dialog.narrator.set_choices(())
         self.assertEqual(combo.count(), 1)
 
     def test_inline_narrator_reuses_catalog_and_rejects_replaced_recording(self):
@@ -184,7 +184,9 @@ class VoicePlanOverviewTest(unittest.TestCase):
             self.dialog._show_voice_confirmation(plan)
             combo = self.dialog.voice_confirmation.narrator_choice
             combo.setCurrentIndex(combo.findData(source))
-            preview, group, _ = self.dialog._summary_narrator_request()
+            preview, group, _ = self.dialog.previews.narrator_request(
+                self.dialog._voice_review()
+            )
             self.assertIs(preview.prepared_registry(), plan.prepared_registry())
             original = load_original_reference(plan.voice_manifest, source, plan=plan)
             self.assertEqual(group.reference_sha256s, (original.sha256,))
@@ -211,15 +213,59 @@ class VoicePlanOverviewTest(unittest.TestCase):
         )
         manifest = Path(plan.voice_manifest)
         manifest.write_bytes(manifest.read_bytes() + b"\n")
-        with patch.object(self.dialog.summary_voice_preview, "play") as play:
+        with patch.object(self.dialog.previews.summary, "play") as play:
             self.dialog._prepare_summary_previews()
-            with self.assertLogs("vntts.pregeneration.ui.dialog", level="ERROR"):
-                self.dialog._play_summary_narrator()
+            with self.assertLogs(
+                "vntts.pregeneration.ui.confirmation_preview", level="ERROR"
+            ):
+                self.dialog.previews.play("narrator")
             play.assert_not_called()
         self.assertIn(
             "inventory changed", self.dialog.voice_confirmation.status.toPlainText()
         )
         self.assertTrue(self.dialog.workflow.awaiting_confirmation)
+
+    def start_narrator_change(self):
+        self.show_plan()
+        choice = self.dialog.voice_confirmation.narrator_choice
+        choice.setCurrentIndex(choice.findData("preset:marius"))
+        with patch.object(self.dialog, "_queue_voice_plan") as queue:
+            self.dialog.continue_button.click()
+            queue.assert_called_once()
+        self.assertEqual(self.library.binding("Narrator").source_id, "preset:marius")
+
+    def test_cancelled_narrator_change_rolls_back_even_when_matching_succeeds(self):
+        self.start_narrator_change()
+        with patch.object(self.dialog, "reject") as reject:
+            self.dialog.cancel_button.click()
+            reject.assert_not_called()
+            self.dialog._voice_plan_finished(self.plan, None)
+            reject.assert_called_once()
+        self.assertEqual(self.library.binding("Narrator").source_id, "preset:alba")
+
+    def test_cancelled_story_refresh_cannot_undo_narrator_on_later_failure(self):
+        self.host = QDialog()
+        self.dialog.setParent(self.host, Qt.WindowType.Widget)
+        self.start_narrator_change()
+        self.assertTrue(self.dialog.workflow.request_refresh())
+        self.dialog.cancel_button.click()
+        self.dialog._stale_voice_job_finished(None, None)
+        self.assertIsNone(self.dialog.workflow.stop_destination)
+        self.assertEqual(self.library.binding("Narrator").source_id, "preset:marius")
+
+        self.dialog.workflow.begin_matching()
+        self.dialog._voice_plan_finished(None, ValueError("later failure"))
+        self.assertEqual(self.library.binding("Narrator").source_id, "preset:marius")
+
+    def test_failed_narrator_change_preserves_a_newer_editor_choice(self):
+        self.start_narrator_change()
+        peer = VoiceLibrary(self.root / "library")
+        peer.select("Narrator", route="voice", source_id="preset:cosette")
+        self.dialog._voice_plan_finished(None, ValueError("replan failed"))
+        self.assertEqual(self.library.binding("Narrator").source_id, "preset:cosette")
+        self.assertIn(
+            "changed concurrently", self.dialog.progress_panel.resume_status.text()
+        )
 
     def test_zonos_automatic_narrator_is_available_without_a_saved_recording(self):
         from vntts.voices import default_voice_choice_id
@@ -388,8 +434,8 @@ class VoicePlanOverviewTest(unittest.TestCase):
             )
         )
         with patch.object(
-            self.dialog,
-            "_voice_choices",
+            self.dialog.narrator,
+            "choices",
             side_effect=ValueError("Voice is unavailable"),
         ):
             self.dialog._voice_plan_finished(self.plan, None)
@@ -1027,7 +1073,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
             dialog._show_voice_confirmation(updated)
             build.assert_called_once()
         dialog.voice_confirmation.search.clear()
-        with patch.object(dialog, "_play_summary_voice") as play:
+        with patch.object(dialog.previews, "play") as play:
             buttons["guide"].click()
             self.assertEqual(dialog.voice_confirmation.selected_routing_role(), "Guide")
             play.assert_called_once_with("guide")
@@ -1122,7 +1168,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
         )
         button = self.dialog.voice_confirmation.preview_buttons[second.group_id]
         button.setFocus()
-        with patch.object(self.dialog, "_play_summary_voice") as preview:
+        with patch.object(self.dialog.previews, "play") as preview:
             QTest.keyClick(button, Qt.Key.Key_Space)
             preview.assert_called_once_with(second.group_id)
 
@@ -1378,8 +1424,8 @@ class VoicePlanOverviewTest(unittest.TestCase):
             )
         )
         self.assertEqual(self.row_values(1)[1], "Narrator (Centurion)")
-        self.dialog._summary_preview_target = first.group_id
-        self.dialog._summary_preview_status_changed(
+        self.dialog.previews.target = first.group_id
+        self.dialog.previews.show_status(
             "Preview unavailable: the selected voice reference could not be loaded. "
             * 3
         )

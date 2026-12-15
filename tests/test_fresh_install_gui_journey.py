@@ -309,7 +309,7 @@ def _choose_fresh_pack_narrator(dialog, pool, application, player):
         raise AssertionError("Narrator startup did not show preparation")
     if dialog.selection_panel.engine_choice.currentData() != "pocket-tts":
         raise AssertionError("The selected generation engine was not retained")
-    if "Pocket TTS" not in dialog._full_narrator_configuration():
+    if "Pocket TTS" not in dialog.narrator.configuration_label():
         raise AssertionError("The full preparation details hid the generation engine")
 
 
