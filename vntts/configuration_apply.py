@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from vntts.durable_settings import CaptureAreaEdits
     from vntts.ocr.regions import DialogRegion
     from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog
+    from vntts.reading.ui.calibration import ReadingCalibration
 
 
 EDIT_READING_AREAS = 2
@@ -100,7 +101,7 @@ class ConfigurationApplyMixin:
         sequence_resync_action: QAction
         sequence_expected_action: QAction
         lifecycle: ApplicationLifecycle
-        _settings_area_dialog: SettingsDialog | None
+        reading_calibration: ReadingCalibration
         _last_saved_settings: AppSettings | None
         last_controller_error: str | None
         _capture_setup_pending: bool
@@ -125,8 +126,6 @@ class ConfigurationApplyMixin:
         def show_error(self, message: str) -> None: ...
 
         def _create_settings_dialog(self) -> SettingsDialog: ...
-
-        def _pick_settings_area(self, dialog: SettingsDialog) -> None: ...
 
         def _create_asset_manager_dialog(self) -> _ConfigurationDialog: ...
 
@@ -359,7 +358,7 @@ class ConfigurationApplyMixin:
                 current.select_section(section)
             current.raise_()
             return
-        if self._settings_area_dialog is not None:
+        if self.reading_calibration.settings_pending:
             self.set_status("Finish or cancel area selection to return to Settings.")
             return
         if not self.lifecycle.accepting_actions:
@@ -391,7 +390,7 @@ class ConfigurationApplyMixin:
         finally:
             self._active_settings_dialog = None
         if result == EDIT_READING_AREAS:
-            self._pick_settings_area(dialog)
+            self.reading_calibration.edit_settings(dialog)
             return
         try:
             if result == QDialog.DialogCode.Accepted:

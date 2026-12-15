@@ -270,8 +270,7 @@ class ReadingControls(QObject):
         tray.capture_settings_action.setEnabled(available and not preparing)
         tray.voice_preview_action.setEnabled(voice_available)
         tray.speaker_mapping.action.setEnabled(voice_available)
-        tray.calibrate_action.setEnabled(available)
-        tray._sync_capture_controls(available)
+        tray.reading_calibration.sync_controls(available)
         tray.settings_action.setEnabled(available)
         self._update_setup()
         for button in dashboard.loading_blocked_buttons:
@@ -289,12 +288,11 @@ class ReadingControls(QObject):
             tray.voice_preview_action,
             tray.speaker_mapping.action,
             tray.history_action,
-            tray.calibrate_action,
             tray.settings_action,
             tray.capture_settings_action,
         ):
             action.setEnabled(False)
-        tray._sync_capture_controls(False)
+        tray.reading_calibration.sync_controls(False)
         tray.dashboard.settings_button.setEnabled(False)
 
     def refresh(self) -> None:

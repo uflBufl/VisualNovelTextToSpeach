@@ -11,43 +11,38 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from tests.pocket_model_fixtures import pocket_model_readiness  # noqa: E402
-from vntts.app import SettingsDialog, TrayApplication  # noqa: E402
+from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
+from vntts.app import SettingsDialog  # noqa: E402
 from vntts.application_lifecycle import ApplicationLifecycle  # noqa: E402
 from vntts.calibration import show_calibration_overlay  # noqa: E402
-from vntts.capture.window import WindowGeometry  # noqa: E402
+from vntts.capture.window import WindowGeometry, WindowInfo  # noqa: E402
 from vntts.configuration_apply import ConfigurationApplyMixin  # noqa: E402
 from vntts.ocr.regions import DialogRegion  # noqa: E402
 from vntts.ocr.result import OCRResult  # noqa: E402
 from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
+from vntts.reading.ui.calibration import ReadingCalibration  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
 
 
-class WorkflowOwner(QObject):
-    _edit_settings = ConfigurationApplyMixin._edit_settings
-    _pick_settings_area = TrayApplication._pick_settings_area
-    _open_calibration_overlay = TrayApplication._open_calibration_overlay
-    _calibration_overlay_closed = TrayApplication._calibration_overlay_closed
-    restore_control_window = TrayApplication.restore_control_window
-
+class WorkflowOwner(ConfigurationApplyMixin, QObject):
     def __init__(self):
         super().__init__()
         self.application = QApplication.instance()
-        self._calibration_capture_pending = False
-        self.calibration_overlay = None
         self.lifecycle = ApplicationLifecycle(Mock())
-        self._calibration_visibility = None
-        self._settings_area_dialog = None
         self.diagnostics_dialog = None
-        self.controller = Mock()
+        self.readiness_dialog = None
+        self.controller = Mock(is_live_running=False)
         self.settings = AppSettings()
         self.set_status = Mock()
         self.show_error = Mock()
         self._accept_settings = Mock()
-
-    def _begin_calibration(self, capture_mode):
-        self._open_calibration_overlay(
-            WindowGeometry(100, 100, 640, 480), Image.new("RGB", (640, 480), "white")
-        )
+        self._cancel_diagnostics_refresh = Mock()
+        self.live_stop_runner = Mock(active=False)
+        self._needs_modal_stop = Mock(return_value=False)
+        self._create_settings_dialog = Mock()
+        self.reading_calibration = ReadingCalibration(self)
+        self.pool = ManualThreadPool()
+        self.reading_calibration.runner.thread_pool = self.pool
 
 
 class SettingsAreaWorkflowTest(unittest.TestCase):
@@ -64,11 +59,123 @@ class SettingsAreaWorkflowTest(unittest.TestCase):
             dialogue_region=self.original,
         )
         self.addCleanup(self.dialog.deleteLater)
+        self.owner = WorkflowOwner()
+        self.calibration = self.owner.reading_calibration
+        self.addCleanup(self.calibration.shutdown)
+        self.enterContext(
+            patch(
+                "vntts.reading.ui.calibration.capture_calibration_preview",
+                return_value=(
+                    WindowGeometry(100, 100, 640, 480),
+                    Image.new("RGB", (640, 480), "white"),
+                ),
+            )
+        )
+        self.timer = self.enterContext(patch("vntts.reading.ui.calibration.QTimer"))
+        self.timer.singleShot.side_effect = self._settle
+
+    def _settle(self, delay, receiver, callback):
+        if delay:
+            callback()
+            self.owner.pool.run_next()
+        else:
+            QTimer.singleShot(0, receiver, callback)
+
+    def test_settings_keeps_the_same_draft_until_the_queued_return(self):
+        for outcome in ("cancel", "capture-error", "busy"):
+            with (
+                self.subTest(outcome=outcome),
+                patch.object(self.owner, "_edit_settings") as reopen,
+                patch(
+                    "vntts.reading.ui.calibration.show_calibration_overlay"
+                ) as factory,
+            ):
+                self.timer.singleShot.side_effect = None
+                self.owner.lifecycle.busy = outcome == "busy"
+                self.calibration.edit_settings(self.dialog)
+                if outcome != "busy":
+                    self.timer.singleShot.call_args.args[-1]()
+                    if outcome == "capture-error":
+                        with patch(
+                            "vntts.reading.ui.calibration.capture_calibration_preview",
+                            side_effect=RuntimeError("capture failed"),
+                        ):
+                            self.owner.pool.run_next()
+                        factory.assert_not_called()
+                    else:
+                        self.owner.pool.run_next()
+                        factory.return_value.closed.connect.call_args.args[0]()
+                resume = self.timer.singleShot.call_args.args[-1]
+                self.owner.lifecycle.busy = False
+                self.owner.open_settings()
+                self.owner._create_settings_dialog.assert_not_called()
+                reopen.assert_not_called()
+                resume()
+                resume()
+                reopen.assert_called_once_with(
+                    self.dialog, areas=self.dialog.area_edits
+                )
+                self.assertFalse(self.calibration.active)
+
+    def test_changed_duplicate_window_discards_queued_frame(self):
+        self.timer.singleShot.side_effect = None
+        mode = self.dialog.capture_mode
+        mode.setCurrentIndex(mode.findData("window"))
+        windows = [WindowInfo(1, "Game", 10), WindowInfo(2, "Game", 20)]
+        with patch("vntts.app.list_windows", return_value=windows):
+            self.dialog.refresh_windows()
+        picker = self.dialog.game_window
+        picker.setCurrentIndex(0)
+        self.assertEqual(picker.selected_window(), windows[0])
+        with patch("vntts.reading.ui.calibration.show_calibration_overlay") as editor:
+            self.calibration.edit_settings(self.dialog)
+            self.timer.singleShot.call_args.args[-1]()
+            picker.setCurrentIndex(1)
+            self.assertEqual(picker.selected_window(), windows[1])
+            self.owner.pool.run_next()
+        editor.assert_not_called()
+        self.assertIn("selected game changed", self.owner.show_error.call_args.args[0])
+        self.assertEqual(self.dialog.area_edits, {})
+
+    def test_quit_waits_for_stories_before_reopening_the_settings_draft(self):
+        self.timer.singleShot.side_effect = None
+        self.calibration.edit_settings(self.dialog)
+        self.timer.singleShot.call_args.args[-1]()
+        lifecycle = self.owner.lifecycle
+        lifecycle.advance_quit(voices_open=False, stories_open=True)
+        with (
+            patch("vntts.reading.ui.calibration.show_calibration_overlay") as editor,
+            patch.object(self.owner, "_edit_settings") as reopen,
+        ):
+            self.owner.pool.run_next()
+            editor.assert_not_called()
+            self.assertTrue(self.calibration.settings_pending)
+            reopen.assert_not_called()
+            self.assertTrue(lifecycle.stories_close_cancelled())
+            self.calibration.resume_settings()
+            self.timer.singleShot.call_args.args[-1]()
+            reopen.assert_called_once_with(self.dialog, areas={})
+
+    def test_shutdown_retires_queued_settings_return(self):
+        self.timer.singleShot.side_effect = None
+        self.owner.lifecycle.busy = True
+        self.calibration.edit_settings(self.dialog)
+        resume = self.timer.singleShot.call_args.args[-1]
+        with (
+            patch.object(self.dialog, "reject") as reject,
+            patch.object(self.owner, "_edit_settings") as reopen,
+        ):
+            self.owner.lifecycle.begin_shutdown()
+            self.calibration.shutdown()
+            resume()
+            reject.assert_called_once_with()
+            reopen.assert_not_called()
+        self.assertFalse(self.calibration.active)
 
     def test_changed_capture_source_rejects_stale_editor_draft(self):
-        owner = WorkflowOwner()
-        with patch("vntts.app.show_calibration_overlay") as factory:
-            owner._pick_settings_area(self.dialog)
+        owner = self.owner
+        with patch("vntts.reading.ui.calibration.show_calibration_overlay") as factory:
+            owner.reading_calibration.edit_settings(self.dialog)
         mode = self.dialog.capture_mode
         mode.setCurrentIndex(mode.findData("window"))
         self.dialog.game_window.setCurrentText("Another game")
@@ -80,7 +187,7 @@ class SettingsAreaWorkflowTest(unittest.TestCase):
 
     def test_cancel_and_use_areas_return_to_same_settings_until_explicit_save(self):
         dialog = self.dialog
-        owner = WorkflowOwner()
+        owner = self.owner
         loop = QEventLoop()
         button = dialog.area_summary.edit_button
         errors = []
@@ -102,13 +209,13 @@ class SettingsAreaWorkflowTest(unittest.TestCase):
             QTimer.singleShot(0, cancel)
 
         def cancel():
-            editor = owner.calibration_overlay
+            editor = owner.reading_calibration.overlay
             editor.scene_toggle.click()
             QTest.keyClick(editor.canvas, Qt.Key.Key_Escape)
             QTimer.singleShot(0, after_cancel)
 
         def check_return():
-            self.assertIsNone(owner.calibration_overlay)
+            self.assertIsNone(owner.reading_calibration.overlay)
             self.assertTrue(dialog.isVisible())
             self.assertEqual(dialog.navigation.current_section, "Capture and OCR")
             self.assertEqual(dialog.ocr_language.code(), "jpn")
@@ -124,7 +231,7 @@ class SettingsAreaWorkflowTest(unittest.TestCase):
             QTimer.singleShot(0, edit)
 
         def edit():
-            editor = owner.calibration_overlay
+            editor = owner.reading_calibration.overlay
             canvas = editor.canvas
             self.assertFalse(editor.scene_toggle.isChecked())
             center = canvas._box(False).center().toPoint()
@@ -139,7 +246,7 @@ class SettingsAreaWorkflowTest(unittest.TestCase):
             editor.runner.finished.connect(use_areas)
 
         def use_areas():
-            editor = owner.calibration_overlay
+            editor = owner.reading_calibration.overlay
             self.assertIn("At midnight.", editor.result_text.toPlainText())
             self.assertEqual(editor.save_button.text(), "Use areas")
             self.assertTrue(editor.save_button.isEnabled())
@@ -162,8 +269,8 @@ class SettingsAreaWorkflowTest(unittest.TestCase):
         def abort(error):
             errors.append(error)
             owner.lifecycle.shutting_down = True
-            if owner.calibration_overlay is not None:
-                owner.calibration_overlay.close()
+            if owner.reading_calibration.overlay is not None:
+                owner.reading_calibration.overlay.close()
             dialog.reject()
             loop.quit()
 
@@ -176,7 +283,10 @@ class SettingsAreaWorkflowTest(unittest.TestCase):
         )
         watchdog.start(5000)
         with (
-            patch("vntts.app.show_calibration_overlay", side_effect=show_editor),
+            patch(
+                "vntts.reading.ui.calibration.show_calibration_overlay",
+                side_effect=show_editor,
+            ),
             patch("sys.excepthook", lambda kind, error, trace: abort(error)),
         ):
             loop.exec()

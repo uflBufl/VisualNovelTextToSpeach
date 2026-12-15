@@ -28,7 +28,6 @@ if __name__ == "__main__" and sys.argv[1:] == ["--x11-capture-worker"]:
 
     raise SystemExit(x11_capture_worker_main())
 
-from PIL import Image
 from pynput import keyboard
 from PySide6.QtCore import (
     QEvent,
@@ -89,12 +88,6 @@ from vntts.asset_ui import AssetManagerDialog
 from vntts.async_ui import LatestTaskRunner
 from vntts.audio.runtime import AudioRuntimeUnavailable, check_audio_runtime
 from vntts.authoring.advisory_lock import AdvisoryLockBusyError
-from vntts.calibration import (
-    CaptureWindowVisibility,
-    DialogRegionOverlay,
-    capture_calibration_preview,
-    show_calibration_overlay,
-)
 from vntts.capture.backends.windows import enable_windows_dpi_awareness
 from vntts.capture.targets import WindowCaptureTarget, list_windows
 from vntts.capture.ui.picker import GameWindowPicker
@@ -198,6 +191,7 @@ from vntts.reading.live import ScreenObservation
 from vntts.reading.status import RuntimeControlState
 from vntts.reading.stop import ReadingStop, ReadingStopCoordinator, stop_reading
 from vntts.reading.ui.areas import ReadingAreas, ReadingAreasSummary
+from vntts.reading.ui.calibration import ReadingCalibration
 from vntts.reading.ui.controls import ReadingControls
 from vntts.reading.ui.preparation import (
     PreparationReadingSession,
@@ -2017,10 +2011,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.reading_controls.stop_activity_changed
         )
         self._live_stop_error_status: str | None = None
-        self.calibration_capture_runner = LatestTaskRunner(self)
-        self.calibration_capture_runner.finished.connect(
-            self._calibration_capture_finished
-        )
+        self.reading_calibration = ReadingCalibration(self)
         self.profile_restart_runner = LatestTaskRunner(self)
         self.profile_restart_runner.finished.connect(self._profile_restart_finished)
         self.reading_startup = ReadingStartupController(self)
@@ -2063,7 +2054,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._shortcut_labels = ("", "")
         self._hotkeys_waiting_for_editor = False
         self._hotkeys_deferred = False
-        self.calibration_overlay: DialogRegionOverlay | None = None
         self.diagnostics_dialog: DiagnosticsDialog | None = None
         self.diagnostics_refresh_generation = 0
         self.readiness_dialog: ReadinessDialog | None = None
@@ -2079,11 +2069,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.voice_editor = VoiceEditorController(self)
         self._voices_landing_session: VoiceAuditionSession | None = None
         self.speaker_mapping = SpeakerMappingController(self)
-        self._calibration_visibility: CaptureWindowVisibility | None = None
-        self._calibration_cancelled = Event()
-        self._calibration_capture_pending = False
-        self._settings_area_dialog: SettingsDialog | None = None
-        self._calibration_binding: tuple[str | None, str, str | None] | None = None
         self._notification_recovery: str | None = None
         self._background_notification_shown = False
         self.model_setup = ModelSetup(self)
@@ -2248,7 +2233,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.choose_expected_sequence_event
         )
         self.auto_advance_action.toggled.connect(self.toggle_auto_advance)
-        self.calibrate_action.triggered.connect(self.calibrate)
+        self.calibrate_action.triggered.connect(self.reading_calibration.start)
         self.diagnostics_action.triggered.connect(self.open_diagnostics)
         self.readiness_action.triggered.connect(self.open_readiness)
         self.settings_action.triggered.connect(self.open_settings)
@@ -2365,7 +2350,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.dashboard.show_game_button.setDisabled
         )
         self.dashboard.compact_requested.connect(self.show_compact_controls)
-        self.dashboard.check_dialogue_area_requested.connect(self.calibrate)
+        self.dashboard.check_dialogue_area_requested.connect(
+            self.reading_calibration.start
+        )
         self.dashboard.quit_requested.connect(self.request_quit)
         self.dashboard.hidden_to_background.connect(self.notify_background_mode)
         self.compact_controller.read_requested.connect(
@@ -2428,8 +2415,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if (
             not self.lifecycle.can_begin_stop
             or self.live_stop_runner.active
-            or self._calibration_capture_pending
-            or self.calibration_overlay is not None
+            or self.reading_calibration.active
         ):
             self.set_status("Reading controls are updating. Try again when ready.")
             return
@@ -3048,309 +3034,22 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self._launch_reading_stop(request)
         self.reading_controls.refresh()
 
-    def _pick_settings_area(self, dialog: SettingsDialog) -> None:
-        if (
-            self._calibration_capture_pending
-            or self.calibration_overlay is not None
-            or self.lifecycle.busy
-        ):
-            dialog._show_validation_message(
-                "Finish the current operation before selecting an area."
-            )
-            QTimer.singleShot(
-                0, self, lambda: self._edit_settings(dialog, areas=dialog.area_edits)
-            )
-            return
-        self._settings_area_dialog = dialog
-        self._begin_calibration(dialog.capture_mode.currentData())
-
-    def _sync_capture_controls(self, available: bool) -> None:
-        if self.diagnostics_dialog is not None:
-            self.diagnostics_dialog.set_capture_controls_available(available)
-
-    def calibrate(self) -> None:
-        if self._calibration_capture_pending:
-            return
-        if self.calibration_overlay is not None:
-            self.set_status("Finish editing the reading areas first.")
-            return
-        if not self.lifecycle.accepting_actions:
-            self.set_status("Controller reconfiguration is already in progress")
-            return
-        if self.live_stop_runner.active:
-            self.set_status("Live capture is already stopping; please wait")
-            return
-        if self.controller.is_live_running is True:
-            if self.diagnostics_dialog is not None:
-                self.diagnostics_dialog.set_calibration_pending(True)
-            self._stop_live_then(
-                self.calibrate,
-                "Stopping reading before editing the areas…",
-                wait_for_speech=False,
-                on_failure=self._calibration_stop_failed,
-            )
-            return
-        self._begin_calibration(self.settings.capture_mode)
-
-    def _calibration_stop_failed(self, error: Exception | None) -> None:
-        if self.diagnostics_dialog is not None:
-            self.diagnostics_dialog.set_calibration_pending(False)
-            if error is not None:
-                self.diagnostics_dialog.set_warning(self._stop_failure_message(error))
-
-    def _begin_calibration(self, capture_mode: str) -> None:
-        self._calibration_binding = self._reading_area_binding()
-        self._calibration_capture_pending = True
-        self._cancel_diagnostics_refresh()
-        self._calibration_visibility = (
-            CaptureWindowVisibility(
-                self, may_restore=lambda _window: not self.lifecycle.shutting_down
-            )
-            if capture_mode == "screen"
-            else None
-        )
-        self.set_status(
-            "Capturing the screen…"
-            if capture_mode == "screen"
-            else "Capturing the game window…"
-        )
-        visibility = self._calibration_visibility
-        cancelled = self._calibration_cancelled = Event()
-        QTimer.singleShot(
-            200 if visibility is not None else 0,
-            self,
-            lambda: self._start_calibration_capture(visibility, cancelled),
-        )
-
-    def _start_calibration_capture(
-        self, visibility: CaptureWindowVisibility | None, cancelled: Event
-    ) -> None:
-        if (
-            cancelled.is_set()
-            or self.lifecycle.shutting_down
-            or not self._calibration_capture_pending
-            or self._calibration_visibility is not visibility
-        ):
-            return
-        capture = self._capture_calibration_background
-        dialog = self._settings_area_dialog
-        if dialog is not None:
-            target = None
-            if dialog.capture_mode.currentData() == "window":
-                title = dialog.game_window.selected_text()
-                try:
-                    selected = dialog.game_window.selected_window()
-                    if selected is not None:
-                        target = WindowCaptureTarget(title)
-                        target.bind_window(selected)
-                    else:
-                        target = self.controller.window_capture_target(title)
-                except WindowCaptureError as error:
-                    self._calibration_capture_finished(None, error)
-                    return
-            capture = partial(capture_calibration_preview, target)
-        self.calibration_capture_runner.start(
-            lambda: (
-                capture(cancel=cancelled)
-                if (
-                    not self.lifecycle.shutting_down
-                    and self._calibration_capture_pending
-                    and not cancelled.is_set()
-                    and (visibility is None or not visibility.finished.is_set())
-                )
-                else None
-            )
-        )
-
-    def _capture_calibration_background(
-        self, *, cancel: Event
-    ) -> tuple[WindowGeometry | None, Image.Image]:
-        return capture_calibration_preview(
-            self.controller.capture_target, cancel=cancel
-        )
-
-    def _calibration_capture_finished(
-        self,
-        result: tuple[WindowGeometry | None, Image.Image] | None,
-        error: Exception | None,
-    ) -> None:
-        self._calibration_capture_pending = False
-        if self.lifecycle.shutting_down:
-            return
-        if error is not None or result is None:
-            self._calibration_error(error)
-            return
-        self._open_calibration_overlay(*result)
-
-    def _calibration_error(self, error: Exception | None) -> None:
-        message = f"Unable to capture the game image: {error or 'no image returned'}"
-        if self._settings_area_dialog is not None:
-            self._settings_area_dialog._show_validation_message(message)
-        self.restore_control_window()
-        self.show_error(message)
-
-    def _open_calibration_overlay(
-        self, geometry: WindowGeometry | None, background: Image.Image
-    ) -> None:
-        try:
-            dialog = self._settings_area_dialog
-            if dialog is not None:
-                dialogue, scene = dialog.capture_areas()
-                enabled = dialog.scene_enabled()
-                language = dialog.ocr_language.code()
-                minimum = dialog.ocr_minimum_confidence.value()
-                target = dialog.area_target()
-
-                def save(areas: ReadingAreas) -> None:
-                    if target != dialog.area_target():
-                        raise ValueError(
-                            "The selected game changed. Edit the reading areas again."
-                        )
-                    dialog.select_draft_areas(areas)
-            else:
-                binding = self._calibration_binding
-                if binding is None or binding != self._reading_area_binding():
-                    raise ValueError(
-                        "The selected game changed. Edit the reading areas again."
-                    )
-                try:
-                    dialogue = self.controller._capture_region()
-                    scene = self.controller._story_region()
-                except CaptureRegionNeedsCalibration:
-                    dialogue, scene = None, None
-                enabled = self.settings.discover_text_layouts
-                language = self.settings.ocr_language
-                minimum = self.settings.ocr_minimum_confidence
-                save = partial(self._save_reading_areas, binding=binding)
-            overlay = show_calibration_overlay(
-                geometry,
-                background=background,
-                save_areas=save,
-                capture_region=dialogue,
-                story_region=scene,
-                discover_text_layouts=enabled,
-                story_recognizer=partial(
-                    self.controller.preview_story_area, minimum_confidence=minimum
-                ),
-                draft=dialog is not None,
-                language=language,
-                minimum_confidence=minimum,
-            )
-        except Exception as error:
-            self._calibration_error(error)
-            return
-        self.calibration_overlay = overlay
-        overlay.closed.connect(
-            lambda closed_overlay=overlay: self._calibration_overlay_closed(
-                closed_overlay
-            )
-        )
-        overlay.save_failed.connect(self.set_status)
-        self.set_status("Adjust the reading areas on the frozen image.")
-
-    def _calibration_overlay_closed(self, overlay: DialogRegionOverlay) -> None:
-        is_current = self.calibration_overlay is overlay
-        if is_current:
-            self.calibration_overlay = None
-        overlay.deleteLater()
-        if is_current and not self.lifecycle.shutting_down:
-            saved_to_runtime = (
-                overlay.saved_areas is not None and self._settings_area_dialog is None
-            )
-            if overlay.saved_areas is None:
-                message = "Reading area changes cancelled"
-            elif saved_to_runtime:
-                message = "Reading areas saved"
-            else:
-                message = "Reading areas selected. Save Settings to keep them."
-            self.set_status(message)
-            self.restore_control_window()
-            if (
-                saved_to_runtime
-                and self.readiness_dialog is not None
-                and self.readiness_dialog.isVisible()
-            ):
-                self.readiness_dialog.update_settings(self._readiness_settings())
-
-    def _cancel_calibration(self) -> None:
-        self._calibration_cancelled.set()
-        self._calibration_capture_pending = False
-        self.calibration_capture_runner.cancel()
-        self.controller._close_capture_source()
-        if self.calibration_overlay is not None:
-            self.calibration_overlay.close()
-        if self._calibration_visibility is not None:
-            self._calibration_visibility.restore()
-            self._calibration_visibility = None
-
-    def _reading_area_binding(self) -> tuple[str | None, str, str | None]:
-        return (
-            self.settings.active_profile_id,
-            self.settings.capture_mode,
-            self.settings.game_window_title,
-        )
-
-    def _save_reading_areas(
-        self, areas: ReadingAreas, *, binding: tuple[str | None, str, str | None]
-    ) -> None:
-        if binding != self._reading_area_binding():
-            raise ValueError("The selected game changed. Edit the reading areas again.")
-        complete_setup = (
-            self._capture_setup_pending and self.settings.capture_mode == "screen"
-        )
-        changed = areas.enabled != self.settings.discover_text_layouts
-        candidate = self.settings.updated(
-            onboarding_completed=complete_setup or self.settings.onboarding_completed,
-            discover_text_layouts=areas.enabled,
-        )
-        self._save_settings_candidate(
-            candidate, dialog_region=areas.dialogue, story_region=areas.scene
-        )
-        self.settings = candidate
-        if complete_setup:
-            self._capture_setup_pending = False
-            self.dashboard.set_configuration(self._runtime_settings())
-            self.reading_controls.refresh()
-        if changed:
-            self._sync_active_profile()
-            self._start_configuration_apply(
-                candidate, progress_status=None, success_status=None
-            )
-
-    def restore_control_window(self) -> None:
-        visibility = self._calibration_visibility
-        self._calibration_visibility = None
-        if visibility is not None:
-            visibility.restore()
-        settings_dialog = self._settings_area_dialog
-        if settings_dialog is not None:
-            self._settings_area_dialog = None
-            if not self.lifecycle.shutting_down:
-                button = settings_dialog.area_summary.edit_button
-                button.setFocus(Qt.FocusReason.OtherFocusReason)
-                QTimer.singleShot(
-                    0,
-                    self,
-                    lambda: self._edit_settings(
-                        settings_dialog, areas=settings_dialog.area_edits
-                    ),
-                )
-        dialog = self.diagnostics_dialog
-        if dialog is not None and isValid(dialog) and dialog.isVisible():
-            dialog.request_refresh()
-
     def open_diagnostics(self) -> None:
         if self.diagnostics_dialog is None:
             self.diagnostics_dialog = DiagnosticsDialog()
             self.diagnostics_dialog.refresh_requested.connect(self.refresh_diagnostics)
-            self.diagnostics_dialog.calibration_requested.connect(self.calibrate)
+            self.diagnostics_dialog.calibration_requested.connect(
+                self.reading_calibration.start
+            )
             self.diagnostics_dialog.remediation_requested.connect(
                 self._run_diagnostics_remediation
             )
             self.diagnostics_dialog.closed.connect(
                 lambda dialog=self.diagnostics_dialog: self._diagnostics_closed(dialog)
             )
-        self._sync_capture_controls(self.calibrate_action.isEnabled())
+        self.diagnostics_dialog.set_capture_controls_available(
+            self.calibrate_action.isEnabled()
+        )
         if self.diagnostics_dialog.refresh_in_flight:
             return
         snapshot = self.controller.get_latest_diagnostic()
@@ -3455,7 +3154,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def _run_diagnostics_remediation(self, remediation: str) -> None:
         if remediation == "story-area":
-            self.calibrate()
+            self.reading_calibration.start()
         elif remediation == "macos-permissions":
             self.open_macos_permissions()
         elif remediation == "settings":
@@ -3791,6 +3490,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         ):
             self.reading_controls.refresh()
             self.set_status("Quit cancelled. Stories is still open.")
+            self.reading_calibration.resume_settings()
             if self._hotkeys_deferred or (
                 self.lifecycle.ready and self.hotkey_listener is None
             ):
@@ -3843,7 +3543,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.readiness_dialog.permissions_requested.connect(
                 self.open_macos_permissions
             )
-            self.readiness_dialog.calibration_requested.connect(self.calibrate)
+            self.readiness_dialog.calibration_requested.connect(
+                self.reading_calibration.start
+            )
             self.readiness_dialog.voices_requested.connect(self.speaker_mapping.open)
             self.readiness_dialog.reading_requested.connect(
                 self._open_reading_from_readiness
@@ -3978,8 +3680,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return
         if result is not True:
             return
-        if not request.include_speech and self.diagnostics_dialog is not None:
-            self.diagnostics_dialog.set_calibration_pending(False)
         if request.include_speech:
             stop_error = self._live_stop_error_status
             self._live_stop_error_status = None
@@ -4907,9 +4607,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         history = getattr(self.controller, "history", None)
         if isinstance(history, DialogueHistory):
             history.changed_handler = None
-        if self._settings_area_dialog is not None:
-            self._settings_area_dialog.reject()
-            self._settings_area_dialog = None
+        self.reading_calibration.shutdown()
         if self.readiness_dialog is not None:
             self.readiness_dialog.close()
         self.voice_auditions.suspend()
@@ -4951,7 +4649,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._cancel_focus_handoff()
         self.model_setup.shutdown()
         self.live_stop_runner.cancel()
-        self._cancel_calibration()
         self._cancel_diagnostics_refresh()
         self.reading_startup.runner.cancel()
         self.profile_restart_runner.cancel()

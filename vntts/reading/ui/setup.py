@@ -224,10 +224,7 @@ class ReadingSetupController(QObject):
                 False, "Reading controls are updating. Try the test again when ready."
             )
             return
-        if (
-            self.tray._calibration_capture_pending
-            or self.tray.calibration_overlay is not None
-        ):
+        if self.tray.reading_calibration.active:
             self.test_finished.emit(
                 False, "Finish editing the reading areas before testing speech."
             )

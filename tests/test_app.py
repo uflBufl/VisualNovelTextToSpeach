@@ -1212,7 +1212,7 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertTrue(tray.dashboard.check_dialogue_area_button.isEnabled())
         with patch.object(tray, "_stop_live_then", return_value=True) as stop:
             tray.dashboard.check_dialogue_area_button.click()
-        self.assertEqual(stop.call_args.args[0], tray.calibrate)
+        self.assertEqual(stop.call_args.args[0], tray.reading_calibration._after_stop)
 
     def test_missing_saved_pack_opens_settings_without_starting_playback(self):
         with TemporaryDirectory() as directory:
@@ -3520,17 +3520,19 @@ class TrayApplicationTest(unittest.TestCase):
                 tray.set_ready(True)
                 with (
                     patch.object(tray, "_create_settings_dialog") as settings_dialog,
-                    patch.object(tray, "_open_calibration_overlay") as overlay,
-                    patch.object(
-                        tray,
-                        "_capture_calibration_background",
+                    patch.object(tray.reading_calibration, "_open_overlay") as overlay,
+                    patch(
+                        "vntts.reading.ui.calibration.capture_calibration_preview",
                         return_value=(None, object()),
                     ),
                 ):
                     settings_dialog.return_value.exec.return_value = (
                         QDialog.DialogCode.Rejected
                     )
-                    getattr(tray, action)()
+                    if action == "calibrate":
+                        tray.reading_calibration.start()
+                    else:
+                        tray.open_settings()
                     self.assertTrue(tray.live_stop_runner.active)
                     self.assertFalse(tray.calibrate_action.isEnabled())
                     self.assertFalse(tray.dashboard.settings_button.isEnabled())
@@ -6822,29 +6824,29 @@ class TrayApplicationTest(unittest.TestCase):
         ):
             dialog.refresh_windows()
         dialog.game_window.setCurrentIndex(1)
-        tray._settings_area_dialog = dialog
-        tray._calibration_capture_pending = True
-        cancelled = Event()
+        calibration = tray.reading_calibration
+        pool = ManualThreadPool()
+        calibration.runner.thread_pool = pool
         with (
-            patch("vntts.app.WindowCaptureTarget") as target_factory,
+            patch("vntts.reading.ui.calibration.QTimer") as timer,
+            patch("vntts.reading.ui.calibration.WindowCaptureTarget") as target_factory,
             patch(
-                "vntts.app.capture_calibration_preview", return_value=(None, Mock())
+                "vntts.reading.ui.calibration.capture_calibration_preview",
+                return_value=(None, Mock()),
             ) as capture,
-            patch.object(tray.calibration_capture_runner, "start") as start,
+            patch("vntts.reading.ui.calibration.show_calibration_overlay") as editor,
         ):
-            tray._start_calibration_capture(None, cancelled)
-            start.call_args.args[0]()
+            calibration.edit_settings(dialog)
+            timer.singleShot.call_args.args[-1]()
+            pool.run_next()
             target_factory.assert_called_once_with("Game")
             target_factory.return_value.bind_window.assert_called_once_with(chosen)
-            capture.assert_called_once_with(
-                target_factory.return_value, cancel=cancelled
-            )
+            capture.assert_called_once_with(target_factory.return_value, cancel=ANY)
+            editor.assert_called_once()
         controller.select_game_window.assert_not_called()
         controller.window_capture_target.assert_not_called()
-        tray._settings_area_dialog = None
-        tray._calibration_capture_pending = False
-        delete_dialog(dialog)
         tray.shutdown()
+        delete_dialog(dialog)
 
     def test_settings_are_scrollable_and_grouped_into_visual_regions(self):
         dialog = SettingsDialog(AppSettings())
@@ -10267,9 +10269,9 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertFalse(tray.settings.onboarding_completed)
             self.assertIsNone(tray.controller._story_region())
             if window is None:
-                tray._save_reading_areas(
+                tray.reading_calibration._save_runtime(
                     ReadingAreas(dialogue, story, True),
-                    binding=tray._reading_area_binding(),
+                    binding=tray.reading_calibration._binding(),
                 )
             else:
                 candidate = tray.settings.updated(onboarding_completed=True)
@@ -12867,6 +12869,58 @@ class TrayApplicationTest(unittest.TestCase):
         tray.shutdown()
         listener.stop.assert_called_once_with()
 
+    def _open_area_editor(self, tray, background):
+        calibration = tray.reading_calibration
+        calibration.runner.thread_pool = ImmediateTaskPool()
+        with (
+            patch("vntts.reading.ui.calibration.QTimer") as timer,
+            patch(
+                "vntts.reading.ui.calibration.capture_calibration_preview",
+                return_value=(None, background),
+            ),
+        ):
+            calibration.start()
+            timer.singleShot.call_args.args[-1]()
+
+    def test_direct_calibration_rejects_another_window_with_the_same_title(self):
+        controller = Mock(
+            is_live_running=False, selected_game_window=WindowInfo(1, "Game", 10)
+        )
+        tray = TrayApplication(
+            self.application,
+            AppSettings(capture_mode="window", game_window_title="Game"),
+            controller_factory=Mock(return_value=controller),
+        )
+        self.addCleanup(tray.shutdown)
+        calibration = tray.reading_calibration
+        areas = ReadingAreas(DialogRegion(0, 0.7, 1, 0.3), None, False)
+        with (
+            patch("vntts.reading.ui.calibration.show_calibration_overlay") as editor,
+            patch.object(tray, "_save_settings_candidate") as persist,
+            patch.object(tray, "show_error") as error,
+        ):
+            with (
+                patch("vntts.reading.ui.calibration.QTimer") as timer,
+                patch(
+                    "vntts.reading.ui.calibration.capture_calibration_preview"
+                ) as capture,
+            ):
+                calibration.start()
+                controller.selected_game_window = WindowInfo(2, "Game", 20)
+                timer.singleShot.call_args.args[-1]()
+                capture.assert_not_called()
+                self.assertIn("selected game changed", error.call_args.args[0])
+            self._open_area_editor(tray, Image.new("RGB", (800, 600)))
+            save = editor.call_args.kwargs["save_areas"]
+            controller.selected_game_window = WindowInfo(1, "Game", 10)
+            with self.assertRaisesRegex(ValueError, "selected game changed"):
+                save(areas)
+            calibration.cancel()
+            controller.selected_game_window = WindowInfo(2, "Game", 20)
+            with self.assertRaisesRegex(ValueError, "selected game changed"):
+                save(areas)
+            persist.assert_not_called()
+
     def test_unified_area_editor_confirms_both_bounds_for_the_same_game(self):
         controller = Mock()
         dialogue = DialogRegion(0, 0.7, 1, 0.3)
@@ -12879,12 +12933,11 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=controller),
         )
         self.assertIn(tray.calibrate_action, tray.setup_menu.actions())
-        tray._calibration_binding = tray._reading_area_binding()
         with (
-            patch("vntts.app.show_calibration_overlay") as show,
+            patch("vntts.reading.ui.calibration.show_calibration_overlay") as show,
             patch.object(tray, "_save_settings_candidate") as persist,
         ):
-            tray._open_calibration_overlay(None, Image.new("RGB", (800, 600)))
+            self._open_area_editor(tray, Image.new("RGB", (800, 600)))
             args = show.call_args.kwargs
             self.assertEqual(args["story_region"], scene)
             self.assertEqual(args["capture_region"], dialogue)
@@ -12910,16 +12963,16 @@ class TrayApplicationTest(unittest.TestCase):
         dialogue = DialogRegion(0.1, 0.7, 0.8, 0.2)
         scene = DialogRegion(0, 0.1, 1, 0.9)
         selection = ReadingAreas(dialogue, scene, False)
-        binding = tray._reading_area_binding()
+        binding = tray.reading_calibration._binding()
         with patch.object(tray, "_start_configuration_apply") as apply:
             with patch.object(
                 tray, "_save_settings_candidate", side_effect=OSError("disk full")
             ):
                 with self.assertRaisesRegex(OSError, "disk full"):
-                    tray._save_reading_areas(selection, binding=binding)
+                    tray.reading_calibration._save_runtime(selection, binding=binding)
             self.assertTrue(tray.settings.discover_text_layouts)
             apply.assert_not_called()
-            tray._save_reading_areas(selection, binding=binding)
+            tray.reading_calibration._save_runtime(selection, binding=binding)
             self.assertFalse(tray.settings.discover_text_layouts)
             self.assertFalse(tray._last_saved_settings.discover_text_layouts)
             apply.assert_called_once()
@@ -12941,9 +12994,9 @@ class TrayApplicationTest(unittest.TestCase):
         )
         with patch("vntts.durable_settings.save_dialog_region") as global_save:
             with self.assertRaisesRegex(ValueError, "profile changed"):
-                tray._save_reading_areas(
+                tray.reading_calibration._save_runtime(
                     ReadingAreas(DialogRegion(0, 0, 1, 1), None, False),
-                    binding=tray._reading_area_binding(),
+                    binding=tray.reading_calibration._binding(),
                 )
             global_save.assert_not_called()
 
@@ -12976,17 +13029,19 @@ class TrayApplicationTest(unittest.TestCase):
         background = object()
 
         with (
-            patch("vntts.app.show_calibration_overlay") as show_overlay,
             patch(
-                "vntts.app.capture_calibration_preview",
+                "vntts.reading.ui.calibration.show_calibration_overlay"
+            ) as show_overlay,
+            patch(
+                "vntts.reading.ui.calibration.capture_calibration_preview",
                 return_value=(geometry, background),
             ),
             patch(
-                "vntts.app.QTimer.singleShot",
+                "vntts.reading.ui.calibration.QTimer.singleShot",
                 side_effect=lambda _delay, *args: args[-1](),
             ),
         ):
-            tray_application.calibrate()
+            tray_application.reading_calibration.start()
             self.wait_until(lambda: show_overlay.called)
 
             show_overlay.assert_called_once_with(
@@ -13029,7 +13084,7 @@ class TrayApplicationTest(unittest.TestCase):
                         profile_store=store,
                     )
                     pool = ManualThreadPool()
-                    tray.calibration_capture_runner.thread_pool = pool
+                    tray.reading_calibration.runner.thread_pool = pool
 
                     def editor(_geometry, **kwargs):
                         return DialogRegionOverlay(
@@ -13040,14 +13095,19 @@ class TrayApplicationTest(unittest.TestCase):
                         )
 
                     with (
-                        patch("vntts.app.QTimer.singleShot") as schedule,
                         patch(
-                            "vntts.app.capture_calibration_preview",
+                            "vntts.reading.ui.calibration.QTimer.singleShot"
+                        ) as schedule,
+                        patch(
+                            "vntts.reading.ui.calibration.capture_calibration_preview",
                             return_value=(None, Image.new("RGB", (800, 600))),
                         ),
-                        patch("vntts.app.show_calibration_overlay", side_effect=editor),
+                        patch(
+                            "vntts.reading.ui.calibration.show_calibration_overlay",
+                            side_effect=editor,
+                        ),
                     ):
-                        tray.calibrate()
+                        tray.reading_calibration.start()
                         self.assertEqual(
                             tray.dashboard.status.text(),
                             "Capturing the game window…",
@@ -13055,9 +13115,9 @@ class TrayApplicationTest(unittest.TestCase):
                         schedule.call_args.args[-1]()
                         pool.run_next()
                         self.application.processEvents()
-                    overlay = tray.calibration_overlay
+                    overlay = tray.reading_calibration.overlay
                     self.assertIsNotNone(overlay)
-                    self.assertFalse(tray._calibration_capture_pending)
+                    self.assertFalse(tray.reading_calibration.runner.active)
                     self.assertIn(
                         "Adjust the reading areas", tray.dashboard.status.text()
                     )
@@ -13075,7 +13135,7 @@ class TrayApplicationTest(unittest.TestCase):
                             store, "_save_profiles", side_effect=OSError("disk full")
                         ):
                             overlay.save_button.click()
-                        self.assertIs(tray.calibration_overlay, overlay)
+                        self.assertIs(tray.reading_calibration.overlay, overlay)
                         self.assertTrue(overlay.isVisible())
                         self.assertIsNone(overlay.saved_areas)
                         self.assertIn("disk full", tray.dashboard.status.text())
@@ -13089,8 +13149,8 @@ class TrayApplicationTest(unittest.TestCase):
                     else:
                         overlay.save_button.click()
                         expected = "Reading areas saved"
-                    self.assertIsNone(tray.calibration_overlay)
-                    self.assertFalse(tray._calibration_capture_pending)
+                    self.assertIsNone(tray.reading_calibration.overlay)
+                    self.assertFalse(tray.reading_calibration.runner.active)
                     self.assertEqual(tray.dashboard.status.text(), expected)
                     self.assertEqual(tray.status_action.text(), expected)
                     self.assertNotIn(
@@ -13115,23 +13175,26 @@ class TrayApplicationTest(unittest.TestCase):
                     controller_factory=Mock(return_value=Mock(is_live_running=False)),
                 )
                 pool = ManualThreadPool()
-                tray.calibration_capture_runner.thread_pool = pool
+                tray.reading_calibration.runner.thread_pool = pool
                 failure = RuntimeError(f"{stage} unavailable")
                 with (
-                    patch("vntts.app.QTimer.singleShot") as schedule,
+                    patch("vntts.reading.ui.calibration.QTimer.singleShot") as schedule,
                     patch(
-                        "vntts.app.capture_calibration_preview",
+                        "vntts.reading.ui.calibration.capture_calibration_preview",
                         side_effect=failure if stage == "capture" else None,
                         return_value=(None, Image.new("RGB", (800, 600))),
                     ),
-                    patch("vntts.app.show_calibration_overlay", side_effect=failure),
+                    patch(
+                        "vntts.reading.ui.calibration.show_calibration_overlay",
+                        side_effect=failure,
+                    ),
                 ):
-                    tray.calibrate()
+                    tray.reading_calibration.start()
                     schedule.call_args.args[-1]()
                     pool.run_next()
                     self.application.processEvents()
-                self.assertIsNone(tray.calibration_overlay)
-                self.assertFalse(tray._calibration_capture_pending)
+                self.assertIsNone(tray.reading_calibration.overlay)
+                self.assertFalse(tray.reading_calibration.runner.active)
                 self.assertEqual(
                     tray.dashboard.status.text(),
                     f"Unable to capture the game image: {failure}",
@@ -13147,29 +13210,39 @@ class TrayApplicationTest(unittest.TestCase):
         overlay = Mock(saved_areas=None, save_error=None)
         try:
             with (
-                patch("vntts.app.show_calibration_overlay", return_value=overlay),
-                patch("vntts.app.QTimer.singleShot") as schedule_capture,
-                patch.object(tray, "restore_control_window") as restore,
+                patch(
+                    "vntts.reading.ui.calibration.show_calibration_overlay",
+                    return_value=overlay,
+                ),
+                patch(
+                    "vntts.reading.ui.calibration.QTimer.singleShot"
+                ) as schedule_capture,
+                patch.object(
+                    tray.reading_calibration,
+                    "_finish",
+                    wraps=tray.reading_calibration._finish,
+                ) as restore,
             ):
-                tray._calibration_binding = tray._reading_area_binding()
-                tray._open_calibration_overlay(None, Mock())
+                self._open_area_editor(tray, Mock())
                 close_overlay = overlay.closed.connect.call_args.args[0]
 
-                tray.calibrate()
+                tray.reading_calibration.start()
                 schedule_capture.assert_not_called()
 
                 close_overlay()
-                self.assertIsNone(tray.calibration_overlay)
+                self.assertIsNone(tray.reading_calibration.overlay)
                 overlay.deleteLater.assert_called_once_with()
-                restore.assert_called_once_with()
+                restore.assert_called_once()
 
-                tray.calibrate()
+                tray.reading_calibration.start()
                 schedule_capture.assert_called_once()
-                self.assertEqual(schedule_capture.call_args.args[:2], (200, tray))
+                self.assertEqual(
+                    schedule_capture.call_args.args[:2], (200, tray.reading_calibration)
+                )
                 status = tray.dashboard.status.text()
                 close_overlay()
                 self.assertEqual(tray.dashboard.status.text(), status)
-                restore.assert_called_once_with()
+                restore.assert_called_once()
         finally:
             tray.shutdown()
 
@@ -13191,7 +13264,7 @@ class TrayApplicationTest(unittest.TestCase):
         )
         self.addCleanup(tray.shutdown)
         pool = ManualThreadPool()
-        tray.calibration_capture_runner.thread_pool = pool
+        tray.reading_calibration.runner.thread_pool = pool
         tray.dashboard.show()
         native_image = Image.new("RGB", (400, 300), "red")
         frame = SimpleNamespace(
@@ -13211,11 +13284,11 @@ class TrayApplicationTest(unittest.TestCase):
                 target, "capture_native", side_effect=capture
             ) as capture_native,
             patch.object(target, "close") as close,
-            patch("vntts.app.QTimer.singleShot") as schedule,
-            patch("vntts.app.show_calibration_overlay") as show,
+            patch("vntts.reading.ui.calibration.QTimer.singleShot") as schedule,
+            patch("vntts.reading.ui.calibration.show_calibration_overlay") as show,
             patch.object(tray, "show_error") as error,
         ):
-            tray.calibrate()
+            tray.reading_calibration.start()
             self.assertTrue(tray.dashboard.isVisible())
             backend.get_client_geometry.assert_not_called()
             schedule.call_args.args[-1]()
@@ -13233,7 +13306,7 @@ class TrayApplicationTest(unittest.TestCase):
             )
             self.assertIs(controller.capture_target, target)
             self.assertTrue(tray.dashboard.isVisible())
-            self.assertFalse(tray._calibration_capture_pending)
+            self.assertFalse(tray.reading_calibration.runner.active)
 
     def test_calibration_captures_without_any_visible_controls_and_restores_ownership(
         self,
@@ -13248,7 +13321,7 @@ class TrayApplicationTest(unittest.TestCase):
                     controller_factory=Mock(return_value=controller),
                 )
                 pool = ManualThreadPool()
-                tray.calibration_capture_runner.thread_pool = pool
+                tray.reading_calibration.runner.thread_pool = pool
                 visible, hidden, closed = QWidget(), QWidget(), QWidget()
                 tray.dashboard.show()
                 visible.show()
@@ -13267,20 +13340,25 @@ class TrayApplicationTest(unittest.TestCase):
 
                 try:
                     with (
-                        patch("vntts.app.QTimer.singleShot") as schedule,
                         patch(
-                            "vntts.app.capture_calibration_preview",
+                            "vntts.reading.ui.calibration.QTimer.singleShot"
+                        ) as schedule,
+                        patch(
+                            "vntts.reading.ui.calibration.capture_calibration_preview",
                             side_effect=capture,
                         ),
                         patch(
-                            "vntts.app.show_calibration_overlay", return_value=overlay
+                            "vntts.reading.ui.calibration.show_calibration_overlay",
+                            return_value=overlay,
                         ) as show,
                         patch.object(tray, "show_error") as error,
                         patch.object(visible, "activateWindow") as activate,
                         patch.object(visible, "raise_") as raise_window,
                     ):
-                        tray.calibrate()
-                        self.assertEqual(schedule.call_args.args[:2], (200, tray))
+                        tray.reading_calibration.start()
+                        self.assertEqual(
+                            schedule.call_args.args[:2], (200, tray.reading_calibration)
+                        )
                         schedule.call_args.args[-1]()
                         closed.close()
                         pool.run_next()
@@ -13317,25 +13395,31 @@ class TrayApplicationTest(unittest.TestCase):
                     controller_factory=Mock(return_value=controller),
                 )
                 pool = ManualThreadPool()
-                tray.calibration_capture_runner.thread_pool = pool
+                tray.reading_calibration.runner.thread_pool = pool
                 visible = QWidget()
                 visible.show()
                 try:
                     with (
-                        patch("vntts.app.QTimer.singleShot") as schedule,
-                        patch("vntts.app.capture_calibration_preview") as capture,
-                        patch("vntts.app.show_calibration_overlay") as show,
+                        patch(
+                            "vntts.reading.ui.calibration.QTimer.singleShot"
+                        ) as schedule,
+                        patch(
+                            "vntts.reading.ui.calibration.capture_calibration_preview"
+                        ) as capture,
+                        patch(
+                            "vntts.reading.ui.calibration.show_calibration_overlay"
+                        ) as show,
                     ):
-                        tray.calibrate()
+                        tray.reading_calibration.start()
                         stale = schedule.call_args.args[-1]
-                        tray._cancel_calibration()
+                        tray.reading_calibration.cancel()
                         self.assertTrue(visible.isVisible())
-                        tray.calibrate()
+                        tray.reading_calibration.start()
                         current = schedule.call_args.args[-1]
                         stale()
                         self.assertEqual(pool.tasks, [])
                         current()
-                        self.assertTrue(tray.calibration_capture_runner.active)
+                        self.assertTrue(tray.reading_calibration.runner.active)
                         tray.shutdown()
                         pool.run_next()
                         self.application.processEvents()
@@ -13356,11 +13440,17 @@ class TrayApplicationTest(unittest.TestCase):
         overlay = Mock(saved_areas=None, save_error=None)
         try:
             with (
-                patch("vntts.app.show_calibration_overlay", return_value=overlay),
-                patch.object(tray, "restore_control_window") as restore,
+                patch(
+                    "vntts.reading.ui.calibration.show_calibration_overlay",
+                    return_value=overlay,
+                ),
+                patch.object(
+                    tray.reading_calibration,
+                    "_finish",
+                    wraps=tray.reading_calibration._finish,
+                ) as restore,
             ):
-                tray._calibration_binding = tray._reading_area_binding()
-                tray._open_calibration_overlay(None, Mock())
+                self._open_area_editor(tray, Mock())
                 close_overlay = overlay.closed.connect.call_args.args[0]
                 overlay.close.side_effect = close_overlay
                 status = tray.dashboard.status.text()
@@ -13369,7 +13459,7 @@ class TrayApplicationTest(unittest.TestCase):
 
                 overlay.close.assert_called_once_with()
                 overlay.deleteLater.assert_called_once_with()
-                self.assertIsNone(tray.calibration_overlay)
+                self.assertIsNone(tray.reading_calibration.overlay)
                 restore.assert_not_called()
                 self.assertEqual(tray.dashboard.status.text(), status)
         finally:
@@ -13393,13 +13483,18 @@ class TrayApplicationTest(unittest.TestCase):
             return None, object()
 
         with (
-            patch("vntts.app.capture_calibration_preview", side_effect=slow_capture),
-            patch("vntts.app.show_calibration_overlay") as show_overlay,
+            patch(
+                "vntts.reading.ui.calibration.capture_calibration_preview",
+                side_effect=slow_capture,
+            ),
+            patch(
+                "vntts.reading.ui.calibration.show_calibration_overlay"
+            ) as show_overlay,
         ):
             try:
-                tray.calibrate()
+                tray.reading_calibration.start()
                 self.wait_until(started.is_set)
-                self.assertTrue(tray.calibration_capture_runner.active)
+                self.assertTrue(tray.reading_calibration.runner.active)
                 QTimer.singleShot(0, lambda: heartbeat.append(True))
                 self.wait_until(lambda: bool(heartbeat))
                 show_overlay.assert_not_called()
@@ -13429,10 +13524,11 @@ class TrayApplicationTest(unittest.TestCase):
         dialog = tray.diagnostics_dialog
 
         with (
-            patch.object(
-                tray, "_capture_calibration_background", return_value=(None, object())
+            patch(
+                "vntts.reading.ui.calibration.capture_calibration_preview",
+                return_value=(None, object()),
             ),
-            patch.object(tray, "_open_calibration_overlay") as overlay,
+            patch.object(tray.reading_calibration, "_open_overlay") as overlay,
         ):
             dialog.calibrate_button.click()
             self.assertFalse(dialog.calibrate_button.isEnabled())
@@ -13460,7 +13556,9 @@ class TrayApplicationTest(unittest.TestCase):
         tray.live_stop_runner.thread_pool = pool
         with (
             patch.object(pool, "start", side_effect=RuntimeError("pool unavailable")),
-            patch.object(tray, "_capture_calibration_background") as capture,
+            patch(
+                "vntts.reading.ui.calibration.capture_calibration_preview"
+            ) as capture,
         ):
             dialog.calibrate_button.click()
             self.application.processEvents()
@@ -13482,7 +13580,7 @@ class TrayApplicationTest(unittest.TestCase):
         pool = ManualThreadPool()
         tray.live_stop_runner.thread_pool = pool
         button = tray.diagnostics_dialog.calibrate_button
-        with patch.object(tray, "_begin_calibration") as edit:
+        with patch.object(tray.reading_calibration, "_begin") as edit:
             button.click()
             self.assertFalse(button.isEnabled())
             self.assertEqual(button.text(), "Stopping reading...")
@@ -13539,13 +13637,16 @@ class TrayApplicationTest(unittest.TestCase):
         background = object()
 
         with (
-            patch("vntts.app.show_calibration_overlay", return_value=overlay) as show,
             patch(
-                "vntts.app.capture_calibration_preview",
+                "vntts.reading.ui.calibration.show_calibration_overlay",
+                return_value=overlay,
+            ) as show,
+            patch(
+                "vntts.reading.ui.calibration.capture_calibration_preview",
                 return_value=(geometry, background),
             ),
             patch(
-                "vntts.app.QTimer.singleShot",
+                "vntts.reading.ui.calibration.QTimer.singleShot",
                 side_effect=lambda _delay, *args: args[-1](),
             ),
             patch.object(dialog, "request_refresh") as refresh,
@@ -13592,15 +13693,15 @@ class TrayApplicationTest(unittest.TestCase):
                 profile_store=store,
             )
             scene = DialogRegion(0, 0.1, 1, 0.9)
-            binding = tray_application._reading_area_binding()
-            tray_application._save_reading_areas(
+            binding = tray_application.reading_calibration._binding()
+            tray_application.reading_calibration._save_runtime(
                 ReadingAreas(region, scene, True), binding=binding
             )
             edited = GameProfileStore.load(store.path).get(profile.id)
             self.assertEqual(edited.ocr_regions, profile.ocr_regions)
             self.assertEqual(edited.story_region, scene)
             moved = DialogRegion(0.1, 0.65, 0.8, 0.3)
-            tray_application._save_reading_areas(
+            tray_application.reading_calibration._save_runtime(
                 ReadingAreas(moved, scene, False), binding=binding
             )
 
@@ -13633,9 +13734,9 @@ class TrayApplicationTest(unittest.TestCase):
                 store, "_save_profiles", side_effect=OSError("disk full")
             ):
                 with self.assertRaisesRegex(OSError, "disk full"):
-                    tray_application._save_reading_areas(
+                    tray_application.reading_calibration._save_runtime(
                         ReadingAreas(region, None, False),
-                        binding=tray_application._reading_area_binding(),
+                        binding=tray_application.reading_calibration._binding(),
                     )
 
             self.assertEqual(store.get(profile.id).dialog_region, profile.dialog_region)
@@ -13663,14 +13764,14 @@ class TrayApplicationTest(unittest.TestCase):
                 manual = load_ocr_regions(path)
                 self.assertIsNotNone(manual)
                 scene = DialogRegion(0, 0.1, 1, 0.9)
-                binding = tray._reading_area_binding()
-                tray._save_reading_areas(
+                binding = tray.reading_calibration._binding()
+                tray.reading_calibration._save_runtime(
                     ReadingAreas(region, scene, True),
                     binding=binding,
                 )
                 self.assertEqual(load_ocr_regions(path), manual)
                 moved = DialogRegion(0.1, 0.65, 0.8, 0.3)
-                tray._save_reading_areas(
+                tray.reading_calibration._save_runtime(
                     ReadingAreas(moved, scene, False),
                     binding=binding,
                 )
