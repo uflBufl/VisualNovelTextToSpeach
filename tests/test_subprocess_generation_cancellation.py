@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from vntts_artifacts.file_integrity import sha256_file
+from vntts_artifacts.voice_generation_queue import VoiceGenerationQueue
 
 import vntts.authoring.bulk_generation as bulk
 from tests.bulk_generation_fixtures import SyntheticRenderer, queue_item, write_queue
@@ -178,7 +179,11 @@ class SubprocessGenerationCancellationTest(unittest.TestCase):
                     partial.write_bytes(b"unpublished partial evidence")
                 payload = audio.read_bytes() if audio.exists() else partial.read_bytes()
                 witness = self.witness()
-                self.assertTrue(self.finish_cancel(witness))
+                with patch.object(
+                    VoiceGenerationQueue, "load", wraps=VoiceGenerationQueue.load
+                ) as parse:
+                    self.assertTrue(self.finish_cancel(witness))
+                    parse.assert_called_once()
                 state = load_generation_state(self.state_path, self.queue)
                 record = state["items"][self.item["queue_id"]]
                 self.assertIsNone(state["active"])
@@ -205,6 +210,22 @@ class SubprocessGenerationCancellationTest(unittest.TestCase):
                 resumed = self.generate(renderer, retries=0)
                 self.assertEqual(resumed.generated, 1)
                 self.assertEqual([request.seed for request in renderer.requests], [0])
+
+    def test_subprocess_cancel_during_retake_preserves_the_pending_wav(self):
+        self.generate(SyntheticRenderer())
+        key = self.item["queue_id"]
+        previous = load_generation_state(self.state_path, self.queue)["items"][key]
+        self.interrupted(
+            "publishing", regenerate_existing=True, include_queue_ids=(key,)
+        )
+        self.assertTrue(self.finish_cancel(self.witness()))
+        state = load_generation_state(self.state_path, self.queue)
+        self.assertIsNone(state["active"])
+        self.assertEqual(state["items"][key], previous)
+        self.assertEqual(
+            list((self.output / "audio").rglob("*.wav")),
+            [self.output / previous["path"]],
+        )
 
     def test_subprocess_cancel_preserves_last_bounded_attempt_for_resume(self):
         self.generate(

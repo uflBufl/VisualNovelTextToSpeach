@@ -932,6 +932,8 @@ class OfflineGenerationWorker:
             "generate",
             "--queue",
             str(generation_input.queue),
+            "--expected-queue-sha256",
+            generation_input.queue_sha256,
             "--output",
             str(output),
             "--cache-directory",
@@ -1037,6 +1039,7 @@ class OfflineGenerationWorker:
                 try:
                     run_generation(
                         parsed,
+                        checked_queue=generation_input.checked_queue,
                         backend_factory=backend_factory,
                         cancellation=cancel_event,
                         startup_progress=self._set_startup_status,

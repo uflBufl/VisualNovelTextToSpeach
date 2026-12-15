@@ -16,6 +16,7 @@ from vntts_artifacts.audio import write_pcm16_wav
 from vntts_artifacts.file_integrity import sha256_file
 from vntts_artifacts.hashing import text_sha256
 from vntts_artifacts.story_index import write_story_index_document
+from vntts_artifacts.voice_generation_queue import VoiceGenerationQueue
 
 from tests.bulk_generation_fixtures import SyntheticRenderer, queue_item, write_queue
 from tests.generation_state_fixtures import replace_generation_state
@@ -34,6 +35,7 @@ from vntts.authoring.bulk_generation import (
 from vntts.authoring.cli_generation import (
     _preflight_generation_output,
     create_generation_parser,
+    run_generation,
 )
 from vntts.authoring.generation_state import STATE_SCHEMA, STATE_VERSION
 from vntts.game_narrator import narrator_preview_plan
@@ -241,6 +243,88 @@ class OfflineGenerationSessionTest(unittest.TestCase):
 
     def test_per_line_generate_and_repair_share_worker_until_session_exit(self):
         self._check_worker_reuse_during_generation(self.plan)
+
+    def test_retained_generation_reuses_checked_queue_and_refuses_a_replacement(self):
+        for backend in ("moss-tts", "fish-s2-pro"):
+            with self.subTest(backend=backend), TemporaryDirectory() as directory:
+                root = Path(directory)
+                source, plan = generation_inputs(
+                    root, backend=backend, model="model-id"
+                )
+                items = [
+                    queue_item(name, character="Narrator") for name in ("one", "two")
+                ]
+                write_queue(source.queue, items)
+                manifest = write_manifest(source.directory)
+                manifest.write_text(
+                    manifest.read_text().replace("Rhiannon", "Narrator")
+                )
+                source = replace(
+                    source,
+                    voice_manifest=manifest,
+                    voice_manifest_sha256=sha256_file(manifest),
+                    queue_sha256=sha256_file(source.queue),
+                    queue_items=len(items),
+                    ready_items=len(items),
+                    narrator_fallback_roles=(),
+                )
+                renderer = SyntheticRenderer(diagnostics_backend=backend)
+                renderer.name = backend
+                renderer.model_name = plan.synthesis_model
+                renderer.process = RunningProcess()
+                renderer.shutdown = Mock()
+                factory = Mock(return_value=renderer)
+                worker = OfflineGenerationWorker(
+                    backend_factory=factory, retain_isolated_backend=True
+                )
+                source.checked_queue()
+                with (
+                    patch.object(
+                        VoiceGenerationQueue,
+                        "load",
+                        side_effect=AssertionError("reparsed queue"),
+                    ),
+                    patch(
+                        "vntts.pregeneration_generation._load_whisper",
+                        return_value=lambda _: "Exact text",
+                    ),
+                    worker.generation_session(source, plan),
+                ):
+                    for item in items:
+                        result = worker.generate(
+                            source, plan, queue_ids=(item["queue_id"],)
+                        )
+                    self.assertEqual(result.generated, len(items))
+                    saved = result.state.read_bytes()
+                    write_queue(source.queue, list(reversed(items)))
+                    with self.assertRaisesRegex(
+                        OfflineGenerationError, "queue changed"
+                    ):
+                        worker.generate(source, plan, queue_ids=(items[0]["queue_id"],))
+                    self.assertEqual(result.state.read_bytes(), saved)
+                factory.assert_called_once()
+                self.assertEqual(
+                    [request.text for request in renderer.requests],
+                    [item["text"] for item in items],
+                )
+
+    def test_fresh_child_rejects_a_replaced_queue_before_opening_voices(self):
+        source = self.generation_input
+        write_queue(source.queue, [queue_item("original")])
+        source = replace(source, queue_sha256=sha256_file(source.queue))
+        arguments = self.worker._base_arguments(
+            source, self.plan, source.output_directory
+        )
+        parsed = create_generation_parser().parse_args(
+            arguments[arguments.index("generate") :]
+        )
+        self.assertEqual(parsed.expected_queue_sha256, source.queue_sha256)
+        write_queue(source.queue, [queue_item("replacement")])
+        factory = Mock()
+        with self.assertRaisesRegex(BulkGenerationError, "queue changed"):
+            run_generation(parsed, backend_factory=factory)
+        factory.assert_not_called()
+        self.assertFalse(source.output_directory.exists())
 
     def test_fish_generate_and_repair_share_worker_until_session_exit(self):
         plan = replace(self.plan, synthesis_backend="fish-s2-pro")
@@ -908,7 +992,9 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
                 ),
             ):
                 _preflight_generation_authority(inputs)
-                self.assertFalse(_preflight_generation_output(output, inputs.queue))
+                self.assertEqual(
+                    _preflight_generation_output(output), inputs.queue_sha256
+                )
                 result = _load_result(output, inputs)
 
         self.assertEqual((result.generated, result.failed, result.cancelled), (1, 0, 1))

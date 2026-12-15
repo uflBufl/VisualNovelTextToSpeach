@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, Callable
 
 from vntts_artifacts import (
     VoiceGenerationQueue,
-    VoiceGenerationQueueError,
     VoiceGenerationQueueItem,
 )
 from vntts_artifacts.voice_manifest import VoiceManifestEntry
@@ -23,6 +22,7 @@ from vntts.authoring.bulk_generation import (
     BulkGenerationResult,
     FishBatchPrefetch,
     GenerationProgressEvent,
+    GenerationQueueSnapshot,
     audio_event_spoken_projection,
     fish_generation_text,
     is_spoken_queue_item,
@@ -59,7 +59,7 @@ from vntts.authoring.source_reference_bindings import (
 )
 from vntts.cleanup import temporary_directory
 from vntts.cli import print_json
-from vntts.document_identity import file_sha256, sha256_file
+from vntts.document_identity import file_sha256
 from vntts.path_safety import read_regular_bytes
 from vntts.speech_backend_runtime import shutdown_speech_backend
 from vntts.synthesis import SynthesisCancellation
@@ -107,6 +107,7 @@ def _configure_generate_parser(
         "generate", help="Resume typed device-independent generation from a queue"
     )
     generate.add_argument("--queue", type=Path, required=True)
+    generate.add_argument("--expected-queue-sha256", help=argparse.SUPPRESS)
     generate.add_argument("--output", type=Path, required=True)
     generate.add_argument(
         "--workspace",
@@ -364,7 +365,7 @@ def _workspace_generation_controls(
         raise BulkGenerationError(str(error)) from error
 
 
-def _generation_inputs(
+def _generation_voices(
     arguments: argparse.Namespace,
     voice_manifest: Path,
 ) -> tuple[
@@ -373,7 +374,6 @@ def _generation_inputs(
     dict[str, object],
     tuple[VoiceManifestEntry, ...],
     FailureReferenceRuntimeBinding | None,
-    VoiceGenerationQueue,
 ]:
     registry, manifest_sha256, manifest_document, manifest_entries = (
         _load_stable_voice_registry(voice_manifest)
@@ -387,17 +387,12 @@ def _generation_inputs(
         registry = CharacterVoiceRegistry(
             (*registry.unique_voices(), *runtime_binding.voices)
         )
-    try:
-        policy_queue = VoiceGenerationQueue.load(arguments.queue)
-    except VoiceGenerationQueueError as error:
-        raise BulkGenerationError(str(error)) from error
     return (
         registry,
         manifest_sha256,
         manifest_document,
         manifest_entries,
         runtime_binding,
-        policy_queue,
     )
 
 
@@ -610,7 +605,9 @@ def _run_bulk_generation(
     batch_render: bool = False,
     transcribe_fish_batch: Callable[[bytes], str | None] | None = None,
     fish_prefetch: FishBatchPrefetch | None = None,
-    initial_queue: VoiceGenerationQueue | None = None,
+    *,
+    snapshot: GenerationQueueSnapshot,
+    fresh_output: bool,
 ) -> BulkGenerationResult:
     ready = partial(
         _ready_spoken_item,
@@ -626,16 +623,16 @@ def _run_bulk_generation(
     # Stories supplies the exact first group before the isolated worker starts.
     # On resume, wait for the renderer to exclude already completed rows.
     if (
-        initial_queue is not None
+        fresh_output
         and arguments.backend == "fish-s2-pro"
         and arguments.queue_ids
         and fish_prefetch is not None
         and transcribe_fish_batch is not None
-        and initial_queue.metadata.get("language") == "en"
+        and snapshot.queue.metadata.get("language") == "en"
     ):
         items = [
             item
-            for item in initial_queue.items
+            for item in snapshot.queue.items
             if item.queue_id in arguments.queue_ids
             and item.action == "generate"
             and ready(item)
@@ -674,7 +671,7 @@ def _run_bulk_generation(
                 arguments.backend, projection_ids
             )
             return run_bulk_generation(
-                arguments.queue,
+                snapshot,
                 arguments.output,
                 backend,
                 provider=arguments.backend,
@@ -722,17 +719,15 @@ def _run_bulk_generation(
             shutdown_speech_backend(backend, primary_error=primary_error)
 
 
-def _preflight_generation_output(output: Path, queue: Path) -> bool:
-    """Validate saved authority before model startup and report a fresh output."""
+def _preflight_generation_output(output: Path) -> str | None:
+    """Return the saved queue digest before opening a renderer, or None for a fresh run."""
     output = output.expanduser()
     try:
         generation_database.require_registered_output(output)
         path = generation_database.state_path(output)
         if not path.is_file():
-            return True
-        if generation_database.read_progress_queue_sha256(path) != sha256_file(queue):
-            raise ValueError("Generation queue changed; use a new output directory")
-        return False
+            return None
+        return generation_database.read_progress_queue_sha256(path)
     except (OSError, ValueError) as error:
         raise BulkGenerationError(str(error)) from error
 
@@ -740,6 +735,7 @@ def _preflight_generation_output(output: Path, queue: Path) -> bool:
 def run_generation(
     arguments: argparse.Namespace,
     *,
+    checked_queue: Callable[[], VoiceGenerationQueue] | None = None,
     backend_factory: Callable[..., object] | None = None,
     cancellation: SynthesisCancellation = None,
     startup_progress: object = None,
@@ -749,7 +745,17 @@ def run_generation(
     transcribe_fish_batch: Callable[[bytes], str | None] | None = None,
     fish_prefetch: FishBatchPrefetch | None = None,
 ) -> BulkGenerationResult:
-    fresh_output = _preflight_generation_output(arguments.output, arguments.queue)
+    saved_sha256 = _preflight_generation_output(arguments.output)
+    expected_sha256 = arguments.expected_queue_sha256
+    if saved_sha256 is not None and expected_sha256 not in (None, saved_sha256):
+        raise BulkGenerationError(
+            "Generation queue changed; use a new output directory"
+        )
+    snapshot = GenerationQueueSnapshot.capture(
+        arguments.queue,
+        expected_sha256=saved_sha256 if saved_sha256 is not None else expected_sha256,
+        checked_queue=checked_queue,
+    )
     missing_policy = missing_voice_policy(arguments)
     repair_policy = failure_repair_policy(arguments)
     projection_ids = tuple(arguments.audio_event_spoken_projection_queue_ids or ())
@@ -763,10 +769,9 @@ def run_generation(
         manifest_document,
         manifest_entries,
         runtime_binding,
-        policy_queue,
-    ) = _generation_inputs(arguments, voice_manifest)
+    ) = _generation_voices(arguments, voice_manifest)
     queue_overrides = _queue_voice_overrides(
-        manifest_document, manifest_entries, policy_queue, runtime_binding
+        manifest_document, manifest_entries, snapshot.queue, runtime_binding
     )
     control_files, reference_checksums = _generation_control_files(
         arguments,
@@ -780,7 +785,7 @@ def run_generation(
         arguments, registry, control_files, reference_checksums
     )
     synthesis_overrides = narrator_fallback_overrides(
-        policy_queue,
+        snapshot.queue,
         registry,
         registry.resolve(arguments.narrator_character),
         missing_policy,
@@ -808,7 +813,8 @@ def run_generation(
         batch_render,
         transcribe_fish_batch,
         fish_prefetch,
-        initial_queue=policy_queue if fresh_output else None,
+        snapshot=snapshot,
+        fresh_output=saved_sha256 is None,
     )
 
 

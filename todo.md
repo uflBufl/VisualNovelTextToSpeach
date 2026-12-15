@@ -6,7 +6,8 @@
 
 ## Stories generation performance
 
-- [ ] Reuse one verified queue for voice policy and rendering. `cli_generation._generation_inputs` and `bulk_generation._prepare_generation_inputs` both parse the entire queue for every selected group. Reuse `PregenerationInput.checked_queue()` in Stories and capture a single snapshot for standalone CLI calls. Preserve queue identity checks across backend startup and publication. Test replacement during startup, retries and Fish prefetch, then count parses on copied MOSS and Fish stories.
+- [ ] Reuse the parsed voice manifest for recorded voice identities and narrator fallback after checking its digest at backend startup. On copied Fish and MOSS jobs a single selected line triggered three manifest parses. Keep standalone bulk generation working and test a manifest edit during startup.
+- [ ] Hash each distinct voice reference once per control snapshot. The narrator WAV currently appears as both a voice reference and a narrator selection. Keep both roles and validate both expected digests. Check mismatched digests and compare reads on the same stories.
 
 ## Live Reading OCR
 

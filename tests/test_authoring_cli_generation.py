@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from vntts_artifacts.voice_generation_queue import VoiceGenerationQueue
 from vntts_artifacts.voice_manifest import load_voice_manifest
 
 from tests.bulk_generation_fixtures import SyntheticRenderer, queue_item, write_queue
@@ -119,6 +120,8 @@ class AuthoringGenerationCleanupTest(unittest.TestCase):
                         policy,
                         None,
                         progress_observer=observer,
+                        snapshot=Mock(),
+                        fresh_output=False,
                     )
                 self.assertIs(raised.exception, expected)
                 backend.shutdown.assert_called_once_with()
@@ -126,6 +129,73 @@ class AuthoringGenerationCleanupTest(unittest.TestCase):
 
 
 class AuthoringGenerationVoiceInputTest(unittest.TestCase):
+    def test_queue_replacement_cannot_publish_an_attempt_or_start_a_retry(self):
+        for phase in ("startup", "render", "failure"):
+            with self.subTest(phase=phase), TemporaryDirectory() as directory:
+                root = Path(directory)
+                queue = write_queue(
+                    root / "queue.jsonl", [queue_item("one", character="Narrator")]
+                )
+                other = write_queue(
+                    root / "other.jsonl", [queue_item("two", character="Narrator")]
+                )
+                manifest = root / "voices.json"
+                (root / "reference.wav").write_bytes(b"voice")
+                manifest.write_text(
+                    json.dumps(
+                        {
+                            "version": 2,
+                            "voices": [
+                                {
+                                    "character": "Narrator",
+                                    "speaker": "narrator",
+                                    "references": ["reference.wav"],
+                                }
+                            ],
+                        }
+                    )
+                )
+                output = root / "output"
+                args = create_parser().parse_args(
+                    [
+                        "generate",
+                        "--backend",
+                        "moss-tts",
+                        "--queue",
+                        str(queue),
+                        "--voice-manifest",
+                        str(manifest),
+                        "--output",
+                        str(output),
+                    ]
+                )
+
+                def render(_request):
+                    other.replace(queue)
+                    if phase == "failure":
+                        raise RuntimeError("interrupted render")
+
+                renderer = SyntheticRenderer(
+                    inspect_state=render, diagnostics_backend="moss-tts"
+                )
+                renderer.name = "moss-tts"
+
+                def start(*_args, **_kwargs):
+                    if phase == "startup":
+                        other.replace(queue)
+                    return renderer
+
+                with self.assertRaisesRegex(BulkGenerationError, "queue changed"):
+                    run_generation(args, backend_factory=start)
+                state = generation_database.state_path(output)
+                if phase == "startup":
+                    self.assertFalse(state.exists())
+                    self.assertFalse(renderer.requests)
+                else:
+                    self.assertEqual(len(renderer.requests), 1)
+                    self.assertEqual(generation_database.read_state(state)["items"], {})
+                self.assertEqual(list(output.rglob("*.wav")), [])
+
     def test_new_fish_job_starts_whisper_before_worker_and_skips_finished_resume(self):
         for names in (("one",), ("one", "two")):
             with self.subTest(names=names):
@@ -175,16 +245,21 @@ class AuthoringGenerationVoiceInputTest(unittest.TestCase):
                 return renderer
 
             check = Mock(side_effect=[item["text"] for item in items])
-            for _ in range(2):
-                run_generation(
-                    args,
-                    backend_factory=create,
-                    batch_render=True,
-                    transcribe_fish_batch=check,
-                    fish_prefetch=FishBatchPrefetch(
-                        prepare_transcription=lambda: events.append("whisper")
-                    ),
-                )
+            with patch.object(
+                VoiceGenerationQueue, "load", wraps=VoiceGenerationQueue.load
+            ) as parse:
+                for _ in range(2):
+                    parse.reset_mock()
+                    run_generation(
+                        args,
+                        backend_factory=create,
+                        batch_render=True,
+                        transcribe_fish_batch=check,
+                        fish_prefetch=FishBatchPrefetch(
+                            prepare_transcription=lambda: events.append("whisper")
+                        ),
+                    )
+                    parse.assert_called_once()
             self.assertEqual(events, ["whisper", "fish", "fish"])
             self.assertEqual(check.call_count, len(items))
 

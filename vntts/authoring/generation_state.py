@@ -180,6 +180,8 @@ def completed_generation_attempts(result: Mapping[str, object]) -> int:
 
 def load_stable_generation_queue(
     queue_path: str | Path,
+    *,
+    expected_sha256: str | None = None,
 ) -> tuple[VoiceGenerationQueue, str]:
     """Load a queue from one immutable byte snapshot and return its SHA-256."""
     queue_path = Path(queue_path)
@@ -188,6 +190,10 @@ def load_stable_generation_queue(
     except OSError as error:
         raise BulkGenerationError(str(error)) from error
     digest = hashlib.sha256(payload).hexdigest()
+    if expected_sha256 is not None and digest != expected_sha256:
+        raise BulkGenerationError(
+            "Generation queue changed; use a new output directory"
+        )
     return load_generation_queue_snapshot(queue_path, payload), digest
 
 

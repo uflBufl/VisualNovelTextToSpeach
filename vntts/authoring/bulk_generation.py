@@ -289,6 +289,7 @@ from vntts.authoring.terminal_conflict_records import (
 from vntts.authoring.workspace_foundation import (
     load_json_object,
 )
+from vntts.content_revision import SourceSignature, reusable_file_signature
 from vntts.document_identity import file_sha256, sha256_file
 from vntts.fish_batch import (
     FISH_BASE_BATCH_SIZE,
@@ -604,6 +605,7 @@ def _generation_progress_event(
 
 @dataclass(frozen=True)
 class _GenerationExecutionContext:
+    snapshot: GenerationQueueSnapshot
     state_path: Path
     state: JsonDocument
     _items: StateItems
@@ -666,13 +668,77 @@ class _GenerationConfiguration:
     render: GenerationRenderer
 
 
+def _queue_stamp(path: Path) -> SourceSignature | None:
+    try:
+        return reusable_file_signature(path)
+    except OSError as error:
+        raise BulkGenerationSourceChangedError(
+            f"Generation queue is unavailable: {error}"
+        ) from error
+
+
+@dataclass(frozen=True)
+class GenerationQueueSnapshot:
+    """Bind the policy and renderer to the same admitted queue rows."""
+
+    source: Path
+    queue: VoiceGenerationQueue
+    sha256: str
+    _stamp: SourceSignature | None
+
+    @classmethod
+    def capture(
+        cls,
+        path: str | Path,
+        *,
+        expected_sha256: str | None = None,
+        checked_queue: Callable[[], VoiceGenerationQueue] | None = None,
+    ) -> GenerationQueueSnapshot:
+        source = Path(path).expanduser().absolute()
+        stamp = _queue_stamp(source)
+        if checked_queue is None:
+            queue, digest = load_stable_generation_queue(
+                source, expected_sha256=expected_sha256
+            )
+        else:
+            queue = checked_queue()
+            if expected_sha256 is None or queue.path != source.resolve():
+                raise BulkGenerationSourceChangedError(
+                    "Generation queue identity changed"
+                )
+            digest = expected_sha256
+        return cls(source, queue, digest, stamp)
+
+    def assert_current(self, *, verify_digest: bool = False) -> None:
+        # Backend startup can run arbitrary external code. Once admitted, avoid
+        # hashing the full queue for each publication when the file is unchanged.
+        if (
+            not verify_digest
+            and self._stamp is not None
+            and _queue_stamp(self.source) == self._stamp
+        ):
+            return
+        try:
+            current = self.source.resolve()
+        except OSError as error:
+            raise BulkGenerationSourceChangedError(
+                f"Generation queue is unavailable: {error}"
+            ) from error
+        if (
+            current != self.queue.path
+            or file_sha256(current, error_type=BulkGenerationSourceChangedError)
+            != self.sha256
+        ):
+            raise BulkGenerationSourceChangedError(
+                "Generation queue changed during the run"
+            )
+
+
 @dataclass(frozen=True)
 class _GenerationInputs:
-    queue_path: Path
+    snapshot: GenerationQueueSnapshot
     output_argument: Path
     output_directory: Path
-    queue: VoiceGenerationQueue
-    queue_sha256: str
     queue_voice_overrides: dict[str, str]
     selected_queue_ids: set[str] | None
     evidence_directory: Path | None
@@ -696,6 +762,7 @@ class _PreparedGenerationItem:
     synthesis_text_sha256: str
     relative: Path
     destination: Path
+    previous_take: Path | None
     attempts: int
     attempts_by_provider: dict[str, int]
     provider_attempts: int
@@ -1482,12 +1549,14 @@ def _prepare_generation_item(
     ) = _generation_item_voice(run, item)
     synthesis_text = _generation_item_text(run, item, repair_strategy, repair_document)
     instruction = generation_item_instruction(item, run.provider)
-    relative = _audio_relative_path(voice, queue_id)
+    relative, previous = _generation_take_paths(voice, queue_id, existing)
     if run.workspace_output_identity is not None:
         _assert_workspace_output_identity(
             run.output_argument, run.workspace_output_identity
         )
-    destination = _within(run.output_directory, relative, "Generated WAV")
+    destination = (
+        _within(run.output_directory, relative.parent, "Generated WAV") / relative.name
+    )
     destination.parent.mkdir(parents=True, exist_ok=True)
     if destination.exists():
         _archive_interrupted_artifact(run.output_directory, destination)
@@ -1515,6 +1584,7 @@ def _prepare_generation_item(
         ).hexdigest(),
         relative=relative,
         destination=destination,
+        previous_take=destination.with_name(previous.name) if previous else None,
         attempts=attempts,
         attempts_by_provider=attempts_by_provider,
         provider_attempts=provider_attempts,
@@ -1557,6 +1627,15 @@ def _next_generation_request(
         instruction=generation_item_instruction(candidate, run.provider),
         queue_id_sha256=hashlib.sha256(candidate.queue_id.encode()).hexdigest(),
     )
+
+
+def _archive_replaced_take(
+    run: _GenerationExecutionContext, plan: _PreparedGenerationItem
+) -> None:
+    if plan.previous_take is not None:
+        if plan.previous_take.exists():
+            _archive_interrupted_artifact(run.output_directory, plan.previous_take)
+        plan.previous_take = None
 
 
 def _store_successful_generation_attempt(
@@ -1642,6 +1721,7 @@ def _store_successful_generation_attempt(
         changed_items=(plan.queue_id,),
         controls_unchanged=run.progress_callback is None,
     )
+    _archive_replaced_take(run, plan)
     remove_failed_audio(run.output_directory, plan.queue_id)
 
 
@@ -1734,6 +1814,21 @@ def _store_failed_generation_attempt(
     is_cancelled = (
         completion is SynthesisCompletion.CANCELLED or request.cancellation_requested()
     )
+    if (
+        is_cancelled
+        and run.items.get(plan.queue_id, {}).get("review_status") == "pending_review"
+    ):
+        partial.unlink(missing_ok=True)
+        run.state["active"] = None
+        write_generation_state(
+            run.state_path,
+            run.state,
+            changed_items=(),
+            controls_unchanged=run.progress_callback is None,
+        )
+        return _GenerationFailureResult(
+            last_error=str(error), cancelled=True, captured_silence_failure=None
+        )
     if (
         not is_cancelled
         and run.provider == "fish-s2-pro"
@@ -1835,6 +1930,7 @@ def _store_failed_generation_attempt(
             changed_items=(plan.queue_id,),
             controls_unchanged=run.progress_callback is None,
         )
+    _archive_replaced_take(run, plan)
     if not is_cancelled and "path" not in failure_audio:
         remove_failed_audio(run.output_directory, plan.queue_id)
     captured: _CapturedSilenceFailure | None = None
@@ -2302,6 +2398,7 @@ def _render_and_publish_generation_attempt(
     if attempt.request.cancellation_requested():
         raise BulkGenerationError("Generation cancelled by user")
     run.lease.assert_owned()
+    run.snapshot.assert_current()
     with measure_generation_phase("wav-store"):
         stored = run.audio_store.put(
             final_key or "wav-" + file_sha256,
@@ -2400,6 +2497,7 @@ def _execute_generation_item(
                 raise
             try:
                 run.lease.assert_owned()
+                run.snapshot.assert_current()
             except BulkGenerationError:
                 attempt.partial.unlink(missing_ok=True)
                 raise
@@ -2800,7 +2898,7 @@ def _silence_failure_evidence_directory(
 
 
 def _prepare_generation_inputs(
-    queue_path: str | Path,
+    queue_path: str | Path | GenerationQueueSnapshot,
     output_directory: str | Path,
     *,
     workspace_output_identity: object,
@@ -2811,12 +2909,16 @@ def _prepare_generation_inputs(
     silence_failure_evidence: object,
     configuration: _GenerationConfiguration,
 ) -> _GenerationInputs:
-    queue_path = Path(queue_path).expanduser().resolve()
     output_argument = Path(output_directory).expanduser()
     if workspace_output_identity is not None:
         _assert_workspace_output_identity(output_argument, workspace_output_identity)
     output_directory = output_argument.resolve()
-    queue, queue_sha256 = _load_stable_queue(queue_path)
+    if isinstance(queue_path, GenerationQueueSnapshot):
+        snapshot = queue_path
+        snapshot.assert_current(verify_digest=True)
+    else:
+        snapshot = GenerationQueueSnapshot.capture(queue_path)
+    queue = snapshot.queue
     for item in queue.items:
         generation_item_instruction(item, configuration.provider)
     queue_voice_overrides = _validated_queue_voice_overrides(
@@ -2845,11 +2947,9 @@ def _prepare_generation_inputs(
             "Regenerating existing outcomes requires explicit queue IDs or characters"
         )
     return _GenerationInputs(
-        queue_path,
+        snapshot,
         output_argument,
         output_directory,
-        queue,
-        queue_sha256,
         queue_voice_overrides,
         selected_queue_ids,
         evidence_directory,
@@ -2857,7 +2957,7 @@ def _prepare_generation_inputs(
 
 
 def run_bulk_generation(
-    queue_path: str | Path,
+    queue_path: str | Path | GenerationQueueSnapshot,
     output_directory: str | Path,
     backend: object,
     *,
@@ -2940,11 +3040,8 @@ def run_bulk_generation(
         silence_failure_evidence=silence_failure_evidence,
         configuration=configuration,
     )
-    queue_path = inputs.queue_path
     output_argument = inputs.output_argument
     output_directory = inputs.output_directory
-    queue = inputs.queue
-    queue_sha256 = inputs.queue_sha256
     queue_voice_overrides = inputs.queue_voice_overrides
     selected_queue_ids = inputs.selected_queue_ids
     evidence_directory = inputs.evidence_directory
@@ -2989,7 +3086,7 @@ def run_bulk_generation(
 
     return _run_generation_execution(
         output_directory=output_directory,
-        queue_sha256=queue_sha256,
+        snapshot=inputs.snapshot,
         process_checker=process_checker,
         workspace_output_identity=workspace_output_identity,
         output_argument=output_argument,
@@ -2997,12 +3094,10 @@ def run_bulk_generation(
         audio_store=SharedAudioStore(
             audio_store_directory or output_directory.parent / "audio-store"
         ),
-        queue=queue,
         repair_policy=repair_policy,
         selected_queue_ids=selected_queue_ids,
         provenance_sha256=provenance_sha256,
         control_records=control_records,
-        queue_path=queue_path,
         include_prefer_source=include_prefer_source,
         include_characters=include_characters,
         item_filter=item_filter,
@@ -3039,18 +3134,16 @@ def run_bulk_generation(
 def _run_generation_execution(
     *,
     output_directory: Path,
-    queue_sha256: str,
+    snapshot: GenerationQueueSnapshot,
     process_checker: Callable[[object], bool] | None,
     workspace_output_identity: object,
     output_argument: Path,
     state_path: Path,
     audio_store: SharedAudioStore,
-    queue: VoiceGenerationQueue,
     repair_policy: FailureRepairPolicy,
     selected_queue_ids: set[str] | None,
     provenance_sha256: str,
     control_records: list[JsonDocument],
-    queue_path: Path,
     include_prefer_source: bool,
     include_characters: Sequence[str] | None,
     item_filter: Callable[[VoiceGenerationQueueItem], bool] | None,
@@ -3081,6 +3174,8 @@ def _run_generation_execution(
     transcribe_fish_batch: Callable[[bytes], str | None] | None,
     fish_prefetch: FishBatchPrefetch | None,
 ) -> BulkGenerationResult:
+    queue = snapshot.queue
+    queue_sha256 = snapshot.sha256
     with (
         _GenerationLease(
             output_directory,
@@ -3140,6 +3235,7 @@ def _run_generation_execution(
                 upcoming = []
         execution = _execute_generation_candidates(
             _GenerationExecutionContext(
+                snapshot=snapshot,
                 state_path=state_path,
                 state=state,
                 _items=_state_items(state),
@@ -3186,7 +3282,7 @@ def _run_generation_execution(
             upcoming=upcoming,
         )
         return _finalize_generation_run(
-            queue_path=queue_path,
+            queue_path=queue.path,
             queue_sha256=queue_sha256,
             workspace_output_identity=workspace_output_identity,
             output_argument=output_argument,
@@ -3437,13 +3533,15 @@ def reconcile_generation_cancellation(
         identity = witness.output.stat()
         if (identity.st_dev, identity.st_ino) != witness.directory_identity:
             raise BulkGenerationError("Cancelled generation output identity changed")
-        queue, queue_sha256 = load_stable_generation_queue(witness.queue)
-        if queue_sha256 != witness.queue_sha256:
-            raise BulkGenerationError("Cancelled generation queue changed")
+        snapshot = GenerationQueueSnapshot.capture(
+            witness.queue, expected_sha256=witness.queue_sha256
+        )
         state_path = generation_state_path(witness.output)
-        state = load_generation_state(state_path, witness.queue)
+        state = load_generation_state_from_snapshot(
+            state_path, snapshot.queue, snapshot.sha256
+        )
         lease.assert_owned()
-        _assert_sources_unchanged(witness.queue, witness.queue_sha256, ())
+        snapshot.assert_current(verify_digest=True)
         active = state.get("active")
         if _is_json_document(active):
             if active.get("generation_owner_pid") != process.pid:
@@ -3454,7 +3552,7 @@ def reconcile_generation_cancellation(
             _reconcile_interrupted_attempt(
                 state_path,
                 state,
-                queue,
+                snapshot.queue,
                 cancellation={
                     "owner_pid": process.pid,
                     "owner_started_at": witness.lease["process_started_at"],
@@ -3476,7 +3574,6 @@ def _archive_cancelled_attempt_audio(
     existing: JsonDocument,
 ) -> None:
     if active.get("phase") != "retrying" and existing.get("status") not in {
-        "generated",
         "approved",
         "live_fallback",
         "omitted",
@@ -3484,11 +3581,10 @@ def _archive_cancelled_attempt_audio(
         voice = _generation_text(
             active.get("synthesis_voice_character"), "Cancelled synthesis voice"
         )
-        audio = _within(
-            output,
-            _audio_relative_path(voice, queue_id),
-            "Cancelled audio",
-        )
+        relative, previous = _generation_take_paths(voice, queue_id, existing)
+        if existing.get("status") == "generated" and previous is None:
+            return
+        audio = _within(output, relative.parent, "Cancelled audio") / relative.name
         for artifact in (audio.with_suffix(".partial.wav"), audio):
             if artifact.exists() or artifact.is_symlink():
                 _archive_interrupted_artifact(output, artifact)
@@ -3902,10 +3998,21 @@ def _audio_relative_path(voice: str, queue_id: str) -> Path:
     return Path("audio") / voice_slug / f"{digest}.wav"
 
 
+def _generation_take_paths(
+    voice: str, queue_id: str, existing: JsonDocument
+) -> tuple[Path, Path | None]:
+    """Keep the live WAV in place until the replacement state commits."""
+    audio = _audio_relative_path(voice, queue_id)
+    if existing.get("review_status") == "pending_review":
+        retake = audio.with_suffix(".retake.wav")
+        if existing.get("path") == audio.as_posix():
+            return retake, audio
+        if existing.get("path") == retake.as_posix():
+            return audio, retake
+    return audio, None
+
+
 _archive_interrupted_artifact = archive_interrupted_artifact
-
-
-_load_stable_queue = load_stable_generation_queue
 
 
 def snapshot_generation_control_files(
@@ -3985,22 +4092,6 @@ def _stored_control(control: _GenerationControl) -> dict[str, object]:
     return record
 
 
-def _assert_sources_unchanged(
-    queue_path: Path, queue_sha256: str, controls: Sequence[_GenerationControl]
-) -> None:
-    try:
-        current_queue = sha256_file(queue_path)
-    except OSError as error:
-        raise BulkGenerationSourceChangedError(
-            f"Generation queue became unreadable during the run: {error}"
-        ) from error
-    if current_queue != queue_sha256:
-        raise BulkGenerationSourceChangedError(
-            "Generation queue changed during the run; state was not published"
-        )
-    _assert_control_files_unchanged(controls)
-
-
 def _assert_workspace_output_identity(
     output_directory: str | Path, identity: object
 ) -> None:
@@ -4030,21 +4121,6 @@ def _assert_workspace_output_identity(
         raise BulkGenerationSourceChangedError(
             "Workspace output directory identity changed"
         )
-
-
-@measure_generation_phase("controls-validation")
-def _assert_control_files_unchanged(controls: Sequence[_GenerationControl]) -> None:
-    for control in controls:
-        try:
-            digest = sha256_control_path(control["path"])
-        except (BulkGenerationError, OSError) as error:
-            raise BulkGenerationSourceChangedError(
-                f"Generation control {control['role']!r} became unreadable: {error}"
-            ) from error
-        if digest != control["sha256"]:
-            raise BulkGenerationSourceChangedError(
-                f"Generation control {control['role']!r} changed during the run"
-            )
 
 
 def _load_json(path: str | Path, description: str) -> dict[str, object]:

@@ -475,11 +475,12 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                     ),
                     patch.object(
                         bulk_module,
-                        "_assert_sources_unchanged",
-                        side_effect=AssertionError(
-                            "Admitted inputs must not be rehashed"
-                        ),
+                        "reusable_file_signature",
+                        return_value=(1, 2, 3, 4, 5, 6),
                     ),
+                    patch.object(
+                        bulk_module, "file_sha256", wraps=bulk_module.file_sha256
+                    ) as hash_file,
                 ):
                     result = self.run_generation(
                         queue, output, SyntheticRenderer(), **options
@@ -489,6 +490,10 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                 self.assertEqual(validate_state.call_count, 1)
                 self.assertEqual(read_state.call_count, 1)
                 self.assertEqual(hash_control.call_count, 1)
+                self.assertEqual(
+                    [call.args[0] for call in hash_file.call_args_list],
+                    [control.resolve()],
+                )
 
     def test_progress_observer_receives_detached_active_and_committed_retry_deltas(
         self,
@@ -1379,6 +1384,135 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                     capture(result.state, selection)
                 self.assertTrue(captured)
                 self.assertEqual(result.state.read_bytes(), original)
+
+    def test_queue_change_before_publication_preserves_the_pending_take(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            item = queue_item()
+            queue = write_queue(root / "queue.jsonl", [item])
+            output = root / "output"
+            original = queue.read_bytes()
+            result = self.run_generation(queue, output, SyntheticRenderer())
+            previous = load_generation_state(result.state, queue)["items"][
+                item["queue_id"]
+            ]
+            audio = output / previous["path"]
+
+            def replace_queue(state):
+                if (state.get("active") or {}).get("phase") == "publishing":
+                    queue.write_bytes(original + b" ")
+
+            with self.assertRaisesRegex(BulkGenerationError, "queue changed"):
+                self.run_generation(
+                    queue,
+                    output,
+                    SyntheticRenderer(pcm=audio_samples() * 0.5),
+                    regenerate_existing=True,
+                    include_queue_ids=(item["queue_id"],),
+                    progress_callback=replace_queue,
+                )
+            self.assertEqual(sha256_file(audio), previous["file_sha256"])
+            queue.write_bytes(original)
+            resumed = self.run_generation(queue, output, SyntheticRenderer())
+            self.assertEqual(resumed.skipped_existing, 1)
+            self.assertEqual(
+                load_generation_state(result.state, queue)["items"][item["queue_id"]],
+                previous,
+            )
+
+    def test_unreliable_file_signature_requires_a_digest_before_publication(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            queue = write_queue(root / "queue.jsonl", [queue_item()])
+            original = queue.read_bytes()
+            edited = original.replace(b"Synthetic Game", b"SYnthetic Game")
+            self.assertNotEqual(edited, original)
+            info = queue.stat()
+
+            def edit_queue(state):
+                if (state.get("active") or {}).get("phase") == "publishing":
+                    queue.write_bytes(edited)
+                    os.utime(queue, ns=(info.st_atime_ns, info.st_mtime_ns))
+
+            with (
+                patch.object(bulk_module, "reusable_file_signature", return_value=None),
+                self.assertRaisesRegex(BulkGenerationError, "queue changed"),
+            ):
+                self.run_generation(
+                    queue,
+                    root / "output",
+                    SyntheticRenderer(),
+                    progress_callback=edit_queue,
+                )
+            self.assertFalse(list((root / "output").rglob("*.wav")))
+
+    def test_cancelled_or_uncommitted_retake_keeps_previous_audio(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            item = queue_item()
+            queue = write_queue(root / "queue.jsonl", [item])
+            output = root / "output"
+            result = self.run_generation(queue, output, SyntheticRenderer())
+            previous = load_generation_state(result.state, queue)["items"][
+                item["queue_id"]
+            ]
+            options = dict(
+                regenerate_existing=True, include_queue_ids=(item["queue_id"],)
+            )
+            cancelled = self.run_generation(
+                queue,
+                output,
+                SyntheticRenderer([SynthesisCompletion.CANCELLED]),
+                **options,
+            )
+            self.assertTrue(cancelled.cancelled)
+            self.assertEqual(
+                load_generation_state(result.state, queue)["items"][item["queue_id"]],
+                previous,
+            )
+
+            write = bulk_module.write_generation_state
+
+            def reject_retake(path, state, **kwargs):
+                if (
+                    state["active"] is None
+                    and state["items"][item["queue_id"]] != previous
+                ):
+                    raise OSError("retake commit failed")
+                return write(path, state, **kwargs)
+
+            with (
+                patch.object(
+                    bulk_module, "write_generation_state", side_effect=reject_retake
+                ),
+                self.assertRaisesRegex(OSError, "retake commit failed"),
+            ):
+                self.run_generation(
+                    queue,
+                    output,
+                    SyntheticRenderer(pcm=audio_samples() * 0.5),
+                    **options,
+                )
+            self.assertEqual(
+                load_generation_state(result.state, queue)["items"][item["queue_id"]],
+                previous,
+            )
+
+            for scale in (0.6, 0.7):
+                self.run_generation(
+                    queue,
+                    output,
+                    SyntheticRenderer(pcm=audio_samples() * scale),
+                    **options,
+                )
+                current = load_generation_state(result.state, queue)["items"][
+                    item["queue_id"]
+                ]
+                self.assertNotEqual(current["file_sha256"], previous["file_sha256"])
+                self.assertEqual(
+                    list((output / "audio").rglob("*.wav")), [output / current["path"]]
+                )
+                previous = current
 
     def test_explicit_regeneration_replaces_only_pending_review_audio(self):
         with TemporaryDirectory() as directory:
