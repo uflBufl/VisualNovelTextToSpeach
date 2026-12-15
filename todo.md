@@ -199,6 +199,8 @@ Evidence: `vntts-support (31).zip` and diagnostic session
 
 ## Investigate intermittent macOS Qt test crash
 
+For a new Darwin SIGSEGV, keep the full failure bundle and native report. On the failing revision run `uv run python -m scripts.reduce_unittest_crash <bundle>` to narrow the order. Reproduce the same native stack and establish a deterministic lifetime regression before changing runtime ownership.
+
 - [ ] Isolate the first-process SIGSEGV in `test_fresh_install_player_journey_survives_restart`. Run with `PYTHONFAULTHANDLER=1` to capture the button callback entering `QSvgRenderer`. Compare its `PySide::SignalManager::retrieveMetaObject` frame with the Stories menu crash and narrow the trigger before changing icon ownership. Verify the fix against the reproducer and the restart journey.
 
 - [ ] If the Stories menu SIGSEGV recurs with Qt-created actions, capture the order, native stack and wrapper type at the first failure. Bisect the audition retry, failed automatic update and index choice during discovery with worker-thread GC after each test. Distinguish the failing call from the former `Sbk_QAction_Init` stack before changing lifetime handling.
