@@ -9,6 +9,7 @@ import numpy as np
 
 from tests.pregeneration_fixtures import clean_wav_bytes
 from tests.voice_manifest_fixtures import write_player_candidate_manifest
+from vntts.content_revision import source_signature
 from vntts.pregeneration_voices import PLAYER_VOICE_CANDIDATES_FIELD, ReferenceRanking
 from vntts.reference_selection import study, typicality_scores, unit_embedding
 
@@ -82,6 +83,7 @@ class ReferenceTypicalityTest(unittest.TestCase):
             validated_player_voice_candidates,
         )
         from vntts.reference_selection import make_reference_selector
+        from vntts.voices import read_voice_reference_bytes
 
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -107,30 +109,49 @@ class ReferenceTypicalityTest(unittest.TestCase):
                 manifest, speech_backend="moss-tts"
             )
             facts = _VoiceReferenceFacts()
-            for voice in catalog[0].unique_voices():
-                for reference in voice.references:
-                    facts.reference(voice, reference)
-            with (
-                patch(
-                    "vntts.reference_selection.validated_player_voice_candidates",
-                    side_effect=AssertionError("The planner already admitted catalog"),
-                ),
-                patch(
-                    "vntts.pregeneration_voices.read_voice_reference_bytes",
-                    side_effect=AssertionError("Reuse the planner's reference facts"),
-                ),
-            ):
-                selector = make_reference_selector(
-                    manifest,
-                    speech_backend="moss-tts",
-                    catalog=catalog,
-                    reference_facts=facts,
-                )
-                self.assertEqual(selector("Rhiannon"), expected)
-                self.assertEqual(selector("rhiannon"), expected)
-                rejected.write_bytes(clean_wav_bytes(amplitude=0.1))
-                with self.assertRaisesRegex(ValueError, "Reference changed"):
-                    selector("Rhiannon")
+            signature = "vntts.pregeneration_voices.reusable_file_signature"
+            with patch(signature, new=source_signature):
+                for voice in catalog[0].unique_voices():
+                    for reference in voice.references:
+                        facts.reference(voice, reference)
+
+            for reusable in (True, False):
+                with (
+                    self.subTest(reusable=reusable),
+                    patch(
+                        signature,
+                        side_effect=source_signature if reusable else None,
+                        return_value=None,
+                    ),
+                    patch(
+                        "vntts.pregeneration_voices.read_voice_reference_bytes",
+                        wraps=read_voice_reference_bytes,
+                    ) as read_reference,
+                    patch(
+                        "vntts.reference_selection.validated_player_voice_candidates",
+                        side_effect=AssertionError(
+                            "The planner already admitted catalog"
+                        ),
+                    ),
+                ):
+                    selector = make_reference_selector(
+                        manifest,
+                        speech_backend="moss-tts",
+                        catalog=catalog,
+                        reference_facts=facts,
+                    )
+                    self.assertEqual(selector("Rhiannon"), expected)
+                    self.assertEqual(selector("rhiannon"), expected)
+                    if reusable:
+                        read_reference.assert_not_called()
+                    else:
+                        self.assertTrue(read_reference.called)
+                    replacement = rejected.with_suffix(".new")
+                    replacement.write_bytes(clean_wav_bytes(amplitude=0.1))
+                    replacement.replace(rejected)
+                    with self.assertRaisesRegex(ValueError, "Reference changed"):
+                        selector("Rhiannon")
+                    rejected.write_bytes(bad)
 
     def test_runtime_selector_reads_managed_references_once(self):
         from vntts.pregeneration_voices import (

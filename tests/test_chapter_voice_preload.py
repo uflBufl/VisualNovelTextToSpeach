@@ -320,7 +320,8 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                 ),
             ):
                 catalog = ChapterVoicePreloader.load_optional(path)
-                self.assertEqual(tuple(catalog.dialogue), tuple(indexed.dialogue))
+                with catalog.store.catalog:
+                    self.assertEqual(tuple(catalog.dialogue), tuple(indexed.dialogue))
         for preloader in (projected, indexed):
             self.assertIsNone(
                 preloader.line_for_id("test:opening").episode_start_chapter

@@ -1559,10 +1559,11 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 previous = discover_prepared_audio(game_pack=pack)
                 previous.sources[0].preloader.store.catalog.close()
                 refreshed = discover_prepared_audio(game_pack=pack, previous=previous)
-                self.assertIsNot(
-                    refreshed.sources[0].preloader, previous.sources[0].preloader
-                )
-                self.assertTrue(refreshed.preloader.has_dialogue)
+                with refreshed.sources[0].preloader.store.catalog:
+                    self.assertIsNot(
+                        refreshed.sources[0].preloader, previous.sources[0].preloader
+                    )
+                    self.assertTrue(refreshed.preloader.has_dialogue)
 
     def test_hot_refresh_does_not_readmit_changed_metadata_by_restamping_it(self):
         with TemporaryDirectory() as temporary:

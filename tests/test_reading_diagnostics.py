@@ -16,6 +16,8 @@ from vntts.reading_diagnostics import (  # noqa: E402
     DiagnosticSessionEntry,
     ReadingDiagnosticSession,
     SavedDiagnosticSession,
+    _session_report,
+    _write_json,
     arm_audio_worker_recording,
     delete_saved_diagnostic_session,
     finish_audio_worker_recording,
@@ -327,47 +329,48 @@ class ReadingDiagnosticSessionTest(unittest.TestCase):
             "status": "recording",
             "captures": [{"directory": "game-audio"}],
         }
+        source_written = threading.Event()
+        error_written = threading.Event()
+
+        def observe_publication(path, document):
+            _write_json(path, document)
+            if path.name == "sources.json" and document["entries"]:
+                source_written.set()
+            if path.name == "session.json" and document.get("error_type"):
+                error_written.set()
+
+        self.enterContext(patch("vntts.reading_diagnostics_analysis.analyze_session"))
         with (
             patch(
                 "vntts.reading_diagnostics.NativeDiagnosticRecording",
                 return_value=recorder,
             ),
-            patch("vntts.reading_diagnostics_analysis.analyze_session"),
+            patch("vntts.reading_diagnostics._write_json", observe_publication),
         ):
             session = self.session(seconds=3600, target={"pid": 50})
             source = self.root / "source.wav"
             source.write_bytes(b"admitted PCM")
             digest = hashlib.sha256(source.read_bytes()).hexdigest()
             retain_diagnostic_source("line-one", source, digest)
-            for _ in range(250):
-                manifest = session.directory / "sources.json"
-                if manifest.exists() and json.loads(manifest.read_text()).get(
-                    "entries"
-                ):
-                    break
-                threading.Event().wait(0.01)
+            self.assertTrue(source_written.wait(3))
+            manifest = session.directory / "sources.json"
             self.assertEqual(
                 json.loads(manifest.read_text())["entries"][0]["audio_sha256"], digest
             )
             self.assertFalse(session.finished.is_set())
-            report = json.loads((session.directory / "session.json").read_text())
+            report = _session_report(session.directory)
             self.assertEqual(
                 report["recording"]["captures"][0]["directory"], "game-audio"
             )
             self.assertEqual(report["owner"]["pid"], os.getpid())
-            retain_diagnostic_source("missing", self.root / "gone.wav", "f" * 64)
             recorder.report.return_value = {
                 "status": "recording",
                 "captures": [{"directory": "new-worker"}],
             }
-            for _ in range(250):
-                report = json.loads((session.directory / "session.json").read_text())
-                if (
-                    report.get("error_type")
-                    and report["recording"]["captures"][0]["directory"] == "new-worker"
-                ):
-                    break
-                threading.Event().wait(0.01)
+            retain_diagnostic_source("missing", self.root / "gone.wav", "f" * 64)
+            self.assertTrue(error_written.wait(3))
+            self.assertFalse(session.finished.is_set())
+            report = _session_report(session.directory)
             self.assertEqual(
                 report["recording"]["captures"][0]["directory"], "new-worker"
             )

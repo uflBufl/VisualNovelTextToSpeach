@@ -36,6 +36,8 @@ if TYPE_CHECKING:
     from vntts.support import GenerationTimelineLog
 
 _active: "ReadingDiagnosticSession | None" = None
+# Windows cannot replace a report while the desktop history reader has it open.
+_session_report_lock = Lock()
 _dead_owners_seen: dict[tuple[int, float], float] = {}
 
 
@@ -405,10 +407,11 @@ def _session_report(directory: Path) -> dict[str, object]:
     if directory.is_symlink() or not directory.is_dir():
         raise ValueError("Diagnostic session directory is unsafe")
     metadata = directory / "session.json"
-    if metadata.is_symlink():
-        raise ValueError("Diagnostic metadata contains a symlink")
-    with open_regular_binary(metadata) as source:
-        payload = source.read(65537)
+    with _session_report_lock:
+        if metadata.is_symlink():
+            raise ValueError("Diagnostic metadata contains a symlink")
+        with open_regular_binary(metadata) as source:
+            payload = source.read(65537)
     if len(payload) > 65536:
         raise ValueError("Diagnostic metadata exceeds its size limit")
     report = json.loads(payload)
@@ -960,7 +963,8 @@ class ReadingDiagnosticSession:
         report = self.status()
         if self.recording:
             report["recording"] = self.recording.report()
-        _write_json(self.directory / "session.json", report)
+        with _session_report_lock:
+            _write_json(self.directory / "session.json", report)
 
     def _retain_sources(self) -> None:
         directory = self.directory / "sources"
