@@ -2510,10 +2510,7 @@ def _render_stories(
         create_missing_voice_reuse_review_fixture,
     )
     from tests.terminal_conflict_fixtures import create_terminal_conflict_review
-    from vntts.app import (
-        build_story_match_recovery_prompt,
-        build_unknown_speaker_prompt,
-    )
+    from vntts.app import build_story_match_recovery_prompt
     from vntts.asset_ui import AssetManagerDialog
     from vntts.authoring.failure_reference_audit import publish_failure_reference_audit
     from vntts.authoring.failure_reference_audit_ui import FailureReferenceAuditDialog
@@ -2563,6 +2560,7 @@ def _render_stories(
     from vntts.profiles_ui import GameProfilesDialog
     from vntts.readiness_ui import ReadinessDialog
     from vntts.settings import AppSettings
+    from vntts.speaker_mapping_ui import SpeakerPrompt
     from vntts.voice_library import VoiceLibrary
 
     app = _configure_catalog_application()
@@ -3154,7 +3152,7 @@ def _render_stories(
 
     def unknown_speaker_prompt(*, long_name: bool = False) -> QMessageBox:
         speaker = "The Keeper of the Moonlit Observatory" if long_name else "Selone"
-        prompt, _choose, _continue, _cancel = build_unknown_speaker_prompt(speaker)
+        prompt = SpeakerPrompt(speaker)
         if long_name:
             font = prompt.font()
             font.setPointSize(font.pointSize() + 3)

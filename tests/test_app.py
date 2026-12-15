@@ -60,7 +60,6 @@ from vntts.app import (  # noqa: E402
     TrayApplication,
     _OnboardingCaptureRequest,
     build_story_match_recovery_prompt,
-    build_unknown_speaker_prompt,
     create_application_icon,
     main,
 )
@@ -128,6 +127,7 @@ from vntts.settings import (  # noqa: E402
     preserve_loaded_runtime_settings,
     settings_schema_version,
 )
+from vntts.speaker_mapping_ui import SpeakerPrompt  # noqa: E402
 from vntts.storage_ui import StorageDialog  # noqa: E402
 from vntts.text_detection import StoryTextModelRequired  # noqa: E402
 from vntts.versioned_json import (  # noqa: E402
@@ -1280,7 +1280,7 @@ class TrayApplicationTest(unittest.TestCase):
             tray_application.assets_action.text(),
             "Voice libraries...",
         )
-        self.assertTrue(tray_application.speaker_mapping_action.isVisible())
+        self.assertTrue(tray_application.speaker_mapping.action.isVisible())
         self.assertEqual(
             tray_application.voice_preview_action.text(),
             "Choose narrator voice...",
@@ -3338,7 +3338,7 @@ class TrayApplicationTest(unittest.TestCase):
                     tray._apply_controller_action_state()
                     for control in (
                         tray.voice_preview_action,
-                        tray.speaker_mapping_action,
+                        tray.speaker_mapping.action,
                         tray.dashboard.narrator_voice_button,
                     ):
                         self.assertEqual(control.isEnabled(), allowed)
@@ -4181,72 +4181,71 @@ class TrayApplicationTest(unittest.TestCase):
 
         with (
             patch.object(tray_application.tray, "showMessage") as notification,
-            patch("vntts.app.configure_floating_window") as configure_window,
+            patch(
+                "vntts.speaker_mapping_ui.configure_floating_window"
+            ) as configure_window,
             patch("vntts.app.sys.platform", "darwin"),
         ):
-            tray_application.pending_unknown_speaker = "Selone"
-            tray_application.speaker_mapping_action.setText(
-                "Manage voice for Selone..."
-            )
-            tray_application._finish_unknown_speaker_mapping(
+            tray_application.speaker_mapping.offer("Selone")
+            tray_application.speaker_mapping.finish(
                 "Selone", resolved=False, resume_live=True
             )
             self.application.processEvents()
             self.application.processEvents()
 
-        self.assertTrue(tray_application.speaker_mapping_action.isVisible())
+        self.assertTrue(tray_application.speaker_mapping.action.isVisible())
         self.assertEqual(
-            tray_application.speaker_mapping_action.text(), "Manage voice for Selone..."
+            tray_application.speaker_mapping.action.text(), "Manage voice for Selone..."
         )
         notification.assert_not_called()
         self.assertIsInstance(
-            tray_application.unknown_speaker_prompt,
+            tray_application.speaker_mapping.prompt,
             QMessageBox,
         )
-        self.assertIsNone(tray_application.unknown_speaker_prompt.parent())
+        self.assertIsNone(tray_application.speaker_mapping.prompt.parent())
         self.assertIn(
             "Selone",
-            tray_application.unknown_speaker_prompt.text(),
+            tray_application.speaker_mapping.prompt.text(),
         )
         self.assertIn(
             "Live reading is paused for voice editing",
-            tray_application.unknown_speaker_prompt.informativeText(),
+            tray_application.speaker_mapping.prompt.informativeText(),
         )
         self.assertTrue(
-            tray_application.unknown_speaker_prompt.testAttribute(
+            tray_application.speaker_mapping.prompt.testAttribute(
                 Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow
             )
         )
         configure_window.assert_called_once_with(
-            tray_application.unknown_speaker_prompt
+            tray_application.speaker_mapping.prompt
         )
         self.assertEqual(
-            tray_application.unknown_speaker_continue_button.text(),
+            tray_application.speaker_mapping.prompt.continue_button.text(),
             "Resume with narrator",
         )
         self.assertEqual(
-            tray_application.unknown_speaker_choose_button.text(),
+            tray_application.speaker_mapping.prompt.choose_button.text(),
             "Choose and save voice...",
         )
         self.assertEqual(
-            tray_application.unknown_speaker_cancel_button.text(),
+            tray_application.speaker_mapping.prompt.cancel_button.text(),
             "Keep reading paused",
         )
         self.assertEqual(
-            tray_application.unknown_speaker_prompt.buttonRole(
-                tray_application.unknown_speaker_choose_button
+            tray_application.speaker_mapping.prompt.buttonRole(
+                tray_application.speaker_mapping.prompt.choose_button
             ),
             QMessageBox.ButtonRole.AcceptRole,
         )
         self.assertIs(
-            tray_application.unknown_speaker_prompt.defaultButton(),
-            tray_application.unknown_speaker_choose_button,
+            tray_application.speaker_mapping.prompt.defaultButton(),
+            tray_application.speaker_mapping.prompt.choose_button,
         )
         self.assertIs(
-            tray_application.unknown_speaker_prompt.escapeButton(),
-            tray_application.unknown_speaker_cancel_button,
+            tray_application.speaker_mapping.prompt.escapeButton(),
+            tray_application.speaker_mapping.prompt.cancel_button,
         )
-        tray_application.unknown_speaker_continue_button.click()
+        tray_application.speaker_mapping.prompt.continue_button.click()
         self.application.processEvents()
         controller.allow_narrator_fallback.assert_called_once_with("Selone")
         tray_application.shutdown()
@@ -4258,15 +4257,118 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(),
             controller_factory=Mock(return_value=controller),
         )
-        tray._finish_unknown_speaker_mapping("Selone", resolved=False, resume_live=True)
+        tray.speaker_mapping.offer("Selone")
+        tray.speaker_mapping.finish("Selone", resolved=False, resume_live=True)
         self.application.processEvents()
-        tray.unknown_speaker_prompt.reject()
+        tray.speaker_mapping.prompt.reject()
         self.application.processEvents()
         controller.toggle_live.assert_not_called()
-        self.assertEqual(tray.pending_unknown_speaker, "Selone")
-        self.assertFalse(tray.resume_live_after_unknown_mapping)
+        self.assertEqual(tray.speaker_mapping.queue.current, "Selone")
+        self.assertIsNone(tray.speaker_mapping.prompt)
         self.assertIn("remains paused after voice editing", tray.status_action.text())
         tray.shutdown()
+
+    def test_speaker_choice_is_revoked_before_its_queued_callback(self):
+        for button in ("choose_button", "continue_button"):
+            for interrupt in (
+                "emergency_stop",
+                "_request_stop_reading",
+                "_begin_controller_lifecycle",
+                "shutdown",
+            ):
+                with self.subTest(button=button, interrupt=interrupt):
+                    tray, controller, _pool = self._cold_reading_tray()
+                    self.addCleanup(tray.shutdown)
+                    tray.live_stop_runner.thread_pool = ImmediateTaskPool()
+                    mapping = tray.speaker_mapping
+                    mapping.offer("Selone")
+                    mapping.offer("Hotelier")
+                    mapping.finish("Selone", resolved=False, resume_live=True)
+                    self.application.processEvents()
+                    with patch.object(tray, "open_voice_previews") as voices:
+                        getattr(mapping.prompt, button).click()
+                        getattr(tray, interrupt)()
+                        self.application.processEvents()
+                        voices.assert_not_called()
+                    controller.allow_narrator_fallback.assert_not_called()
+                    controller.toggle_live.assert_not_called()
+                    self.assertIsNone(mapping.prompt)
+                    self.assertEqual(
+                        mapping.queue.pending,
+                        () if interrupt == "shutdown" else ("Selone", "Hotelier"),
+                    )
+
+    def test_stop_during_speaker_menu_update_revokes_the_next_action(self):
+        for queued in (False, True):
+            with self.subTest(queued=queued):
+                tray, controller, _pool = self._cold_reading_tray()
+                self.addCleanup(tray.shutdown)
+                mapping = tray.speaker_mapping
+                mapping.offer("Selone")
+                if queued:
+                    mapping.offer("Hotelier")
+                mapping.finish("Selone", resolved=False, resume_live=True)
+                self.application.processEvents()
+
+                def stop():
+                    mapping.action.changed.disconnect(stop)
+                    tray.emergency_stop()
+
+                mapping.action.changed.connect(stop)
+                with patch.object(tray, "toggle_live") as resume:
+                    mapping.prompt.continue_button.click()
+                    self.application.processEvents()
+                    self.application.processEvents()
+                    resume.assert_not_called()
+                controller.emergency_stop.assert_called_once_with()
+                controller.allow_narrator_fallback.assert_called_once_with("Selone")
+                self.assertIsNone(mapping.prompt)
+                self.assertEqual(mapping.queue.pending, ("Hotelier",) if queued else ())
+
+    def test_new_prompt_for_same_speaker_does_not_inherit_the_previous_choice(self):
+        tray, controller, _pool = self._cold_reading_tray()
+        self.addCleanup(tray.shutdown)
+        mapping = tray.speaker_mapping
+        mapping.offer("Selone")
+        mapping.finish("Selone", resolved=False, resume_live=True)
+        self.application.processEvents()
+        first = mapping.prompt
+        first.continue_button.click()
+        tray.emergency_stop()
+        mapping.finish("Selone", resolved=False, resume_live=True)
+        self.application.processEvents()
+        controller.allow_narrator_fallback.assert_not_called()
+        self.assertIsNot(mapping.prompt, first)
+        with patch.object(tray, "open_voice_previews") as voices:
+            mapping.prompt.choose_button.click()
+            voices.assert_not_called()
+            self.application.processEvents()
+            voices.assert_called_once_with(
+                character="Selone", resume_live=True, recovery=True
+            )
+
+    def test_speaker_menu_takes_over_queued_or_visible_prompt(self):
+        for visible in (False, True):
+            with self.subTest(visible=visible):
+                tray, controller, _pool = self._cold_reading_tray()
+                self.addCleanup(tray.shutdown)
+                mapping = tray.speaker_mapping
+                mapping.offer("Selone")
+                mapping.offer("Hotelier")
+                mapping.finish("Selone", resolved=False, resume_live=True)
+                if visible:
+                    self.application.processEvents()
+                    self.assertIsNotNone(mapping.prompt)
+                with patch.object(tray, "open_voice_previews") as voices:
+                    mapping.action.trigger()
+                    self.application.processEvents()
+                    voices.assert_called_once_with(
+                        character="Selone", resume_live=True, recovery=True
+                    )
+                self.assertIsNone(mapping.prompt)
+                self.assertEqual(mapping.queue.pending, ("Selone", "Hotelier"))
+                controller.allow_narrator_fallback.assert_not_called()
+                controller.toggle_live.assert_not_called()
 
     def test_unknown_speaker_notice_is_nonmodal_for_live_and_read_once(self):
         for running in (False, True):
@@ -4283,10 +4385,13 @@ class TrayApplicationTest(unittest.TestCase):
                 tray_application.signals.unknown_speaker.emit("Hotelier")
                 self.application.processEvents()
 
-                self.assertIsNone(tray_application.unknown_speaker_prompt)
-                self.assertEqual(tray_application.pending_unknown_speaker, "Selone")
+                self.assertIsNone(tray_application.speaker_mapping.prompt)
                 self.assertEqual(
-                    list(tray_application._queued_unknown_speakers), ["Hotelier"]
+                    tray_application.speaker_mapping.queue.current, "Selone"
+                )
+                self.assertEqual(
+                    tray_application.speaker_mapping.queue.pending,
+                    ("Selone", "Hotelier"),
                 )
                 self.assertIn(
                     "Using the narrator for Hotelier",
@@ -4311,11 +4416,11 @@ class TrayApplicationTest(unittest.TestCase):
         controller.emergency_stop.side_effect = lambda: setattr(
             controller, "is_live_running", False
         )
-        tray.pending_unknown_speaker = "Selone"
+        tray.speaker_mapping.offer("Selone")
         pool = ManualThreadPool()
         tray.live_stop_runner.thread_pool = pool
         with patch.object(tray, "open_voice_previews") as voices:
-            tray.open_speaker_mapping()
+            tray.speaker_mapping.open()
             pool.run_next()
             self.assertFalse(controller.is_live_running)
             controller.toggle_live()
@@ -4335,14 +4440,14 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(),
             controller_factory=Mock(return_value=controller),
         )
-        tray_application.pending_unknown_speaker = "Selone"
+        tray_application.speaker_mapping.offer("Selone")
         dialog = Mock()
 
         with (
             patch("vntts.app.GameNarratorDialog", return_value=dialog) as factory,
             patch.object(tray_application.dashboard, "embed_narrator"),
         ):
-            tray_application.open_speaker_mapping()
+            tray_application.speaker_mapping.open()
 
         factory.assert_called_once_with(
             tray_application.settings,
@@ -4354,8 +4459,8 @@ class TrayApplicationTest(unittest.TestCase):
         )
         dialog.set_voice_context.assert_called_once_with(character="Selone")
         dialog.set_recovery_context.assert_called_once_with("Selone", resume_live=False)
-        self.assertEqual(tray_application.pending_unknown_speaker, "Selone")
-        self.assertEqual(tray_application.voice_editor.speaker, "Selone")
+        self.assertEqual(tray_application.speaker_mapping.queue.current, "Selone")
+        self.assertEqual(tray_application.voice_editor.current.speaker, "Selone")
         tray_application.voice_editor.current = None
         tray_application.shutdown()
 
@@ -5825,7 +5930,8 @@ class TrayApplicationTest(unittest.TestCase):
                 ),
             ),
         ):
-            tray_application._open_pending_speaker_mapping("Selone")
+            tray_application.speaker_mapping.offer("Selone")
+            tray_application.speaker_mapping.open()
             self.wait_until(lambda: tray_application.narrator_dialog is dialog)
             self.assertFalse(controller.is_live_running)
             self.finish_voice_editor(tray_application, QDialog.DialogCode.Accepted)
@@ -5838,8 +5944,8 @@ class TrayApplicationTest(unittest.TestCase):
         controller.wait_for_reading.assert_called_once_with(
             timeout_seconds=5.0, include_speech=True
         )
-        self.assertFalse(tray_application.resume_live_after_unknown_mapping)
-        self.assertIsNone(tray_application.pending_unknown_speaker)
+        self.assertIsNone(tray_application.speaker_mapping.prompt)
+        self.assertIsNone(tray_application.speaker_mapping.queue.current)
         tray_application.shutdown()
 
     def test_saved_voice_resumes_only_after_runtime_apply(self):
@@ -5870,9 +5976,9 @@ class TrayApplicationTest(unittest.TestCase):
                 tray.voice_editor.attach(
                     dialog, initial=tray.settings, speaker="Selone", resume_live=True
                 )
-                tray.pending_unknown_speaker = "Selone"
+                tray.speaker_mapping.offer("Selone")
                 if queued:
-                    tray._queued_unknown_speakers.append("Hotelier")
+                    tray.speaker_mapping.offer("Hotelier")
                 with (
                     patch.object(tray.dashboard, "remove_narrator"),
                     patch.object(tray, "_save_settings_candidate"),
@@ -5881,25 +5987,67 @@ class TrayApplicationTest(unittest.TestCase):
                     self.finish_voice_editor(tray, QDialog.DialogCode.Accepted)
                 self.assertTrue(tray.configuration_runner.active)
                 self.application.processEvents()
-                self.assertIsNone(tray.unknown_speaker_prompt)
+                self.assertIsNone(tray.speaker_mapping.prompt)
                 controller.toggle_live.assert_not_called()
                 pool.run_next()
                 self.application.processEvents()
                 self.application.processEvents()
                 self.assertFalse(tray.lifecycle.busy)
                 if queued:
-                    self.assertIsNotNone(tray.unknown_speaker_prompt)
-                    self.assertEqual(tray.pending_unknown_speaker, "Hotelier")
+                    self.assertIsNotNone(tray.speaker_mapping.prompt)
+                    self.assertEqual(tray.speaker_mapping.queue.current, "Hotelier")
                     controller.toggle_live.assert_not_called()
-                    tray.unknown_speaker_continue_button.click()
+                    tray.speaker_mapping.prompt.continue_button.click()
                     self.application.processEvents()
                 self.assertTrue(controller.is_live_running)
                 controller.toggle_live.assert_called_once_with()
                 tray.shutdown()
 
+    def test_stop_while_closing_voice_editor_prevents_recovery_after_close(self):
+        for result in (QDialog.DialogCode.Accepted, QDialog.DialogCode.Rejected):
+            with self.subTest(result=result):
+                tray, controller, pool = self._cold_reading_tray()
+                self.addCleanup(tray.shutdown)
+                tray.configuration_runner.thread_pool = pool
+                mapping = tray.speaker_mapping
+                mapping.offer("Selone")
+                mapping.offer("Hotelier")
+                dialog = Mock(result_settings=tray.settings)
+                tray.voice_editor.attach(
+                    dialog, initial=tray.settings, speaker="Selone", resume_live=True
+                )
+                tray._apply_controller_action_state()
+
+                def stop_on_enable(enabled):
+                    if enabled:
+                        mapping.action.enabledChanged.disconnect(stop_on_enable)
+                        tray.emergency_stop()
+
+                mapping.action.enabledChanged.connect(stop_on_enable)
+                with (
+                    patch.object(tray.dashboard, "remove_narrator"),
+                    patch.object(tray, "_save_settings_candidate"),
+                    patch.object(tray, "_sync_active_profile", return_value=True),
+                ):
+                    self.finish_voice_editor(tray, result)
+                    controller.emergency_stop.assert_called_once_with()
+                    if result == QDialog.DialogCode.Accepted:
+                        pool.run_next()
+                    self.application.processEvents()
+                    self.application.processEvents()
+                self.assertIsNone(mapping.prompt)
+                controller.toggle_live.assert_not_called()
+                expected = (
+                    ("Hotelier",)
+                    if result == QDialog.DialogCode.Accepted
+                    else ("Selone", "Hotelier")
+                )
+                self.assertEqual(mapping.queue.pending, expected)
+
     def test_saved_voice_never_resumes_after_interrupted_runtime_apply(self):
         for interruption in (
             "error",
+            "stop-while-enabling-controls",
             "cancel_configuration_apply",
             "_begin_controller_lifecycle",
             "_request_stop_reading",
@@ -5922,8 +6070,8 @@ class TrayApplicationTest(unittest.TestCase):
                 tray.voice_editor.attach(
                     dialog, initial=tray.settings, speaker="Selone", resume_live=True
                 )
-                tray.pending_unknown_speaker = "Selone"
-                tray._queued_unknown_speakers.append("Hotelier")
+                tray.speaker_mapping.offer("Selone")
+                tray.speaker_mapping.offer("Hotelier")
                 with (
                     patch.object(tray.dashboard, "remove_narrator"),
                     patch.object(tray, "_save_settings_candidate"),
@@ -5934,15 +6082,31 @@ class TrayApplicationTest(unittest.TestCase):
                     self.finish_voice_editor(tray, QDialog.DialogCode.Accepted)
                     if interruption == "error":
                         controller.start.side_effect = RuntimeError("reload failed")
+                    elif interruption == "stop-while-enabling-controls":
+
+                        def stop_on_enable(enabled):
+                            if enabled:
+                                tray.speaker_mapping.action.enabledChanged.disconnect(
+                                    stop_on_enable
+                                )
+                                tray.emergency_stop()
+
+                        tray.speaker_mapping.action.enabledChanged.connect(
+                            stop_on_enable
+                        )
                     else:
                         getattr(tray, interruption)()
                     pool.run_next()
                     self.application.processEvents()
                     self.application.processEvents()
+                    if interruption == "stop-while-enabling-controls":
+                        controller.emergency_stop.assert_called_once_with()
                 controller.toggle_live.assert_not_called()
-                self.assertIsNone(tray.unknown_speaker_prompt)
-                self.assertEqual(tray.pending_unknown_speaker, "Selone")
-                self.assertEqual(list(tray._queued_unknown_speakers), ["Hotelier"])
+                self.assertIsNone(tray.speaker_mapping.prompt)
+                self.assertEqual(tray.speaker_mapping.queue.current, "Selone")
+                self.assertEqual(
+                    tray.speaker_mapping.queue.pending, ("Selone", "Hotelier")
+                )
                 tray.shutdown()
 
     def test_failed_voice_save_does_not_resume_live_reading(self):
@@ -5981,7 +6145,7 @@ class TrayApplicationTest(unittest.TestCase):
                 )
                 reload.assert_not_called()
                 controller.toggle_live.assert_not_called()
-                self.assertIsNone(tray.unknown_speaker_prompt)
+                self.assertIsNone(tray.speaker_mapping.prompt)
                 tray.shutdown()
 
     def test_missing_narrator_result_does_not_save_settings(self):
@@ -6008,24 +6172,25 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(),
             controller_factory=Mock(return_value=controller),
         )
-        tray_application.resume_live_after_unknown_mapping = True
+        tray_application.speaker_mapping.offer("Selone")
+        tray_application.speaker_mapping.finish(
+            "Selone", resolved=False, resume_live=True
+        )
         dialog = Mock()
 
         with (
             patch("vntts.app.GameNarratorDialog", return_value=dialog),
             patch.object(tray_application.dashboard, "embed_narrator"),
             patch.object(tray_application.dashboard, "remove_narrator"),
-            patch.object(tray_application, "_show_unknown_speaker_prompt") as prompt,
         ):
-            tray_application._open_pending_speaker_mapping("Selone")
-            self.assertTrue(tray_application.resume_live_after_unknown_mapping)
+            tray_application.speaker_mapping.open()
+            self.assertTrue(tray_application.voice_editor.current.resume_live)
             self.finish_voice_editor(tray_application, QDialog.DialogCode.Rejected)
             self.application.processEvents()
 
         controller.toggle_live.assert_not_called()
-        prompt.assert_called_once_with("Selone")
-        self.assertEqual(tray_application.pending_unknown_speaker, "Selone")
-        self.assertTrue(tray_application.resume_live_after_unknown_mapping)
+        self.assertIn("Selone", tray_application.speaker_mapping.prompt.text())
+        self.assertEqual(tray_application.speaker_mapping.queue.current, "Selone")
         tray_application.shutdown()
 
     def test_optional_voice_mapping_never_opens_paused_recovery(self):
@@ -6039,8 +6204,8 @@ class TrayApplicationTest(unittest.TestCase):
                 )
                 dialog = Mock(result_settings=tray.settings)
                 dialog.voice_library.binding.return_value = Mock()
-                tray.offer_speaker_mapping("Selone")
-                tray.offer_speaker_mapping("Hotelier")
+                tray.speaker_mapping.offer("Selone")
+                tray.speaker_mapping.offer("Hotelier")
                 with (
                     patch("vntts.app.GameNarratorDialog", return_value=dialog),
                     patch.object(tray.dashboard, "embed_narrator"),
@@ -6054,9 +6219,9 @@ class TrayApplicationTest(unittest.TestCase):
                             after_apply() if after_apply is not None else None
                         ),
                     ),
-                    patch.object(tray, "_show_unknown_speaker_prompt") as prompt,
+                    patch("vntts.speaker_mapping_ui.SpeakerPrompt") as prompt,
                 ):
-                    tray.open_speaker_mapping()
+                    tray.speaker_mapping.open()
                     dialog.set_recovery_context.assert_called_once_with(
                         "Selone", resume_live=False
                     )
@@ -6070,13 +6235,14 @@ class TrayApplicationTest(unittest.TestCase):
                 prompt.assert_not_called()
                 controller.toggle_live.assert_not_called()
                 self.assertEqual(
-                    tray.pending_unknown_speaker, "Hotelier" if accepted else "Selone"
+                    tray.speaker_mapping.queue.current,
+                    "Hotelier" if accepted else "Selone",
                 )
                 self.assertEqual(
-                    list(tray._queued_unknown_speakers),
-                    [] if accepted else ["Hotelier"],
+                    tray.speaker_mapping.queue.pending,
+                    ("Hotelier",) if accepted else ("Selone", "Hotelier"),
                 )
-                self.assertFalse(tray.resume_live_after_unknown_mapping)
+                self.assertIsNone(tray.speaker_mapping.prompt)
                 tray.shutdown()
 
     def test_stop_or_lifecycle_cancels_queued_voice_recovery(self):
@@ -6091,16 +6257,14 @@ class TrayApplicationTest(unittest.TestCase):
                     AppSettings(),
                     controller_factory=Mock(return_value=Mock(is_live_running=False)),
                 )
-                tray._finish_unknown_speaker_mapping(
-                    "Selone", resolved=False, resume_live=True
-                )
+                tray.speaker_mapping.offer("Selone")
+                tray.speaker_mapping.finish("Selone", resolved=False, resume_live=True)
                 with patch.object(tray.live_stop_runner, "start"):
                     getattr(tray, interrupt)()
-                with patch("vntts.app.build_unknown_speaker_prompt") as build_prompt:
+                with patch("vntts.speaker_mapping_ui.SpeakerPrompt") as build_prompt:
                     self.application.processEvents()
                 build_prompt.assert_not_called()
-                self.assertFalse(tray.resume_live_after_unknown_mapping)
-                self.assertIsNone(tray.unknown_speaker_prompt)
+                self.assertIsNone(tray.speaker_mapping.prompt)
                 tray.shutdown()
 
     def test_second_unknown_speaker_waits_for_active_mapping(self):
@@ -6110,7 +6274,10 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(),
             controller_factory=Mock(return_value=controller),
         )
-        tray_application.resume_live_after_unknown_mapping = True
+        tray_application.speaker_mapping.offer("Selone")
+        tray_application.speaker_mapping.finish(
+            "Selone", resolved=False, resume_live=True
+        )
         dialog = Mock(result_settings=tray_application.settings)
         dialog.voice_library.binding.return_value = Mock()
 
@@ -6127,19 +6294,17 @@ class TrayApplicationTest(unittest.TestCase):
                     after_apply() if after_apply is not None else None
                 ),
             ),
-            patch.object(tray_application, "_show_unknown_speaker_prompt") as prompt,
         ):
-            tray_application._open_pending_speaker_mapping("Selone")
-            tray_application.offer_speaker_mapping("Hotelier")
-            self.assertEqual(tray_application.pending_unknown_speaker, "Selone")
+            tray_application.speaker_mapping.open()
+            tray_application.speaker_mapping.offer("Hotelier")
+            self.assertEqual(tray_application.speaker_mapping.queue.current, "Selone")
             self.finish_voice_editor(tray_application, QDialog.DialogCode.Accepted)
             self.application.processEvents()
 
         controller.toggle_live.assert_not_called()
-        prompt.assert_called_once_with("Hotelier")
-        self.assertEqual(tray_application.pending_unknown_speaker, "Hotelier")
-        self.assertFalse(tray_application._queued_unknown_speakers)
-        self.assertTrue(tray_application.resume_live_after_unknown_mapping)
+        self.assertIn("Hotelier", tray_application.speaker_mapping.prompt.text())
+        self.assertEqual(tray_application.speaker_mapping.queue.current, "Hotelier")
+        self.assertEqual(tray_application.speaker_mapping.queue.pending, ("Hotelier",))
         tray_application.shutdown()
 
     def test_queued_unknown_speaker_prompt_cannot_reopen_during_shutdown(self):
@@ -6150,19 +6315,20 @@ class TrayApplicationTest(unittest.TestCase):
                     AppSettings(),
                     controller_factory=Mock(return_value=Mock(is_live_running=False)),
                 )
+                tray.speaker_mapping.offer("Selone")
                 if resolved:
-                    tray._queued_unknown_speakers.append("Hotelier")
-                tray._finish_unknown_speaker_mapping(
-                    "Selone", resolved=resolved, resume_live=False
+                    tray.speaker_mapping.offer("Hotelier")
+                tray.speaker_mapping.finish(
+                    "Selone", resolved=resolved, resume_live=True
                 )
                 tray.shutdown()
                 with patch(
-                    "vntts.app.build_unknown_speaker_prompt",
-                    wraps=build_unknown_speaker_prompt,
+                    "vntts.speaker_mapping_ui.SpeakerPrompt",
+                    wraps=SpeakerPrompt,
                 ) as build_prompt:
                     self.application.processEvents()
                 build_prompt.assert_not_called()
-                self.assertIsNone(tray.unknown_speaker_prompt)
+                self.assertIsNone(tray.speaker_mapping.prompt)
 
     def test_duplicate_unknown_speaker_is_ignored_while_mapping_is_open(self):
         controller = Mock(is_live_running=False)
@@ -6174,15 +6340,12 @@ class TrayApplicationTest(unittest.TestCase):
         tray_application.voice_editor.attach(
             Mock(), initial=tray_application.settings, speaker="Selone"
         )
-        tray_application.pending_unknown_speaker = "Selone"
-        tray_application.resume_live_after_unknown_mapping = True
-
-        with patch.object(tray_application, "_show_unknown_speaker_prompt") as prompt:
-            tray_application.offer_speaker_mapping("SELONE")
+        tray_application.speaker_mapping.offer("Selone")
+        with patch("vntts.speaker_mapping_ui.SpeakerPrompt") as prompt:
+            tray_application.speaker_mapping.offer("SELONE")
 
         prompt.assert_not_called()
-        self.assertEqual(tray_application.pending_unknown_speaker, "Selone")
-        self.assertTrue(tray_application.resume_live_after_unknown_mapping)
+        self.assertEqual(tray_application.speaker_mapping.queue.current, "Selone")
         tray_application.shutdown()
 
     def test_narrator_choice_resumes_live_after_cancelled_voice_mapping(self):
@@ -6201,15 +6364,20 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=controller),
         )
         tray_application.set_ready(True)
-        tray_application.resume_live_after_unknown_mapping = True
-
-        tray_application._continue_unknown_with_narrator("Selone")
+        tray_application.speaker_mapping.offer("Selone")
+        tray_application.speaker_mapping.finish(
+            "Selone", resolved=False, resume_live=True
+        )
+        self.application.processEvents()
+        tray_application.speaker_mapping.prompt.continue_button.click()
+        controller.allow_narrator_fallback.assert_not_called()
+        self.application.processEvents()
 
         controller.allow_narrator_fallback.assert_called_once_with("Selone")
         controller.unresolved_live_speakers.assert_called_once_with()
         controller.toggle_live.assert_called_once_with()
         self.assertTrue(controller.is_live_running)
-        self.assertFalse(tray_application.resume_live_after_unknown_mapping)
+        self.assertIsNone(tray_application.speaker_mapping.prompt)
         tray_application.shutdown()
 
     def test_macos_tray_icon_is_a_distinct_adaptive_mask(self):
@@ -12226,6 +12394,18 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertTrue(tray.lifecycle.busy)
         schedule.assert_not_called()
         controller.toggle_live.assert_not_called()
+
+    def test_stop_from_ready_signal_revokes_already_consumed_autostart(self):
+        tray, _controller, _pool = self._cold_reading_tray()
+        self.addCleanup(tray.shutdown)
+        tray.lifecycle.reading_start = ReadingStart(
+            tray._begin_controller_lifecycle(), start_live=True
+        )
+        tray.signals.ready_changed.connect(lambda _ready: tray.emergency_stop())
+        with patch.object(tray, "toggle_live") as start:
+            tray._initial_start_finished(True, None)
+            start.assert_not_called()
+        self.assertFalse(tray.lifecycle.busy)
 
     def test_initial_start_completion_preserves_nested_start_intent(self):
         tray, _controller, _pool = self._cold_reading_tray()

@@ -295,7 +295,7 @@ class ConfigurationApplyMixin:
             self.signals.hotkeys_requested.emit()
         if pending.success_status is not None:
             self.set_status(pending.success_status)
-        if pending.after_apply is not None and self.lifecycle.may_continue(
+        if pending.after_apply is not None and self.lifecycle.may_resume(
             pending.generation
         ):
             pending.after_apply()

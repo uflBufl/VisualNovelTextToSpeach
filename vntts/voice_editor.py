@@ -78,10 +78,6 @@ class VoiceEditorController:
     def dialog(self) -> GameNarratorDialog | None:
         return self.current.dialog if self.current else None
 
-    @property
-    def speaker(self) -> str | None:
-        return self.current.speaker if self.current else None
-
     def attach(
         self,
         dialog: GameNarratorDialog,
@@ -92,6 +88,7 @@ class VoiceEditorController:
         speaker: str | None = None,
     ) -> VoiceEditorSession:
         tray = self.tray
+        tray.speaker_mapping.cancel_recovery()
         self._reopen = None
         self.current = session = VoiceEditorSession(
             dialog=dialog,
@@ -287,13 +284,14 @@ class VoiceEditorController:
         # Consume this session before any UI work can deliver another signal.
         self.current = None
         tray = self.tray
+        token = tray.lifecycle.continuation_token
         tray._apply_controller_action_state()
         accepted = result == QDialog.DialogCode.Accepted
         if tray.lifecycle.closing or discard:
             self._reopen = None
             if accepted:
                 self._rollback(session.dialog)
-            tray._finish_unknown_speaker_mapping(
+            tray.speaker_mapping.finish(
                 session.speaker, resolved=False, resume_live=False
             )
             self._detach(session, return_to_stories=False)
@@ -312,13 +310,16 @@ class VoiceEditorController:
                 and session.speaker
                 and session.dialog.voice_library.binding(session.speaker) is not None
             )
-            finish_mapping = partial(
-                self.finish_mapping,
-                session.speaker,
-                resolved=resolved,
-                resume_live=session.resume_live,
-            )
-            wait_for_apply = saved and bool(session.speaker or session.resume_live)
+            speaker, resume = session.speaker, session.resume_live
+
+            def finish_mapping() -> None:
+                tray.speaker_mapping.finish(
+                    speaker,
+                    resolved=resolved,
+                    resume_live=resume and token is tray.lifecycle.continuation_token,
+                )
+
+            wait_for_apply = saved and bool(speaker or resume)
             if saved:
                 tray._reload_game_narrator(
                     after_apply=finish_mapping if wait_for_apply else None
@@ -342,18 +343,3 @@ class VoiceEditorController:
                 tray.dashboard.show_stories()
         tray.dashboard.remove_narrator(session.dialog)
         session.dialog.deleteLater()
-
-    def finish_mapping(
-        self, speaker: str | None, *, resolved: bool, resume_live: bool
-    ) -> None:
-        tray = self.tray
-        resume = tray._finish_unknown_speaker_mapping(
-            speaker, resolved=resolved, resume_live=resume_live
-        )
-        if (
-            resume
-            and self.current is None
-            and tray.lifecycle.accepting_actions
-            and not tray.controller.is_live_running
-        ):
-            tray.toggle_live()

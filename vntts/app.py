@@ -1,7 +1,6 @@
 import argparse
 import logging
 import sys
-from collections import deque
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict, dataclass
@@ -56,7 +55,6 @@ from PySide6.QtGui import (
     QPixmap,
 )
 from PySide6.QtWidgets import (
-    QAbstractButton,
     QApplication,
     QCheckBox,
     QComboBox,
@@ -119,7 +117,6 @@ from vntts.dashboard_ui import (
     CompactController,
     ControlDashboard,
     RuntimeControlState,
-    configure_floating_window,
 )
 from vntts.data_folder import (
     apply_pending_data_folder_move,
@@ -240,6 +237,7 @@ from vntts.settings import (
     user_preferences,
 )
 from vntts.settings_navigation import SettingsNavigation
+from vntts.speaker_mapping_ui import SpeakerMappingController
 from vntts.speech_backend import default_moss_tts_model
 from vntts.speech_presentation import (
     playback_labels,
@@ -282,10 +280,7 @@ from vntts.voice_editor import VoiceEditorController
 from vntts.voice_library import (
     VoiceLibrary,
 )
-from vntts.voices import (
-    find_default_voice_manifest,
-    normalize_character_name,
-)
+from vntts.voices import find_default_voice_manifest
 from vntts.window_capture import (
     WindowAmbiguousError,
     WindowCaptureError,
@@ -382,46 +377,6 @@ class AppSignals(QObject):
     live_requested = Signal()
     unknown_speaker = Signal(str)
     preparation_line = Signal(object, object, bool, str, str)
-
-
-def build_unknown_speaker_prompt(
-    speaker: str,
-) -> tuple[QMessageBox, QPushButton, QPushButton, QPushButton]:
-    """Build the shared unknown-speaker recovery prompt."""
-    prompt = QMessageBox()
-    prompt.setWindowModality(Qt.WindowModality.NonModal)
-    prompt.setWindowFlag(Qt.WindowType.Tool, True)
-    prompt.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
-    if sys.platform == "darwin":
-        prompt.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
-    prompt.setIcon(QMessageBox.Icon.Warning)
-    prompt.setWindowTitle("Voice needed")
-    prompt.setText(f"{speaker} has no assigned voice.")
-    prompt.setInformativeText(
-        "Live reading is paused for voice editing. Choose and save a voice, "
-        f"or resume reading with the narrator for {speaker} this session."
-    )
-    choose = prompt.addButton(
-        "Choose and save voice...", QMessageBox.ButtonRole.AcceptRole
-    )
-    continue_button = prompt.addButton(
-        "Resume with narrator",
-        QMessageBox.ButtonRole.ActionRole,
-    )
-    cancel_button = prompt.addButton(
-        "Keep reading paused",
-        QMessageBox.ButtonRole.RejectRole,
-    )
-    assert choose is not None
-    assert continue_button is not None
-    assert cancel_button is not None
-    set_action_icon(choose, "settings")
-    set_action_icon(continue_button, "play")
-    set_action_icon(cancel_button, "pause")
-    prompt.setDefaultButton(choose)
-    prompt.setEscapeButton(cancel_button)
-    prompt.setProperty("vntts_unknown_speaker", speaker)
-    return prompt, choose, continue_button, cancel_button
 
 
 def build_story_match_recovery_prompt(
@@ -2213,13 +2168,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.support_dialog: SupportCenterDialog | None = None
         self.voice_editor = VoiceEditorController(self)
         self._voices_landing_session: VoiceAuditionSession | None = None
-        self.unknown_speaker_prompt: QMessageBox | None = None
-        self.unknown_speaker_choose_button: QPushButton | None = None
-        self.unknown_speaker_continue_button: QPushButton | None = None
-        self.unknown_speaker_cancel_button: QPushButton | None = None
-        self.pending_unknown_speaker: str | None = None
-        self._queued_unknown_speakers: deque[str] = deque()
-        self.resume_live_after_unknown_mapping = False
+        self.speaker_mapping = SpeakerMappingController(self)
         self.onboarding_cancel_event = Event()
         self._calibration_visibility: CaptureWindowVisibility | None = None
         self._calibration_cancelled = Event()
@@ -2273,7 +2222,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.assets_action = QAction("Voice libraries...", self)
         self.moss_runtime_action = QAction("Load OpenMOSS", self)
         self.voice_preview_action = QAction("Choose narrator voice...", self)
-        self.speaker_mapping_action = QAction("Manage character voices...", self)
         self.history_action = QAction("History...", self)
         self.support_action = QAction("Support and logs", self)
         self.macos_permissions_action = QAction("macOS permissions...", self)
@@ -2301,7 +2249,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             (self.assets_action, "download"),
             (self.moss_runtime_action, "audio-lines"),
             (self.voice_preview_action, "audio-lines"),
-            (self.speaker_mapping_action, "settings"),
+            (self.speaker_mapping.action, "settings"),
             (self.history_action, "list"),
             (self.support_action, "circle-help"),
             (self.macos_permissions_action, "key-round"),
@@ -2355,7 +2303,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.setup_menu.addAction(self.assets_action)
         self.setup_menu.addAction(self.moss_runtime_action)
         self.setup_menu.addAction(self.voice_preview_action)
-        self.setup_menu.addAction(self.speaker_mapping_action)
+        self.setup_menu.addAction(self.speaker_mapping.action)
         self.setup_menu.addSeparator()
         self.setup_menu.addAction(self.corrections_action)
         self.setup_menu.addAction(self.ocr_review_action)
@@ -2403,7 +2351,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.assets_action.triggered.connect(self.open_assets)
         self.moss_runtime_action.triggered.connect(self.toggle_moss_runtime)
         self.voice_preview_action.triggered.connect(self.open_voice_previews)
-        self.speaker_mapping_action.triggered.connect(self.open_speaker_mapping)
         self.history_action.triggered.connect(self.open_history)
         self.support_action.triggered.connect(self.open_support_center)
         self.macos_permissions_action.triggered.connect(self.open_macos_permissions)
@@ -2445,7 +2392,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.signals.live_requested.connect(
             self.toggle_live, Qt.ConnectionType.QueuedConnection
         )
-        self.signals.unknown_speaker.connect(self.offer_speaker_mapping)
+        self.signals.unknown_speaker.connect(self.speaker_mapping.offer)
         self.signals.preparation_line.connect(
             self._forward_preparation_line, Qt.ConnectionType.QueuedConnection
         )
@@ -2601,7 +2548,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             and selected.identity == window.identity
         ):
             return
-        self.resume_live_after_unknown_mapping = False
+        self.speaker_mapping.cancel_recovery()
         self.voice_editor.cancel_resume()
         self._cancel_live_scope()
         self.voice_auditions.suspend()
@@ -3350,7 +3297,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 self._set_reading_status("Reading is ready. Select Start reading.")
             if (
                 start_live
-                and self.lifecycle.may_continue(generation)
+                and self.lifecycle.may_resume(generation)
                 and not self.controller.is_live_running
             ):
                 self.toggle_live(window_checked=True)
@@ -3401,11 +3348,17 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.signals.ready_changed.emit(ready)
         if not ready or not self.lifecycle.may_continue(start.generation):
             return
-        if settings is not None and not start.start_live:
+        if settings is not None and not (
+            start.start_live and self.lifecycle.may_resume(start.generation)
+        ):
             self._set_reading_status("Reading is ready. Select Start reading.")
         if self.hotkey_listener is None:
             self.schedule_hotkeys()
-        if start.start_live and not self.controller.is_live_running:
+        if (
+            start.start_live
+            and self.lifecycle.may_resume(start.generation)
+            and not self.controller.is_live_running
+        ):
             self.toggle_live(window_checked=True)
 
     def schedule_hotkeys(self) -> None:
@@ -4004,9 +3957,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.reading_stop.cancel_action()
         self.lifecycle.cancel_continuations()
         self._onboarding_start_live = False
-        self.resume_live_after_unknown_mapping = False
-        if self.unknown_speaker_prompt is not None:
-            self.unknown_speaker_prompt.close()
+        self.speaker_mapping.cancel_recovery()
         if self.narrator_dialog is not None:
             self.narrator_dialog.reject()
         self._cancel_live_scope()
@@ -5401,7 +5352,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 self.open_macos_permissions
             )
             self.readiness_dialog.calibration_requested.connect(self.calibrate)
-            self.readiness_dialog.voices_requested.connect(self.open_speaker_mapping)
+            self.readiness_dialog.voices_requested.connect(self.speaker_mapping.open)
             self.readiness_dialog.reading_requested.connect(
                 self._open_reading_from_readiness
             )
@@ -5654,7 +5605,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             if wizard is not None:
                 self._resume_onboarding_after_voices()
             if recovery:
-                self.voice_editor.finish_mapping(
+                self.speaker_mapping.finish(
                     character, resolved=False, resume_live=False
                 )
             self.set_status(
@@ -5680,8 +5631,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     ) -> None:
         if self.lifecycle.closing:
             return
-        if recovery:
-            self.resume_live_after_unknown_mapping = resume_live
         session = self._voices_landing_session or self.voice_auditions.session()
         self._voices_landing_session = None
         if settings.speech_backend != "pocket-tts":
@@ -5765,198 +5714,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             character=character or "Narrator", for_preparation=True
         )
         return None
-
-    def _finish_unknown_speaker_mapping(
-        self,
-        speaker: str | None,
-        *,
-        resolved: bool,
-        resume_live: bool,
-    ) -> bool:
-        if not speaker:
-            return resume_live
-        self.resume_live_after_unknown_mapping = resume_live
-        if not resolved:
-            self.pending_unknown_speaker = speaker
-            if resume_live:
-                QTimer.singleShot(
-                    0,
-                    self,
-                    lambda current=speaker: self._show_unknown_speaker_prompt(current),
-                )
-            return False
-        if self._queued_unknown_speakers:
-            next_speaker = self._queued_unknown_speakers.popleft()
-            self.pending_unknown_speaker = next_speaker
-            self.speaker_mapping_action.setText(f"Manage voice for {next_speaker}...")
-            if resume_live:
-                QTimer.singleShot(
-                    0,
-                    self,
-                    lambda current=next_speaker: self._show_unknown_speaker_prompt(
-                        current
-                    ),
-                )
-            return False
-        self.pending_unknown_speaker = None
-        self.resume_live_after_unknown_mapping = False
-        self.speaker_mapping_action.setText("Manage character voices...")
-        return resume_live
-
-    def offer_speaker_mapping(self, speaker: str) -> None:
-        active_speaker = self.voice_editor.speaker or self.pending_unknown_speaker
-        if active_speaker and normalize_character_name(
-            active_speaker
-        ) == normalize_character_name(speaker):
-            return
-        if active_speaker:
-            queued = {
-                normalize_character_name(candidate)
-                for candidate in self._queued_unknown_speakers
-            }
-            if normalize_character_name(speaker) in queued:
-                return
-            self._queued_unknown_speakers.append(speaker)
-            self.set_status(
-                f"Using the narrator for {speaker}. Manage its voice after "
-                f"{active_speaker} if needed."
-            )
-            return
-        self.pending_unknown_speaker = speaker
-        self.speaker_mapping_action.setText(f"Manage voice for {speaker}...")
-        self.set_status(
-            f"Using the narrator for {speaker}. Manage the voice later if needed."
-        )
-
-    def _show_unknown_speaker_prompt(self, speaker: str) -> None:
-        if self.lifecycle.closing or not self.resume_live_after_unknown_mapping:
-            return
-        if self.unknown_speaker_prompt is not None:
-            self.unknown_speaker_prompt.close()
-        # A QMessageBox parented to a hidden dashboard becomes a macOS sheet.
-        # Qt then exposes and dims the whole dashboard behind it, which looks
-        # like a large empty window. Keep this prompt as a small independent
-        # tool window instead.
-        prompt, choose, continue_button, cancel_button = build_unknown_speaker_prompt(
-            speaker
-        )
-        self.unknown_speaker_prompt = prompt
-        self.unknown_speaker_choose_button = choose
-        self.unknown_speaker_continue_button = continue_button
-        self.unknown_speaker_cancel_button = cancel_button
-        prompt.buttonClicked.connect(self._unknown_speaker_prompt_clicked)
-        prompt.finished.connect(self._unknown_speaker_prompt_finished)
-        prompt.open()
-        # Keep the prompt visible above a fullscreen game and exclude it from
-        # screen-region OCR so the warning cannot become dialogue itself.
-        QTimer.singleShot(0, prompt, lambda: configure_floating_window(prompt))
-
-    def _unknown_speaker_prompt_clicked(self, button: QAbstractButton) -> None:
-        prompt = self.sender()
-        if not isinstance(prompt, QMessageBox):
-            return
-        value = prompt.property("vntts_unknown_speaker")
-        speaker = value if isinstance(value, str) else self.pending_unknown_speaker
-        if not speaker:
-            return
-        if button is self.unknown_speaker_choose_button:
-            prompt.setProperty("vntts_unknown_resolved", True)
-            QTimer.singleShot(
-                0, self, lambda: self._open_pending_speaker_mapping(speaker)
-            )
-        elif button is self.unknown_speaker_continue_button:
-            prompt.setProperty("vntts_unknown_resolved", True)
-            QTimer.singleShot(
-                0, self, lambda: self._continue_unknown_with_narrator(speaker)
-            )
-        elif button is self.unknown_speaker_cancel_button:
-            prompt.setProperty("vntts_unknown_resolved", True)
-            self._cancel_unknown_speaker(speaker)
-
-    def _unknown_speaker_prompt_finished(self, _result: int) -> None:
-        prompt = self.sender()
-        if not isinstance(prompt, QMessageBox):
-            return
-        value = prompt.property("vntts_unknown_speaker")
-        speaker = value if isinstance(value, str) else self.pending_unknown_speaker
-        if (
-            speaker
-            and not prompt.property("vntts_unknown_resolved")
-            and speaker != self.voice_editor.speaker
-        ):
-            self._cancel_unknown_speaker(speaker)
-        if prompt is self.unknown_speaker_prompt:
-            self.unknown_speaker_prompt = None
-            self.unknown_speaker_choose_button = None
-            self.unknown_speaker_continue_button = None
-            self.unknown_speaker_cancel_button = None
-
-    def _cancel_unknown_speaker(self, speaker: str | None) -> None:
-        if self.lifecycle.shutting_down or not speaker:
-            return
-        self.pending_unknown_speaker = speaker
-        self.resume_live_after_unknown_mapping = False
-        message = (
-            "Live reading remains paused after voice editing. "
-            f"Manage the voice for {speaker} or start reading when ready."
-        )
-        if self.controller.is_live_running:
-            self._stop_live_then(
-                lambda: self.set_status(message),
-                f"Pausing live reading until a voice is chosen for {speaker}...",
-            )
-            return
-        self.set_status(message)
-
-    def _continue_unknown_with_narrator(self, speaker: str) -> None:
-        self.controller.allow_narrator_fallback(speaker)
-        if self._queued_unknown_speakers:
-            next_speaker = self._queued_unknown_speakers.popleft()
-            self.pending_unknown_speaker = next_speaker
-            self.speaker_mapping_action.setText(f"Manage voice for {next_speaker}...")
-            self._show_unknown_speaker_prompt(next_speaker)
-            return
-        self.pending_unknown_speaker = None
-        self.speaker_mapping_action.setText("Manage character voices...")
-        if (
-            self.resume_live_after_unknown_mapping
-            and not self.controller.is_live_running
-        ):
-            self.toggle_live()
-        self.resume_live_after_unknown_mapping = False
-
-    def _open_pending_speaker_mapping(
-        self, speaker: str | None = None, *, resume_live: bool = False
-    ) -> None:
-        if self.lifecycle.closing:
-            return
-        speaker = speaker or self.pending_unknown_speaker
-        resume_live = (
-            resume_live
-            or self.resume_live_after_unknown_mapping
-            or self.controller.is_live_running is True
-        )
-        if self._needs_modal_stop():
-            self._stop_live_then(
-                partial(
-                    self._open_pending_speaker_mapping, speaker, resume_live=resume_live
-                ),
-                "Stopping reading before speaker mapping...",
-            )
-            return
-        self.resume_live_after_unknown_mapping = resume_live
-        self.pending_unknown_speaker = speaker
-        self.open_voice_previews(
-            character=speaker,
-            resume_live=resume_live,
-            recovery=True,
-        )
-
-    def open_speaker_mapping(self) -> None:
-        if self.pending_unknown_speaker:
-            self._open_pending_speaker_mapping(self.pending_unknown_speaker)
-        else:
-            self.open_voice_previews()
 
     def open_support_center(self) -> None:
         if self.support_dialog is None:
@@ -6491,7 +6248,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.ocr_review_action,
             self.setup_action,
             self.assets_action,
-            self.speaker_mapping_action,
+            self.speaker_mapping.action,
             self.history_action,
         )
 
@@ -6753,7 +6510,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             can_configure and not self._preparation_blocks_voice_changes()
         )
         self.voice_preview_action.setEnabled(voice_configuration_enabled)
-        self.speaker_mapping_action.setEnabled(voice_configuration_enabled)
+        self.speaker_mapping.action.setEnabled(voice_configuration_enabled)
         capture_configuration_enabled = (
             can_configure and not self.live_stop_runner.active
         )
@@ -6782,7 +6539,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             and self.narrator_dialog is None
         )
         self.voice_preview_action.setEnabled(available)
-        self.speaker_mapping_action.setEnabled(available)
+        self.speaker_mapping.action.setEnabled(available)
         self.history_action.setEnabled(available)
         self.calibrate_action.setEnabled(available)
         self._sync_capture_controls(available)
@@ -6794,10 +6551,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self, cancellation: Event | None = None, *, preserve_runtime: bool = False
     ) -> int:
         self.reading_stop.cancel_action()
-        self.resume_live_after_unknown_mapping = False
+        self.speaker_mapping.cancel_recovery()
         self.voice_editor.cancel_resume()
-        if self.unknown_speaker_prompt is not None:
-            self.unknown_speaker_prompt.close()
         self.voice_auditions.cancel_warmup()
         self._cancel_live_scope()
         self._cancel_diagnostics_refresh()
@@ -6980,6 +6735,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def shutdown(self) -> None:
         if not self.lifecycle.begin_shutdown():
             return
+        self.speaker_mapping.shutdown()
         self.speech_runtime_timer.stop()
         self._clear_preparation_reading_position()
         history = getattr(self.controller, "history", None)
@@ -7005,14 +6761,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if self._story_importer is not None:
             self._story_importer.close()
         self._apply_controller_action_state()
-        self.resume_live_after_unknown_mapping = False
-        self._queued_unknown_speakers.clear()
-        if self.unknown_speaker_prompt is not None:
-            self.unknown_speaker_prompt.close()
-            self.unknown_speaker_prompt = None
-            self.unknown_speaker_choose_button = None
-            self.unknown_speaker_continue_button = None
-            self.unknown_speaker_cancel_button = None
         self.dashboard.keep_running_on_close = False
         self._dispose_tray()
         with QSignalBlocker(self.dashboard):
@@ -7052,6 +6800,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if self.lifecycle.shutting_down:
             return
         # A Stories veto may re-enter the event loop before reject() returns.
+        self.speaker_mapping.cancel_recovery()
         self.voice_editor.cancel_resume()
         self.reading_stop.cancel_action()
         self._advance_quit(QuitPhase.IDLE)

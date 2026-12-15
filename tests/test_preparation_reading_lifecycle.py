@@ -680,6 +680,38 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
                 self.assertEqual(tray._runtime_settings(), selected.updated(**update))
                 self.assertTrue(tray._runtime_control_state().ready)
 
+    def test_stories_veto_cannot_restore_an_old_speaker_prompt_or_click(self):
+        for click in (None, "choose_button", "continue_button"):
+            with self.subTest(click=click):
+                tray, controller, panel, _saved = self._tray()
+                mapping = tray.speaker_mapping
+                mapping.offer("Selone")
+                mapping.offer("Hotelier")
+                mapping.finish("Selone", resolved=False, resume_live=True)
+                panel.closeCancelled.connect(tray._preparation_close_cancelled)
+
+                def veto():
+                    panel.closeCancelled.emit()
+                    self.application.processEvents()
+
+                with (
+                    patch.object(panel, "reject", side_effect=veto),
+                    patch.object(tray, "open_voice_previews") as voices,
+                    patch.object(self.application, "quit") as quit_application,
+                ):
+                    if click:
+                        self.application.processEvents()
+                        getattr(mapping.prompt, click).click()
+                    tray.request_quit()
+                    self.application.processEvents()
+                    self.assertFalse(tray.lifecycle.closing)
+                    quit_application.assert_not_called()
+                    voices.assert_not_called()
+                    controller.allow_narrator_fallback.assert_not_called()
+                    controller.toggle_live.assert_not_called()
+                    self.assertIsNone(mapping.prompt)
+                    self.assertEqual(mapping.queue.pending, ("Selone", "Hotelier"))
+
     def test_stories_veto_does_not_reopen_deferred_speaker_mapping(self):
         for queued in (False, True):
             with self.subTest(queued=queued):
@@ -688,7 +720,7 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
                 controller.emergency_stop.side_effect = lambda: setattr(
                     controller, "is_live_running", False
                 )
-                tray.pending_unknown_speaker = "Narrator"
+                tray.speaker_mapping.offer("Selone")
                 pool = ManualThreadPool()
                 tray.live_stop_runner.thread_pool = pool
                 panel.closeCancelled.connect(tray._preparation_close_cancelled)
@@ -702,7 +734,7 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
                     patch.object(tray, "open_voice_previews") as voices,
                     patch.object(self.application, "quit") as quit_application,
                 ):
-                    tray.open_speaker_mapping()
+                    tray.speaker_mapping.open()
                     if queued:
                         pool.run_next()
                     tray.request_quit()
@@ -712,11 +744,11 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
                     quit_application.assert_not_called()
                     voices.assert_not_called()
                     self.assertFalse(tray.lifecycle.closing)
-                    self.assertIsNone(tray.voice_editor.speaker)
-                    self.assertFalse(tray.resume_live_after_unknown_mapping)
-                    tray.open_speaker_mapping()
+                    self.assertIsNone(tray.voice_editor.current)
+                    self.assertIsNone(tray.speaker_mapping.prompt)
+                    tray.speaker_mapping.open()
                     voices.assert_called_once_with(
-                        character="Narrator", resume_live=False, recovery=True
+                        character="Selone", resume_live=False, recovery=True
                     )
 
     def test_stories_veto_restores_controls_after_start_finishes_during_quit(self):

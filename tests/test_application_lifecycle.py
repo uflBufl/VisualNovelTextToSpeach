@@ -49,12 +49,23 @@ class ApplicationLifecycleTest(unittest.TestCase):
         self.assertTrue(self.lifecycle.loading_voice)
         self.assertFalse(self.lifecycle.can_begin_stop)
         self.lifecycle.cancel_continuations()
-        self.assertIsNone(self.lifecycle.configuration.after_apply)
+        self.assertFalse(self.lifecycle.may_resume(generation))
         self.assertFalse(cancellation.is_set())
         self.assertTrue(self.lifecycle.finish(generation))
         self.assertIsNone(self.lifecycle.configuration)
         self.assertFalse(self.lifecycle.loading_voice)
         self.assertTrue(self.lifecycle.can_begin_stop)
+
+    def test_stop_after_completion_revokes_only_the_current_continuation(self):
+        generation = self.lifecycle.begin()
+        self.assertTrue(self.lifecycle.finish(generation))
+        self.assertTrue(self.lifecycle.may_resume(generation))
+        self.lifecycle.cancel_continuations()
+        self.assertTrue(self.lifecycle.is_current(generation))
+        self.assertFalse(self.lifecycle.may_resume(generation))
+        replacement = self.lifecycle.begin()
+        self.assertTrue(self.lifecycle.finish(replacement))
+        self.assertTrue(self.lifecycle.may_resume(replacement))
 
     def test_quit_waits_for_each_dialog_and_queues_exit_once(self):
         advance = self.lifecycle.advance_quit
@@ -91,7 +102,8 @@ class ApplicationLifecycleTest(unittest.TestCase):
         self.assertFalse(self.lifecycle.may_continue(generation))
         self.assertTrue(self.lifecycle.stories_close_cancelled())
         self.assertTrue(self.lifecycle.may_continue(generation))
-        self.assertFalse(self.lifecycle.take_reading_start().start_live)
+        start = self.lifecycle.take_reading_start()
+        self.assertFalse(self.lifecycle.may_resume(start.generation))
         self.assertIsNone(self.lifecycle.take_reading_start())
 
     def test_shutdown_invalidates_callbacks_before_session_teardown(self):

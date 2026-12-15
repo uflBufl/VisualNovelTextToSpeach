@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from enum import Enum, auto
 from typing import TYPE_CHECKING
 
@@ -49,6 +49,8 @@ class ApplicationLifecycle:
         self.busy = False
         self.reading_start: ReadingStart | None = None
         self.configuration: ConfigurationApply | None = None
+        self.continuation_token = object()
+        self._operation_token = self.continuation_token
         self.shutting_down = False
         self.quit_phase = QuitPhase.IDLE
 
@@ -88,6 +90,7 @@ class ApplicationLifecycle:
     def begin(
         self, cancellation: Event | None = None, *, preserve_runtime: bool = False
     ) -> int:
+        self._operation_token = self.continuation_token
         generation = self.session.begin(cancellation, preserve_runtime=preserve_runtime)
         self.reading_start = None
         self.configuration = None
@@ -110,10 +113,14 @@ class ApplicationLifecycle:
         return start
 
     def cancel_continuations(self) -> None:
-        if self.reading_start is not None:
-            self.reading_start = replace(self.reading_start, start_live=False)
-        if self.configuration is not None:
-            self.configuration = replace(self.configuration, after_apply=None)
+        # Stop can run inside a Qt callback, even between closing the editor
+        # and starting its apply, or after finish() has cleared the request.
+        self.continuation_token = object()
+
+    def may_resume(self, generation: int) -> bool:
+        return self._operation_token is self.continuation_token and self.may_continue(
+            generation
+        )
 
     def begin_stop(self) -> int:
         if self.reading_start is not None:
