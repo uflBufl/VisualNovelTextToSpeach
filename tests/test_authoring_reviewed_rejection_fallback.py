@@ -30,6 +30,10 @@ from vntts.authoring.reviewed_rejection_fallback import (
     create_reviewed_rejection_fallback_workspace,
 )
 from vntts.authoring.workbench import AuthoringWorkbenchError
+from vntts.authoring.workspace_state import (
+    load_stable_workspace_generation_state,
+    shared_workspace_state_reads,
+)
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.generated_audio import (
     GeneratedAudioFallbackBackend,
@@ -142,6 +146,30 @@ class ReviewedRejectionFallbackTests(unittest.TestCase):
         self.assertIsInstance(route, LiveFallbackRoute)
         self.assertEqual(route.decision.schema_version, 7)
         live.prepare_playback.assert_called_once_with("Rhiannon", queue_item.text)
+
+    def test_existing_fallback_rechecks_source_wav_after_shared_read(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            base, item = self._base(root / "source")
+            destinations = root / "workspaces"
+            created = create_reviewed_rejection_fallback_workspace(base, destinations)
+            workspace = json.loads(
+                (base / "workspace.json").read_text(encoding="utf-8")
+            )
+            with shared_workspace_state_reads():
+                _, state, _, _ = load_stable_workspace_generation_state(
+                    base, workspace, "rejection base"
+                )
+                recording = state["items"][item.queue_id]
+                relative = Path("generated-audio") / recording["path"]
+                (base / relative).write_bytes(b"changed")
+                with self.assertRaisesRegex(
+                    AuthoringWorkbenchError, "checksum mismatch"
+                ):
+                    create_reviewed_rejection_fallback_workspace(base, destinations)
+            self.assertEqual(
+                sha256_file(created.directory / relative), recording["file_sha256"]
+            )
 
     def test_tampering_fails_closed(self):
         with TemporaryDirectory() as directory:

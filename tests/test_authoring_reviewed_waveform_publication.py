@@ -2,16 +2,22 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from vntts_artifacts.game_pack import load_game_pack
 
 from tests.authoring_fixtures import (
+    create_carry_source_workspace,
     create_reviewed_waveform_fixture,
 )
 from tests.generation_state_fixtures import replace_generation_state
-from vntts import generation_database
+from vntts import generation_database, path_safety
+from vntts.authoring import reviewed_waveform_publication as publication_module
 from vntts.authoring.bulk_generation import BulkGenerationError, load_generation_state
 from vntts.authoring.game_pack import publish_final_game_pack
+from vntts.authoring.reviewed_rejection_fallback import (
+    create_reviewed_rejection_fallback_workspace,
+)
 from vntts.authoring.reviewed_waveform_publication import (
     create_reviewed_waveform_publication_workspace,
 )
@@ -19,9 +25,218 @@ from vntts.authoring.workbench import (
     AuthoringWorkbenchError,
     load_workspace_authority,
 )
+from vntts.authoring.workspace_state import shared_workspace_state_reads
+
+
+def _shared_recording_fixture(root):
+    _, _, workspace = create_carry_source_workspace(root, item_count=3)
+    output = workspace.directory / "generated-audio"
+    database = output / "generation-state.sqlite3"
+    state = generation_database.read_state(database)
+    first, second, _pending = state["items"].values()
+    shared = f"audio/{first['file_sha256']}.wav"
+    (output / shared).write_bytes((output / first["path"]).read_bytes())
+    for row in (first, second):
+        row.update(path=shared, status="approved", review_status="approved")
+    replace_generation_state(database, state)
+    return workspace.directory, database, state
 
 
 class ReviewedWaveformPublicationTests(unittest.TestCase):
+    def test_reads_each_recording_once_then_rechecks_sources_before_publication(self):
+        for after_rejection in (False, True):
+            with (
+                self.subTest(after_rejection=after_rejection),
+                TemporaryDirectory() as directory,
+            ):
+                root = Path(directory).resolve()
+                base, database, state = _shared_recording_fixture(root / "source")
+                if after_rejection:
+                    pending = next(
+                        row
+                        for row in state["items"].values()
+                        if row["review_status"] == "pending_review"
+                    )
+                    pending["review_status"] = "rejected"
+                    replace_generation_state(database, state)
+                    base = create_reviewed_rejection_fallback_workspace(
+                        base, root / "fallbacks"
+                    ).directory
+                    database = base / "generated-audio/generation-state.sqlite3"
+                    state = generation_database.read_state(database)
+                items = state["items"]
+                expected = {database.parent / row["path"] for row in items.values()}
+                acquire = path_safety.open_regular_candidate
+                publish = publication_module.publish_single_base_successor
+                prepared, rechecked, staged = [], [], []
+
+                def track(path, flags):
+                    if Path(path) in expected:
+                        opened = rechecked if final.called else prepared
+                        opened.append(Path(path))
+                    elif (
+                        Path(path).is_relative_to(root / "workspaces")
+                        and "generated-audio" in Path(path).parts
+                        and Path(path).suffix == ".wav"
+                    ):
+                        staged.append(
+                            Path(path).relative_to(root / "workspaces").parts[1:]
+                        )
+                    return acquire(path, flags)
+
+                with (
+                    patch.object(path_safety, "open_regular_candidate", track),
+                    patch.object(
+                        publication_module,
+                        "publish_single_base_successor",
+                        wraps=publish,
+                    ) as final,
+                ):
+                    result = create_reviewed_waveform_publication_workspace(
+                        base, root / "workspaces"
+                    )
+                final.assert_called_once()
+                self.assertCountEqual(rechecked, expected)
+                self.assertCountEqual(prepared, expected)
+                self.assertCountEqual(
+                    staged, [path.relative_to(base).parts for path in expected]
+                )
+                workspace = load_workspace_authority(result.directory)[1]
+                ledger = workspace["reviewed_waveform_publication"]["items"]
+                self.assertEqual(
+                    {row["queue_id"]: row["base_result"] for row in ledger},
+                    {
+                        key: row
+                        for key, row in items.items()
+                        if row["status"] == "approved"
+                    },
+                )
+                for path in expected:
+                    copied = result.directory / path.relative_to(base)
+                    self.assertEqual(copied.read_bytes(), path.read_bytes())
+
+    def test_checks_metrics_of_each_row_sharing_a_recording(self):
+        for section, field, message in (
+            ("quality", "sample_count", "quality sample_count mismatch"),
+            ("speech_quality", "leading_silence_seconds", "speech quality mismatch"),
+        ):
+            with self.subTest(field=field), TemporaryDirectory() as directory:
+                root = Path(directory)
+                base, database, state = _shared_recording_fixture(root / "source")
+                _, queue_id, _ = state["items"]
+                state["items"][queue_id][section][field] += 1
+                replace_generation_state(database, state)
+                with (
+                    patch.object(
+                        publication_module,
+                        "validate_staged_successor",
+                        side_effect=AssertionError("Invalid source passed its audit"),
+                    ),
+                    self.assertRaisesRegex(AuthoringWorkbenchError, message) as err,
+                ):
+                    create_reviewed_waveform_publication_workspace(
+                        base, root / "workspaces"
+                    )
+                self.assertIn(queue_id, str(err.exception))
+
+    def test_rejects_source_and_staged_wav_swaps_before_publication(self):
+        validate = publication_module.validate_staged_successor
+        for damaged, message in (
+            ("source", "changed before publication"),
+            ("staged", "checksum mismatch"),
+        ):
+            with self.subTest(damaged=damaged), TemporaryDirectory() as directory:
+                root = Path(directory)
+                base, database, state = _shared_recording_fixture(root / "source")
+                relative = next(iter(state["items"].values()))["path"]
+
+                def swap(staging, workspace, label):
+                    target = (
+                        database.parent
+                        if damaged == "source"
+                        else staging / "generated-audio"
+                    )
+                    replacement = root / "replacement.wav"
+                    replacement.write_bytes(b"changed")
+                    replacement.replace(target / relative)
+                    validate(staging, workspace, label)
+
+                with (
+                    patch.object(
+                        publication_module,
+                        "validate_staged_successor",
+                        swap,
+                    ),
+                    self.assertRaisesRegex(AuthoringWorkbenchError, message),
+                ):
+                    create_reviewed_waveform_publication_workspace(
+                        base, root / "workspaces"
+                    )
+                self.assertEqual(list((root / "workspaces").iterdir()), [])
+
+    def test_existing_destination_rechecks_source_and_published_wavs(self):
+        for damaged in ("source", "published"):
+            with self.subTest(damaged=damaged), TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                base, database, state = _shared_recording_fixture(root / "source")
+                relative = next(iter(state["items"].values()))["path"]
+                destinations = root / "workspaces"
+                with shared_workspace_state_reads():
+                    result = create_reviewed_waveform_publication_workspace(
+                        base, destinations
+                    )
+                    output = (
+                        database.parent
+                        if damaged == "source"
+                        else (result.directory / "generated-audio")
+                    )
+                    (output / relative).write_bytes(b"changed")
+                    with self.assertRaisesRegex(
+                        AuthoringWorkbenchError, "checksum mismatch"
+                    ):
+                        create_reviewed_waveform_publication_workspace(
+                            base, destinations
+                        )
+                self.assertEqual(list(destinations.iterdir()), [result.directory])
+
+    def test_existing_destination_rechecks_base_after_reading_audio(self):
+        for change, message in (
+            ("lease", "generation lease"),
+            ("partial", "partial generation artifact"),
+            ("database", "state changed"),
+        ):
+            with self.subTest(change=change), TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                base, database, state = _shared_recording_fixture(root / "source")
+                destinations = root / "workspaces"
+                published = create_reviewed_waveform_publication_workspace(
+                    base, destinations
+                )
+                wav = database.parent / next(iter(state["items"].values()))["path"]
+                acquire = path_safety.open_regular_candidate
+
+                def start_generation(path, flags):
+                    if Path(path) == wav:
+                        if change == "database":
+                            state["items"].pop(next(iter(state["items"])))
+                            replace_generation_state(database, state)
+                        elif change == "lease":
+                            (database.parent / ".generation-lease.json").write_text(
+                                "{}"
+                            )
+                        else:
+                            (database.parent / "new.partial.wav").touch()
+                    return acquire(path, flags)
+
+                with (
+                    patch.object(
+                        path_safety, "open_regular_candidate", start_generation
+                    ),
+                    self.assertRaisesRegex(AuthoringWorkbenchError, message),
+                ):
+                    create_reviewed_waveform_publication_workspace(base, destinations)
+                self.assertEqual(list(destinations.iterdir()), [published.directory])
+
     def test_migration_is_idempotent_exact_and_pack_round_trips(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

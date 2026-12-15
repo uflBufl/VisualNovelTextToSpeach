@@ -2,17 +2,13 @@
 
 from __future__ import annotations
 
-import copy
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 from durable_file import atomic_write_json
-from vntts_artifacts.voice_generation_queue import (
-    VoiceGenerationQueue,
-    VoiceGenerationQueueItem,
-)
+from vntts_artifacts.voice_generation_queue import VoiceGenerationQueueItem
 
 from vntts.authoring.audio_events import audio_event_plan_for_record
 from vntts.authoring.authority import (
@@ -21,12 +17,9 @@ from vntts.authoring.authority import (
     capture_successor_base_authority,
 )
 from vntts.authoring.bulk_generation import (
-    BulkGenerationError,
-    load_generation_state,
-)
-from vntts.authoring.bulk_generation import (
     _state_items as _generation_state_items,
 )
+from vntts.authoring.generation_lease import BulkGenerationError
 from vntts.authoring.generation_state import (
     AUDIO_EVENT_PROJECTION_LIVE_FALLBACK_EVIDENCE_SCHEMA,
     LIVE_FALLBACK_AUDIO_EVENT_PROJECTION_VERSION,
@@ -41,18 +34,15 @@ from vntts.authoring.workbench import (
     AuthoringWorkbenchError,
     WorkspaceCreationResult,
     default_workspaces_root,
-    load_workspace_authority,
-    load_workspace_json,
     require_workspace_sha256,
-    validate_workspace_provenance_extensions,
 )
 from vntts.authoring.workspace_config import (
     workspace_id_for_config,
     workspace_missing_voice_policy,
     workspace_successor_config_fingerprint,
 )
-from vntts.authoring.workspace_foundation import stage_single_base_successor
 from vntts.authoring.workspace_state import load_stable_workspace_generation_state
+from vntts.authoring.workspace_successor import SuccessorBase, validate_staged_successor
 from vntts.document_identity import sha256_file
 from vntts.json_types import has_schema_version
 from vntts.path_safety import contained_no_replace_destination
@@ -65,14 +55,7 @@ SYNTHESIS_CHARACTER = "Narrator"
 
 @dataclass(frozen=True)
 class _ProjectionSelection:
-    base_directory: Path
-    base_document: dict[str, object]
-    base_workspace_sha256: str
-    queue: VoiceGenerationQueue
-    state: dict[str, object]
-    state_sha256: str
-    queue_path: Path
-    queue_sha256: str
+    base: SuccessorBase
     import_id: str
     ledgers: list[dict[str, object]]
 
@@ -101,7 +84,12 @@ def create_audio_event_projection_fallback_workspace(
     """Authorize Pocket synthesis of only the spoken projection of mixed events."""
     selection = _select_projection(base_workspace, queue_ids)
     identity = _projection_identity(selection, workspaces_root)
-    existing = _existing_projection_workspace(identity)
+    existing = selection.base.existing_result(
+        identity.destination,
+        "audio_event_projection_fallback",
+        identity.batch,
+        "Audio-event projection fallback",
+    )
     if existing is not None:
         return existing
     try:
@@ -110,12 +98,12 @@ def create_audio_event_projection_fallback_workspace(
         ) as staging:
             staged = _stage_projection(selection, staging)
             workspace = _mutate_projection_state(selection, identity, staged)
-            _validate_staged_projection(staging, staged, workspace)
+            validate_staged_successor(staging, workspace, "audio-event projection")
             publish_single_base_successor(
                 staging,
                 identity.destination,
-                selection.base_directory,
-                selection.queue_sha256,
+                selection.base.directory,
+                selection.base.queue_sha256,
                 staged.snapshots,
                 label="Audio-event projection",
                 publish_label="audio-event projection",
@@ -129,23 +117,14 @@ def create_audio_event_projection_fallback_workspace(
 def _select_projection(
     base_workspace: str | Path, queue_ids: Iterable[object]
 ) -> _ProjectionSelection:
-    base_directory, base_document, base_workspace_sha256 = load_workspace_authority(
-        base_workspace
-    )
     selected = tuple(sorted(str(value) for value in queue_ids))
     if not selected or len(selected) != len(set(selected)):
         raise AuthoringWorkbenchError(
             "Audio-event projection fallback requires unique exact queue IDs"
         )
-    queue, state, _payload, state_sha256 = load_stable_workspace_generation_state(
-        base_directory,
-        base_document,
-        "audio-event projection fallback base",
-        error_type=AuthoringWorkbenchError,
-    )
-    if state.get("active") is not None:
-        raise AuthoringWorkbenchError("Audio-event projection fallback base is active")
-    state_items = _generation_state_items(state)
+    base = SuccessorBase.load(base_workspace, "audio-event projection fallback base")
+    base_document = base.document
+    state_items = base.items
     source = base_document.get("source")
     import_id = source.get("import_id") if isinstance(source, dict) else None
     narrator_character = base_document.get("narrator_character")
@@ -153,9 +132,7 @@ def _select_projection(
         raise AuthoringWorkbenchError(
             "Audio-event projection fallback base is malformed"
         )
-    queue_path = base_directory / "queue.jsonl"
-    queue_sha256 = sha256_file(queue_path)
-    queue_by_id = {item.queue_id: item for item in queue.items}
+    queue_by_id = {item.queue_id: item for item in base.queue.items}
     policy = workspace_missing_voice_policy(
         base_document, error_type=AuthoringWorkbenchError
     )
@@ -219,14 +196,7 @@ def _select_projection(
             }
         )
     return _ProjectionSelection(
-        base_directory,
-        base_document,
-        base_workspace_sha256,
-        queue,
-        state,
-        state_sha256,
-        queue_path,
-        queue_sha256,
+        base,
         import_id,
         ledgers,
     )
@@ -235,16 +205,16 @@ def _select_projection(
 def _projection_identity(
     selection: _ProjectionSelection, workspaces_root: str | Path | None
 ) -> _ProjectionIdentity:
-    base_document = selection.base_document
+    base_document = selection.base.document
     batch_body = {
         "schema": SCHEMA,
         "schema_version": SCHEMA_VERSION,
         "base_workspace_id": base_document["workspace_id"],
         "base_workspace_path": "inputs/audio-event-projection/base-workspace.json",
-        "base_workspace_sha256": selection.base_workspace_sha256,
+        "base_workspace_sha256": selection.base.workspace_sha256,
         "base_state_path": "inputs/audio-event-projection/base-generation-state.sqlite3",
-        "base_state_sha256": selection.state_sha256,
-        "queue_sha256": selection.queue_sha256,
+        "base_state_sha256": selection.base.state_sha256,
+        "queue_sha256": selection.base.queue_sha256,
         "provider": "pocket-tts",
         "model": "pocket-tts",
         "generation_profile": "default",
@@ -272,42 +242,13 @@ def _projection_identity(
     )
 
 
-def _existing_projection_workspace(
-    identity: _ProjectionIdentity,
-) -> WorkspaceCreationResult | None:
-    if identity.destination.exists():
-        _directory, existing, _sha256 = load_workspace_authority(identity.destination)
-        if existing.get("audio_event_projection_fallback") != identity.batch:
-            raise AuthoringWorkbenchError(
-                "Audio-event projection fallback destination conflicts"
-            )
-        return WorkspaceCreationResult(identity.destination, False)
-    return None
-
-
 def _stage_projection(
     selection: _ProjectionSelection, staging: Path
 ) -> _ProjectionStaging:
-    snapshots = [
-        (selection.base_directory / "workspace.json", selection.base_workspace_sha256),
-        (
-            selection.base_directory / "generated-audio/generation-state.sqlite3",
-            selection.state_sha256,
-        ),
-        (selection.queue_path, selection.queue_sha256),
-    ]
-    output = stage_single_base_successor(
-        staging,
-        selection.base_directory,
-        selection.queue_path,
-        selection.state,
-        snapshots,
-        input_name="audio-event-projection",
-        label="audio-event projection",
-        wav_label="Audio-event projection WAV",
-        error_type=AuthoringWorkbenchError,
+    output, snapshots = selection.base.stage(
+        staging, "audio-event-projection", "Audio-event projection"
     )
-    target_state = copy.deepcopy(selection.state)
+    target_state = selection.base.projected_state()
     return _ProjectionStaging(output, snapshots, target_state)
 
 
@@ -317,8 +258,8 @@ def _mutate_projection_state(
     staged: _ProjectionStaging,
 ) -> dict[str, object]:
     target_items = _generation_state_items(staged.target_state)
-    state_items = _generation_state_items(selection.state)
-    queue_by_id = {item.queue_id: item for item in selection.queue.items}
+    state_items = selection.base.items
+    queue_by_id = {item.queue_id: item for item in selection.base.queue.items}
     decided_at = datetime.now(timezone.utc).isoformat()
     for ledger in selection.ledgers:
         queue_id = ledger["queue_id"]
@@ -329,13 +270,13 @@ def _mutate_projection_state(
             "schema": AUDIO_EVENT_PROJECTION_LIVE_FALLBACK_EVIDENCE_SCHEMA,
             "schema_version": 1,
             "batch_id": identity.batch["batch_id"],
-            "base_workspace_id": selection.base_document["workspace_id"],
-            "base_workspace_sha256": selection.base_workspace_sha256,
-            "base_state_sha256": selection.state_sha256,
-            "queue_sha256": selection.queue_sha256,
+            "base_workspace_id": selection.base.document["workspace_id"],
+            "base_workspace_sha256": selection.base.workspace_sha256,
+            "base_state_sha256": selection.base.state_sha256,
+            "queue_sha256": selection.base.queue_sha256,
             "queue_id": queue_id,
             "base_result_sha256": ledger["base_result_sha256"],
-            "base_result": copy.deepcopy(base_result),
+            "base_result": base_result,
             "plan_sha256": ledger["plan_sha256"],
             "spoken_text": ledger["spoken_text"],
             "spoken_text_sha256": ledger["spoken_text_sha256"],
@@ -354,7 +295,7 @@ def _mutate_projection_state(
             decided_at=decided_at,
             evidence=evidence,
         )
-        projected = copy.deepcopy(base_result)
+        projected = base_result.copy()
         projected["live_fallback"] = decision
         projected["updated_at"] = decided_at
         target_items[queue_id] = projected
@@ -362,7 +303,7 @@ def _mutate_projection_state(
     write_generation_state(
         staged.output / "generation-state.sqlite3", staged.target_state
     )
-    workspace = copy.deepcopy(selection.base_document)
+    workspace = selection.base.document.copy()
     workspace.update(
         {
             "workspace_id": identity.workspace_id,
@@ -375,18 +316,6 @@ def _mutate_projection_state(
         staged.output.parent / "workspace.json", workspace, sort_keys=True
     )
     return workspace
-
-
-def _validate_staged_projection(
-    staging: Path, staged: _ProjectionStaging, workspace: dict[str, object]
-) -> None:
-    import_snapshot = load_workspace_json(
-        staging / "provenance/import.json", "audio-event projection import"
-    )
-    validate_workspace_provenance_extensions(staging, workspace, import_snapshot)
-    load_generation_state(
-        staged.output / "generation-state.sqlite3", staging / "queue.jsonl"
-    )
 
 
 def validate_audio_event_projection_fallback_workspace(

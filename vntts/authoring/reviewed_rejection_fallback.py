@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -21,12 +20,9 @@ from vntts.authoring.authority import (
     capture_authority_file,
 )
 from vntts.authoring.bulk_generation import (
-    BulkGenerationError,
-    load_generation_state,
-)
-from vntts.authoring.bulk_generation import (
     _state_items as _generation_state_items,
 )
+from vntts.authoring.generation_lease import BulkGenerationError
 from vntts.authoring.generation_state import (
     LIVE_FALLBACK_REVIEWED_REJECTION_VERSION,
     REVIEWED_REJECTION_LIVE_FALLBACK_EVIDENCE_SCHEMA,
@@ -45,21 +41,16 @@ from vntts.authoring.workbench import (
     WorkspaceCreationResult,
     contained_workspace_path,
     default_workspaces_root,
-    load_workspace_authority,
-    load_workspace_json,
     require_workspace_sha256,
     safe_workspace_relative_path,
-    validate_workspace_provenance_extensions,
 )
 from vntts.authoring.workspace_config import (
     selected_voice_manifest_path,
     workspace_id_for_config,
     workspace_successor_config_fingerprint,
 )
-from vntts.authoring.workspace_foundation import (
-    stage_single_base_successor,
-)
 from vntts.authoring.workspace_state import load_stable_workspace_generation_state
+from vntts.authoring.workspace_successor import SuccessorBase, validate_staged_successor
 from vntts.document_identity import sha256_file
 from vntts.json_types import has_schema_version
 from vntts.path_safety import contained_no_replace_destination
@@ -83,13 +74,7 @@ class _RejectionLedger(TypedDict):
 
 @dataclass(frozen=True)
 class _RejectionSelection:
-    base_directory: Path
-    base_document: dict[str, object]
-    base_workspace_sha256: str
-    state: dict[str, object]
-    state_sha256: str
-    queue_path: Path
-    queue_sha256: str
+    base: SuccessorBase
     import_id: str
     narrator_character: str
     voice_sha256: str
@@ -119,19 +104,24 @@ def create_reviewed_rejection_fallback_workspace(
     """Route every exact rejected result without an existing fallback."""
     selection = _select_rejection_fallback(base_workspace)
     identity = _rejection_identity(selection, workspaces_root)
-    existing = _existing_rejection_workspace(identity)
+    existing = selection.base.existing_result(
+        identity.destination,
+        "reviewed_rejection_live_fallback",
+        identity.batch,
+        "Reviewed-rejection fallback",
+    )
     if existing is not None:
         return existing
     try:
         with staged_directory(identity.root, prefix=".reviewed-rejection-") as staging:
             staged = _stage_rejection_workspace(selection, staging)
             workspace = _mutate_rejection_state(selection, identity, staged)
-            _validate_staged_rejection_workspace(staging, staged, workspace)
+            validate_staged_successor(staging, workspace, "reviewed-rejection")
             publish_single_base_successor(
                 staging,
                 identity.destination,
-                selection.base_directory,
-                selection.queue_sha256,
+                selection.base.directory,
+                selection.base.queue_sha256,
                 staged.snapshots,
                 label="Reviewed-rejection fallback",
                 publish_label="reviewed-rejection",
@@ -143,24 +133,13 @@ def create_reviewed_rejection_fallback_workspace(
 
 
 def _select_rejection_fallback(base_workspace: str | Path) -> _RejectionSelection:
-    base_directory, base_document, base_workspace_sha256 = load_workspace_authority(
-        base_workspace
-    )
-    queue, state, _payload, state_sha256 = load_stable_workspace_generation_state(
-        base_directory,
-        base_document,
-        "reviewed-rejection fallback base",
-        error_type=AuthoringWorkbenchError,
-    )
-    if state.get("active") is not None:
-        raise AuthoringWorkbenchError("Reviewed-rejection fallback base is active")
-    state_items = _generation_state_items(state)
+    base = SuccessorBase.load(base_workspace, "reviewed-rejection fallback base")
+    base_document = base.document
+    state_items = base.items
     import_id, narrator_character = _workspace_creation_fields(base_document)
-    queue_path = base_directory / "queue.jsonl"
-    queue_sha256 = sha256_file(queue_path)
-    queue_by_id = {item.queue_id: item for item in queue.items}
+    queue_by_id = {item.queue_id: item for item in base.queue.items}
     voice_path = selected_voice_manifest_path(
-        base_directory, base_document, error_type=AuthoringWorkbenchError
+        base.directory, base_document, error_type=AuthoringWorkbenchError
     )
     if voice_path is None:
         raise AuthoringWorkbenchError(
@@ -185,13 +164,7 @@ def _select_rejection_fallback(base_workspace: str | Path) -> _RejectionSelectio
             "Reviewed-rejection fallback base has no unresolved rejected WAVs"
         )
     return _RejectionSelection(
-        base_directory,
-        base_document,
-        base_workspace_sha256,
-        state,
-        state_sha256,
-        queue_path,
-        queue_sha256,
+        base,
         import_id,
         narrator_character,
         voice_sha256,
@@ -261,17 +234,17 @@ def _rejection_ledger(
 def _rejection_identity(
     selection: _RejectionSelection, workspaces_root: str | Path | None
 ) -> _RejectionIdentity:
-    base_document = selection.base_document
+    base_document = selection.base.document
     batch_body = {
         "schema": SCHEMA,
         "schema_version": SCHEMA_VERSION,
         "reason": REASON,
         "base_workspace_id": base_document["workspace_id"],
         "base_workspace_path": "inputs/reviewed-rejection/base-workspace.json",
-        "base_workspace_sha256": selection.base_workspace_sha256,
+        "base_workspace_sha256": selection.base.workspace_sha256,
         "base_state_path": "inputs/reviewed-rejection/base-generation-state.sqlite3",
-        "base_state_sha256": selection.state_sha256,
-        "queue_sha256": selection.queue_sha256,
+        "base_state_sha256": selection.base.state_sha256,
+        "queue_sha256": selection.base.queue_sha256,
         "voice_manifest_sha256": selection.voice_sha256,
         "items": selection.ledgers,
     }
@@ -295,42 +268,13 @@ def _rejection_identity(
     )
 
 
-def _existing_rejection_workspace(
-    identity: _RejectionIdentity,
-) -> WorkspaceCreationResult | None:
-    if identity.destination.exists():
-        _directory, existing, _sha256 = load_workspace_authority(identity.destination)
-        if existing.get("reviewed_rejection_live_fallback") != identity.batch:
-            raise AuthoringWorkbenchError(
-                "Reviewed-rejection fallback destination conflicts"
-            )
-        return WorkspaceCreationResult(identity.destination, False)
-    return None
-
-
 def _stage_rejection_workspace(
     selection: _RejectionSelection, staging: Path
 ) -> _RejectionStaging:
-    snapshots = [
-        (selection.base_directory / "workspace.json", selection.base_workspace_sha256),
-        (
-            selection.base_directory / "generated-audio/generation-state.sqlite3",
-            selection.state_sha256,
-        ),
-        (selection.queue_path, selection.queue_sha256),
-    ]
-    output = stage_single_base_successor(
-        staging,
-        selection.base_directory,
-        selection.queue_path,
-        selection.state,
-        snapshots,
-        input_name="reviewed-rejection",
-        label="reviewed-rejection",
-        wav_label="Reviewed-rejection WAV",
-        error_type=AuthoringWorkbenchError,
+    output, snapshots = selection.base.stage(
+        staging, "reviewed-rejection", "Reviewed-rejection"
     )
-    target_state = copy.deepcopy(selection.state)
+    target_state = selection.base.projected_state()
     return _RejectionStaging(output, snapshots, target_state)
 
 
@@ -340,7 +284,7 @@ def _mutate_rejection_state(
     staged: _RejectionStaging,
 ) -> dict[str, object]:
     target_items = _generation_state_items(staged.target_state)
-    state_items = _generation_state_items(selection.state)
+    state_items = selection.base.items
     decided_at = datetime.now(timezone.utc).isoformat()
     for ledger in selection.ledgers:
         queue_id = ledger["queue_id"]
@@ -349,14 +293,14 @@ def _mutate_rejection_state(
             "schema": REVIEWED_REJECTION_LIVE_FALLBACK_EVIDENCE_SCHEMA,
             "schema_version": 1,
             "batch_id": identity.batch["batch_id"],
-            "base_workspace_id": selection.base_document["workspace_id"],
-            "base_workspace_sha256": selection.base_workspace_sha256,
-            "base_state_sha256": selection.state_sha256,
-            "queue_sha256": selection.queue_sha256,
+            "base_workspace_id": selection.base.document["workspace_id"],
+            "base_workspace_sha256": selection.base.workspace_sha256,
+            "base_state_sha256": selection.base.state_sha256,
+            "queue_sha256": selection.base.queue_sha256,
             "voice_manifest_sha256": selection.voice_sha256,
             "queue_id": queue_id,
             "base_result_sha256": ledger["base_result_sha256"],
-            "base_result": copy.deepcopy(base_result),
+            "base_result": base_result,
             "source_character": ledger["speaker"],
             "synthesis_character": ledger["synthesis_character"],
             "route_source": ledger["route_source"],
@@ -374,7 +318,7 @@ def _mutate_rejection_state(
             decided_at=decided_at,
             evidence=evidence,
         )
-        projected = copy.deepcopy(base_result)
+        projected = base_result.copy()
         projected["live_fallback"] = decision
         projected["updated_at"] = decided_at
         target_items[queue_id] = projected
@@ -382,11 +326,11 @@ def _mutate_rejection_state(
     write_generation_state(
         staged.output / "generation-state.sqlite3", staged.target_state
     )
-    workspace = copy.deepcopy(selection.base_document)
+    workspace = selection.base.document.copy()
     workspace.update(
         {
             "workspace_id": identity.workspace_id,
-            "reviewed_rejection_live_fallback": copy.deepcopy(identity.batch),
+            "reviewed_rejection_live_fallback": identity.batch,
             "config_fingerprint": identity.config_fingerprint,
         }
     )
@@ -394,18 +338,6 @@ def _mutate_rejection_state(
         staged.output.parent / "workspace.json", workspace, sort_keys=True
     )
     return workspace
-
-
-def _validate_staged_rejection_workspace(
-    staging: Path, staged: _RejectionStaging, workspace: dict[str, object]
-) -> None:
-    import_snapshot = load_workspace_json(
-        staging / "provenance/import.json", "reviewed-rejection import"
-    )
-    validate_workspace_provenance_extensions(staging, workspace, import_snapshot)
-    load_generation_state(
-        staged.output / "generation-state.sqlite3", staging / "queue.jsonl"
-    )
 
 
 def validate_reviewed_rejection_fallback_workspace(
@@ -642,7 +574,7 @@ def _validate_rejection_state(
             raise AuthoringWorkbenchError(
                 f"Reviewed-rejection base result is unavailable for {queue_id!r}"
             )
-        projected = copy.deepcopy(result)
+        projected = result.copy()
         projected.pop("live_fallback", None)
         if "updated_at" in base_result:
             projected["updated_at"] = base_result["updated_at"]

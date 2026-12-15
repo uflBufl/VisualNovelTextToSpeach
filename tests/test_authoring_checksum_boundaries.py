@@ -36,6 +36,7 @@ from vntts.authoring import (
     source_reference_quality,
     source_reference_review,
     voice_quality_gate,
+    workspace_successor,
 )
 from vntts.authoring.workbench import AuthoringWorkbenchError
 
@@ -76,8 +77,8 @@ class ChecksumBoundaryTest(unittest.TestCase):
             root = Path(directory)
             base, _item = create_reviewed_waveform_fixture(root)
             self._disappear_after(
-                reviewed_waveform_publication,
-                "load_stable_workspace_generation_state",
+                workspace_successor,
+                "load_workspace_transfer_state",
                 base / "queue.jsonl",
                 lambda: (
                     reviewed_waveform_publication.create_reviewed_waveform_publication_workspace(

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 from collections.abc import Mapping
 from functools import partial
 from pathlib import Path
@@ -16,10 +15,7 @@ from vntts_artifacts.voice_generation_queue import (
 from vntts_artifacts.voice_manifest import normalize_character_name
 
 from vntts.authoring.authority import canonical_document_sha256
-from vntts.authoring.bulk_generation import (
-    BulkGenerationError,
-    load_generation_state,
-)
+from vntts.authoring.generation_lease import BulkGenerationError
 from vntts.authoring.generation_state import (
     REVIEWED_WAVEFORM_PUBLICATION_REASON,
     REVIEWED_WAVEFORM_PUBLICATION_SCHEMA,
@@ -35,22 +31,17 @@ from vntts.authoring.workbench import (
     WorkspaceCreationResult,
     contained_workspace_path,
     default_workspaces_root,
-    load_workspace_authority,
-    load_workspace_json,
     require_workspace_sha256,
     safe_workspace_relative_path,
-    validate_workspace_provenance_extensions,
 )
 from vntts.authoring.workspace_config import (
     selected_voice_manifest_path,
     workspace_id_for_config,
     workspace_successor_config_fingerprint,
 )
-from vntts.authoring.workspace_foundation import (
-    load_generation_state_proof,
-    stage_single_base_successor,
-)
+from vntts.authoring.workspace_foundation import load_generation_state_proof
 from vntts.authoring.workspace_state import load_stable_workspace_generation_state
+from vntts.authoring.workspace_successor import SuccessorBase, validate_staged_successor
 from vntts.document_identity import file_sha256
 from vntts.path_safety import contained_no_replace_destination
 from vntts.voices import load_voice_manifest
@@ -63,24 +54,14 @@ def create_reviewed_waveform_publication_workspace(
     workspaces_root: str | Path | None = None,
 ) -> WorkspaceCreationResult:
     """Authorize packaging every exact already-approved base waveform."""
-    base_directory, base_document, base_workspace_sha256 = load_workspace_authority(
-        base_workspace
-    )
-    queue, state, _payload, state_sha256 = load_stable_workspace_generation_state(
-        base_directory,
-        base_document,
-        "reviewed-waveform publication base",
-        error_type=AuthoringWorkbenchError,
-    )
-    if state.get("active") is not None:
-        raise AuthoringWorkbenchError("Reviewed-waveform publication base is active")
+    base = SuccessorBase.load(base_workspace, "reviewed-waveform publication base")
+    base_directory, base_document = base.directory, base.document
+    state = base.state
     if state.get("reviewed_waveform_publication") is not None:
         raise AuthoringWorkbenchError(
             "Reviewed-waveform publication base is already migrated"
         )
-    queue_path = base_directory / "queue.jsonl"
-    queue_sha256 = _file_sha256(queue_path)
-    queue_by_id = {item.queue_id: item for item in queue.items}
+    queue_by_id = {item.queue_id: item for item in base.queue.items}
     voice_path = selected_voice_manifest_path(
         base_directory, base_document, error_type=AuthoringWorkbenchError
     )
@@ -106,8 +87,7 @@ def create_reviewed_waveform_publication_workspace(
         raise AuthoringWorkbenchError("Selected story index changed")
     narrator = cast(str, base_document["narrator_character"])
     narrator_reference_sha256s = _character_reference_sha256s(voice_path, narrator)
-    state_items = _state_items(state)
-    ledgers = _approved_waveform_ledgers(base_directory, state_items, queue_by_id)
+    ledgers = _approved_waveform_ledgers(base.items, queue_by_id)
     if not ledgers:
         raise AuthoringWorkbenchError(
             "Reviewed-waveform publication base has no approved WAVs"
@@ -120,10 +100,10 @@ def create_reviewed_waveform_publication_workspace(
         "synthesis_reproducibility": False,
         "base_workspace_id": base_document["workspace_id"],
         "base_workspace_path": "inputs/reviewed-waveform/base-workspace.json",
-        "base_workspace_sha256": base_workspace_sha256,
+        "base_workspace_sha256": base.workspace_sha256,
         "base_state_path": "inputs/reviewed-waveform/base-generation-state.sqlite3",
-        "base_state_sha256": state_sha256,
-        "queue_sha256": queue_sha256,
+        "base_state_sha256": base.state_sha256,
+        "queue_sha256": base.queue_sha256,
         "selected_story_index_sha256": story_sha256,
         "selected_voice_manifest_sha256": voice_sha256,
         "narrator_character": narrator,
@@ -146,25 +126,21 @@ def create_reviewed_waveform_publication_workspace(
         "Reviewed-waveform publication destination",
         error_type=AuthoringWorkbenchError,
     )
-    if destination.exists():
-        _directory, existing, _sha256 = load_workspace_authority(destination)
-        if existing.get("reviewed_waveform_publication") != batch:
-            raise AuthoringWorkbenchError(
-                "Reviewed-waveform publication destination conflicts"
-            )
-        return WorkspaceCreationResult(destination, False)
+    existing = base.existing_result(
+        destination,
+        "reviewed_waveform_publication",
+        batch,
+        "Reviewed-waveform publication",
+    )
+    if existing is not None:
+        return existing
 
-    snapshots = [
-        (base_directory / "workspace.json", base_workspace_sha256),
-        (base_directory / "generated-audio/generation-state.sqlite3", state_sha256),
-        (queue_path, queue_sha256),
-    ]
     try:
         with staged_directory(root, prefix=".reviewed-waveform-") as staging:
-            output = _stage_reviewed_waveform_workspace(
-                staging, base_directory, queue_path, state, snapshots
+            output, snapshots = base.stage(
+                staging, "reviewed-waveform", "Reviewed-waveform"
             )
-            target_state = _published_waveform_state(state, batch)
+            target_state = {**state, "reviewed_waveform_publication": batch}
             workspace = _write_staged_reviewed_waveform_workspace(
                 staging,
                 output,
@@ -174,12 +150,12 @@ def create_reviewed_waveform_publication_workspace(
                 batch,
                 config_fingerprint,
             )
-            _validate_staged_reviewed_waveform_workspace(staging, output, workspace)
+            validate_staged_successor(staging, workspace, "reviewed-waveform")
             publish_single_base_successor(
                 staging,
                 destination,
                 base_directory,
-                queue_sha256,
+                base.queue_sha256,
                 snapshots,
                 label="Reviewed-waveform publication",
                 publish_label="reviewed-waveform",
@@ -191,7 +167,6 @@ def create_reviewed_waveform_publication_workspace(
 
 
 def _approved_waveform_ledgers(
-    base_directory: Path,
     state_items: Mapping[str, dict[str, object]],
     queue_by_id: Mapping[str, VoiceGenerationQueueItem],
 ) -> list[dict[str, object]]:
@@ -199,32 +174,20 @@ def _approved_waveform_ledgers(
     for queue_id, result in sorted(state_items.items()):
         if result.get("status") != "approved":
             continue
-        if result.get("review_status") != "approved":
-            raise AuthoringWorkbenchError(
-                f"Approved waveform has an invalid review state: {queue_id!r}"
-            )
-        queue_item = queue_by_id.get(queue_id)
-        if queue_item is None:
-            raise AuthoringWorkbenchError(
-                f"Approved waveform queue ID is unavailable: {queue_id!r}"
-            )
+        # State admission already bound the row to this queue. The transfer
+        # checks the recorded digest against the exact bytes before publishing.
+        queue_item = queue_by_id[queue_id]
         relative = safe_workspace_relative_path(
-            result.get("path"), f"Approved waveform {queue_id!r} path"
+            result["path"], f"Approved waveform {queue_id!r} path"
         )
-        source = contained_workspace_path(
-            base_directory / "generated-audio", relative, "Approved waveform"
-        )
-        if not source.is_file() or _file_sha256(source) != require_workspace_sha256(
-            result.get("file_sha256"), f"Approved waveform {queue_id!r} SHA-256"
-        ):
-            raise AuthoringWorkbenchError(f"Approved waveform changed for {queue_id!r}")
+        digest = result.get("file_sha256")
         rebase = result.get("config_rebase")
         if isinstance(rebase, dict):
             if (
                 rebase.get("status") != "approved"
                 or rebase.get("review_status") != "approved"
                 or rebase.get("target_route_status") != "active"
-                or rebase.get("audio_sha256") != result["file_sha256"]
+                or rebase.get("audio_sha256") != digest
                 or not isinstance(rebase.get("target_effective_character"), str)
                 or not isinstance(rebase.get("target_reference_sha256s"), list)
                 or not rebase["target_reference_sha256s"]
@@ -252,42 +215,13 @@ def _approved_waveform_ledgers(
                 "text_sha256": queue_item.text_sha256,
                 "speaker": queue_item.speaker,
                 "path": relative.as_posix(),
-                "file_sha256": result["file_sha256"],
+                "file_sha256": digest,
                 "base_result_sha256": canonical_document_sha256(result),
-                "base_result": copy.deepcopy(result),
+                "base_result": result,
                 "route": route,
             }
         )
     return ledgers
-
-
-def _stage_reviewed_waveform_workspace(
-    staging: Path,
-    base_directory: Path,
-    queue_path: Path,
-    state: Mapping[str, object],
-    snapshots: list[tuple[Path, str]],
-) -> Path:
-    return stage_single_base_successor(
-        staging,
-        base_directory,
-        queue_path,
-        state,
-        snapshots,
-        input_name="reviewed-waveform",
-        label="reviewed-waveform",
-        wav_label="Reviewed-waveform WAV",
-        error_type=AuthoringWorkbenchError,
-    )
-
-
-def _published_waveform_state(
-    state: dict[str, object], batch: dict[str, object]
-) -> dict[str, object]:
-    target_state = copy.deepcopy(state)
-    target_state["reviewed_waveform_publication"] = copy.deepcopy(batch)
-    target_state["active"] = None
-    return target_state
 
 
 def _write_staged_reviewed_waveform_workspace(
@@ -300,14 +234,12 @@ def _write_staged_reviewed_waveform_workspace(
     config_fingerprint: str,
 ) -> dict[str, object]:
     write_generation_state(output / "generation-state.sqlite3", target_state)
-    workspace = copy.deepcopy(base_document)
-    workspace.update(
-        {
-            "workspace_id": workspace_id,
-            "reviewed_waveform_publication": copy.deepcopy(batch),
-            "config_fingerprint": config_fingerprint,
-        }
-    )
+    workspace = {
+        **base_document,
+        "workspace_id": workspace_id,
+        "reviewed_waveform_publication": batch,
+        "config_fingerprint": config_fingerprint,
+    }
     atomic_write_json(staging / "workspace.json", workspace, sort_keys=True)
     return workspace
 
@@ -320,16 +252,6 @@ def _reviewed_waveform_import_id(base_document: Mapping[str, object]) -> str:
     if not isinstance(import_id, str):
         raise AuthoringWorkbenchError("Reviewed-waveform source authority is malformed")
     return import_id
-
-
-def _validate_staged_reviewed_waveform_workspace(
-    staging: Path, output: Path, workspace: dict[str, object]
-) -> None:
-    import_snapshot = load_workspace_json(
-        staging / "provenance/import.json", "reviewed-waveform import"
-    )
-    validate_workspace_provenance_extensions(staging, workspace, import_snapshot)
-    load_generation_state(output / "generation-state.sqlite3", staging / "queue.jsonl")
 
 
 def validate_reviewed_waveform_publication_workspace(

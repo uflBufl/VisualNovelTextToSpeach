@@ -163,7 +163,8 @@ def _load_workspace_scoped(workspace_directory: str | Path) -> WorkspaceLoad:
         directory, workspace, snapshot, expected_import_id, expected_seed
     )
     state, state_sha256 = _load_workspace_validation_state(directory, workspace)
-    _validate_workspace_extensions(directory, workspace, snapshot, state)
+    _validate_workspace_input_config(directory, workspace, snapshot)
+    validate_workspace_state_extensions(directory, workspace, state)
     _validate_workspace_config_identity(
         workspace, match, expected_import_id, narrator, run_config
     )
@@ -179,10 +180,32 @@ def _load_workspace_scoped(workspace_directory: str | Path) -> WorkspaceLoad:
     return directory, workspace
 
 
+@publication_errors(AuthoringWorkbenchError)
+def load_workspace_transfer_inputs(
+    directory: Path,
+) -> tuple[WorkspaceDocument, str, bytes]:
+    """Bind the base inputs. State extensions require the later recording audit."""
+    document, digest, payload = _load_json_snapshot(
+        directory / "workspace.json", "authoring workspace"
+    )
+    workspace, match, snapshot, import_id, seed = _load_workspace_identity(
+        directory, document
+    )
+    narrator, config = _validate_workspace_layout(
+        directory, workspace, snapshot, import_id, seed
+    )
+    _validate_workspace_input_config(directory, workspace, snapshot)
+    _validate_workspace_config_identity(workspace, match, import_id, narrator, config)
+    return workspace, digest, payload
+
+
 def _load_workspace_identity(
     directory: Path,
+    document: WorkspaceDocument | None = None,
 ) -> tuple[WorkspaceDocument, Match[str], ImportSnapshot, str, list[JsonDocument]]:
-    workspace, match, source, expected_import_id = _load_workspace_document(directory)
+    workspace, match, source, expected_import_id = _load_workspace_document(
+        directory, document
+    )
     snapshot, snapshot_sha256 = _load_workspace_import_snapshot(
         directory, source, expected_import_id
     )
@@ -207,11 +230,13 @@ def _load_workspace_identity(
 
 def _load_workspace_document(
     directory: Path,
+    workspace: WorkspaceDocument | None = None,
 ) -> tuple[WorkspaceDocument, Match[str], JsonDocument, str]:
     workspace_path = directory / "workspace.json"
     if workspace_path.is_symlink():
         raise AuthoringWorkbenchError("Workspace document must not be a symlink")
-    workspace = _load_json(workspace_path, "authoring workspace")
+    if workspace is None:
+        workspace = _load_json(workspace_path, "authoring workspace")
     if workspace.get("schema") != WORKSPACE_SCHEMA or not _has_exact_schema_version(
         workspace, WORKSPACE_VERSION
     ):
@@ -407,13 +432,12 @@ def _validate_optional_workspace_extension(
         validator(directory, workspace)
 
 
-def _validate_workspace_extensions(
+def validate_workspace_state_extensions(
     directory: Path,
     workspace: WorkspaceDocument,
-    snapshot: ImportSnapshot,
     state: GenerationState | None,
 ) -> None:
-    _validate_workspace_input_config(directory, workspace, snapshot)
+    """Check all provenance overlays against the current workspace state."""
     _validate_workspace_failure_reference_binding(directory, workspace)
     _validate_workspace_offline_fallback_state(directory, workspace, state=state)
     _validate_workspace_outcome_merge(directory, workspace, state=state)
@@ -2159,5 +2183,7 @@ __all__ = [
     "_workspace_run_config_with_policy",
     "_workspace_title",
     "load_workspace_authority",
+    "load_workspace_transfer_inputs",
+    "validate_workspace_state_extensions",
     "validate_workspace_provenance_extensions",
 ]

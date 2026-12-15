@@ -29,6 +29,7 @@ from vntts.authoring.authority import canonical_document_sha256
 from vntts.authoring.bulk_generation import BulkGenerationError, load_generation_state
 from vntts.authoring.game_pack import _decision_records
 from vntts.authoring.workbench import AuthoringWorkbenchError
+from vntts.authoring.workspace_state import shared_workspace_state_reads
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.generated_audio import (
     GeneratedAudioFallbackBackend,
@@ -208,6 +209,22 @@ class AudioEventProjectionFallbackTests(unittest.TestCase):
                         validate_audio_event_projection_fallback_workspace(
                             created.directory, workspace
                         )
+
+    def test_existing_projection_rechecks_published_wav_after_shared_read(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            base, item = create_audio_event_projection_fixture(root / "source")
+            args = (base, [item.queue_id], root / "workspaces")
+            created = create_audio_event_projection_fallback_workspace(*args)
+            output = created.directory / "generated-audio"
+            state = generation_database.read_state(output / "generation-state.sqlite3")
+            with shared_workspace_state_reads():
+                create_audio_event_projection_fallback_workspace(*args)
+                (output / state["items"][item.queue_id]["path"]).write_bytes(b"changed")
+                with self.assertRaisesRegex(
+                    AuthoringWorkbenchError, "checksum mismatch"
+                ):
+                    create_audio_event_projection_fallback_workspace(*args)
 
     def test_exact_projection_is_idempotent_checksum_bound_and_used_at_runtime(self):
         with TemporaryDirectory() as directory:

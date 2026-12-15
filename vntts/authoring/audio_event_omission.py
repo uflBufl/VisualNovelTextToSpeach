@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -18,12 +17,9 @@ from vntts.authoring.authority import (
     capture_successor_base_authority,
 )
 from vntts.authoring.bulk_generation import (
-    BulkGenerationError,
-    load_generation_state,
-)
-from vntts.authoring.bulk_generation import (
     _state_items as _generation_state_items,
 )
+from vntts.authoring.generation_lease import BulkGenerationError
 from vntts.authoring.generation_state import (
     AUDIO_EVENT_OMISSION_REASON,
     AUDIO_EVENT_OMISSION_SCHEMA,
@@ -38,17 +34,14 @@ from vntts.authoring.workbench import (
     AuthoringWorkbenchError,
     WorkspaceCreationResult,
     default_workspaces_root,
-    load_workspace_authority,
-    load_workspace_json,
     require_workspace_sha256,
-    validate_workspace_provenance_extensions,
 )
 from vntts.authoring.workspace_config import (
     workspace_id_for_config,
     workspace_successor_config_fingerprint,
 )
-from vntts.authoring.workspace_foundation import stage_single_base_successor
 from vntts.authoring.workspace_state import load_stable_workspace_generation_state
+from vntts.authoring.workspace_successor import SuccessorBase, validate_staged_successor
 from vntts.document_identity import sha256_file
 from vntts.json_types import has_schema_version
 from vntts.path_safety import contained_no_replace_destination
@@ -59,13 +52,7 @@ SCHEMA_VERSION = 1
 
 @dataclass(frozen=True)
 class _OmissionSelection:
-    base_directory: Path
-    base_document: dict[str, object]
-    base_workspace_sha256: str
-    state: dict[str, object]
-    state_sha256: str
-    queue_path: Path
-    queue_sha256: str
+    base: SuccessorBase
     import_id: str
     items: list[dict[str, object]]
 
@@ -87,25 +74,31 @@ def create_audio_event_omission_workspace(
     """Terminalize exact absent pure-event lines without producing audio."""
     selection = _select_omission_items(base_workspace, queue_ids)
     identity = _omission_identity(selection, workspaces_root)
-    existing = _existing_omission_workspace(identity)
+    existing = selection.base.existing_result(
+        identity.destination,
+        "audio_event_omission",
+        identity.batch,
+        "Audio-event omission",
+    )
     if existing is not None:
         return existing
-    snapshots = _authority_snapshots(selection)
     try:
         with staged_directory(
             identity.root, prefix=".audio-event-omission-"
         ) as staging:
-            output = _stage_omission_workspace(staging, selection, snapshots)
+            output, snapshots = selection.base.stage(
+                staging, "audio-event-omission", "Audio-event omission"
+            )
             target_state = _omitted_state(selection, identity)
             workspace = _write_staged_omission_workspace(
                 staging, output, selection, identity, target_state
             )
-            _validate_staged_omission_workspace(staging, output, workspace)
+            validate_staged_successor(staging, workspace, "audio-event omission")
             publish_single_base_successor(
                 staging,
                 identity.destination,
-                selection.base_directory,
-                selection.queue_sha256,
+                selection.base.directory,
+                selection.base.queue_sha256,
                 snapshots,
                 label="Audio-event omission",
                 publish_label="audio-event omission",
@@ -119,31 +112,20 @@ def create_audio_event_omission_workspace(
 def _select_omission_items(
     base_workspace: str | Path, queue_ids: Iterable[object]
 ) -> _OmissionSelection:
-    base_directory, base_document, base_workspace_sha256 = load_workspace_authority(
-        base_workspace
-    )
     selected = tuple(sorted(str(value) for value in queue_ids))
     if not selected or len(selected) != len(set(selected)):
         raise AuthoringWorkbenchError(
             "Audio-event omission requires unique exact queue IDs"
         )
-    queue, state, _payload, state_sha256 = load_stable_workspace_generation_state(
-        base_directory,
-        base_document,
-        "audio-event omission base",
-        error_type=AuthoringWorkbenchError,
-    )
-    if state.get("active") is not None:
-        raise AuthoringWorkbenchError("Audio-event omission base is active")
-    state_items = _generation_state_items(state)
+    base = SuccessorBase.load(base_workspace, "audio-event omission base")
+    base_document = base.document
+    state_items = base.items
     source = base_document.get("source")
     import_id = source.get("import_id") if isinstance(source, dict) else None
     narrator_character = base_document.get("narrator_character")
     if not isinstance(import_id, str) or not isinstance(narrator_character, str):
         raise AuthoringWorkbenchError("Audio-event omission base is malformed")
-    queue_path = base_directory / "queue.jsonl"
-    queue_sha256 = sha256_file(queue_path)
-    queue_by_id = {item.queue_id: item for item in queue.items}
+    queue_by_id = {item.queue_id: item for item in base.queue.items}
     items = []
     for queue_id in selected:
         queue_item = queue_by_id.get(queue_id)
@@ -181,13 +163,7 @@ def _select_omission_items(
         )
 
     return _OmissionSelection(
-        base_directory=base_directory,
-        base_document=base_document,
-        base_workspace_sha256=base_workspace_sha256,
-        state=state,
-        state_sha256=state_sha256,
-        queue_path=queue_path,
-        queue_sha256=queue_sha256,
+        base=base,
         import_id=import_id,
         items=items,
     )
@@ -200,18 +176,18 @@ def _omission_identity(
         "schema": SCHEMA,
         "schema_version": SCHEMA_VERSION,
         "reason": AUDIO_EVENT_OMISSION_REASON,
-        "base_workspace_id": selection.base_document["workspace_id"],
+        "base_workspace_id": selection.base.document["workspace_id"],
         "base_workspace_path": "inputs/audio-event-omission/base-workspace.json",
-        "base_workspace_sha256": selection.base_workspace_sha256,
+        "base_workspace_sha256": selection.base.workspace_sha256,
         "base_state_path": "inputs/audio-event-omission/base-generation-state.sqlite3",
-        "base_state_sha256": selection.state_sha256,
-        "queue_sha256": selection.queue_sha256,
+        "base_state_sha256": selection.base.state_sha256,
+        "queue_sha256": selection.base.queue_sha256,
         "items": selection.items,
     }
     batch_id = canonical_document_sha256(batch_body)
     batch = {**batch_body, "batch_id": batch_id}
     config_fingerprint = workspace_successor_config_fingerprint(
-        selection.base_document,
+        selection.base.document,
         selection.import_id,
         overlays={"audio_event_omission": batch},
     )
@@ -227,58 +203,18 @@ def _omission_identity(
     return _OmissionIdentity(batch, config_fingerprint, workspace_id, root, destination)
 
 
-def _existing_omission_workspace(
-    identity: _OmissionIdentity,
-) -> WorkspaceCreationResult | None:
-    if identity.destination.exists():
-        _directory, existing, _sha256 = load_workspace_authority(identity.destination)
-        if existing.get("audio_event_omission") != identity.batch:
-            raise AuthoringWorkbenchError("Audio-event omission destination conflicts")
-        return WorkspaceCreationResult(identity.destination, False)
-    return None
-
-
-def _authority_snapshots(selection: _OmissionSelection) -> list[tuple[Path, str]]:
-    return [
-        (selection.base_directory / "workspace.json", selection.base_workspace_sha256),
-        (
-            selection.base_directory / "generated-audio/generation-state.sqlite3",
-            selection.state_sha256,
-        ),
-        (selection.queue_path, selection.queue_sha256),
-    ]
-
-
-def _stage_omission_workspace(
-    staging: Path,
-    selection: _OmissionSelection,
-    snapshots: list[tuple[Path, str]],
-) -> Path:
-    return stage_single_base_successor(
-        staging,
-        selection.base_directory,
-        selection.queue_path,
-        selection.state,
-        snapshots,
-        input_name="audio-event-omission",
-        label="audio-event omission",
-        wav_label="Audio-event omission WAV",
-        error_type=AuthoringWorkbenchError,
-    )
-
-
 def _omitted_state(
     selection: _OmissionSelection, identity: _OmissionIdentity
 ) -> dict[str, object]:
-    target_state = copy.deepcopy(selection.state)
+    target_state = selection.base.projected_state()
     target_items = _generation_state_items(target_state)
     decided_at = datetime.now(timezone.utc).isoformat()
     authority = {
         "batch_id": identity.batch["batch_id"],
-        "base_workspace_id": selection.base_document["workspace_id"],
-        "base_workspace_sha256": selection.base_workspace_sha256,
-        "base_state_sha256": selection.state_sha256,
-        "queue_sha256": selection.queue_sha256,
+        "base_workspace_id": selection.base.document["workspace_id"],
+        "base_workspace_sha256": selection.base.workspace_sha256,
+        "base_state_sha256": selection.base.state_sha256,
+        "queue_sha256": selection.base.queue_sha256,
     }
     for ledger in selection.items:
         queue_id = ledger["queue_id"]
@@ -289,7 +225,7 @@ def _omitted_state(
             "reason": AUDIO_EVENT_OMISSION_REASON,
             **ledger,
             "decided_at": decided_at,
-            "authority": copy.deepcopy(authority),
+            "authority": authority,
         }
         target_items[queue_id] = {
             "status": "omitted",
@@ -313,7 +249,7 @@ def _write_staged_omission_workspace(
     target_state: dict[str, object],
 ) -> dict[str, object]:
     write_generation_state(output / "generation-state.sqlite3", target_state)
-    workspace = copy.deepcopy(selection.base_document)
+    workspace = selection.base.document.copy()
     workspace.update(
         {
             "workspace_id": identity.workspace_id,
@@ -324,16 +260,6 @@ def _write_staged_omission_workspace(
     )
     atomic_write_json(staging / "workspace.json", workspace, sort_keys=True)
     return workspace
-
-
-def _validate_staged_omission_workspace(
-    staging: Path, output: Path, workspace: dict[str, object]
-) -> None:
-    import_snapshot = load_workspace_json(
-        staging / "provenance/import.json", "audio-event omission import"
-    )
-    validate_workspace_provenance_extensions(staging, workspace, import_snapshot)
-    load_generation_state(output / "generation-state.sqlite3", staging / "queue.jsonl")
 
 
 def validate_audio_event_omission_workspace(

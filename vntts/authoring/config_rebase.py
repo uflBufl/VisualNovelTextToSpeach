@@ -21,13 +21,11 @@ from vntts.authoring.bulk_generation import (
     synthesis_character_for_line,
 )
 from vntts.authoring.generation_lease import GenerationLease
-from vntts.authoring.generation_manifest import capture_generated_wav
 from vntts.authoring.generation_state import (
     StateItems,
     decode_generation_state_snapshot,
     load_generation_queue_snapshot,
     load_generation_state_from_snapshot,
-    validate_recording_quality,
     write_generation_state,
 )
 from vntts.authoring.missing_voice_policy import MissingVoicePolicy
@@ -67,6 +65,7 @@ from vntts.authoring.workspace_config import (
     workspace_successor_config_fingerprint,
 )
 from vntts.authoring.workspace_foundation import StagedWavs, load_generation_state_proof
+from vntts.authoring.workspace_state import audit_workspace_recordings
 from vntts.authoring.workspace_voice_runtime import (
     FailureReferenceRuntimeBinding,
     WorkspaceVoiceRouting,
@@ -793,67 +792,20 @@ def _stage_rebase_output(
         )
         for record in records
     }
-    _stage_rebase_recordings(
-        state.source_path.parent, state.source_items, destinations, snapshots
+    audit_workspace_recordings(
+        state.source_path.parent,
+        state.source_items,
+        destinations,
+        label="Config rebase WAV",
     )
     retained = dict.fromkeys(state.target_items.keys() - destinations.keys(), staged)
-    _stage_rebase_recordings(
-        state.target_path.parent, state.target_items, retained, snapshots
+    audit_workspace_recordings(
+        state.target_path.parent,
+        state.target_items,
+        retained,
+        label="Config rebase WAV",
     )
     write_generation_state(output / "generation-state.sqlite3", projected_state)
-
-
-def _stage_rebase_recordings(
-    source: Path,
-    items: StateItems,
-    destinations: Mapping[str, StagedWavs],
-    snapshots: Snapshots,
-) -> None:
-    # Group only within one input tree. Equal paths in two workspaces must
-    # each be checked, even if they claim identical audio.
-    owners: dict[str, list[tuple[str, JsonObject]]] = {}
-    for queue_id, item in items.items():
-        path = item.get("path")
-        if not isinstance(path, str):
-            continue
-        if item["status"] in ("approved", "generated"):
-            owners.setdefault(path, []).append((queue_id, item))
-        elif queue_id in destinations:
-            destinations[queue_id].copy(
-                source, queue_id, item, label="Config rebase WAV"
-            )
-
-    for path, rows in owners.items():
-        _stage_rebase_wav(source, path, rows, destinations, snapshots)
-
-
-def _stage_rebase_wav(
-    source: Path,
-    path: str,
-    rows: Sequence[tuple[str, JsonObject]],
-    destinations: Mapping[str, StagedWavs],
-    snapshots: Snapshots,
-) -> None:
-    audio = contained_workspace_path(source, Path(path), "Config rebase WAV")
-    capture = capture_generated_wav(rows[0][0], audio)
-    relative = None
-    for queue_id, item in rows:
-        # Even discarded rows and distinct reviews of the same recording
-        # have their own quality evidence.
-        validate_recording_quality(item, queue_id, capture)
-        destination = destinations.get(queue_id)
-        if destination is None:
-            continue
-        if relative is None:
-            relative = safe_workspace_relative_path(path, "Config rebase WAV")
-            snapshots.append((audio, capture.sha256))
-        destination.write_verified(
-            queue_id,
-            relative,
-            capture.payload,
-            capture.sha256,
-            label="Config rebase WAV",
-        )
 
 
 def _rebase_workspace_document(
