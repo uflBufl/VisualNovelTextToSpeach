@@ -310,6 +310,16 @@ class OfflineGenerationSessionTest(unittest.TestCase):
                             wraps=generation_database._validate_item_headers,
                         ) as headers,
                         patch.object(
+                            generation_database,
+                            "_progress_counts",
+                            side_effect=AssertionError("Regrouped all saved items"),
+                        ),
+                        patch.object(
+                            generation_database,
+                            "_failed_queue_items",
+                            wraps=generation_database._failed_queue_items,
+                        ) as failures,
+                        patch.object(
                             worker, "_record_progress", wraps=worker._record_progress
                         ) as progress,
                     ):
@@ -320,6 +330,8 @@ class OfflineGenerationSessionTest(unittest.TestCase):
                             )
                             first_events.append(progress.call_args_list[start].args[0])
                     headers.assert_called_once()
+                    # Recovery already read all failure evidence on this handle.
+                    failures.assert_not_called()
                     self.assertTrue(first_events[0].reset)
                     self.assertEqual(len(first_events[0].items), 1)
                     self.assertFalse(first_events[1].reset)

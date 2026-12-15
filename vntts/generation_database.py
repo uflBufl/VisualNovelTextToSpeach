@@ -7,10 +7,12 @@ import os
 import re
 import sqlite3
 import stat
+from collections import defaultdict
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from itertools import chain
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import get_ident
@@ -175,12 +177,63 @@ class GenerationProgress:
 
 
 @dataclass
+class _BatchFailures:
+    """Preflight checks both failed and cancelled rows before opening a renderer."""
+
+    failed: set[str] = field(default_factory=set)
+    cancelled: set[str] = field(default_factory=set)
+    _recovery_ids: frozenset[str] | None = None
+
+    def replace(self, key: str, status: str | None) -> None:
+        needs_recovery = status in ("failed", "cancelled")
+        if (
+            self._recovery_ids is not None
+            and (key in self._recovery_ids) != needs_recovery
+        ):
+            self._recovery_ids = None
+        self.failed.discard(key)
+        self.cancelled.discard(key)
+        if status == "failed":
+            self.failed.add(key)
+        elif status == "cancelled":
+            self.cancelled.add(key)
+
+    @property
+    def recovery_ids(self) -> frozenset[str]:
+        if self._recovery_ids is None:
+            self._recovery_ids = frozenset(chain(self.failed, self.cancelled))
+        return self._recovery_ids
+
+
+@dataclass
 class _BatchProgress:
-    """Only keep failures and edits since the last observer snapshot."""
+    """Keep terminal IDs from the verified headers and undelivered observer edits."""
 
     allowed: frozenset[str]
-    failed: set[str]
     cursor: GenerationProgressCursor | None = None
+    terminal: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    pending_review: set[str] = field(default_factory=set)
+
+    def add_terminal(self, key: str, status: str, review: object) -> None:
+        self.terminal[status].add(key)
+        if review == "pending_review":
+            self.pending_review.add(key)
+
+    def replace(
+        self, key: str, status: str | None, item: dict[str, object] | None
+    ) -> None:
+        for keys in self.terminal.values():
+            keys.discard(key)
+        self.pending_review.discard(key)
+        if item is not None and status not in (None, "failed", "cancelled"):
+            self.add_terminal(key, status, item.get("review_status"))
+        if self.cursor is not None:
+            line = item.get("line_id") if item else None
+            self.cursor._pending[key] = GenerationProgressItem(
+                key,
+                status,
+                line if isinstance(line, str) and line else None,
+            )
 
 
 @dataclass
@@ -191,7 +244,7 @@ class _BatchSession:
     identity: os.stat_result | None = None
     data_version: int | None = None
     unmarked: bool = False
-    preflight_checked: bool = False
+    preflight: _BatchFailures | None = None
     progress: _BatchProgress | None = None
 
     def begin_read(self, connection: sqlite3.Connection) -> None:
@@ -201,40 +254,31 @@ class _BatchSession:
         if self.data_version != version:
             self.data_version = version
             self.unmarked = False
-            self.preflight_checked = False
+            self.preflight = None
             self.progress = None
 
-    def record_change(self, key: str, item: dict[str, object] | None) -> None:
+    def record_change(
+        self, key: str, status: str | None, item: dict[str, object] | None
+    ) -> None:
         # _handle discards the session cache if the write rolls back.
         if item is not None and _marked(item):
             self.unmarked = False
-        status = item.get("status") if item else None
         if status == "failed" and item is not None:
             failure = item.get("failure")
             if isinstance(failure, dict) and failure.get("kind") == "cancelled":
                 if failure.get("attempt_counted") is not False:
                     # Let the regular read path diagnose invalid saved evidence.
                     self.progress = None
-                    self.preflight_checked = False
+                    self.preflight = None
                     return
                 status = "cancelled"
-        progress = self.progress
-        if progress is None:
-            return
-        if key not in progress.allowed:
-            self.progress = None
-            return
-        if status == "failed":
-            progress.failed.add(key)
-        else:
-            progress.failed.discard(key)
-        if progress.cursor is not None:
-            line = item.get("line_id") if item else None
-            progress.cursor._pending[key] = GenerationProgressItem(
-                key,
-                status if isinstance(status, str) else None,
-                line if isinstance(line, str) and line else None,
-            )
+        if self.preflight is not None:
+            self.preflight.replace(key, status)
+        if self.progress is not None:
+            if key in self.progress.allowed:
+                self.progress.replace(key, status, item)
+            else:
+                self.progress = None
 
     def matches(self, info: os.stat_result) -> bool:
         # Even two different SQLite images can have identical file headers.
@@ -264,7 +308,7 @@ class _BatchSession:
         self.progress = None
         self.data_version = None
         self.unmarked = False
-        self.preflight_checked = False
+        self.preflight = None
         self.identity = None
         if self.connection is not None:
             self.connection.close()
@@ -485,6 +529,7 @@ def _validate_item_headers(
     *,
     cancelled_ids: set[str] | None = None,
     completed_ids: set[str] | None = None,
+    batch: _BatchProgress | None = None,
 ) -> tuple[GenerationProgressItem, ...] | None:
     progress = []
     line = "line_id" if cancelled_ids is not None else "NULL"
@@ -499,8 +544,11 @@ def _validate_item_headers(
             raise ValueError(
                 "Generation database contains unknown queue IDs or invalid item status"
             )
-        if completed_ids is not None and status != "failed":
-            completed_ids.add(key)
+        if status != "failed":
+            if completed_ids is not None:
+                completed_ids.add(key)
+            if batch is not None:
+                batch.add_terminal(key, status, review)
         if cancelled_ids is not None:
             progress.append(
                 GenerationProgressItem(
@@ -703,21 +751,17 @@ def read_generation_batch(
                 and (progress_cursor is None or cached.cursor is not progress_cursor)
             )
         )
+        failures = _batch_failures(connection, session)
         if reset:
-            failed: set[str] = set()
-            cancelled_ids: set[str] | None = set() if include_progress else None
-            for key, cancelled in _failed_queue_items(connection):
-                if not cancelled:
-                    failed.add(key)
-                elif cancelled_ids is not None:
-                    cancelled_ids.add(key)
+            cached = _BatchProgress(allowed_queue_ids)
             progress = _validate_item_headers(
-                connection, allowed_queue_ids, cancelled_ids=cancelled_ids
+                connection,
+                allowed_queue_ids,
+                cancelled_ids=failures.cancelled if include_progress else None,
+                batch=cached if session is not None else None,
             )
-            cached = _BatchProgress(allowed_queue_ids, failed)
             if session is not None:
                 session.progress = cached
-                session.preflight_checked = True
         else:
             assert cached is not None
             progress = (
@@ -733,8 +777,8 @@ def read_generation_batch(
             if session is not None and include_progress
             else None
         )
-        unselected_failures = len(cached.failed) - len(
-            cached.failed & selected_queue_ids
+        unselected_failures = len(failures.failed) - len(
+            failures.failed & selected_queue_ids
         )
         state["items"] = _read_items(connection, None, selected_queue_ids, False)
         return GenerationBatch(
@@ -803,15 +847,16 @@ def read_progress_queue_sha256(path: Path) -> str:
     with _connection(path, batch=True) as connection:
         queue_sha256, _active = _progress_header(connection)
         session = _session_for(connection)
-        if session is not None and session.preflight_checked:
+        if session is not None and session.preflight is not None:
             return queue_sha256
         for status, review in connection.execute(
             "SELECT DISTINCT status, review_status FROM items"
         ):
             _check_progress_status(status, review)
-        _progress_failures(connection)
-        if session is not None:
-            session.preflight_checked = True
+        if session is None:
+            _progress_failures(connection)
+        else:
+            _batch_failures(connection, session)
         return queue_sha256
 
 
@@ -830,24 +875,37 @@ def read_completed_queue_ids(
 
 def read_progress(path: Path, *, for_recovery: bool = False) -> GenerationProgress:
     """Read counts and either recovery IDs or UI line identities in one transaction."""
-    with _connection(path) as connection:
+    with _connection(path, batch=True) as connection:
         queue_sha256, active = _progress_header(connection)
-        counts, pending_review = _progress_counts(connection)
-        recovery_ids: set[str] | None = set() if for_recovery else None
-        cancelled = _progress_failures(connection, recovery_ids)
+        session = _session_for(connection)
+        cached = session.progress if session is not None else None
+        if cached is None:
+            counts, pending_review = _progress_counts(connection)
+        else:
+            counts = {status: len(keys) for status, keys in cached.terminal.items()}
+            pending_review = len(cached.pending_review)
+        if session is None:
+            # One-off UI and subprocess reads need no retained per-ID index.
+            ids: set[str] | None = set() if for_recovery else None
+            cancelled = _progress_failures(connection, ids)
+            failed = counts.get("failed", 0) - cancelled
+            recovery_ids = frozenset(ids) if ids is not None else None
+        else:
+            failures = _batch_failures(connection, session)
+            cancelled = len(failures.cancelled)
+            failed = len(failures.failed)
+            recovery_ids = failures.recovery_ids if for_recovery else None
         return GenerationProgress(
             queue_sha256=queue_sha256,
             generated=counts.get("generated", 0) + counts.get("approved", 0),
-            failed=counts.get("failed", 0) - cancelled,
+            failed=failed,
             other_terminal=counts.get("live_fallback", 0) + counts.get("omitted", 0),
             active=active,
             ready_lines=() if for_recovery else _ready_lines(connection),
             pending_review=pending_review,
             cancelled=cancelled,
             live_fallbacks=counts.get("live_fallback", 0),
-            recovery_queue_ids=None
-            if recovery_ids is None
-            else frozenset(recovery_ids),
+            recovery_queue_ids=recovery_ids,
         )
 
 
@@ -882,6 +940,21 @@ def _progress_failures(
         if queue_ids is not None:
             queue_ids.add(queue_id)
     return cancelled
+
+
+def _batch_failures(
+    connection: sqlite3.Connection, session: _BatchSession | None
+) -> _BatchFailures:
+    if session is not None and session.preflight is not None:
+        return session.preflight
+    failures = _BatchFailures()
+    for key, cancelled in _failed_queue_items(connection):
+        (failures.cancelled if cancelled else failures.failed).add(key)
+    if session is not None:
+        # The enclosing transaction also checks status/review pairs. Any error
+        # closes the handle and discards both the preflight and the totals.
+        session.preflight = failures
+    return failures
 
 
 def _failed_queue_items(connection: sqlite3.Connection) -> Iterator[tuple[str, bool]]:
@@ -1012,7 +1085,7 @@ def _write_items(
     session = _session_for(connection)
     if session is not None and changed_items is None:
         session.progress = None
-        session.preflight_checked = False
+        session.preflight = None
     selected = tuple(items) if changed_items is None else changed_items
     for key in selected:
         if not isinstance(key, str):
@@ -1020,7 +1093,7 @@ def _write_items(
         if key not in items:
             deleted = connection.execute("DELETE FROM items WHERE queue_id=?", (key,))
             if session is not None and deleted.rowcount:
-                session.record_change(key, None)
+                session.record_change(key, None, None)
             continue
         item = items[key]
         if (
@@ -1043,7 +1116,7 @@ def _write_items(
             values,
         )
         if session is not None and written.rowcount:
-            session.record_change(key, item)
+            session.record_change(key, index[2], item)
     if changed_items is None:
         for (key,) in connection.execute("SELECT queue_id FROM items").fetchall():
             if key not in items:
