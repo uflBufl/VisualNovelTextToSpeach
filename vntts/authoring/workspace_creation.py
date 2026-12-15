@@ -15,7 +15,6 @@ from durable_file import atomic_write_json
 from platformdirs import user_data_path
 from vntts_artifacts.voice_generation_queue import (
     VoiceGenerationQueue,
-    VoiceGenerationQueueError,
     VoiceGenerationQueueItem,
 )
 from vntts_artifacts.voice_manifest import VoiceManifestError
@@ -89,7 +88,9 @@ from vntts.authoring.generation_state import (
     generation_state_sha256,
     generation_state_snapshot,
     load_generation_state_from_snapshot,
+    load_stable_generation_queue,
     read_generation_state_document,
+    validate_generation_state_snapshot,
     write_generation_state,
 )
 from vntts.authoring.missing_voice_policy import (
@@ -174,6 +175,7 @@ from vntts.authoring.workspace_foundation import (
     copy_workspace_tree_snapshot,
     read_regular_file,
 )
+from vntts.authoring.workspace_state import audit_workspace_recordings
 from vntts.authoring.workspace_voice_runtime import (
     FailureReferenceRuntimeBinding,
     WorkspaceVoiceRouting,
@@ -336,14 +338,6 @@ def _load_resume_source(import_directory: str | Path) -> _ResumeSource:
         raise AuthoringWorkbenchError(
             "Resume requires an imported queue and authoritative generation state"
         )
-    copied = tuple(
-        item
-        for item in artifacts
-        if (
-            (path := item.get("path")) == "queue.jsonl"
-            or (isinstance(path, str) and path.startswith("generated-audio/"))
-        )
-    )
     return _ResumeSource(
         source,
         manifest,
@@ -354,11 +348,13 @@ def _load_resume_source(import_directory: str | Path) -> _ResumeSource:
         source_fingerprint,
         queue_artifact,
         state_artifact,
-        copied,
+        artifacts,
     )
 
 
-def _copy_resume_seed_inputs(staging: Path, source: _ResumeSource) -> None:
+def _copy_resume_seed_inputs(staging: Path, source: _ResumeSource) -> dict[str, str]:
+    """Defer WAV checks to the staged audit, before any rows are replaced."""
+    recordings: dict[str, str] = {}
     import_snapshot = staging / "provenance" / "import.json"
     import_snapshot.parent.mkdir(parents=True)
     import_snapshot.write_bytes(source.import_payload)
@@ -369,18 +365,31 @@ def _copy_resume_seed_inputs(staging: Path, source: _ResumeSource) -> None:
         if relative == Path("generated-audio/manifest.json"):
             continue
         source_path = _within(source.directory, relative, "Imported artifact")
+        if not source_path.is_file():
+            raise AuthoringWorkbenchError(
+                f"Imported artifact is missing or changed: {relative}"
+            )
         target = staging / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         copy_regular_file(source_path, target, preserve_metadata=True)
-        if sha256_file(target) != item["sha256"]:
+        if relative.suffix.lower() == ".wav":
+            recordings[relative.relative_to("generated-audio").as_posix()] = cast(
+                str, item["sha256"]
+            )
+        elif (
+            relative.as_posix()
+            not in {"queue.jsonl", "generated-audio/generation-state.sqlite3"}
+            and sha256_file(target) != item["sha256"]
+        ):
             raise AuthoringWorkbenchError(
                 f"Imported artifact changed during workspace copy: {relative}"
             )
+    return recordings
 
 
 def _resume_queue_inputs(
     staging: Path, source: _ResumeSource, generation_queue: str | Path | None
-) -> tuple[JsonDocument, JsonDocument | None, Path | None, VoiceGenerationQueue]:
+) -> tuple[JsonDocument, JsonDocument | None, Path | None, VoiceGenerationQueue, str]:
     seed_state = _preserve_seed_generation_state(staging, source.state_artifact)
     queue_extension = None
     selected_queue_source = None
@@ -391,11 +400,18 @@ def _resume_queue_inputs(
             selected_queue_source,
             imported_queue_sha256=source.queue_artifact["sha256"],
         )
+    digest = (
+        queue_extension["queue_sha256"]
+        if queue_extension is not None
+        else source.queue_artifact["sha256"]
+    )
     try:
-        queue = VoiceGenerationQueue.load(staging / "queue.jsonl")
-    except VoiceGenerationQueueError as error:
+        queue, queue_sha256 = load_stable_generation_queue(
+            staging / "queue.jsonl", expected_sha256=cast(str, digest)
+        )
+    except BulkGenerationError as error:
         raise AuthoringWorkbenchError(str(error)) from error
-    return seed_state, queue_extension, selected_queue_source, queue
+    return seed_state, queue_extension, selected_queue_source, queue, queue_sha256
 
 
 def _resume_policies(
@@ -422,7 +438,6 @@ def _resume_policies(
 
 
 def _resume_projection_ids(
-    staging: Path,
     queue: VoiceGenerationQueue,
     values: Iterable[object] | None,
     repair_policy: FailureRepairPolicy,
@@ -463,26 +478,55 @@ def _resume_projection_ids(
             raise AuthoringWorkbenchError(
                 f"Audio-event spoken projection requires mixed speech: {queue_id!r}"
             )
-    _validate_unrendered_projections(staging, projection_ids)
     return projection_ids
 
 
-def _validate_unrendered_projections(
-    staging: Path, projection_ids: Sequence[str]
-) -> None:
-    try:
-        state = load_generation_state(
-            staging / "generated-audio/generation-state.sqlite3",
-            staging / "queue.jsonl",
-        )
-    except BulkGenerationError as error:
-        raise AuthoringWorkbenchError(str(error)) from error
-    already_rendered = sorted(set(projection_ids) & set(_state_items(state)))
-    if already_rendered:
-        raise AuthoringWorkbenchError(
-            "Audio-event spoken projection requires items without seed state: "
-            + ", ".join(already_rendered)
-        )
+def _load_resume_seed(
+    staging: Path,
+    queue: VoiceGenerationQueue,
+    queue_sha256: str,
+    recordings: Mapping[str, str],
+    projection_ids: Sequence[str],
+    *,
+    validate_state: bool,
+) -> GenerationState | None:
+    output = staging / "generated-audio"
+    state = None
+    checked: dict[str, str] = {}
+    if validate_state:
+        try:
+            state = read_generation_state_document(output / "generation-state.sqlite3")
+            validate_generation_state_snapshot(
+                state, output, queue, queue_sha256, validate_files=False
+            )
+            items = cast(GenerationStateItems, state["items"])
+            audit_workspace_recordings(output, items, {})
+        except BulkGenerationError as error:
+            raise AuthoringWorkbenchError(str(error)) from error
+        if projection_ids:
+            already_rendered = sorted(items.keys() & projection_ids)
+            if already_rendered:
+                raise AuthoringWorkbenchError(
+                    "Audio-event spoken projection requires items without seed state: "
+                    + ", ".join(already_rendered)
+                )
+        # The audit matched each successful owner's checksum to its staged bytes.
+        checked = {
+            cast(str, item["path"]): cast(str, item["file_sha256"])
+            for item in items.values()
+            if item["status"] in ("approved", "generated")
+        }
+    # Ordinary resumes and historical WAVs without a successful owner still
+    # require the import checksum, but not a speech-quality analysis.
+    for path, digest in recordings.items():
+        observed = checked.get(path)
+        if observed is None:
+            observed = sha256_file(output / path)
+        if observed != digest:
+            raise AuthoringWorkbenchError(
+                f"Imported artifact changed during workspace copy: generated-audio/{path}"
+            )
+    return state
 
 
 def _resume_run_config(
@@ -841,9 +885,9 @@ def _stage_resume_workspace(
     generation_queue: str | Path | None,
     audio_event_spoken_projection_queue_ids: Iterable[object] | None,
 ) -> WorkspaceCreationResult:
-    _copy_resume_seed_inputs(staging, source)
-    seed_state, queue_extension, selected_queue_source, queue = _resume_queue_inputs(
-        staging, source, generation_queue
+    recordings = _copy_resume_seed_inputs(staging, source)
+    seed_state, queue_extension, selected_queue_source, queue, queue_sha256 = (
+        _resume_queue_inputs(staging, source, generation_queue)
     )
     narrator = _required_text(
         narrator_character or _legacy_narrator(source.manifest), "Narrator character"
@@ -859,10 +903,19 @@ def _stage_resume_workspace(
         missing_voice_policy, failure_repair_policy
     )
     projection_ids = _resume_projection_ids(
-        staging,
         queue,
         audio_event_spoken_projection_queue_ids,
         repair_policy,
+    )
+    target_seed = _load_resume_seed(
+        staging,
+        queue,
+        queue_sha256,
+        recordings,
+        projection_ids,
+        validate_state=bool(projection_ids)
+        or queue_extension is not None
+        or carry_forward_from is not None,
     )
     run_config = _resume_run_config(
         backend, model, generation_profile, policy, repair_policy, projection_ids
@@ -878,6 +931,8 @@ def _stage_resume_workspace(
         carry_forward_from,
         staging,
         queue,
+        target_seed=target_seed,
+        queue_sha256=queue_sha256,
         import_id=source.import_id,
         voice_config=voice_config,
         run_config=run_config,
@@ -920,7 +975,12 @@ def _stage_resume_workspace(
     _verify_import_sources(
         source.directory, source.copied, source.import_path, source.import_sha256
     )
-    _verify_selected_sources(selected_sources)
+    _verify_selected_sources(
+        (
+            *selected_sources,
+            (staging / "queue.jsonl", queue_sha256, "staged generation queue"),
+        )
+    )
     return _publish_resume_workspace(staging, destination, source)
 
 
@@ -1558,10 +1618,6 @@ def _install_extended_generation_queue(
     state["queue_sha256"] = digest
     state_path.unlink()
     write_generation_state(state_path, state)
-    try:
-        load_generation_state(state_path, base_queue)
-    except BulkGenerationError as error:
-        raise AuthoringWorkbenchError(str(error)) from error
     return config
 
 
@@ -1700,8 +1756,8 @@ def _select_carry_forward_outcomes(
 
 def _load_carry_forward_source(
     source_workspace: str | Path,
-    staging: Path,
     target_queue: VoiceGenerationQueue,
+    target_queue_sha256: str,
     *,
     import_id: str,
     run_config: JsonDocument,
@@ -1722,17 +1778,12 @@ def _load_carry_forward_source(
         raise AuthoringWorkbenchError(
             "Carry-forward source and target must share one immutable import"
         )
-    source_queue = _load_bound_workspace_queue(source_directory, source_document)
-    target_queue_path = staging / "queue.jsonl"
+    # _load_workspace checked the live source. The target was parsed from
+    # bytes with this digest, and both files are checked again at publication.
     source_queue_sha256 = workspace_queue_sha256(
         source_document, error_type=AuthoringWorkbenchError
     )
-    if (
-        source_queue_sha256 != sha256_file(target_queue_path)
-        or source_queue.metadata != target_queue.metadata
-        or [item.document for item in source_queue.items]
-        != [item.document for item in target_queue.items]
-    ):
+    if source_queue_sha256 != target_queue_sha256:
         raise AuthoringWorkbenchError(
             "Carry-forward source and target queues are not byte-identical"
         )
@@ -1747,9 +1798,10 @@ def _load_carry_forward_source(
         )
         load_generation_state_from_snapshot(
             source_state_path,
-            source_queue,
+            target_queue,
             source_queue_sha256,
             state_document=state,
+            validate_files=False,
         )
         if (
             generation_state_sha256(
@@ -1771,7 +1823,7 @@ def _load_carry_forward_source(
     return _CarryForwardSource(
         source_directory,
         source_document,
-        source_queue,
+        target_queue,
         source_queue_sha256,
         load_workspace_voice_routing(
             source_directory, source_document, error_type=AuthoringWorkbenchError
@@ -1829,29 +1881,16 @@ def _stage_offline_fallback_authorities(
     return loaded, authority_by_queue_id, records, tuple(sources)
 
 
-def _load_carry_forward_target(
+def _carry_forward_routing(
     staging: Path,
-    target_queue: VoiceGenerationQueue,
-    queue_sha256: str,
     voice_config: JsonDocument | None,
     failure_reference_binding: JsonDocument | None,
-) -> tuple[Path, GenerationState, WorkspaceVoiceRouting]:
-    target_state_path = staging / "generated-audio" / "generation-state.sqlite3"
-    try:
-        target_state = load_generation_state_from_snapshot(
-            target_state_path, target_queue, queue_sha256
-        )
-    except BulkGenerationError as error:
-        raise AuthoringWorkbenchError(str(error)) from error
-    if target_state.get("active") is not None:
-        raise AuthoringWorkbenchError(
-            "Carry-forward target seed has an active generation attempt"
-        )
+) -> WorkspaceVoiceRouting:
     if not isinstance(voice_config, dict):
         raise AuthoringWorkbenchError(
             "Carry-forward target requires a voice manifest snapshot"
         )
-    routing = load_workspace_voice_routing(
+    return load_workspace_voice_routing(
         staging,
         {
             "voice_manifest": voice_config,
@@ -1859,7 +1898,6 @@ def _load_carry_forward_target(
         },
         error_type=AuthoringWorkbenchError,
     )
-    return target_state_path, target_state, routing
 
 
 def _carry_forward_reviewed_items(
@@ -1871,8 +1909,6 @@ def _carry_forward_reviewed_items(
     selection: _CarryForwardSelection,
     target_routing: WorkspaceVoiceRouting,
 ) -> tuple[list[JsonDocument], list[WorkspaceSnapshot]]:
-    if not selection.characters:
-        return [], []
     source_provenance = None
     snapshots: list[WorkspaceSnapshot] = []
     carried: list[JsonDocument] = []
@@ -1880,8 +1916,9 @@ def _carry_forward_reviewed_items(
     staged = StagedWavs(
         staging / "generated-audio", snapshots, error_type=AuthoringWorkbenchError
     )
-    staged.seed(target_seed_items)
-    for queue_item in target_queue.items:
+    if selection.characters:
+        staged.seed(target_seed_items)
+    for queue_item in target_queue.items if selection.characters else ():
         result = source_items.get(queue_item.queue_id)
         if result is None or not _terminal_review_outcome(result):
             continue
@@ -1891,7 +1928,6 @@ def _carry_forward_reviewed_items(
         if character == "Narrator" or character not in selection.characters:
             continue
         carry_record, source_provenance = _carry_forward_reviewed_item(
-            staged,
             queue_item,
             result,
             character,
@@ -1902,11 +1938,21 @@ def _carry_forward_reviewed_items(
             target_routing,
         )
         carried.append({"queue_id": queue_item.queue_id, **carry_record})
+    try:
+        audit_workspace_recordings(
+            source.output,
+            source_items,
+            dict.fromkeys(target_items, staged),
+            label="Carry-forward WAV",
+        )
+    except BulkGenerationError as error:
+        raise AuthoringWorkbenchError(
+            f"Carry-forward source state is invalid: {error}"
+        ) from error
     return carried, snapshots
 
 
 def _carry_forward_reviewed_item(
-    staged: StagedWavs,
     queue_item: VoiceGenerationQueueItem,
     result: JsonDocument,
     character: str,
@@ -1942,15 +1988,12 @@ def _carry_forward_reviewed_item(
             source.routing,
             target_routing,
         )
-    audio_sha256 = staged.copy(
-        source.output, queue_item.queue_id, result, label="Carry-forward WAV"
-    )
     carry_record = {
         "mode": mode,
         "source_workspace_id": source.document["workspace_id"],
         "source_state_sha256": source.state_sha256,
         "source_item_sha256": canonical_document_sha256(result),
-        "audio_sha256": audio_sha256,
+        "audio_sha256": result.get("file_sha256"),
         "character": character,
     }
     target_items[queue_item.queue_id] = {**result, "carry_forward": carry_record}
@@ -2247,6 +2290,8 @@ def _carry_forward_review_outcomes(
     staging: Path,
     target_queue: VoiceGenerationQueue,
     *,
+    target_seed: GenerationState | None,
+    queue_sha256: str,
     import_id: str,
     voice_config: JsonDocument | None,
     run_config: JsonDocument,
@@ -2267,10 +2312,15 @@ def _carry_forward_review_outcomes(
         raise AuthoringWorkbenchError(
             "Carry-forward outcomes require a source workspace"
         )
+    assert target_seed is not None
+    if target_seed.get("active") is not None:
+        raise AuthoringWorkbenchError(
+            "Carry-forward target seed has an active generation attempt"
+        )
     source = _load_carry_forward_source(
         source_workspace,
-        staging,
         target_queue,
+        queue_sha256,
         import_id=import_id,
         run_config=run_config,
         failure_reference_binding=failure_reference_binding,
@@ -2281,16 +2331,13 @@ def _carry_forward_review_outcomes(
             staging, source, selection, offline_fallback_authorities
         )
     )
-    target_state_path, target_seed, target_routing = _load_carry_forward_target(
-        staging,
-        target_queue,
-        source.queue_sha256,
-        voice_config,
-        failure_reference_binding,
+    target_state_path = staging / "generated-audio" / "generation-state.sqlite3"
+    target_routing = _carry_forward_routing(
+        staging, voice_config, failure_reference_binding
     )
     # Both transfer paths replace whole rows. Keep the seed intact for
     # review comparisons and WAV ownership until all selections succeed.
-    seed_items = _state_items(target_seed)
+    seed_items = cast(GenerationStateItems, target_seed["items"])
     replacements: GenerationStateItems = {}
     carried, snapshots = _carry_forward_reviewed_items(
         staging,
@@ -2597,6 +2644,7 @@ def _read_file_bytes(path: str | Path, label: str) -> bytes:
 def _validated_import_inventory(
     source: Path, manifest: JsonDocument
 ) -> tuple[ArtifactRecord, ...]:
+    """Check the inventory and return just the entries bound to the workspace."""
     values = manifest.get("artifacts")
     if not isinstance(values, list) or not values:
         raise AuthoringWorkbenchError("Legacy import artifact inventory is missing")
@@ -2609,15 +2657,21 @@ def _validated_import_inventory(
             )
         relative = _safe_relative(value.get("path"), "Imported artifact path")
         digest = _require_sha256(value.get("sha256"), "Imported artifact SHA-256")
-        path = _within(source, relative, "Imported artifact")
-        if relative.as_posix() in seen:
+        name = relative.as_posix()
+        if name in seen:
             raise AuthoringWorkbenchError("Legacy import has duplicate artifact paths")
-        seen.add(relative.as_posix())
+        seen.add(name)
+        if name == "queue.jsonl" or name.startswith("generated-audio/"):
+            inventory.append({"path": name, "sha256": digest})
+            # Copied artifacts are verified on the private staged files and
+            # independently checked at the source immediately before publication.
+            if name != "generated-audio/manifest.json":
+                continue
+        path = _within(source, relative, "Imported artifact")
         if not path.is_file() or sha256_file(path) != digest:
             raise AuthoringWorkbenchError(
                 f"Imported artifact is missing or changed: {relative}"
             )
-        inventory.append({"path": relative.as_posix(), "sha256": digest})
     return tuple(inventory)
 
 
@@ -2846,7 +2900,6 @@ __all__ = [
     "_install_extended_generation_queue",
     "_legacy_narrator",
     "_load_carry_forward_source",
-    "_load_carry_forward_target",
     "_optional_text",
     "_preserve_seed_generation_state",
     "_publish_carry_forward_staging",

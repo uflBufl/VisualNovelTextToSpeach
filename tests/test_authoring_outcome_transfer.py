@@ -8,11 +8,13 @@ from unittest.mock import patch
 from tests.authoring_fixtures import (
     create_carry_source_workspace,
     create_outcome_merge_repair,
+    write_carry_target_manifest,
 )
 from tests.generation_state_fixtures import replace_generation_state
 from tests.symlink_support import symlink_or_skip
 from vntts import generation_database, path_safety
 from vntts.authoring import workspace_authority
+from vntts.authoring import workspace_creation as creation
 from vntts.authoring.workbench import (
     AuthoringWorkbenchError,
     create_resume_workspace,
@@ -85,6 +87,175 @@ def _reconciliation(root, *, bad_row=None):
                 },
             }
     return base, tuple(sources), selection
+
+
+class ResumeTransferTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        fixture, self.imported, source = create_carry_source_workspace(
+            self.root, item_count=2
+        )
+        self.source = source.directory
+        self.destination = self.root / "resumed"
+        self.key = fixture["queue_id"]
+        self.story = fixture["job"]["story_index"]
+        self.voices = write_carry_target_manifest(self.root)
+        review_workspace_item(self.source, self.key, "approved")
+        self.state = generation_database.read_state(_database(self.source))
+        self.selected = self.state["items"][self.key]
+        (self.other,) = (
+            item for key, item in self.state["items"].items() if key != self.key
+        )
+
+    def resume(self):
+        return create_resume_workspace(
+            self.imported,
+            self.destination,
+            story_index=self.story,
+            voice_manifest=self.voices,
+            backend="moss-tts",
+            model="model with spaces",
+            generation_profile="stable",
+            narrator_character="Paper Heron",
+            carry_forward_from=self.source,
+            carry_forward_characters=("Rhiannon",),
+        ).directory
+
+    def test_seed_and_shared_source_reads_keep_independent_publication_checks(self):
+        other_path = self.other["path"]
+        self.other["path"] = self.selected["path"]
+        replace_generation_state(_database(self.source), self.state)
+        acquire = path_safety.open_regular_candidate
+        opened = []
+
+        def track(path, flags):
+            candidate = Path(path)
+            if candidate.suffix == ".wav" and "generated-audio" in candidate.parts:
+                opened.append(candidate)
+            return acquire(path, flags)
+
+        with (
+            patch.object(path_safety, "open_regular_candidate", track),
+            patch.object(
+                creation.VoiceGenerationQueue,
+                "load",
+                wraps=creation.VoiceGenerationQueue.load,
+            ) as parse,
+        ):
+            output = self.resume()
+        parse.assert_called_once()
+        selected = self.selected["path"]
+        # Import copy plus final check. The same WAV is audited once for
+        # both source owners, then checked once at publication.
+        for path in (selected, other_path):
+            self.assertEqual(opened.count(_database(self.imported).parent / path), 2)
+        self.assertEqual(opened.count(_database(self.source).parent / selected), 2)
+        staged = [
+            path.relative_to(self.destination).parts[2:]
+            for path in opened
+            if path.is_relative_to(self.destination)
+        ]
+        self.assertCountEqual(
+            staged, [Path(other_path).parts, Path(selected).parts, Path(selected).parts]
+        )
+        result = generation_database.read_state(_database(output))
+        self.assertEqual(
+            result["items"][self.key]["carry_forward"]["mode"], "review-only"
+        )
+        self.other["quality"]["sample_count"] += 1
+        replace_generation_state(_database(self.source), self.state)
+        with self.assertRaisesRegex(AuthoringWorkbenchError, "quality"):
+            self.resume()
+
+    def test_changed_staged_seed_or_queue_prevents_publication(self):
+        route = creation._carry_forward_routing
+        for relative, error in (
+            (Path("generated-audio") / self.selected["path"], "seed WAV differs"),
+            (Path("queue.jsonl"), "staged generation queue changed"),
+        ):
+            with self.subTest(relative=relative):
+
+                def change(staging, *args):
+                    target = staging / relative
+                    payload = target.read_bytes()
+                    target.write_bytes(payload[:-1] + bytes([payload[-1] ^ 1]))
+                    return route(staging, *args)
+
+                with (
+                    patch.object(creation, "_carry_forward_routing", change),
+                    self.assertRaisesRegex(AuthoringWorkbenchError, error),
+                ):
+                    self.resume()
+                self.assertEqual(list(self.destination.iterdir()), [])
+
+    def test_replaced_import_or_reviewed_wav_still_aborts_before_publication(self):
+        validate = creation.validate_generation_output
+        for directory in (self.imported, self.source):
+            with self.subTest(directory=directory):
+                audio = _database(directory).parent / self.selected["path"]
+                before = audio.read_bytes()
+
+                def replace_after_audit(path):
+                    result = validate(path)
+                    audio.write_bytes(before[:-1] + bytes([before[-1] ^ 1]))
+                    return result
+
+                with (
+                    patch.object(
+                        creation, "validate_generation_output", replace_after_audit
+                    ),
+                    self.assertRaisesRegex(AuthoringWorkbenchError, "changed"),
+                ):
+                    self.resume()
+                self.assertEqual(list(self.destination.iterdir()), [])
+                audio.write_bytes(before)
+
+    def test_import_digest_and_database_both_bind_the_staged_recording(self):
+        manifest = self.imported / "import.json"
+        value = json.loads(manifest.read_text())
+        relative = "generated-audio/" + self.other["path"]
+        entry = next(item for item in value["artifacts"] if item["path"] == relative)
+        entry["sha256"] = "0" * 64
+        manifest.write_text(json.dumps(value))
+        with self.assertRaisesRegex(
+            AuthoringWorkbenchError, "changed during workspace copy"
+        ):
+            self.resume()
+        self.assertEqual(list(self.destination.iterdir()), [])
+
+    def test_plain_resume_and_unreferenced_wav_still_check_copied_bytes(self):
+        original = creation.copy_regular_file
+        archive = self.imported / "generated-audio" / "unused.wav"
+        archive.write_bytes(b"archived")
+        manifest = self.imported / "import.json"
+        value = json.loads(manifest.read_text())
+        value["artifacts"].append(
+            {
+                "path": "generated-audio/unused.wav",
+                "sha256": sha256_file(archive),
+                "role": "audio",
+            }
+        )
+        manifest.write_text(json.dumps(value))
+        for carry in (False, True):
+            with self.subTest(carry=carry):
+
+                def corrupt(source, target, **kwargs):
+                    original(source, target, **kwargs)
+                    if source == archive:
+                        target.write_bytes(b"modified")
+
+                with (
+                    patch.object(creation, "copy_regular_file", corrupt),
+                    self.assertRaisesRegex(
+                        AuthoringWorkbenchError, "changed during workspace copy"
+                    ),
+                ):
+                    if carry:
+                        self.resume()
+                    else:
+                        create_resume_workspace(self.imported, self.destination)
+                self.assertEqual(list(self.destination.iterdir()), [])
 
 
 class OutcomeTransferTest(unittest.TestCase):

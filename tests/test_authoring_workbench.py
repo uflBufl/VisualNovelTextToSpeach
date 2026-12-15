@@ -582,13 +582,14 @@ class AuthoringWorkbenchTest(unittest.TestCase):
                 )
                 original = workspace_creation_module._publish_carry_forward_staging
                 existing = set((root / "workspaces").iterdir())
-                load_target = workspace_creation_module._load_carry_forward_target
+                load_target = workspace_creation_module._load_resume_seed
                 seeds = []
 
                 def capture_seed(*args, **kwargs):
-                    path, seed, routing = load_target(*args, **kwargs)
+                    seed = load_target(*args, **kwargs)
+                    path = args[0] / "generated-audio/generation-state.sqlite3"
                     seeds.append((seed, generation_database.read_state(path)))
-                    return path, seed, routing
+                    return seed
 
                 def replace_input(*args, **kwargs):
                     original(*args, **kwargs)
@@ -597,7 +598,7 @@ class AuthoringWorkbenchTest(unittest.TestCase):
                 with (
                     patch.object(
                         workspace_creation_module,
-                        "_load_carry_forward_target",
+                        "_load_resume_seed",
                         side_effect=capture_seed,
                     ),
                     patch.object(

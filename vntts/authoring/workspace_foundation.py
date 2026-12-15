@@ -226,17 +226,7 @@ class StagedWavs:
         payload = read_regular_file(source, label, error_type=self.error_type)
         if hashlib.sha256(payload).hexdigest() != digest:
             raise self.error_type(f"{label} changed for {queue_id!r}")
-        if write:
-            self._write(relative, payload, label)
-        elif relative in self._seeded:
-            target = contained_regular_file(
-                self.output, relative, label, error_type=self.error_type
-            )
-            if sha256_file(target) != digest:
-                raise self.error_type(
-                    f"Carry-forward seed WAV differs for {queue_id!r}"
-                )
-        self._seeded.discard(relative)
+        self._install(relative, payload, digest, label, write)
         self.snapshots.append((source, digest))
         self._copied.add((source, digest))
         return digest
@@ -245,8 +235,26 @@ class StagedWavs:
         self, queue_id: str, relative: Path, payload: bytes, digest: str, *, label: str
     ) -> None:
         """Write an already verified recording once per destination."""
-        if self._claim(relative, queue_id, digest, label):
+        self._install(
+            relative,
+            payload,
+            digest,
+            label,
+            self._claim(relative, queue_id, digest, label),
+        )
+
+    def _install(
+        self, relative: Path, payload: bytes, digest: str, label: str, write: bool
+    ) -> None:
+        if write:
             self._write(relative, payload, label)
+        elif relative in self._seeded:
+            target = contained_regular_file(
+                self.output, relative, label, error_type=self.error_type
+            )
+            if sha256_file(target) != digest:
+                raise self.error_type(f"Carry-forward seed WAV differs at {relative}")
+        self._seeded.discard(relative)
 
     def replace(
         self,
