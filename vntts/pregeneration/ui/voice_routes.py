@@ -1,6 +1,7 @@
 """Character routing rows and the voice list layout."""
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import cast
 
 from PySide6.QtCore import (
@@ -22,8 +23,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from vntts.content_revision import SourceSignature
+from vntts.content_revision import SourceSignature, reusable_file_signature
+from vntts.document_identity import sha256_file
+from vntts.pregeneration.jobs.voices import VoiceCandidate, VoiceGroup
 from vntts.role_portrait import role_portrait
+from vntts.voices import normalize_character_name, voice_source_label
 
 
 @dataclass(frozen=True)
@@ -82,6 +86,98 @@ class VoiceRouteRow:
             )
         )
         return item
+
+
+def voice_route_row(
+    group: VoiceGroup,
+    *,
+    status: str,
+    suggested_link: bool,
+    narrator: str | None,
+    saved_narrator: bool,
+) -> VoiceRouteRow:
+    routing_role = group.routing_role or group.character
+    display_role = (
+        f"{routing_role} (same person as {group.character})"
+        if normalize_character_name(routing_role)
+        != normalize_character_name(group.character)
+        else group.character
+    )
+    lines = len(group.line_ids)
+    if group.route in {"needs-audition", "narrator"}:
+        route = "Narrator required" if narrator is None else f"Narrator ({narrator})"
+    else:
+        route = group.source_character or group.source_speaker or "No voice"
+    candidate = next(
+        (
+            value
+            for value in (*group.candidate_inventory, group.narrator_candidate)
+            if value is not None and value.source_id == group.source_id
+        ),
+        None,
+    )
+    if route.startswith("Player candidate "):
+        route = voice_source_label(route)
+    explanation = (
+        "Choose a narrator voice before generation"
+        if group.route in {"narrator", "needs-audition"} and narrator is None
+        else _voice_resolution_label(group.resolution)
+    )
+    reference = _voice_reference_details(group, candidate, explanation, saved_narrator)
+    reference_details = f"{display_role}: {reference}" if reference else display_role
+    # Portraits can disappear or be replaced without changing the voice plan.
+    revision = None
+    if group.portrait_image and group.portrait_image_sha256:
+        path = Path(group.portrait_image)
+        try:
+            revision = reusable_file_signature(path) or sha256_file(path)
+        except OSError:
+            pass
+    return VoiceRouteRow(
+        group.group_id,
+        group.character,
+        routing_role,
+        group.route,
+        (display_role, route, status, str(lines), explanation),
+        reference_details,
+        suggested_link,
+        group.portrait_image,
+        group.portrait_image_sha256,
+        revision,
+    )
+
+
+def _voice_reference_details(
+    group: VoiceGroup,
+    candidate: VoiceCandidate | None,
+    explanation: str,
+    saved_narrator: bool,
+) -> str:
+    if group.route in {"narrator", "needs-audition"}:
+        if not saved_narrator:
+            return ""
+        candidate = group.narrator_candidate
+        references = len(candidate.reference_sha256s) if candidate is not None else 0
+    else:
+        references = len(group.reference_sha256s)
+    duration = (
+        f", {candidate.reference_duration_seconds:.1f} s total"
+        if candidate is not None and candidate.reference_duration_seconds is not None
+        else ""
+    )
+    return (
+        f"{references} reference recording{'s' if references != 1 else ''}{duration}. {explanation}".rstrip()
+        if references
+        else explanation
+    )
+
+
+def _voice_resolution_label(resolution: str) -> str:
+    return {
+        "ambiguous-voice-evidence": "Several plausible game voices; choose one to replace Narrator fallback",
+        "automatic-narrator-fallback": "No usable character voice; using narrator",
+        "linked-reference-needs-preview": "Only a reference under another name is available; preview it before use",
+    }.get(resolution, "")
 
 
 class VoiceRouteList(QListWidget):

@@ -3422,8 +3422,10 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
             generation = settings.updated(audio_source_policy="live-tts-only")
             pool = ManualThreadPool()
+            library = VoiceLibrary(root / "voice-library")
             dialog = OfflineAudioPreparationDialog(
                 generation,
+                voice_library=library,
                 playback_settings=settings,
                 discovery=lambda: ContentDiscovery((content,)),
                 job_store=jobs,
@@ -3439,8 +3441,6 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog.selection_panel.stories.setCurrentRow(0)
             key = "main-1"
             ready = dialog._audio_index.entries[key][1]
-            library = VoiceLibrary(root / "voice-library")
-            dialog.voice_library = library
             recover = Mock()
             dialog.preparedNarratorRequested.connect(recover)
             for changed, binding, blocked in (
@@ -4205,7 +4205,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                         if rematch:
                             dialog.voice_confirmation.more_voice_actions_toggle.click()
                             with patch(
-                                "vntts.pregeneration.ui.dialog.QMessageBox.question",
+                                "vntts.pregeneration.ui.character_voices.QMessageBox.question",
                                 return_value=QMessageBox.StandardButton.Yes,
                             ):
                                 dialog.voice_confirmation.rematch_voices.click()
@@ -5679,7 +5679,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             plan = dialog.voice_plan()
 
             with patch(
-                "vntts.pregeneration.ui.dialog.QMessageBox.question",
+                "vntts.pregeneration.ui.character_voices.QMessageBox.question",
                 return_value=QMessageBox.StandardButton.No,
             ):
                 dialog.voice_confirmation.rematch_voices.click()
@@ -5689,7 +5689,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
 
             with (
                 patch(
-                    "vntts.pregeneration.ui.dialog.QMessageBox.question",
+                    "vntts.pregeneration.ui.character_voices.QMessageBox.question",
                     return_value=QMessageBox.StandardButton.Yes,
                 ),
                 patch.object(
@@ -5730,7 +5730,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.run_next_task(pool)
             with (
                 patch(
-                    "vntts.pregeneration.ui.dialog.QMessageBox.question",
+                    "vntts.pregeneration.ui.character_voices.QMessageBox.question",
                     return_value=QMessageBox.StandardButton.Yes,
                 ),
                 patch.object(
@@ -5815,7 +5815,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             )
             self.assertGreater(dialog.voice_confirmation.routes.count(), 0)
             self.assertTrue(dialog.voice_confirmation.routes.isVisible())
-            self.assertFalse(dialog._voice_plan_needs_update())
+            self.assertFalse(dialog.character_voices.plan_needs_update())
             self.assertTrue(dialog.continue_button.isEnabled())
             self.assertEqual(dialog.continue_button.text(), "Generate audio")
             with patch.object(dialog, "_start_generation_input") as prepare_input:

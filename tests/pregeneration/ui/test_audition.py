@@ -3401,7 +3401,9 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
                 resolution="saved-player-decision",
             )
             self.assertEqual(
-                dialog._voice_selection_labels((narrator_fallback, saved_fallback)),
+                dialog.character_voices.selection_labels(
+                    (narrator_fallback, saved_fallback)
+                ),
                 {
                     narrator_fallback.group_id: "automatic",
                     saved_fallback.group_id: "chosen by you",
@@ -3471,10 +3473,10 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
             original_role = first_item.data(Qt.ItemDataRole.UserRole)
             first_item.setData(Qt.ItemDataRole.UserRole, "Narrator")
             dialog.voice_confirmation.routes.setCurrentRow(0)
-            dialog._update_voice_route_actions()
+            dialog.character_voices.update_actions()
             self.assertFalse(dialog.voice_confirmation.link_identity.isEnabled())
             first_item.setData(Qt.ItemDataRole.UserRole, original_role)
-            dialog._update_voice_route_actions()
+            dialog.character_voices.update_actions()
             for row in range(dialog.voice_confirmation.routes.count()):
                 item = dialog.voice_confirmation.routes.item(row)
                 if item.data(Qt.ItemDataRole.UserRole) == "Aderyn":
@@ -3482,11 +3484,11 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
                     break
             with (
                 patch(
-                    "vntts.pregeneration.ui.dialog.QInputDialog.getItem",
+                    "vntts.pregeneration.ui.character_voices.QInputDialog.getItem",
                     return_value=("Rhiannon", True),
                 ),
                 patch(
-                    "vntts.pregeneration.ui.dialog.QMessageBox.question",
+                    "vntts.pregeneration.ui.character_voices.QMessageBox.question",
                     return_value=QMessageBox.StandardButton.Yes,
                 ),
             ):
@@ -3570,7 +3572,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
             )
             self.assertEqual(dialog.voice_library.canonical_role("Aderyn"), "Aderyn")
             with patch(
-                "vntts.pregeneration.ui.dialog.QInputDialog.getItem",
+                "vntts.pregeneration.ui.character_voices.QInputDialog.getItem",
                 return_value=("", False),
             ) as choose:
                 dialog.voice_confirmation.link_identity.click()
@@ -3582,18 +3584,18 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
             dialog._voice_plan = replace(
                 plan, person_link_suggestions=(suggestion, second)
             )
-            dialog._update_voice_route_actions()
+            dialog.character_voices.update_actions()
             with patch(
-                "vntts.pregeneration.ui.dialog.QInputDialog.getItem",
+                "vntts.pregeneration.ui.character_voices.QInputDialog.getItem",
                 return_value=("", False),
             ) as choose:
                 dialog.voice_confirmation.link_identity.click()
             self.assertEqual(choose.call_args.args[3][0], "")
 
             dialog.voice_library.link_person("Rhiannon", "Gwyndolyn")
-            dialog._update_voice_route_actions()
+            dialog.character_voices.update_actions()
             with patch(
-                "vntts.pregeneration.ui.dialog.QInputDialog.getItem",
+                "vntts.pregeneration.ui.character_voices.QInputDialog.getItem",
                 return_value=("", False),
             ) as choose:
                 dialog.voice_confirmation.link_identity.click()
@@ -3601,7 +3603,7 @@ class OfflineAudioPreparationAuditionTest(unittest.TestCase):
             self.assertEqual(choose.call_args.args[3][0], "Rhiannon")
 
             dialog._job.story_index_sha256 = "stale"
-            dialog._update_voice_route_actions()
+            dialog.character_voices.update_actions()
             self.assertTrue(dialog.voice_confirmation.identity_suggestion.isHidden())
 
     def test_voice_plan_keeps_icons_when_portrait_coverage_is_sparse(self):

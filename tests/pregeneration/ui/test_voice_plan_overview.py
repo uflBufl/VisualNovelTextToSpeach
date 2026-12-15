@@ -14,6 +14,7 @@ from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPixmap  # noq
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
+    QDialog,
     QLabel,
     QMessageBox,
     QPushButton,
@@ -211,7 +212,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
         manifest = Path(plan.voice_manifest)
         manifest.write_bytes(manifest.read_bytes() + b"\n")
         with patch.object(self.dialog.summary_voice_preview, "play") as play:
-            self.dialog._prepare_summary_previews(plan)
+            self.dialog._prepare_summary_previews()
             with self.assertLogs("vntts.pregeneration.ui.dialog", level="ERROR"):
                 self.dialog._play_summary_narrator()
             play.assert_not_called()
@@ -272,7 +273,9 @@ class VoicePlanOverviewTest(unittest.TestCase):
         changes = OfflinePreparationChanges(1, 1, 0, 0, 0, 0, 0, 0)
         self.dialog.generation.prepare = Mock(return_value=(prepared, changes))
         with patch.object(
-            self.dialog, "_render_voice_routes", wraps=self.dialog._render_voice_routes
+            self.dialog.character_voices,
+            "render_routes",
+            wraps=self.dialog.character_voices.render_routes,
         ) as render:
             self.dialog._voice_plan_finished(self.plan, None)
 
@@ -507,15 +510,15 @@ class VoicePlanOverviewTest(unittest.TestCase):
                     self.assertFalse(action.isEnabled())
                 aliases = self.library.person_aliases()
                 with patch(
-                    "vntts.pregeneration.ui.dialog.QInputDialog.getItem"
+                    "vntts.pregeneration.ui.character_voices.QInputDialog.getItem"
                 ) as picker:
-                    self.dialog._choose_character_voice()
+                    self.dialog.character_voices.choose_voice()
                     self.dialog.voice_confirmation.routes.itemDoubleClicked.emit(
                         self.dialog.voice_confirmation.routes.currentItem()
                     )
-                    self.dialog._choose_character_voice()
-                    self.dialog._link_selected_person()
-                    self.dialog._unlink_selected_person()
+                    self.dialog.character_voices.choose_voice()
+                    self.dialog.character_voices.link_person()
+                    self.dialog.character_voices.unlink_person()
                     picker.assert_not_called()
                 self.assertEqual(self.library.person_aliases(), aliases)
                 self.dialog.game_narrator_chooser.assert_not_called()
@@ -661,10 +664,135 @@ class VoicePlanOverviewTest(unittest.TestCase):
             )
         )
         self.dialog.game_narrator_chooser = Mock(return_value=None)
-        self.dialog._choose_character_voice()
+        self.dialog.character_voices.choose_voice()
         self.dialog.game_narrator_chooser.assert_called_once_with(
             self.dialog.settings, self.dialog, character=group.character
         )
+
+    def test_open_editor_blocks_double_click_and_identity_changes(self):
+        plan = self.show_plan((self.saved_group(),))
+        panel = self.dialog.voice_confirmation
+        self.dialog.game_narrator_chooser = Mock(return_value=None)
+        self.dialog.set_voice_editor_open(True)
+        with patch(
+            "vntts.pregeneration.ui.character_voices.QInputDialog.getItem"
+        ) as picker:
+            self.assertFalse(panel.inspect_character_voice.isEnabled())
+            panel.routes.itemDoubleClicked.emit(panel.routes.currentItem())
+            self.dialog.character_voices.link_person()
+            picker.assert_not_called()
+        self.dialog.game_narrator_chooser.assert_not_called()
+        self.assertIs(self.dialog.voice_plan(), plan)
+
+        self.dialog.set_voice_editor_open(False)
+        panel.routes.itemDoubleClicked.emit(panel.routes.currentItem())
+        self.dialog.game_narrator_chooser.assert_called_once_with(
+            self.dialog.settings, self.dialog, character=panel.selected_routing_role()
+        )
+
+    def test_standalone_character_editor_only_applies_accepted_settings(self):
+        plan = self.show_plan((self.saved_group(),))
+        panel = self.dialog.voice_confirmation
+        with (
+            patch("vntts.game_narrator_ui.GameNarratorDialog") as editor,
+            patch.object(self.dialog, "apply_narrator_settings") as apply,
+        ):
+            modal = editor.return_value
+            modal.exec.return_value = QDialog.DialogCode.Rejected
+            panel.inspect_character_voice.click()
+            editor.assert_called_once_with(
+                self.dialog.settings,
+                self.dialog,
+                importer=self.dialog.importer,
+                voice_library=self.library,
+                model_setup=self.dialog.model_setup,
+                defer_voice_context=True,
+            )
+            modal.set_voice_context.assert_called_once_with(
+                plan, character=panel.selected_routing_role()
+            )
+            apply.assert_not_called()
+            modal.exec.return_value = QDialog.DialogCode.Accepted
+            modal.result_settings = self.dialog.settings
+            panel.inspect_character_voice.click()
+            apply.assert_called_once_with(self.dialog.settings, voice_changed=True)
+
+    def test_declined_link_and_cancelled_unlink_leave_the_plan_and_names_intact(self):
+        group = self.saved_group()
+        plan = self.show_plan((group,))
+        panel = self.dialog.voice_confirmation
+        with (
+            patch(
+                "vntts.pregeneration.ui.character_voices.QInputDialog.getItem",
+                return_value=("Other name", True),
+            ) as picker,
+            patch(
+                "vntts.pregeneration.ui.character_voices.QMessageBox.question",
+                return_value=QMessageBox.StandardButton.No,
+            ) as confirm,
+            patch.object(self.dialog, "_replan_voice_choices") as replan,
+        ):
+            panel.link_identity.click()
+            confirm.assert_called_once()
+            self.assertEqual(self.library.person_aliases(), {})
+            self.library.link_person(group.character, "Other name")
+            self.library.link_person(group.character, "Second name")
+            aliases = self.library.person_aliases()
+            self.dialog.character_voices.update_actions()
+            self.assertTrue(panel.unlink_identity.isEnabled())
+            picker.reset_mock()
+            picker.return_value = ("othername", False)
+            panel.unlink_identity.click()
+            picker.assert_called_once()
+            self.assertEqual(self.library.person_aliases(), aliases)
+            self.assertIs(self.dialog.voice_plan(), plan)
+            replan.assert_not_called()
+
+    def test_failed_identity_write_keeps_review_available_for_retry(self):
+        group = self.saved_group()
+        plan = self.show_plan((group,))
+        panel = self.dialog.voice_confirmation
+        self.dialog.show()
+        self.application.processEvents()
+        with (
+            patch(
+                "vntts.pregeneration.ui.character_voices.QInputDialog.getItem",
+                return_value=("Other name", True),
+            ),
+            patch(
+                "vntts.pregeneration.ui.character_voices.QMessageBox.question",
+                return_value=QMessageBox.StandardButton.Yes,
+            ),
+            patch.object(self.dialog, "_replan_voice_choices") as replan,
+        ):
+            for operation, button in (
+                ("link_person", panel.link_identity),
+                ("unlink_person", panel.unlink_identity),
+            ):
+                if operation == "unlink_person":
+                    self.library.link_person(group.character, "Other name")
+                    self.dialog.character_voices.update_actions()
+                aliases = self.library.person_aliases()
+                with (
+                    self.subTest(operation=operation),
+                    patch.object(
+                        self.library, operation, side_effect=OSError("read only")
+                    ),
+                    self.assertLogs(
+                        "vntts.pregeneration.ui.character_voices", level="ERROR"
+                    ),
+                ):
+                    self.assertTrue(button.isEnabled())
+                    button.click()
+                    self.application.processEvents()
+                    self.assertTrue(panel.status.isVisibleTo(self.dialog))
+                    self.assertIn("read only", panel.status.toPlainText())
+                    self.assertEqual(self.library.person_aliases(), aliases)
+                    self.assertIs(self.dialog.voice_plan(), plan)
+                    replan.assert_not_called()
+            panel.unlink_identity.click()
+            replan.assert_called_once_with()
+            self.assertEqual(self.library.person_aliases(), {})
 
     def test_canonical_row_can_unlink_its_other_name(self):
         group = self.saved_group()
@@ -688,7 +816,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
         self.show_plan((group,))
         self.dialog._replan_voice_choices = Mock()
         with patch(
-            "vntts.pregeneration.ui.dialog.QInputDialog.getItem",
+            "vntts.pregeneration.ui.character_voices.QInputDialog.getItem",
             return_value=("secondname", True),
         ):
             self.dialog.voice_confirmation.unlink_identity.click()
@@ -721,7 +849,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
             direct.group_id,
         )
         routes.setCurrentRow(1)
-        self.dialog._render_voice_routes(self.dialog._voice_plan)
+        self.dialog.character_voices.render_routes()
         self.assertEqual(routes.count(), 2)
         self.assertTrue(all(not routes.item(row).isHidden() for row in range(2)))
         self.assertEqual(
@@ -846,12 +974,13 @@ class VoicePlanOverviewTest(unittest.TestCase):
             dialog.voice_confirmation.route_filter.findData("narrator")
         )
         dialog.voice_confirmation.search.setText("Guide")
-        dialog._render_voice_routes(plan)
+        dialog.character_voices.render_routes()
         self.assertEqual(dialog.voice_confirmation.selected_routing_role(), "Guide")
         self.assertEqual(
             dialog.voice_confirmation.route_filter.currentData(), "narrator"
         )
-        dialog._render_voice_routes(replace(plan, job_id="new-job"))
+        dialog._voice_plan = replace(plan, job_id="new-job")
+        dialog.character_voices.render_routes()
         self.assertEqual(dialog.voice_confirmation.route_filter.currentData(), "all")
         self.assertEqual(dialog.voice_confirmation.search.text(), "")
         self.assertEqual(dialog.voice_confirmation.selected_routing_role(), "Traveler")
@@ -874,7 +1003,9 @@ class VoicePlanOverviewTest(unittest.TestCase):
                 wraps=dialog.voice_confirmation._set_voice_route_card,
             ) as build,
             patch.object(
-                dialog, "_voice_selection_labels", wraps=dialog._voice_selection_labels
+                dialog.character_voices,
+                "selection_labels",
+                wraps=dialog.character_voices.selection_labels,
             ) as labels,
         ):
             dialog._show_voice_confirmation(updated)
@@ -1437,7 +1568,9 @@ class VoicePlanOverviewTest(unittest.TestCase):
         self.show_plan()
         self.dialog.voice_confirmation.more_voice_actions_toggle.click()
         with (
-            patch("vntts.pregeneration.ui.dialog.QMessageBox.question") as confirm,
+            patch(
+                "vntts.pregeneration.ui.character_voices.QMessageBox.question"
+            ) as confirm,
             patch.object(self.dialog, "_replan_voice_choices") as replan,
         ):
             confirm.return_value = QMessageBox.StandardButton.No

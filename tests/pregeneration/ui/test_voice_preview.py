@@ -464,7 +464,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
         self.service.supports_prefetch = True
         self.service.new_session.return_value = session
 
-        self.dialog._prepare_summary_previews(self.plan)
+        self.dialog._prepare_summary_previews()
         self.run_tasks()
 
         calls = session.generate.call_args_list
@@ -483,7 +483,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
         session = Mock(supports_prefetch=True)
         self.service.supports_prefetch = True
         self.service.new_session.return_value = session
-        self.dialog._prepare_summary_previews(self.plan)
+        self.dialog._prepare_summary_previews()
         self.pool.run_next()
         current = self.dialog.summary_voice_preview.preparation_cancellation
         self.dialog.set_voice_editor_open(True)
@@ -570,7 +570,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
         self.service.supports_prefetch = True
         self.service.peek.return_value = None
         self.service.new_session.return_value = preparing
-        self.dialog._prepare_summary_previews(self.plan)
+        self.dialog._prepare_summary_previews()
         self.run_tasks()
         preparing.generate.reset_mock()
         self.select(self.group)
@@ -645,7 +645,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
         session = Mock(supports_prefetch=True)
         self.service.supports_prefetch = True
         self.service.new_session.return_value = session
-        self.dialog._prepare_summary_previews(self.plan)
+        self.dialog._prepare_summary_previews()
         cancellation = self.dialog.summary_voice_preview.preparation_cancellation
 
         self.application.sendEvent(
@@ -774,7 +774,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
         ]
         self.service.supports_prefetch = True
         self.service.new_session.return_value = session
-        self.dialog._prepare_summary_previews(self.plan)
+        self.dialog._prepare_summary_previews()
         cancellation = self.dialog.summary_voice_preview.preparation_cancellation
 
         self.select(self.other)
@@ -989,7 +989,7 @@ class StoryVoicePreviewTest(unittest.TestCase):
         self.enterContext(pocket_model_readiness(not self.plan.pocket_voice_cloning))
         self.dialog._narrator_choice_changed()
 
-        self.assertTrue(self.dialog._voice_plan_needs_update())
+        self.assertTrue(self.dialog.character_voices.plan_needs_update())
         for group in (self.group, self.other):
             self.assertFalse(self.row_button(group).isEnabled())
             self.row_button(group).click()

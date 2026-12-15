@@ -1414,7 +1414,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 ),
             )
             dialog._voice_plan = plan
-            dialog._render_voice_routes(plan)
+            dialog.character_voices.render_routes()
             for row in range(dialog.voice_confirmation.routes.count()):
                 if (
                     dialog.voice_confirmation.routes.item(row).data(
@@ -1424,7 +1424,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 ):
                     dialog.voice_confirmation.routes.setCurrentRow(row)
                     break
-            dialog._render_voice_routes(plan)
+            dialog.character_voices.render_routes()
             dialog.voice_confirmation.inspect_character_voice.click()
             chooser.assert_called_once_with(settings, dialog, character="Aderyn")
             player.stop.assert_called()
@@ -1657,7 +1657,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
 
         before = role_icons()
         (portraits / "10.png").unlink()
-        dialog._render_voice_routes(dialog._voice_plan)
+        dialog.character_voices.render_routes()
         after = role_icons()
         self.assertNotEqual(before["Rhiannon"], after["Rhiannon"])
         self.assertEqual(before["Hotelier"], after["Hotelier"])

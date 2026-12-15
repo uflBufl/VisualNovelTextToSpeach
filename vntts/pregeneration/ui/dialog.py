@@ -1,7 +1,7 @@
 """Guided player UI for selecting content to prepare for offline speech."""
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from threading import Event
@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QGroupBox,
-    QInputDialog,
     QLabel,
     QLayout,
     QMessageBox,
@@ -33,8 +32,6 @@ from vntts.application_directories import get_local_data_directory
 from vntts.async_ui import LatestTaskRunner
 from vntts.audio.ui.button import set_playback_button_state
 from vntts.audio.ui.player import QtPcmPlayer
-from vntts.content_revision import reusable_file_signature
-from vntts.document_identity import sha256_file
 from vntts.game_audio_decoder import DecoderSetupRequired, confirm_decoder_setup
 from vntts.game_content_importer import (
     GameContentImportCancelled,
@@ -43,7 +40,6 @@ from vntts.game_content_importer import (
 from vntts.game_narrator import load_original_reference, narrator_preview_plan
 from vntts.generation_database import state_path as generation_state_path
 from vntts.model_download_ui import ModelSetup
-from vntts.person_link_suggestions import PersonLinkSuggestion
 from vntts.pregeneration.contract import (
     OfflineGenerationCancelled,
     OfflineGenerationResult,
@@ -100,7 +96,6 @@ from vntts.pregeneration.jobs.setup import (
 from vntts.pregeneration.jobs.voices import (
     PregenerationVoiceCancelled,
     PregenerationVoiceError,
-    VoiceCandidate,
     VoiceDecisionStore,
     VoiceGroup,
     VoicePlan,
@@ -124,12 +119,15 @@ from vntts.pregeneration.ui.audition import (
     _preview_service_factory,
     _VoiceAuditionPreviewer,
 )
+from vntts.pregeneration.ui.character_voices import (
+    CharacterVoiceController,
+    CharacterVoiceReview,
+)
 from vntts.pregeneration.ui.confirmation import VoiceConfirmationPanel
 from vntts.pregeneration.ui.library import StorySelectionPanel
 from vntts.pregeneration.ui.progress import GenerationProgressPanel, StoryReadiness
 from vntts.pregeneration.ui.selection import story_count_label, story_title
 from vntts.pregeneration.ui.voice_preview import StoryVoicePreview
-from vntts.pregeneration.ui.voice_routes import VoiceRouteRow
 from vntts.preview_content_advisor import PreviewContentAdvisor
 from vntts.reading.sequence.status import (
     PreparedSequenceResult,
@@ -157,7 +155,6 @@ from vntts.voice_library import (
     VoiceBindingRollback,
     VoiceLibrary,
     VoiceLibraryError,
-    VoiceLibraryReadSnapshot,
 )
 from vntts.voices import (
     CharacterVoiceRegistry,
@@ -168,11 +165,8 @@ from vntts.voices import (
     compatible_voice_binding,
     default_voice_choice_id,
     is_narrator,
-    normalize_character_name,
     remember_voice_binding,
     voice_binding_label,
-    voice_binding_matches_references,
-    voice_binding_source_id,
     voice_source_label,
 )
 
@@ -222,7 +216,6 @@ class OfflineAudioPreparationDialog(QDialog):
         self.model_setup = model_setup or ModelSetup.for_standalone_editor()
         self._playback_settings = playback_settings
         self.voice_library = voice_library or application_voice_library()
-        self._voice_routes_library: VoiceLibraryReadSnapshot | None = None
         self._selection_wait_started: float | None = None
         self.job_store = job_store or PregenerationJobStore()
         self._background_discovery = discovery is None
@@ -267,6 +260,12 @@ class OfflineAudioPreparationDialog(QDialog):
         self._connect_progress()
         self.voice_confirmation = VoiceConfirmationPanel(
             uses_chooser=self.game_narrator_chooser is not None
+        )
+        self.character_voices = CharacterVoiceController(
+            self,
+            self.voice_confirmation,
+            self.voice_library,
+            self._character_voice_review,
         )
         self._connect_voice_confirmation()
         self._build_shared_actions()
@@ -540,6 +539,16 @@ class OfflineAudioPreparationDialog(QDialog):
         elif not self.has_pending_work():
             self._set_import_controls(True)
 
+    def _character_voice_review(self) -> CharacterVoiceReview:
+        return CharacterVoiceReview(
+            plan=self._voice_plan,
+            job=self._job,
+            content=self.current_content(),
+            settings=self.settings,
+            unconfirmed_groups=self._unconfirmed_groups,
+            editable=not self._voice_editor_open and not self.has_pending_work(),
+        )
+
     def _connect_voice_confirmation(self) -> None:
         panel = self.voice_confirmation
         panel.installEventFilter(self.summary_voice_preview)
@@ -559,19 +568,16 @@ class OfflineAudioPreparationDialog(QDialog):
         )
         panel.narrator_choice.currentIndexChanged.connect(self._narrator_choice_changed)
         panel.play_narrator_reference.clicked.connect(self._play_narrator_reference)
-        panel.routes.itemDoubleClicked.connect(
-            lambda _item: self._choose_character_voice()
+        self.character_voices.editRequested.connect(self._open_character_voice)
+        self.character_voices.bindingsChanged.connect(
+            lambda: self._replan_voice_choices()
         )
-        panel.inspect_character_voice.clicked.connect(self._choose_character_voice)
-        panel.link_identity.clicked.connect(self._link_selected_person)
-        panel.unlink_identity.clicked.connect(self._unlink_selected_person)
+        self.character_voices.rematchRequested.connect(self._rematch_character_voices)
         panel.back_to_story_selection.clicked.connect(self._return_to_story_selection)
-        panel.rematch_voices.clicked.connect(self._rematch_character_voices)
         self.summary_voice_preview.runner.progressChanged.connect(
             panel.show_preview_progress
         )
         panel.previewStopRequested.connect(self._stop_summary_preview)
-        panel.routeChanged.connect(self._update_voice_route_actions)
         panel.previewRequested.connect(
             lambda group_id: self._play_summary_voice(group_id)
         )
@@ -732,19 +738,10 @@ class OfflineAudioPreparationDialog(QDialog):
             voice_changed=self.voice_library.bindings() != previous_voices,
         )
 
-    def _choose_character_voice(self) -> None:
-        item = self.voice_confirmation.routes.currentItem()
-        if item is None or self.has_pending_work() or self._voice_plan_needs_update():
-            return
-        character = item.data(Qt.ItemDataRole.UserRole)
-        if not isinstance(character, str) or not character:
-            return
+    def _open_character_voice(self, character: str) -> None:
         if not self._generation_engine_available():
             self.model_setup.open_catalog()
             return
-        self._open_character_voice(character)
-
-    def _open_character_voice(self, character: str) -> None:
         self._stop_summary_preview()
         self._stop_narrator_reference()
         if self.game_narrator_chooser is not None:
@@ -829,7 +826,7 @@ class OfflineAudioPreparationDialog(QDialog):
             or self._voice_editor_open
             or self._voice_plan is None
             or self.has_pending_work()
-            or self._voice_plan_needs_update()
+            or self.character_voices.plan_needs_update()
         ):
             return
         self._stop_summary_preview()
@@ -875,241 +872,6 @@ class OfflineAudioPreparationDialog(QDialog):
             self.voice_confirmation.set_status(
                 f"Unable to preview this voice: {error}", error=True
             )
-
-    def _update_voice_route_actions(
-        self, *, library: VoiceLibrary | None = None, changed: bool | None = None
-    ) -> None:
-        panel = self.voice_confirmation
-        role = panel.selected_routing_role()
-        if library is None:
-            library = self._read_voice_routes_library()
-        if changed is None:
-            changed = self._voice_plan_needs_update(library=library)
-        available = not changed and not self.has_pending_work()
-        ready = role is not None and available
-        can_change = ready and not self._voice_editor_open
-        panel.inspect_character_voice.setEnabled(can_change)
-        for button in panel.preview_buttons.values():
-            button.setEnabled(available and not self._voice_editor_open)
-        if role and normalize_character_name(role) == "narrator":
-            role = None
-        linked = bool(role and library.linked_variant_key(role))
-        aliases = self._linked_person_aliases(role, library=library)
-        panel.link_identity.setEnabled(
-            can_change and bool(role) and not linked and not aliases
-        )
-        panel.unlink_identity.setEnabled(can_change and (linked or bool(aliases)))
-        suggestions = (
-            self._suggested_person_links(role, library=library) if not linked else ()
-        )
-        panel.show_identity_suggestions(aliases, suggestions)
-
-    def _read_voice_routes_library(self) -> VoiceLibraryReadSnapshot:
-        self._voice_routes_library = self.voice_library.read_snapshot(
-            self._voice_routes_library
-        )
-        return self._voice_routes_library
-
-    def _linked_person_aliases(
-        self, role: str | None, *, library: VoiceLibrary | None = None
-    ) -> tuple[str, ...]:
-        if role is None:
-            return ()
-        role_key = normalize_character_name(role)
-        aliases = (library or self.voice_library).person_aliases()
-        return tuple(
-            sorted(
-                alias
-                for alias, canonical in aliases.items()
-                if normalize_character_name(canonical) == role_key
-            )
-        )
-
-    def _suggested_person_links(
-        self,
-        role: str | None,
-        *,
-        plan: VoicePlan | None = None,
-        library: VoiceLibrary | None = None,
-    ) -> tuple[tuple[str, PersonLinkSuggestion], ...]:
-        plan = plan or self._voice_plan
-        if role is None or plan is None or not plan.person_link_suggestions:
-            return ()
-        if self._job is not None and (
-            plan.job_id != self._job.job_id
-            or plan.story_index_sha256 != self._job.story_index_sha256
-        ):
-            return ()
-        key = normalize_character_name(role)
-        relevant = tuple(
-            suggestion
-            for suggestion in plan.person_link_suggestions
-            if key == normalize_character_name(suggestion.left_role)
-            or key == normalize_character_name(suggestion.right_role)
-        )
-        library = library or self.voice_library
-        if not relevant or library.linked_variant_key(role):
-            return ()
-        canonical_key = normalize_character_name(library.canonical_role(role))
-        matches: dict[str, tuple[str, PersonLinkSuggestion]] = {}
-        for suggestion in relevant:
-            left = normalize_character_name(suggestion.left_role)
-            right = normalize_character_name(suggestion.right_role)
-            target = (
-                suggestion.right_role
-                if key == left
-                else suggestion.left_role
-                if key == right
-                else None
-            )
-            if target is None:
-                continue
-            target = library.canonical_role(target)
-            target_key = normalize_character_name(target)
-            if target_key == canonical_key:
-                continue
-            previous = matches.get(target_key)
-            if previous is None or len(suggestion.shared_portraits) > len(
-                previous[1].shared_portraits
-            ):
-                matches[target_key] = target, suggestion
-        return tuple(sorted(matches.values(), key=lambda match: match[0].casefold()))
-
-    def _link_selected_person(self) -> None:
-        role = self.voice_confirmation.selected_routing_role()
-        plan = self._voice_plan
-        if (
-            role is None
-            or normalize_character_name(role) == "narrator"
-            or plan is None
-            or self.has_pending_work()
-            or self._voice_plan_needs_update()
-        ):
-            return
-        suggestions = self._suggested_person_links(role)
-        suggested_names = [target for target, _suggestion in suggestions]
-        suggested_keys = {normalize_character_name(name) for name in suggested_names}
-        other_names = sorted(
-            {
-                self.voice_library.canonical_role(group.routing_role or group.character)
-                for group in plan.groups
-                if normalize_character_name(group.routing_role or group.character)
-                != normalize_character_name(role)
-                and normalize_character_name(group.character) != "narrator"
-                and normalize_character_name(
-                    self.voice_library.canonical_role(
-                        group.routing_role or group.character
-                    )
-                )
-                != normalize_character_name(role)
-            },
-            key=str.casefold,
-        )
-        names = suggested_names + [
-            name
-            for name in other_names
-            if normalize_character_name(name) not in suggested_keys
-        ]
-        if len(suggestions) != 1:
-            names.insert(0, "")
-        prompt = f"Treat {role} as another name for:"
-        if len(suggestions) == 1:
-            prompt = (
-                f"Game evidence suggests {suggestions[0][0]}. "
-                "Confirm the identity, or choose another name:"
-            )
-        target, accepted = QInputDialog.getItem(
-            self,
-            "Link character names",
-            prompt,
-            names,
-            0,
-            True,
-        )
-        if not accepted:
-            return
-        target = target.strip()
-        if not target or normalize_character_name(target) == normalize_character_name(
-            role
-        ):
-            self.voice_confirmation.set_status(
-                "Enter a different character name to share its voice."
-            )
-            return
-        affected_line_ids = {
-            line_id
-            for group in plan.groups
-            if normalize_character_name(group.routing_role or group.character)
-            == normalize_character_name(role)
-            for line_id in group.line_ids
-        }
-        content = self.current_content()
-        stories = (
-            [
-                story_title(selection)
-                for selection in content.selections
-                if self._job is not None
-                and selection.selection_id in self._job.selected_story_ids
-                and affected_line_ids.intersection(selection.line_ids)
-            ]
-            if content is not None
-            else []
-        )
-        story_preview = ", ".join(stories[:4]) or "selected stories"
-        if len(stories) > 4:
-            story_preview += f" and {len(stories) - 4} more"
-        if (
-            QMessageBox.question(
-                self,
-                "Link character names",
-                f"Treat {role} as another name for {target}? This affects "
-                f"{len(affected_line_ids)} lines in {story_preview}, plus future stories. "
-                "Both names will share one voice choice and reference list. "
-                "The earlier separate choice can be restored by unlinking.",
-            )
-            != QMessageBox.StandardButton.Yes
-        ):
-            return
-        try:
-            self.voice_library.link_person(target, role)
-        except (OSError, VoiceLibraryError) as error:
-            logging.getLogger(__name__).exception("Unable to link character names")
-            self.voice_confirmation.set_status(
-                f"Unable to link names: {error}", error=True
-            )
-            return
-        self._replan_voice_choices()
-
-    def _unlink_selected_person(self) -> None:
-        role = self.voice_confirmation.selected_routing_role()
-        if role is None or self.has_pending_work() or self._voice_plan_needs_update():
-            return
-        try:
-            if not self.voice_library.linked_variant_key(role):
-                aliases = self._linked_person_aliases(role)
-                if not aliases:
-                    return
-                role = aliases[0]
-                if len(aliases) > 1:
-                    role, accepted = QInputDialog.getItem(
-                        self,
-                        "Unlink character name",
-                        "Name to separate from this character:",
-                        aliases,
-                        0,
-                        False,
-                    )
-                    if not accepted:
-                        return
-            if not self.voice_library.unlink_person(role):
-                return
-        except (OSError, VoiceLibraryError) as error:
-            logging.getLogger(__name__).exception("Unable to unlink character name")
-            self.voice_confirmation.set_status(
-                f"Unable to unlink name: {error}", error=True
-            )
-            return
-        self._replan_voice_choices()
 
     def _return_to_story_selection(self) -> None:
         if self.has_pending_work():
@@ -1457,7 +1219,7 @@ class OfflineAudioPreparationDialog(QDialog):
             or any(
                 is_narrator(group.character)
                 or group.route in {"narrator", "needs-audition"}
-                for group in self._review_groups(plan)
+                for group in self._character_voice_review().groups()
             )
         )
         self.voice_confirmation.character_heading.setText(
@@ -1475,7 +1237,7 @@ class OfflineAudioPreparationDialog(QDialog):
         )
         self.cancel_button.setEnabled(True)
         self._show_voice_scope()
-        self._prepare_summary_previews(plan)
+        self._prepare_summary_previews()
         self._wait_for_story_action()
 
     def _show_voice_scope(self) -> None:
@@ -1501,19 +1263,13 @@ class OfflineAudioPreparationDialog(QDialog):
         self.voice_confirmation.scope.set_title(scope)
         self.voice_confirmation.scope.setAccessibleName(scope)
 
-    def _review_groups(self, plan: VoicePlan) -> tuple[VoiceGroup, ...]:
-        if not isinstance(plan.groups, (tuple, list)):
-            return ()
-        if self._unconfirmed_groups is None:
-            return plan.groups
-        return tuple(
-            group for group in plan.groups if group.group_id in self._unconfirmed_groups
-        )
-
-    def _prepare_summary_previews(self, plan: VoicePlan) -> None:
-        library = self._read_voice_routes_library()
-        groups = self._review_groups(plan)
-        labels = self._voice_selection_labels(groups, library=library)
+    def _prepare_summary_previews(self) -> None:
+        review = self._character_voice_review()
+        plan = review.plan
+        assert plan is not None
+        library = self.character_voices.read_library()
+        groups = review.groups()
+        labels = self.character_voices.selection_labels(groups, library=library)
         self._narrator_choice_changed(library=library, labels=labels)
         if self.model_setup and not self.model_setup.is_ready_for_use(
             plan.synthesis_backend, model_name=plan.synthesis_model
@@ -1564,200 +1320,6 @@ class OfflineAudioPreparationDialog(QDialog):
                 narrator_requests.append((narrator_plan, narrator_group, source, text))
         self.summary_voice_preview.prepare(requests + narrator_requests)
 
-    def _render_voice_routes(
-        self,
-        plan: VoicePlan | None,
-        *,
-        library: VoiceLibrary | None = None,
-        labels: dict[str, str] | None = None,
-    ) -> None:
-        job_id = plan.job_id if plan is not None else None
-        plan_groups = self._review_groups(plan) if plan is not None else ()
-        groups = tuple(
-            group
-            for group in plan_groups
-            if normalize_character_name(group.character) != "narrator"
-        )
-        if library is None:
-            library = self._read_voice_routes_library()
-        suggested_roles = {
-            normalize_character_name(group.routing_role or group.character)
-            for group in groups
-            if self._suggested_person_links(
-                group.routing_role or group.character, plan=plan, library=library
-            )
-        }
-        if labels is None:
-            labels = self._voice_selection_labels(groups, library=library)
-        ordered = sorted(
-            groups,
-            key=lambda value: (
-                value.route != "needs-audition",
-                -len(value.line_ids),
-                value.character.casefold(),
-                value.group_id,
-            ),
-        )
-        rows = tuple(
-            self._voice_route_row(
-                group,
-                status=labels[group.group_id],
-                suggested_link=normalize_character_name(
-                    group.routing_role or group.character
-                )
-                in suggested_roles,
-                library=library,
-            )
-            for group in ordered
-        )
-        self.voice_confirmation.set_routes(job_id, rows)
-
-    def _voice_route_row(
-        self,
-        group: VoiceGroup,
-        *,
-        status: str,
-        suggested_link: bool,
-        library: VoiceLibrary,
-    ) -> VoiceRouteRow:
-        routing_role = group.routing_role or group.character
-        display_role = (
-            f"{routing_role} (same person as {group.character})"
-            if normalize_character_name(routing_role)
-            != normalize_character_name(group.character)
-            else group.character
-        )
-        lines = len(group.line_ids)
-        narrator_missing = self.voice_confirmation.narrator_choice.currentData() is None
-        if group.route in {"needs-audition", "narrator"}:
-            source = self.voice_confirmation.narrator_choice.currentText()
-            route = (
-                "Narrator required"
-                if narrator_missing
-                else source
-                if group.character == "Narrator"
-                else f"Narrator ({source})"
-            )
-        else:
-            route = group.source_character or group.source_speaker or "No voice"
-        candidate = next(
-            (
-                value
-                for value in (*group.candidate_inventory, group.narrator_candidate)
-                if value is not None and value.source_id == group.source_id
-            ),
-            None,
-        )
-        if route.startswith("Player candidate "):
-            route = voice_source_label(route)
-        explanation = (
-            "Choose a narrator voice before generation"
-            if group.route in {"narrator", "needs-audition"} and narrator_missing
-            else _voice_resolution_label(group.resolution)
-        )
-        reference = self._voice_reference_details(
-            group, candidate, explanation, library
-        )
-        reference_details = (
-            f"{display_role}: {reference}" if reference else display_role
-        )
-        # Portraits can disappear or be replaced without changing the voice plan.
-        revision = None
-        if group.portrait_image and group.portrait_image_sha256:
-            path = Path(group.portrait_image)
-            try:
-                revision = reusable_file_signature(path) or sha256_file(path)
-            except OSError:
-                pass
-        return VoiceRouteRow(
-            group.group_id,
-            group.character,
-            routing_role,
-            group.route,
-            (display_role, route, status, str(lines), explanation),
-            reference_details,
-            suggested_link,
-            group.portrait_image,
-            group.portrait_image_sha256,
-            revision,
-        )
-
-    def _voice_reference_details(
-        self,
-        group: VoiceGroup,
-        candidate: VoiceCandidate | None,
-        explanation: str,
-        library: VoiceLibrary,
-    ) -> str:
-        if group.route in {"narrator", "needs-audition"}:
-            if self.voice_confirmation.narrator_choice.currentData() is None:
-                return ""
-            if (
-                self.voice_confirmation.narrator_choice.currentData()
-                != pregeneration_narrator_source_id(
-                    resolve_pregeneration_settings(self.settings),
-                    voice_library=library,
-                )
-            ):
-                return ""
-            candidate = group.narrator_candidate
-            references = (
-                len(candidate.reference_sha256s) if candidate is not None else 0
-            )
-        else:
-            references = len(group.reference_sha256s)
-        duration = (
-            f", {candidate.reference_duration_seconds:.1f} s total"
-            if candidate is not None
-            and candidate.reference_duration_seconds is not None
-            else ""
-        )
-        return (
-            f"{references} reference recording{'s' if references != 1 else ''}{duration}. {explanation}".rstrip()
-            if references
-            else explanation
-        )
-
-    def _voice_selection_labels(
-        self, groups: Sequence[VoiceGroup], *, library: VoiceLibrary | None = None
-    ) -> dict[str, str]:
-        if library is None:
-            library = (
-                self._read_voice_routes_library()
-                if any(group.resolution.startswith("saved-") for group in groups)
-                else self.voice_library
-            )
-        return {
-            group.group_id: self._voice_selection_label(group, library)
-            for group in groups
-        }
-
-    @staticmethod
-    def _voice_selection_label(group: VoiceGroup, library: VoiceLibrary) -> str:
-        if group.route == "needs-audition":
-            return "automatic (review optional)"
-        if group.resolution == "saved-player-decision":
-            return "chosen by you"
-        if not group.resolution.startswith("saved-"):
-            return "automatic"
-        binding = library.binding(group.character)
-        if binding is None or not (
-            voice_binding_source_id(binding) == group.source_id
-            or (
-                binding.source_sha256s
-                and voice_binding_matches_references(binding, group.reference_sha256s)
-            )
-        ):
-            return "saved choice"
-        method = binding.provenance.get("method")
-        return (
-            "automatic"
-            if method == "automatic"
-            else "chosen by you"
-            if method == "manual"
-            else "saved choice"
-        )
-
     def _narrator_choice_changed(
         self,
         _index: int | None = None,
@@ -1776,9 +1338,9 @@ class OfflineAudioPreparationDialog(QDialog):
             isinstance(source_id, str) and source_id.startswith("character:")
         )
         if library is None:
-            library = self._read_voice_routes_library()
+            library = self.character_voices.read_library()
         if self._voice_plan is not None:
-            self._render_voice_routes(self._voice_plan, library=library, labels=labels)
+            self.character_voices.render_routes(library=library, labels=labels)
         self._refresh_voice_confirmation(library=library)
 
     def _needs_narrator(self) -> bool:
@@ -1797,8 +1359,8 @@ class OfflineAudioPreparationDialog(QDialog):
         source_id = panel.narrator_choice.currentData()
         ready = source_id is not None or not self._needs_narrator()
         if library is None:
-            library = self._read_voice_routes_library()
-        changed = self._voice_plan_needs_update(library=library)
+            library = self.character_voices.read_library()
+        changed = self.character_voices.plan_needs_update(library=library)
         if changed and self.workflow.stage is not PreparationStage.PREPARING_INPUTS:
             set_labeled_text(
                 panel.change_summary,
@@ -1839,18 +1401,6 @@ class OfflineAudioPreparationDialog(QDialog):
         panel.edit_confirmed_narrator.setEnabled(
             self.workflow.stage is not PreparationStage.PREPARING_INPUTS
         )
-        panel.rematch_voices.setEnabled(
-            can_change
-            and self._job is not None
-            and not self.has_pending_work()
-            and bool(
-                self._voice_plan
-                and any(
-                    not is_narrator(group.character)
-                    for group in self._voice_plan.groups
-                )
-            )
-        )
         can_preview = isinstance(source_id, str) and (
             source_id.startswith("character:")
             or source_id == default_voice_choice_id
@@ -1868,7 +1418,7 @@ class OfflineAudioPreparationDialog(QDialog):
             if can_preview
             else "Choose a narrator voice in Voices."
         )
-        self._update_voice_route_actions(library=library, changed=changed)
+        self.character_voices.update_actions(library=library, changed=changed)
         panel.set_status(
             "Checking saved audio before generation..."
             if self.workflow.stage is PreparationStage.PREPARING_INPUTS
@@ -1882,22 +1432,6 @@ class OfflineAudioPreparationDialog(QDialog):
         if len(rows) > 1:
             rows = (("Voice changes", f"{len(rows)} character voices updated"),)
         return rows
-
-    def _voice_plan_needs_update(self, *, library: VoiceLibrary | None = None) -> bool:
-        source_id = self.voice_confirmation.narrator_choice.currentData()
-        return (
-            source_id is not None
-            and source_id
-            != pregeneration_narrator_source_id(
-                resolve_pregeneration_settings(self.settings),
-                voice_library=library or self.voice_library,
-            )
-        ) or (
-            self._voice_plan is not None
-            and self._voice_plan.synthesis_backend == "pocket-tts"
-            and self._voice_plan.pocket_voice_cloning
-            != pocket_model_ready(self._voice_plan.synthesis_model)
-        )
 
     def _play_narrator_reference(self) -> None:
         if (
@@ -3896,20 +3430,8 @@ class OfflineAudioPreparationDialog(QDialog):
         return None
 
     def _rematch_character_voices(self) -> None:
-        if self._job is None or self.has_pending_work() or self._voice_editor_open:
-            return
-        confirmation = QMessageBox.question(
-            self,
-            "Rematch character voices?",
-            "Reset saved character voice choices for the selected stories and match them again. "
-            "The narrator and saved recordings are kept. Reading skips recordings made "
-            "with a different voice. Changes to shared characters also apply in other stories.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if confirmation == QMessageBox.StandardButton.Yes:
-            self._story_action("rematch-character-voices")
-            self._replan_voice_choices(ignore_decisions=True)
+        self._story_action("rematch-character-voices")
+        self._replan_voice_choices(ignore_decisions=True)
 
     def _replan_voice_choices(self, *, ignore_decisions: bool = False) -> None:
         self.summary_voice_preview.pause_preparation()
@@ -4473,14 +3995,6 @@ class OfflineAudioPreparationDialog(QDialog):
 
     def has_pending_work(self) -> bool:
         return self.workflow.busy
-
-
-def _voice_resolution_label(resolution: str) -> str:
-    return {
-        "ambiguous-voice-evidence": "Several plausible game voices; choose one to replace Narrator fallback",
-        "automatic-narrator-fallback": "No usable character voice; using narrator",
-        "linked-reference-needs-preview": "Only a reference under another name is available; preview it before use",
-    }.get(resolution, "")
 
 
 def _story_index_was_replaced(error: Exception) -> bool:
