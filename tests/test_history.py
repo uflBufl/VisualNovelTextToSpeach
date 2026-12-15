@@ -14,8 +14,6 @@ import numpy as np
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import (  # noqa: E402
-    QCoreApplication,
-    QEvent,
     Qt,
     QThreadPool,
     QTimer,
@@ -25,7 +23,10 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 from shiboken6 import isValid  # noqa: E402
 
-from tests.qt_task_fixtures import destruction_threads  # noqa: E402
+from tests.qt_task_fixtures import (  # noqa: E402
+    destruction_threads,
+    flush_deferred_deletes,
+)
 from vntts.audio.control import PcmAdmissionRejected  # noqa: E402
 from vntts.audio.observer import (  # noqa: E402
     playback_preparation_context,
@@ -175,7 +176,14 @@ class DialogueHistoryDialogTest(unittest.TestCase):
         for dialog in self.dialogs:
             dialog.close()
             dialog.deleteLater()
-        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        # Closing a replay can enqueue one final stop. Signal objects outlive
+        # their runners so a worker can finish after the dialog is deleted.
+        self.assertTrue(self.thread_pool.waitForDone(3000))
+        for dialog in self.dialogs:
+            dialog.replay_runner._signals.deleteLater()
+            dialog.stop_runner._signals.deleteLater()
+        self.thread_pool.deleteLater()
+        flush_deferred_deletes()
 
     def test_completed_and_failed_replay_cases_delete_dialogs_on_gui_thread(self):
         for fail in (False, True):
@@ -192,7 +200,14 @@ class DialogueHistoryDialogTest(unittest.TestCase):
                     dialog = create_dialog(*args, **kwargs)
                     objects.extend(
                         (value, destruction_threads(value))
-                        for value in (dialog, dialog.replay_runner, dialog.stop_runner)
+                        for value in (
+                            dialog,
+                            dialog.replay_runner,
+                            dialog.stop_runner,
+                            dialog.replay_runner._signals,
+                            dialog.stop_runner._signals,
+                            case.thread_pool,
+                        )
                     )
                     return dialog
 
@@ -215,8 +230,6 @@ class DialogueHistoryDialogTest(unittest.TestCase):
                 self.assertTrue(
                     all("injected failure" in error for _case, error in result.failures)
                 )
-                self.assertEqual(case.thread_pool.activeThreadCount(), 0)
-                self.assertTrue(case.thread_pool.waitForDone(0))
                 self.assertTrue(objects)
                 for value, threads in objects:
                     self.assertFalse(isValid(value))

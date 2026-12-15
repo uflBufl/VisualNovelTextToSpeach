@@ -224,16 +224,19 @@ class TrayApplicationTest(unittest.TestCase):
         self.addCleanup(environment.stop)
         self.trays = []
         self.settings_dialogs = []
+        self.task_signals = set()
         original_tray_init = TrayApplication.__init__
         original_settings_init = SettingsDialog.__init__
 
         def initialize_tray(tray, *args, **kwargs):
             original_tray_init(tray, *args, **kwargs)
             self.trays.append(tray)
+            self._track_task_signals(tray)
 
         def initialize_settings(dialog, *args, **kwargs):
             original_settings_init(dialog, *args, **kwargs)
             self.settings_dialogs.append(dialog)
+            self._track_task_signals(dialog)
 
         self.enterContext(patch.object(TrayApplication, "__init__", initialize_tray))
         self.enterContext(patch.object(SettingsDialog, "__init__", initialize_settings))
@@ -493,6 +496,12 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertEqual(tray.readiness_dialog.table.currentRow(), 0)
         self.assertTrue(tray.readiness_dialog.details_toggle.isChecked())
 
+    def _track_task_signals(self, owner):
+        # Workers can finish after their UI is gone. Keep their unparented
+        # signals alive until teardown, including dialogs deleted by the test.
+        for runner in owner.findChildren(LatestTaskRunner):
+            self.task_signals.add(runner._signals)
+
     def _shutdown_trays(self):
         with ExitStack() as cleanup:
             for tray in self.trays:
@@ -512,10 +521,17 @@ class TrayApplicationTest(unittest.TestCase):
         objects.extend(self.trays)
         for value in objects:
             if isValid(value):
+                self._track_task_signals(value)
                 if isinstance(value, QWidget):
                     value.close()
                 value.deleteLater()
                 QCoreApplication.sendPostedEvents(value, QEvent.Type.DeferredDelete)
+
+        # Queued completions and close handlers can start a final task.
+        self.assertTrue(QThreadPool.globalInstance().waitForDone(3000))
+        for signals in self.task_signals:
+            if isValid(signals):
+                signals.deleteLater()
 
     def test_completed_and_failed_cases_delete_owned_qt_objects_on_gui_thread(self):
         for fail in (False, True):
@@ -528,7 +544,13 @@ class TrayApplicationTest(unittest.TestCase):
 
                 def observe_shutdown():
                     for tray in case.trays:
-                        for value in (tray.dashboard, tray.compact_controller, tray):
+                        for value in (
+                            tray.dashboard,
+                            tray.compact_controller,
+                            tray,
+                            tray.configuration_runner._signals,
+                            tray.live_stop_runner._signals,
+                        ):
                             destroyed.append(destruction_threads(value))
                         bar = tray._application_menu_bar
                         if bar is not None:
@@ -7536,6 +7558,7 @@ class TrayApplicationTest(unittest.TestCase):
             dialog = SettingsDialog(AppSettings(screenshot_directory=directory))
             dialog.game_pack.setText(str(pack))
             pool = QThreadPool()
+            self.addCleanup(pool.deleteLater)
             dialog.game_pack_runner.thread_pool = pool
             started, release = Event(), Event()
             threads, heartbeat = [], []
@@ -16171,7 +16194,8 @@ class TrayApplicationTest(unittest.TestCase):
                     controller.toggle_live.assert_not_called()
                 finally:
                     tray.shutdown()
-                    pool.waitForDone(3000)
+                    self.assertTrue(pool.waitForDone(3000))
+                    pool.deleteLater()
                     visible.close()
                     hidden.close()
                     visible.deleteLater()

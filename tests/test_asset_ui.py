@@ -31,6 +31,7 @@ from vntts_artifacts.file_integrity import sha256_file  # noqa: E402
 from tests.qt_task_fixtures import (  # noqa: E402
     ManualThreadPool,
     destruction_threads,
+    flush_deferred_deletes,
 )
 from vntts.asset_ui import (  # noqa: E402
     AssetManagerDialog,
@@ -229,7 +230,8 @@ class AssetManagerDialogTest(unittest.TestCase):
         cls.application = QApplication.instance() or QApplication([])
 
     def setUp(self):
-        self.thread_pool = QThreadPool()
+        self.pools = []
+        self.thread_pool = self._owned_pool()
         self.dialogs = []
         self.addCleanup(self._finish_dialogs)
 
@@ -240,14 +242,24 @@ class AssetManagerDialogTest(unittest.TestCase):
         return dialog
 
     def _finish_dialogs(self):
-        self.assertTrue(self.thread_pool.waitForDone(3000))
+        for pool in self.pools:
+            self.assertTrue(pool.waitForDone(3000))
         self.application.processEvents()
         for dialog in self.dialogs:
             delete_dialog(dialog)
+        # Native dialog deletion can precede worker completion. Retire the
+        # independent signal objects only once all owned pools have drained.
+        for pool in self.pools:
+            self.assertTrue(pool.waitForDone(3000))
+            pool.deleteLater()
+        for dialog in self.dialogs:
+            dialog.voice_runner._signals.deleteLater()
+            dialog.manifest_runner._signals.deleteLater()
+        flush_deferred_deletes()
 
     def _owned_pool(self) -> QThreadPool:
         pool = QThreadPool()
-        self.addCleanup(lambda: self.assertTrue(pool.waitForDone(3000)))
+        self.pools.append(pool)
         return pool
 
     def test_failed_assertions_release_and_drain_asset_workers(self):
@@ -258,13 +270,12 @@ class AssetManagerDialogTest(unittest.TestCase):
             with self.subTest(method=method):
                 case = AssetManagerDialogTest(method)
                 wait_for = case.wait_for
-                owned_pool = case._owned_pool
-                pools = []
+                destroyed = []
+                original_finish = case._finish_dialogs
 
-                def record_pool():
-                    pool = owned_pool()
-                    pools.append(pool)
-                    return pool
+                def observe_finish():
+                    destroyed.extend(destruction_threads(pool) for pool in case.pools)
+                    original_finish()
 
                 def fail_after_worker_starts(predicate, *args, **kwargs):
                     wait_for(predicate, *args, **kwargs)
@@ -272,7 +283,7 @@ class AssetManagerDialogTest(unittest.TestCase):
                         "injected failure after asset worker acquisition"
                     )
 
-                case._owned_pool = record_pool
+                case._finish_dialogs = observe_finish
                 case.wait_for = fail_after_worker_starts
                 result = unittest.TestResult()
                 case.run(result)
@@ -280,10 +291,13 @@ class AssetManagerDialogTest(unittest.TestCase):
                 self.assertEqual(len(result.failures), 1)
                 self.assertIn("injected failure", result.failures[0][1])
                 self.assertEqual(result.errors, [])
-                self.assertEqual(len(pools), 1)
-                self.assertEqual(pools[0].activeThreadCount(), 0)
-                self.assertTrue(pools[0].waitForDone(0))
+                self.assertEqual(len(case.pools), 2)
+                self.assertTrue(all(not isValid(pool) for pool in case.pools))
+                self.assertEqual(destroyed, [[get_ident()]] * len(case.pools))
                 self.assertTrue(case.dialogs)
+                for dialog in case.dialogs:
+                    self.assertFalse(isValid(dialog.voice_runner._signals))
+                    self.assertFalse(isValid(dialog.manifest_runner._signals))
                 self.assertTrue(all(not isValid(dialog) for dialog in case.dialogs))
                 self.assertTrue(
                     all(not isValid(dialog.voice_page) for dialog in case.dialogs)
@@ -301,6 +315,9 @@ class AssetManagerDialogTest(unittest.TestCase):
                 self.assertEqual(result.errors, [])
                 self.assertEqual(result.failures, [])
                 self.assertTrue(case.dialogs)
+                for dialog in case.dialogs:
+                    self.assertFalse(isValid(dialog.voice_runner._signals))
+                    self.assertFalse(isValid(dialog.manifest_runner._signals))
                 self.assertTrue(all(not isValid(dialog) for dialog in case.dialogs))
                 self.assertTrue(
                     all(not isValid(dialog.voice_page) for dialog in case.dialogs)
