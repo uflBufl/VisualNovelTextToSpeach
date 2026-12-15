@@ -176,7 +176,10 @@ def _wait_until(application, predicate, message, timeout_ms=10_000):
 
 def _complete_fresh_onboarding(application, settings):
     onboarding_controller = Mock(
-        is_ready=False, is_live_running=False, voice_library=application_voice_library()
+        settings=settings,
+        is_ready=False,
+        is_live_running=False,
+        voice_library=application_voice_library(),
     )
     onboarding_controller._capture_region.return_value = None
     onboarding_controller._story_region.return_value = None
@@ -209,7 +212,7 @@ def _complete_fresh_onboarding(application, settings):
                 side_effect=install_public_model,
             ) as prepare_model,
             patch(
-                "vntts.app.OnboardingWizard",
+                "vntts.reading.ui.setup.OnboardingWizard",
                 side_effect=lambda candidate, **options: OnboardingWizard(
                     candidate,
                     diagnostics=diagnostics,
@@ -219,7 +222,7 @@ def _complete_fresh_onboarding(application, settings):
             ),
         ):
             onboarding.run_onboarding()
-            wizard = onboarding.onboarding_wizard
+            wizard = onboarding.reading_setup.wizard
             if wizard is None:
                 raise AssertionError("Onboarding did not open on a fresh install")
             wizard.configuration_page.game_window.setCurrentText("Reverse: 1999")
@@ -274,7 +277,7 @@ def _complete_fresh_onboarding(application, settings):
             )
             wizard.finish_button.click()
             application.processEvents()
-            if onboarding.onboarding_wizard is not None:
+            if onboarding.reading_setup.wizard is not None:
                 raise AssertionError(
                     "Onboarding did not finish through its Save button"
                 )
@@ -514,7 +517,7 @@ def _second_process(root):
             )
             QTest.qWait(300)
             application.processEvents()
-            if tray.onboarding_wizard is not None:
+            if tray.reading_setup.wizard is not None:
                 raise AssertionError("Restart opened onboarding again")
             controller.start.assert_called_once()
 

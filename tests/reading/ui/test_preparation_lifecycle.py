@@ -214,13 +214,13 @@ class PreparationReadingLifecycleTest(ReadingTrayTestCase):
         controller.last_audio_source_description = "prepared"
         tray.dashboard.show_stories()
         tray.prepare_reading(start_live=start_live, require_preparation=True)
-        wizard = tray.onboarding_wizard
+        wizard = tray.reading_setup.wizard
         self.assertIsNotNone(wizard)
         self.assertTrue(wizard.isVisible())
         self.assertIn("setup", panel.reading_status.text())
         self.assertIs(panel.workflow.stage, PreparationStage.GENERATING)
         pool = ManualThreadPool()
-        tray.onboarding_test_runner.thread_pool = pool
+        tray.reading_setup.test_runner.thread_pool = pool
         tray.configuration_runner.thread_pool = pool
         wizard.calibration_page.finish_calibration(
             ReadingAreas(
@@ -254,7 +254,7 @@ class PreparationReadingLifecycleTest(ReadingTrayTestCase):
             pool.run_next()
             self.application.processEvents()
         start.assert_called_once_with()
-        self.assertIsNone(tray.onboarding_wizard)
+        self.assertIsNone(tray.reading_setup.wizard)
         self.assertIs(panel.workflow.stage, PreparationStage.GENERATING)
         self.assertTrue(panel.has_pending_work())
         self.assertEqual(panel.settings.speech_rate_percent, 100)
@@ -294,7 +294,7 @@ class PreparationReadingLifecycleTest(ReadingTrayTestCase):
                     else:
                         wizard.accept()
                     self.application.processEvents()
-                self.assertIsNone(tray._onboarding_reading_settings)
+                self.assertIsNone(tray.reading_setup.reading_settings)
                 self.assertFalse(tray.settings.onboarding_completed)
                 self.assertIn("Select Read", panel.reading_status.text())
                 pool.run_next()
@@ -409,18 +409,18 @@ class PreparationReadingLifecycleTest(ReadingTrayTestCase):
         tray.dashboard.set_configuration(tray.settings)
         tray.set_ready(False)
         tray.dashboard.prepare_reading_button.click()
-        self.assertIsNotNone(tray.onboarding_wizard)
+        self.assertIsNotNone(tray.reading_setup.wizard)
         self.assertIs(panel.workflow.stage, PreparationStage.GENERATING)
-        tray.onboarding_wizard.reject()
+        tray.reading_setup.wizard.reject()
 
     def test_stories_read_explains_when_another_setup_is_already_open(self):
         tray, _controller, panel, _saved = self._tray()
         tray.settings = tray.settings.updated(onboarding_completed=False)
         tray.run_onboarding()
-        wizard = tray.onboarding_wizard
+        wizard = tray.reading_setup.wizard
         tray._read_prepared_story(True)
-        self.assertIs(tray.onboarding_wizard, wizard)
-        self.assertIsNone(tray._onboarding_reading_settings)
+        self.assertIs(tray.reading_setup.wizard, wizard)
+        self.assertIsNone(tray.reading_setup.reading_settings)
         self.assertIn("Finish or cancel", panel.reading_status.text())
         wizard.reject()
 

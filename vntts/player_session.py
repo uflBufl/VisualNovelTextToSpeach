@@ -270,6 +270,22 @@ class PlayerSessionOwner:
         applied = self.controller.apply_settings(settings, cancellation=cancellation)
         return self.is_current(generation), applied is not False
 
+    def apply_preview_settings(
+        self, generation: int, settings: AppSettings, cancellation: Event
+    ) -> bool | None:
+        """Apply a draft inside run(), leaving live speech startup to the preview."""
+        controller = self.controller
+        # A previous test may still be releasing its backend. Applying settings
+        # to a loaded backend would silently retain its restart-only fields.
+        if controller.shutdown_requested.is_set() is True or (
+            (controller.tts is not None or controller.speech_backend is not None)
+            and restart_required_setting_changes(controller.settings, settings)
+        ):
+            self._stop_for_replacement(generation)
+        if cancellation.is_set() or not self.is_current(generation):
+            return False
+        return controller.apply_settings(settings, cancellation=cancellation)
+
     def _stop_for_replacement(self, generation: int) -> None:
         self.controller.shutdown()
         # OCR and content preparation can defer the final backend release.

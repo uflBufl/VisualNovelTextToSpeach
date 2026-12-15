@@ -79,7 +79,6 @@ class _Dashboard(Protocol):
 
 
 class _Signals(Protocol):
-    onboarding_test_finished: SignalInstance
     hotkeys_requested: SignalInstance
 
 

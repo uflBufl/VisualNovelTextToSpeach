@@ -3,13 +3,10 @@
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from threading import Event, Lock
-from typing import TYPE_CHECKING, Protocol, TypeVar
-
-from PySide6.QtWidgets import QDialog
+from threading import Lock
+from typing import TYPE_CHECKING, TypeVar
 
 from vntts.authoring.advisory_lock import exclusive_advisory_lock
-from vntts.capture.window import WindowInfo
 from vntts.ocr.regions import (
     CAPTURE_COORDINATE_SPACE,
     DialogRegion,
@@ -38,19 +35,13 @@ from vntts.versioned_json import (
 
 if TYPE_CHECKING:
     from vntts.application_lifecycle import ApplicationLifecycle
-    from vntts.configuration_apply import _Controller, _Dashboard, _Signals
-    from vntts.reading.ui.preparation import PreparationReadingSession
-    from vntts.reading.ui.startup import ReadingStartupController
+    from vntts.configuration_apply import _Controller
     from vntts.support import RuntimeSupportLog
 
 
 type CaptureAreaEdits = dict[
     tuple[str, str | None], tuple[DialogRegion, DialogRegion | None]
 ]
-
-
-class _OnboardingTestPage(Protocol):
-    def set_result(self, succeeded: bool, message: str) -> None: ...
 
 
 _MISSING = object()
@@ -252,44 +243,14 @@ def _replace_capture_document(
     )
 
 
-class _OnboardingWizard(Protocol):
-    initial_window: WindowInfo | None
-    draft_window: WindowInfo | None
-    start_live_after_save: bool
-
-    @property
-    def test_page(self) -> _OnboardingTestPage: ...
-
-    def settings(self) -> AppSettings: ...
-
-    def capture_regions(self) -> tuple[DialogRegion | None, DialogRegion | None]: ...
-
-    def deleteLater(self) -> None: ...
-
-    def show(self) -> None: ...
-
-    def raise_(self) -> None: ...
-
-    def activateWindow(self) -> None: ...
-
-
 class DurableSettingsMixin:
     """Persist settings candidates before publishing them to runtime state."""
 
     if TYPE_CHECKING:
         settings: AppSettings
         controller: _Controller
-        dashboard: _Dashboard
         lifecycle: ApplicationLifecycle
-        preparation_reading: PreparationReadingSession
         profile_store: GameProfileStore
-        signals: _Signals
-        onboarding_wizard: _OnboardingWizard | None
-        onboarding_cancel_event: Event
-        _onboarding_preview_settings: AppSettings | None
-        _onboarding_reading_settings: AppSettings | None
-        _onboarding_start_live: bool
-        reading_startup: ReadingStartupController
         _settings_path: Path
         _settings_revision: bytes | None
         _settings_commit_lock: Lock
@@ -300,32 +261,7 @@ class DurableSettingsMixin:
 
         def _set_auto_advance_save_error(self, message: str) -> None: ...
 
-        def _refresh_preparation_settings(self) -> None: ...
-
-        def _onboarding_runtime_settings(
-            self, settings: AppSettings
-        ) -> AppSettings: ...
-
-        def prepare_reading(
-            self,
-            *,
-            reading_settings: AppSettings | None = None,
-            start_live: bool = False,
-        ) -> None: ...
-
-        def set_status(self, message: str | None) -> None: ...
-
-        def _set_reading_status(self, message: str) -> None: ...
-
-        def set_ready(self, ready: bool) -> None: ...
-
         def show_error(self, message: str) -> None: ...
-
-        def show_dashboard(self) -> None: ...
-
-        def _start_configuration_apply(
-            self, settings: AppSettings, *, progress_status: str, success_status: str
-        ) -> None: ...
 
     def _save_settings_candidate(
         self,
@@ -671,110 +607,6 @@ class DurableSettingsMixin:
         self.settings = candidate
         self._set_auto_advance_save_error("")
         self.controller.set_auto_advance_enabled(effective)
-
-    def finish_onboarding(self, wizard: _OnboardingWizard, result: int) -> None:
-        if wizard is not self.onboarding_wizard:
-            return
-        self.onboarding_cancel_event.set()
-        self.signals.onboarding_test_finished.disconnect(wizard.test_page.set_result)
-        self.onboarding_wizard = None
-        start_live = self._onboarding_start_live
-        self._onboarding_start_live = False
-
-        if result != QDialog.DialogCode.Accepted:
-            self._onboarding_reading_settings = None
-            self._set_reading_status(
-                "Reading setup cancelled. Select Read to try again."
-            )
-            wizard.deleteLater()
-            self.show_dashboard()
-            self._restore_onboarding_runtime(wizard.initial_window)
-            return
-
-        candidate = user_preferences(wizard.settings())
-        try:
-            dialog_region, story_region = wizard.capture_regions()
-            path = (
-                self._save_settings_candidate(
-                    candidate, dialog_region=dialog_region, story_region=story_region
-                )
-                if dialog_region is not None
-                else self._save_settings_candidate(candidate)
-            )
-        except (OSError, ValueError) as error:
-            self._onboarding_reading_settings = None
-            self.set_status("Setup required")
-            self.show_error(f"Unable to save setup settings: {error}")
-            self._set_reading_status(
-                f"Unable to save Reading setup: {error}. Select Read to try again."
-            )
-            wizard.deleteLater()
-            self.show_dashboard()
-            self._restore_onboarding_runtime(wizard.initial_window)
-            return
-        self._onboarding_preview_settings = None
-        self.reading_startup.clear_retry()
-        if (
-            isinstance(wizard.draft_window, WindowInfo)
-            and candidate.capture_mode == "window"
-        ):
-            self.controller.select_game_window(wizard.draft_window, bind_current=True)
-        self.settings = candidate
-        reading_settings = None
-        selected = self._onboarding_reading_settings
-        if selected is not None and capture_target_identity(
-            selected.capture_mode, selected.game_window_title
-        ) == capture_target_identity(
-            candidate.capture_mode, candidate.game_window_title
-        ):
-            reading_settings = self._onboarding_runtime_settings(candidate)
-            self.preparation_reading.retain(reading_settings)
-            self.preparation_reading.bind()
-        self._onboarding_reading_settings = None
-        self._update_auto_advance_action()
-        # A recorded-audio test can succeed before the live reader is initialized.
-        self.dashboard.set_configuration(candidate)
-        self._refresh_preparation_settings()
-        self.set_ready(self.controller.is_ready)
-        wizard.deleteLater()
-        self.show_dashboard()
-        self.dashboard.show_reading()
-        self.dashboard.live_button.setFocus()
-        self._set_reading_status(
-            "Reading setup saved. Starting narration..."
-            if start_live
-            else "Reading setup saved. Click Start reading when ready. "
-            f"Settings saved to {path}."
-        )
-        self.signals.hotkeys_requested.emit()
-        if start_live or (
-            reading_settings is not None and wizard.start_live_after_save
-        ):
-            self.prepare_reading(
-                reading_settings=reading_settings, start_live=start_live
-            )
-
-    def _restore_onboarding_runtime(self, window: WindowInfo | None) -> None:
-        preview_settings = self._onboarding_preview_settings
-        self._onboarding_preview_settings = None
-        if (
-            preview_settings is not None
-            and not self.lifecycle.shutting_down
-            and self.controller.settings is preview_settings
-            and preview_settings != self.settings
-        ):
-            if (
-                isinstance(window, WindowInfo)
-                and self.settings.capture_mode == "window"
-                and (self.settings.game_window_title or "").strip().casefold()
-                == window.title.strip().casefold()
-            ):
-                self.controller.select_game_window(window)
-            self._start_configuration_apply(
-                self.settings,
-                progress_status="Restoring the saved Reading setup...",
-                success_status="Saved Reading setup restored.",
-            )
 
     def _save_compact_preference(self, enabled: bool) -> None:
         enabled = bool(enabled)

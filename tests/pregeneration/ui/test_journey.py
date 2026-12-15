@@ -1225,9 +1225,9 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 tray.dashboard.show_reading()
                 self.assertIs(tray.open_pregeneration(), dialog)
                 tray.prepare_reading()
-                self.assertIsNotNone(tray.onboarding_wizard)
+                self.assertIsNotNone(tray.reading_setup.wizard)
                 self.assertTrue(dialog.has_pending_work())
-                tray.onboarding_wizard.reject()
+                tray.reading_setup.wizard.reject()
                 self.application.processEvents()
                 controller.start.assert_not_called()
                 with patch.object(self.application, "quit") as quit_application:

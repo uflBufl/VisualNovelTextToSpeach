@@ -121,7 +121,7 @@ class VoiceEditorController:
                 and session.speaker is None
                 and not session.resume_live
                 and session.playback is None
-                and tray._onboarding_voice_wizard is None
+                and not tray.reading_setup.editing_voices
             ):
                 preparation = tray.pregeneration_dialog
                 assert preparation is not None
@@ -330,8 +330,7 @@ class VoiceEditorController:
             after_apply=finish_mapping
         ):
             finish_mapping()
-        if tray._onboarding_voice_wizard is not None:
-            tray._resume_onboarding_after_voices()
+        tray.reading_setup.resume_after_voices()
         if self._reopen is not None:
             QTimer.singleShot(0, tray, partial(self._open_stories_editor, self._reopen))
 

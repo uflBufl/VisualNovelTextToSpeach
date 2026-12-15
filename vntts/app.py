@@ -1,10 +1,8 @@
 import argparse
 import logging
 import sys
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import AbstractContextManager, contextmanager
-from dataclasses import asdict, dataclass
-from dataclasses import field as dataclass_field
+from collections.abc import Callable, Sequence
+from dataclasses import asdict
 from functools import partial
 from json import JSONDecodeError
 from multiprocessing import freeze_support
@@ -40,7 +38,6 @@ from PySide6.QtCore import (
     QRectF,
     QSignalBlocker,
     Qt,
-    QThread,
     QTimer,
     QUrl,
     Signal,
@@ -90,8 +87,6 @@ from vntts.application_bundle import configure_bundled_dependencies
 from vntts.application_lifecycle import ApplicationLifecycle, QuitPhase
 from vntts.asset_ui import AssetManagerDialog
 from vntts.async_ui import LatestTaskRunner
-from vntts.audio.control import PcmAdmission, pcm_admission_context
-from vntts.audio.observer import observe_playback_start
 from vntts.audio.runtime import AudioRuntimeUnavailable, check_audio_runtime
 from vntts.authoring.advisory_lock import AdvisoryLockBusyError
 from vntts.calibration import (
@@ -101,7 +96,6 @@ from vntts.calibration import (
     show_calibration_overlay,
 )
 from vntts.capture.backends.windows import enable_windows_dpi_awareness
-from vntts.capture.screenshot import ScreenCaptureError
 from vntts.capture.targets import WindowCaptureTarget, list_windows
 from vntts.capture.ui.picker import GameWindowPicker
 from vntts.capture.window import (
@@ -178,8 +172,7 @@ from vntts.ocr.regions import (
 from vntts.ocr.ui.corrections import OCRCorrectionsDialog
 from vntts.ocr.ui.language import OcrLanguagePicker
 from vntts.ocr.ui.review import OCRReviewDialog
-from vntts.onboarding import OnboardingDiagnostics, capture_timed_out
-from vntts.onboarding_ui import OnboardingWizard, ReadingTestPhase
+from vntts.onboarding import OnboardingDiagnostics
 from vntts.package_self_test import run_package_ocr_self_test, run_package_self_test
 from vntts.player_session import PlayerSessionOwner
 from vntts.pregeneration.jobs.generation import OfflineGenerationWorker
@@ -210,9 +203,9 @@ from vntts.reading.ui.preparation import (
     PreparationReadingSession,
     ordinary_runtime_settings,
     playback_source,
-    preparation_audio_identity,
 )
 from vntts.reading.ui.scope import LiveScopeController
+from vntts.reading.ui.setup import ReadingSetupController
 from vntts.reading.ui.startup import ReadingStartupController, window_recovery_hint
 from vntts.reading_diagnostics import (
     DiagnosticSessionEntry,
@@ -253,7 +246,6 @@ from vntts.speech.backends.moss.profiles import default_moss_tts_model
 from vntts.speech.backends.moss.runtime import RetainedMossRuntime
 from vntts.speech.errors import SpeechRuntimeError
 from vntts.speech.presentation import (
-    playback_labels,
     playback_status_label,
     reading_policy_label,
     speech_runtime_label,
@@ -296,17 +288,6 @@ from vntts.voices import find_default_voice_manifest
 application_name = "Visual Novel Text to Speech"
 default_xtts_model = "tts_models/multilingual/multi-dataset/xtts_v2"
 ValidationError = tuple[QWidget, str]
-
-
-@dataclass
-class _OnboardingCaptureRequest:
-    generation: int
-    cancelled: Event
-    ready: Event = dataclass_field(default_factory=Event)
-    finished: Event = dataclass_field(default_factory=Event)
-    restored: Event = dataclass_field(default_factory=Event)
-    visibility: CaptureWindowVisibility | None = None
-    wizard: QWidget | None = None
 
 
 def create_application_icon(style: QStyle, *, platform: str | None = None) -> QIcon:
@@ -353,11 +334,7 @@ class AppSignals(QObject):
     live_changed = Signal(bool)
     speech_paused_changed = Signal(bool)
     error_reported = Signal(object)
-    onboarding_test_finished = Signal(bool, str)
     support_export_progress = Signal(str)
-    onboarding_test_progress = Signal(int, object)
-    onboarding_capture_requested = Signal(object)
-    onboarding_capture_released = Signal(object)
     diagnostics_changed = Signal(object)
     sequence_status_changed = Signal(object)
     diagnostics_failed = Signal(str)
@@ -1830,24 +1807,6 @@ class SettingsDialog(QDialog):
         }
 
 
-@dataclass(frozen=True)
-class _OnboardingPreview:
-    line: tuple[str, str]
-    message: str
-
-
-class _OnboardingModelSetupRequired(RuntimeError):
-    def __init__(
-        self,
-        settings: AppSettings,
-        *,
-        repair_reason: str = "",
-    ) -> None:
-        super().__init__("Prepare the model before reading this line.")
-        self.settings = settings
-        self.repair_reason = repair_reason
-
-
 class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     controller: AppController
     dashboard: ControlDashboard
@@ -1885,8 +1844,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
         self._initialize_runners()
         self._initialize_session_state(profile_store, correction_store)
-        self._onboarding_reading_settings: AppSettings | None = None
-        self._onboarding_start_live = False
         self._build_actions()
         self._build_main_menu()
         self._build_setup_and_support_menus()
@@ -2067,11 +2024,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.profile_restart_runner = LatestTaskRunner(self)
         self.profile_restart_runner.finished.connect(self._profile_restart_finished)
         self.reading_startup = ReadingStartupController(self)
-        self.onboarding_test_runner = LatestTaskRunner(self)
-        self.onboarding_test_runner.finished.connect(self._onboarding_test_finished)
-        self._onboarding_test_generation: int | None = None
-        self._onboarding_capture_request: _OnboardingCaptureRequest | None = None
-        self._onboarding_preview_settings: AppSettings | None = None
+        self.reading_setup = ReadingSetupController(self)
         self.live_scope = LiveScopeController(self)
         self._focus_handoff_cancel = Event()
         self.focus_handoff_runner = LatestTaskRunner(self)
@@ -2111,9 +2064,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._hotkeys_waiting_for_editor = False
         self._hotkeys_deferred = False
         self.calibration_overlay: DialogRegionOverlay | None = None
-        self.onboarding_wizard: OnboardingWizard | None = None
         self.diagnostics_dialog: DiagnosticsDialog | None = None
-        self._onboarding_voice_wizard: OnboardingWizard | None = None
         self.diagnostics_refresh_generation = 0
         self.readiness_dialog: ReadinessDialog | None = None
         self.pregeneration_dialog: OfflineAudioPreparationDialog | None = None
@@ -2128,7 +2079,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.voice_editor = VoiceEditorController(self)
         self._voices_landing_session: VoiceAuditionSession | None = None
         self.speaker_mapping = SpeakerMappingController(self)
-        self.onboarding_cancel_event = Event()
         self._calibration_visibility: CaptureWindowVisibility | None = None
         self._calibration_cancelled = Event()
         self._calibration_capture_pending = False
@@ -2319,13 +2269,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._update_auto_advance_action()
 
     def _connect_application_signals(self) -> None:
-        self.signals.onboarding_test_progress.connect(self._onboarding_test_progress)
-        self.signals.onboarding_capture_requested.connect(
-            self._hide_onboarding_capture_windows
-        )
-        self.signals.onboarding_capture_released.connect(
-            self._restore_onboarding_capture_windows
-        )
         self.signals.status_changed.connect(self._set_controller_status)
         self.signals.playback_state_changed.connect(self._refresh_speech_runtime)
         self.signals.dialog_changed.connect(self.set_dialog)
@@ -2477,7 +2420,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         ):
             return
         self.dashboard.set_configuration(self._runtime_settings())
-        if self.onboarding_wizard is not None or self.narrator_dialog is not None:
+        if self.reading_setup.wizard is not None or self.narrator_dialog is not None:
             self.set_status(
                 "Finish or cancel the open setup or voice editor before changing the capture source."
             )
@@ -3085,7 +3028,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if not self.voice_editor.stop_playback():
             self.reading_stop.cancel_action()
         self.lifecycle.cancel_continuations()
-        self._onboarding_start_live = False
+        self.reading_setup.cancel_start()
         self.speaker_mapping.cancel_recovery()
         if self.narrator_dialog is not None:
             self.narrator_dialog.reject()
@@ -3524,101 +3467,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         reading_settings: AppSettings | None = None,
         start_live: bool = False,
     ) -> None:
-        if not self.lifecycle.accepting_actions or self.live_stop_runner.active:
-            self.set_status(
-                "Reading controls are updating. Try setup again when ready."
-            )
-            return
-        if self.narrator_dialog is not None:
-            self.dashboard.show_voices()
-            return
-        if self.onboarding_wizard is not None:
-            if start_live or (
-                reading_settings is not None
-                and self._onboarding_reading_settings != reading_settings
-            ):
-                self._set_reading_status(
-                    "Finish or cancel the open Reading setup, then select Read for this story."
-                )
-            self.onboarding_wizard.show()
-            self.onboarding_wizard.raise_()
-            self.onboarding_wizard.activateWindow()
-            return
-
-        try:
-            dialogue_region = self.controller._capture_region()
-            story_region = self.controller._story_region()
-        except CaptureRegionNeedsCalibration:
-            dialogue_region = None
-            story_region = None
-        reading = reading_settings or self._runtime_settings()
-        wizard = OnboardingWizard(
-            self.settings,
-            model_setup=self.model_setup,
-            needs_live_speech=not reading.story_index
-            or reading.audio_source_policy == "live-tts-only",
-            remembered_game_content=remembered_game_content(
-                self._settings_path, self.settings
-            ),
-            remembered_capture_areas=remembered_capture_areas(
-                self.settings,
-                dialogue_region if self.settings.onboarding_completed else None,
-                story_region,
-            ),
-            capture_target_factory=(
-                self.controller.window_capture_target
-                if isinstance(self.controller, AppController)
-                else WindowCaptureTarget
-            ),
-            initial_window=self._configured_game_window(),
-            reading_setup=True,
-            start_live=start_live,
-            capture_region=dialogue_region,
-            story_region=story_region,
-            story_recognizer=lambda image, story, dialogue, cancelled: (
-                self.controller.preview_story_area(
-                    image,
-                    story,
-                    dialogue,
-                    cancelled,
-                    minimum_confidence=wizard.draft_settings.ocr_minimum_confidence,
-                )
-            ),
+        self.reading_setup.open(
+            reading_settings=reading_settings, start_live=start_live
         )
-        self.onboarding_wizard = wizard
-        self._onboarding_preview_settings = None
-        self._onboarding_reading_settings = reading_settings
-        self._onboarding_start_live = start_live
-        wizard.voices_requested.connect(lambda: self._open_onboarding_voices(wizard))
-        wizard.test_requested.connect(self.run_onboarding_test)
-        wizard.cancel_requested.connect(self.cancel_onboarding_test)
-        self.signals.onboarding_test_finished.connect(wizard.test_page.set_result)
-        wizard.finished.connect(
-            lambda result, active_wizard=wizard: self.finish_onboarding(
-                active_wizard, result
-            )
-        )
-        if (
-            start_live
-            and isinstance(self.controller, AppController)
-            and self.controller.selected_game_window is not None
-            and self.controller.selected_game_window.title.strip()
-            == wizard.configuration_page.game_window.selected_text().strip()
-        ):
-            wizard.next_page()
-        wizard.show()
-        wizard.raise_()
-        wizard.activateWindow()
-
-    def _open_onboarding_voices(self, wizard: OnboardingWizard) -> None:
-        self._onboarding_voice_wizard = wizard
-        self.open_voice_previews()
-
-    def _resume_onboarding_after_voices(self) -> None:
-        wizard = self._onboarding_voice_wizard
-        self._onboarding_voice_wizard = None
-        if wizard is not None and wizard is self.onboarding_wizard:
-            wizard.resume_after_editor(self.settings)
 
     def _configured_game_window(
         self, settings: AppSettings | None = None
@@ -3633,472 +3484,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         ):
             return selected
         return None
-
-    def run_onboarding_test(self, settings: AppSettings) -> None:
-        if not self.lifecycle.accepting_actions or self.live_stop_runner.active:
-            self.signals.onboarding_test_finished.emit(
-                False, "Reading controls are updating. Try the test again when ready."
-            )
-            return
-        if self._calibration_capture_pending or self.calibration_overlay is not None:
-            self.signals.onboarding_test_finished.emit(
-                False, "Finish editing the reading areas before testing speech."
-            )
-            return
-        settings = self._onboarding_runtime_settings(settings)
-        needs_live_speech = (
-            not settings.story_index or settings.audio_source_policy == "live-tts-only"
-        )
-        if needs_live_speech and self._onboarding_needs_model_setup(settings):
-            self._request_onboarding_live_model(settings)
-            return
-        model_name = settings.tts_model
-        if (
-            settings.speech_backend == "coqui-xtts"
-            and not model_name
-            and needs_live_speech
-        ):
-            self.signals.onboarding_test_finished.emit(
-                False, "Select a Coqui model before testing speech."
-            )
-            return
-        if (
-            needs_live_speech
-            and settings.speech_backend == "coqui-xtts"
-            and not settings.xtts_terms_accepted
-        ):
-            self.signals.onboarding_test_finished.emit(
-                False, "Accept the XTTS CPML terms before testing live speech."
-            )
-            return
-        cancel_event = Event()
-        generation = self._begin_controller_lifecycle(cancel_event)
-        self._onboarding_test_generation = generation
-        self.onboarding_cancel_event = cancel_event
-        capture_regions = (
-            self.onboarding_wizard.capture_regions()
-            if self.onboarding_wizard is not None
-            else None
-        )
-        window = self.onboarding_wizard.draft_window if self.onboarding_wizard else None
-        self.onboarding_test_runner.start(
-            self._run_owned_onboarding_test,
-            generation,
-            settings,
-            model_name,
-            cancel_event,
-            capture_regions,
-            window if isinstance(window, WindowInfo) else None,
-            self.onboarding_wizard.test_page.preview_line
-            if self.onboarding_wizard
-            else None,
-        )
-
-    def _onboarding_needs_model_setup(self, settings: AppSettings) -> bool:
-        if self.onboarding_wizard is not None and not settings.live_model_selected:
-            return True
-        return not self.model_setup.is_ready_for_use(
-            settings.speech_backend, model_name=settings.tts_model
-        )
-
-    def _request_onboarding_live_model(
-        self, settings: AppSettings, *, repair_reason: str = ""
-    ) -> None:
-        if repair_reason and settings.speech_backend == POCKET_BACKEND:
-            self.model_setup.require_pocket_repair(repair_reason)
-        self.signals.onboarding_test_finished.emit(
-            False,
-            "Choose an installed speech model or install one here to read this line.",
-        )
-
-    def _onboarding_runtime_settings(self, settings: AppSettings) -> AppSettings:
-        selected = self._onboarding_reading_settings
-        if selected is None or capture_target_identity(
-            selected.capture_mode, selected.game_window_title
-        ) != capture_target_identity(settings.capture_mode, settings.game_window_title):
-            return self._runtime_settings(settings)
-        current = self.preparation_reading.available_settings()
-        if current is not None and preparation_audio_identity(
-            current
-        ) == preparation_audio_identity(selected):
-            # Story order can finish preparing while the setup window is open.
-            self._onboarding_reading_settings = selected = current
-        return settings.updated(
-            **{name: getattr(selected, name) for name in content_path_setting_names},
-            live_sequence_mode=selected.live_sequence_mode,
-            force_live_narrator=selected.force_live_narrator,
-            speech_rate_percent=selected.speech_rate_percent,
-        )
-
-    def _run_onboarding_check(
-        self,
-        settings: AppSettings,
-        model_name: str | None,
-        cancel_event: Event,
-        generation: int,
-        capture_regions: tuple[DialogRegion | None, DialogRegion | None] | None = None,
-        window: WindowInfo | None = None,
-        preview_line: tuple[str, str] | None = None,
-    ) -> tuple[bool, str] | _OnboardingPreview | _OnboardingModelSetupRequired:
-        started = preview_succeeded = False
-
-        try:
-            if cancel_event.is_set():
-                return False, "OCR-to-speech test cancelled."
-            preparation_error = self._prepare_onboarding_controller(
-                settings, cancel_event
-            )
-            if preparation_error is not None:
-                return False, preparation_error
-
-            def prepare_live() -> None:
-                nonlocal started
-                self.signals.onboarding_test_progress.emit(
-                    generation, ReadingTestPhase.VOICE
-                )
-                started = self._start_onboarding_live(
-                    settings, model_name, cancel_event
-                )
-
-            prepared_route_test = bool(
-                settings.story_index and settings.audio_source_policy != "live-tts-only"
-            )
-            if not prepared_route_test:
-                prepare_live()
-            if cancel_event.is_set():
-                return False, "OCR-to-speech test cancelled."
-
-            def capture_context() -> AbstractContextManager[None]:
-                return self._onboarding_capture(generation, cancel_event)
-
-            live_fallback = prepare_live if prepared_route_test else None
-            if preview_line is None:
-                region, story_region = capture_regions or (None, None)
-                self.signals.onboarding_test_progress.emit(
-                    generation, ReadingTestPhase.RECOGNIZING
-                )
-                character, text = self.controller.test_current_dialog(
-                    **({"window": window} if window is not None else {}),
-                    capture_context=capture_context,
-                    prepare_live=live_fallback,
-                    region=region,
-                    story_region=story_region,
-                )
-            else:
-                character, text = preview_line
-                self.controller.replay_test_dialog(
-                    character, text, prepare_live=live_fallback
-                )
-            if cancel_event.is_set():
-                return False, "OCR-to-speech test cancelled."
-            preview_succeeded = True
-            return _OnboardingPreview(
-                (character, text),
-                (f"{character}: {text}" if character else text)
-                + (
-                    "\nAudio: "
-                    + playback_labels(
-                        self.controller.last_audio_source_description, character
-                    )[1]
-                    if prepared_route_test
-                    else ""
-                ),
-            )
-        except _OnboardingModelSetupRequired as error:
-            return error
-        except RecognitionFilesUnavailable as error:
-            if cancel_event.is_set():
-                return False, "OCR-to-speech test cancelled."
-            logging.getLogger(__name__).exception(
-                "Reading test recognition files unavailable"
-            )
-            return False, error.recovery
-        except SpeechRuntimeError as error:
-            if cancel_event.is_set():
-                return False, "OCR-to-speech test cancelled."
-            if settings.speech_backend == POCKET_BACKEND:
-                return _OnboardingModelSetupRequired(settings, repair_reason=str(error))
-            return False, format_runtime_error(error)
-        except Exception as error:
-            if cancel_event.is_set():
-                return False, "OCR-to-speech test cancelled."
-            if isinstance(error, ScreenCaptureError) and capture_timed_out(
-                error.__cause__
-            ):
-                logging.getLogger(__name__).exception("Reading test capture timed out")
-                source = (
-                    "the game window"
-                    if settings.capture_mode == "window"
-                    else "the selected screen area"
-                )
-                return False, (
-                    "No image arrived in time. Make sure the screen is unlocked "
-                    f"and the dialogue is visible in {source}, then choose "
-                    "“Read this line” again."
-                )
-            return False, format_runtime_error(error)
-        finally:
-            self._finish_onboarding_preview(cancel_event, started, preview_succeeded)
-
-    def _finish_onboarding_preview(
-        self, cancel_event: Event, started: bool, preview_succeeded: bool
-    ) -> None:
-        try:
-            if cancel_event.is_set() or (started and not preview_succeeded):
-                self.controller.shutdown()
-        except Exception as error:
-            self.report_controller_error(error)
-
-    def _start_onboarding_live(
-        self, settings: AppSettings, model_name: str | None, cancel_event: Event
-    ) -> bool:
-        if cancel_event.is_set():
-            raise RuntimeError("OCR-to-speech test cancelled.")
-        if self._onboarding_needs_model_setup(settings):
-            raise _OnboardingModelSetupRequired(settings)
-        if settings.speech_backend == "coqui-xtts":
-            if not model_name:
-                raise RuntimeError("Select a Coqui model before testing live speech.")
-            if (
-                not settings.xtts_terms_accepted
-                or not self.controller.model_assets.is_ready(model_name)
-            ):
-                raise _OnboardingModelSetupRequired(settings)
-        if cancel_event.is_set():
-            raise RuntimeError("OCR-to-speech test cancelled.")
-        self._moss_setup_required = False
-        started = bool(self.controller.start())
-        if not started:
-            if (
-                settings.speech_backend == POCKET_BACKEND
-                and self._speech_runtime_failure
-            ):
-                raise _OnboardingModelSetupRequired(
-                    settings, repair_reason=self._speech_runtime_failure
-                )
-            if settings.speech_backend == "moss-tts" and self._moss_setup_required:
-                raise _OnboardingModelSetupRequired(settings)
-            raise RuntimeError(
-                self.last_controller_error
-                or "The live speech engine could not be initialized."
-            )
-
-        return started
-
-    def _prepare_onboarding_controller(
-        self,
-        settings: AppSettings,
-        cancel_event: Event,
-    ) -> str | None:
-        previous_settings = self.controller.settings
-        try:
-            self.controller.apply_settings(settings)
-        finally:
-            if self.controller.settings is not previous_settings:
-                self._onboarding_preview_settings = self.controller.settings
-        if cancel_event.is_set():
-            return "OCR-to-speech test cancelled."
-        self.last_controller_error = None
-        self.controller.prepare_startup()
-        if cancel_event.is_set():
-            self.controller.request_shutdown()
-            return "OCR-to-speech test cancelled."
-        return None
-
-    def _run_owned_onboarding_test(
-        self,
-        generation: int,
-        settings: AppSettings,
-        model_name: str | None,
-        cancel_event: Event,
-        capture_regions: tuple[DialogRegion | None, DialogRegion | None] | None = None,
-        window: WindowInfo | None = None,
-        preview_line: tuple[str, str] | None = None,
-    ) -> tuple[bool, str] | _OnboardingPreview | _OnboardingModelSetupRequired:
-        started_at = monotonic()
-
-        def playback_started() -> None:
-            at = monotonic()
-            self.session_timings.mark(
-                "setup-test-first-audio",
-                at=at,
-                elapsed_ms=round((at - started_at) * 1000, 3),
-                timing_provenance="observed",
-                measurement="playback-start-notification",
-            )
-            self.signals.onboarding_test_progress.emit(
-                generation, ReadingTestPhase.PLAYING
-            )
-
-        token = pcm_admission_context.set(
-            PcmAdmission(lambda: not cancel_event.is_set())
-        )
-        try:
-            with observe_playback_start(playback_started):
-                stale_result: (
-                    tuple[bool, str]
-                    | _OnboardingPreview
-                    | _OnboardingModelSetupRequired
-                ) = (
-                    False,
-                    "OCR-to-speech test cancelled.",
-                )
-                return self.session_owner.run(
-                    generation,
-                    lambda _cancellation: self._run_onboarding_check(
-                        settings,
-                        model_name,
-                        cancel_event,
-                        generation,
-                        capture_regions,
-                        window,
-                        preview_line,
-                    ),
-                    stale_result,
-                )
-        finally:
-            pcm_admission_context.reset(token)
-
-    def _onboarding_test_progress(
-        self, generation: int, phase: ReadingTestPhase
-    ) -> None:
-        if (
-            generation == self._onboarding_test_generation
-            and self.lifecycle.is_current(generation)
-            and not self.onboarding_cancel_event.is_set()
-            and self.onboarding_wizard is not None
-        ):
-            self.onboarding_wizard.test_page.set_phase(phase)
-
-    @contextmanager
-    def _onboarding_capture(self, generation: int, cancelled: Event) -> Iterator[None]:
-        if QThread.currentThread() == self.thread():
-            raise RuntimeError("Setup capture must run in a background worker")
-        request = _OnboardingCaptureRequest(generation, cancelled)
-        self.signals.onboarding_capture_requested.emit(request)
-        deadline = perf_counter() + 5.0
-        with cleanup_on_exit(
-            lambda: self._release_onboarding_capture(request),
-            description="Setup capture control restoration",
-        ):
-            while not request.ready.wait(0.05):
-                if cancelled.is_set() or not self.session_owner.is_current(generation):
-                    raise RuntimeError("OCR-to-speech test cancelled.")
-                if perf_counter() >= deadline:
-                    raise RuntimeError(
-                        "Timed out preparing unobstructed dialogue capture"
-                    )
-            if cancelled.is_set() or not self.session_owner.is_current(generation):
-                raise RuntimeError("OCR-to-speech test cancelled.")
-            yield
-        if cancelled.is_set() or not self.session_owner.is_current(generation):
-            raise RuntimeError("OCR-to-speech test cancelled.")
-
-    def _release_onboarding_capture(self, request: _OnboardingCaptureRequest) -> None:
-        request.finished.set()
-        self.signals.onboarding_capture_released.emit(request)
-        if not request.restored.wait(5.0):
-            raise RuntimeError("Timed out restoring setup controls after capture")
-
-    def _hide_onboarding_capture_windows(
-        self, request: _OnboardingCaptureRequest
-    ) -> None:
-        if (
-            request.finished.is_set()
-            or request.cancelled.is_set()
-            or not self.lifecycle.is_current(request.generation)
-        ):
-            request.ready.set()
-            return
-        if self.controller.settings.capture_mode == "window":
-            request.ready.set()
-            return
-        request.wizard = self.onboarding_wizard
-        request.visibility = CaptureWindowVisibility(
-            self,
-            may_restore=lambda window: (
-                not self.lifecycle.shutting_down
-                and (window is not request.wizard or window is self.onboarding_wizard)
-            ),
-        )
-        self._onboarding_capture_request = request
-        if request.visibility.windows:
-            QTimer.singleShot(200, self, request.ready.set)
-        else:
-            request.ready.set()
-
-    def _restore_onboarding_capture_windows(
-        self, request: _OnboardingCaptureRequest
-    ) -> None:
-        try:
-            if self._onboarding_capture_request is not request:
-                return
-            self._onboarding_capture_request = None
-            if request.visibility is not None:
-                request.visibility.restore()
-        finally:
-            request.restored.set()
-
-    def _onboarding_test_finished(
-        self,
-        result: tuple[bool, str]
-        | _OnboardingPreview
-        | _OnboardingModelSetupRequired
-        | None,
-        error: Exception | None,
-    ) -> None:
-        generation = self._onboarding_test_generation
-        self._onboarding_test_generation = None
-        if not self.lifecycle.is_current(generation):
-            return
-        self.lifecycle.ready = bool(self.controller.is_ready)
-        if self.lifecycle.ready:
-            self.last_controller_error = None
-        if not self._finish_controller_lifecycle(generation):
-            return
-        if self.onboarding_cancel_event.is_set():
-            self.set_status(None, details="Reading test cancelled.")
-            self.signals.onboarding_test_finished.emit(
-                False, "OCR-to-speech test cancelled."
-            )
-            return
-        if isinstance(result, _OnboardingModelSetupRequired):
-            wizard = self.onboarding_wizard
-            settings = result.settings
-            if wizard is not None and wizard.test_page.speech_controls is not None:
-                wizard.needs_live_speech = True
-                wizard.configuration_page._refresh_speech_models()
-            if (
-                settings.live_model_selected
-                and settings.speech_backend == "coqui-xtts"
-                and not settings.xtts_terms_accepted
-            ):
-                self.signals.onboarding_test_finished.emit(
-                    False, "Accept the XTTS CPML terms before testing live speech."
-                )
-                if wizard is not None:
-                    wizard.configuration_page.terms.setFocus()
-                return
-            self._request_onboarding_live_model(
-                settings, repair_reason=result.repair_reason
-            )
-            return
-        if error is not None:
-            result = False, format_runtime_error(error)
-        if isinstance(result, _OnboardingPreview):
-            if (
-                self.onboarding_wizard is not None
-                and self.onboarding_wizard.reading_setup
-            ):
-                self.onboarding_wizard.test_page.preview_line = result.line
-            self.signals.onboarding_test_finished.emit(True, result.message)
-            return
-        assert result is not None
-        self.signals.onboarding_test_finished.emit(*result)
-
-    def cancel_onboarding_test(self) -> None:
-        if self.lifecycle.is_current(self._onboarding_test_generation):
-            self.session_owner.cancel()
 
     def _create_settings_dialog(self) -> SettingsDialog:
         try:
@@ -4660,7 +4045,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         for_preparation: bool = False,
     ) -> None:
         if not self.lifecycle.accepting_actions:
-            self._resume_onboarding_after_voices()
+            self.reading_setup.resume_after_voices()
             return
         if for_preparation and self.pregeneration_dialog is None:
             return
@@ -4680,7 +4065,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                     "Finish or cancel story preparation before changing voices."
                 )
                 self.dashboard.show_stories()
-                self._resume_onboarding_after_voices()
+                self.reading_setup.resume_after_voices()
                 return
             self._refresh_preparation_settings()
         should_resume_live = (
@@ -4689,17 +4074,11 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             else bool(resume_live)
         )
         preparation = self.pregeneration_dialog if for_preparation else None
-        wizard = self._onboarding_voice_wizard
-        settings = self.settings
-        if preparation is not None:
-            settings = resolve_pregeneration_settings(preparation.settings)
-        elif wizard is not None:
-            speech = wizard.configuration_page.reading_speech_settings()
-            settings = (
-                settings.with_live_model(speech.live_model_choice)
-                if speech.live_model_selected
-                else speech
-            )
+        settings = (
+            resolve_pregeneration_settings(preparation.settings)
+            if preparation is not None
+            else self.reading_setup.voice_settings()
+        )
         backend = settings.speech_backend
 
         if (
@@ -4707,8 +4086,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         ) or not self.model_setup.is_ready_for_use(
             backend, model_name=settings.tts_model
         ):
-            if wizard is not None:
-                self._resume_onboarding_after_voices()
+            self.reading_setup.resume_after_voices()
             if recovery:
                 self.speaker_mapping.finish(
                     character, resolved=False, resume_live=False
@@ -5522,6 +4900,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if not self.lifecycle.begin_shutdown():
             return
         self.live_scope.cancel()
+        self.reading_setup.shutdown()
         self.speaker_mapping.shutdown()
         self.speech_runtime_timer.stop()
         self.preparation_reading.stop()
@@ -5577,10 +4956,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.reading_startup.runner.cancel()
         self.profile_restart_runner.cancel()
         self.configuration_runner.cancel()
-        self.onboarding_test_runner.cancel()
-        self._onboarding_test_generation = None
         self.moss_runtime_runner.cancel()
-        self.onboarding_cancel_event.set()
 
     def request_quit(self) -> None:
         if self.lifecycle.shutting_down:

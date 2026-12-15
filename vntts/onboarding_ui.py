@@ -1803,6 +1803,10 @@ class CalibrationPage(QWizardPage):
         self._refresh_areas()
         self.completeChanged.emit()
 
+    @property
+    def concealed_for_capture(self) -> bool:
+        return self._capture_visibility is not None
+
     def restore_wizard(self) -> None:
         visibility = self._capture_visibility
         self._capture_visibility = None
