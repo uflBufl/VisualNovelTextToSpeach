@@ -337,7 +337,15 @@ class VoicePlanStoreTest(unittest.TestCase):
                 store.create(job, settings, manifest_path=manifest)
 
     def test_reference_swap_during_admission_cannot_seed_next_replan(self) -> None:
-        with TemporaryDirectory() as directory:
+        # A filesystem tick may cover both admission and the replacement,
+        # even with a nonzero sub-millisecond component in the timestamp.
+        with (
+            TemporaryDirectory() as directory,
+            patch(
+                "vntts.pregeneration_voices.reusable_directory_signature",
+                return_value=(1, 2, 0o40755, 4096, 1234567, 1234567),
+            ),
+        ):
             root = Path(directory)
             job, jobs = self.create_fixture(root)
             manifest = write_manifest(root / "voices").resolve()

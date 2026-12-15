@@ -12,7 +12,7 @@ from dataclasses import field as dataclass_field
 from datetime import datetime, timezone
 from functools import cached_property
 from pathlib import Path, PurePosixPath
-from time import perf_counter, process_time, time_ns
+from time import perf_counter, process_time
 from typing import (
     TYPE_CHECKING,
     NamedTuple,
@@ -959,9 +959,17 @@ class _SourceCatalog:
 
     def paths_unchanged(self) -> bool:
         try:
-            return self.directories is not None and all(
-                reusable_directory_signature(path) == signature
+            if self.directories is None or any(
+                reusable_directory_signature(path) != signature
                 for path, signature in self.directories.items()
+            ):
+                return False
+            # A directory timestamp can lag the clock or span several entry
+            # replacements. Check the leaves even when the parents still match.
+            return all(
+                not path.is_symlink()
+                for voice in self.catalog.registry.unique_voices()
+                for path in voice.references
             )
         except OSError:
             # Missing references may simply remove a candidate.
@@ -970,11 +978,9 @@ class _SourceCatalog:
 
 def _reference_directories(
     registry: CharacterVoiceRegistry,
-    started_ns: int,
 ) -> dict[Path, SourceSignature] | None:
-    # Replacing a reference with a symlink changes its parent. Watch each
-    # directory once, including intermediate components. WAV contents have
-    # separate checks in _VoiceReferenceFacts and at playback and generation.
+    # Watch each directory once, including intermediate components. WAV contents
+    # have separate checks in _VoiceReferenceFacts and at playback and generation.
     directories: dict[Path, SourceSignature] = {}
     for voice in registry.unique_voices():
         for path in voice.references:
@@ -984,9 +990,7 @@ def _reference_directories(
                     signature = reusable_directory_signature(parent)
                 except OSError:
                     return None
-                # Do not attach a new directory revision to paths checked
-                # before a concurrent replacement.
-                if signature is None or signature[-1] >= started_ns:
+                if signature is None:
                     return None
                 directories[parent] = signature
                 if parent == voice.reference_root:
@@ -1021,7 +1025,6 @@ class VoicePlanStore:
         if path is None:
             self._source_catalog = None
             return None
-        started_ns = time_ns()
         try:
             if previous is not None and previous.catalog.matches(path):
                 if previous.paths_unchanged():
@@ -1036,7 +1039,7 @@ class VoicePlanStore:
                 current = replace(
                     previous,
                     catalog=replace(previous.catalog, registry=registry),
-                    directories=_reference_directories(registry, started_ns),
+                    directories=_reference_directories(registry),
                 )
                 self._source_catalog = current
                 return current
@@ -1048,7 +1051,7 @@ class VoicePlanStore:
         current = _SourceCatalog(
             catalog,
             document,
-            _reference_directories(catalog.registry, started_ns),
+            _reference_directories(catalog.registry),
         )
         self._source_catalog = current
         return current
