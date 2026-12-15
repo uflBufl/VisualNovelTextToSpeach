@@ -65,7 +65,7 @@ class FishVariantTests(unittest.TestCase):
                     tuple(
                         backend.persistent_cache_keys.key(
                             voice_key="Narrator",
-                            source="reference.wav",
+                            source_identity="reference.wav",
                             text=text,
                             speed=1.0,
                             reference_transcript="Reference.",

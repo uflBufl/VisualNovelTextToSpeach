@@ -110,25 +110,25 @@ def _file_content_identity(path: Path, signature: SourceSignature) -> str:
     return _hash_file_identity(path, signature[3])
 
 
+def resolved_file_identity(path: Path) -> str:
+    """Identify a regular file whose path has already been resolved."""
+    from vntts.content_revision import reusable_file_signature
+
+    signature = reusable_file_signature(path)
+    if signature is None:
+        return _hash_file_identity(path, path.stat().st_size)
+    return _file_content_identity(path, signature)
+
+
 def _source_identity(source: object) -> str:
     source_path = Path(str(source)).expanduser()
     try:
         if source_path.is_file():
-            from vntts.content_revision import reusable_file_signature
-
-            resolved = source_path.resolve()
-            signature = reusable_file_signature(resolved)
-            if signature is None:
-                return _hash_file_identity(resolved, resolved.stat().st_size)
-            return _file_content_identity(resolved, signature)
+            return resolved_file_identity(source_path.resolve())
         stat = source_path.stat()
         return f"{source_path.resolve()}:{stat.st_size}:{stat.st_mtime_ns}"
     except OSError:
         return str(source)
-
-
-def voice_source_identity(voice_key: str, source: object) -> str:
-    return f"{voice_key}:{_source_identity(source)}"
 
 
 class CacheKeyBuilder(Protocol):
@@ -166,20 +166,15 @@ class SpeechCacheKeyFactory:
         self,
         *,
         voice_key: str,
-        source: object,
+        source_identity: str,
         text: str,
         speed: float,
-        source_identity: str | None = None,
         **settings: object,
     ) -> str:
         return self.cache.key(
             backend=self.backend,
             model=self.model,
-            voice=(
-                voice_source_identity(voice_key, source)
-                if source_identity is None
-                else f"{voice_key}:{source_identity}"
-            ),
+            voice=f"{voice_key}:{source_identity}",
             text=text,
             settings={
                 "sample_rate": self.sample_rate,
@@ -193,14 +188,11 @@ def voice_artifact_cache_path(
     directory: PathInput,
     *,
     voice_key: str,
-    source: object,
+    source_identity: str,
     model_identity: str,
     suffix: str,
-    source_identity: str | None = None,
 ) -> Path:
     """Return a stable cache path for model state derived from one voice source."""
-    if source_identity is None:
-        source_identity = _source_identity(source)
     digest = blake2b(
         f"{model_identity}:{source_identity}".encode(),
         digest_size=12,

@@ -3120,7 +3120,6 @@ class AppController:
                 if voice is not None and voice.references
                 else self.settings.tts_speaker_wav
             )
-            voice_router.conditionals.pop("narrator", None)
         else:
             setattr(voice_router, "narrator_voice", voice)
 

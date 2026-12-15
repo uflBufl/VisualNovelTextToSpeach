@@ -701,8 +701,7 @@ class MossTTSBackendTest(unittest.TestCase):
         self.assertEqual(key, "same-key")
         backend.persistent_cache_keys.key.assert_called_once_with(
             voice_key="voice",
-            source=Path("reference.wav"),
-            source_identity=None,
+            source_identity="reference.wav",
             text=text,
             speed=1.0,
             language="en",

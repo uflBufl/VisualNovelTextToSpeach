@@ -388,7 +388,6 @@ class ZonosTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
             voice_key="zonos-embedding-v1"
             if path is not None
             else "zonos-auto-speaker-v1",
-            source=path,
             source_identity=source_identity,
             text="",
             speed=1.0,
@@ -420,7 +419,6 @@ class ZonosTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
     ) -> str:
         return self.persistent_cache_keys.key(
             voice_key=conditioning.cache_identity,
-            source=conditioning.source,
             source_identity=conditioning.source_identity,
             text=text,
             speed=self.speed,

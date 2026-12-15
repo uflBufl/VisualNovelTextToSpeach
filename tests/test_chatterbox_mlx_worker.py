@@ -59,6 +59,7 @@ def command(kind="render", **values):
         "generation_profile": "default",
         "cache_policy": "bypass",
         "chatterbox_reference": None,
+        "chatterbox_reference_identity": None,
         **values,
     }
 
@@ -88,15 +89,24 @@ class NanoWorkerTests(unittest.TestCase):
         first = self.path / "first.wav"
         second = self.path / "second.wav"
         first.write_bytes(b"first")
-        second.write_bytes(b"second")
-        self.assertFalse(self.worker.prime(None))
-        self.assertTrue(self.worker.prime(str(first)))
-        self.assertFalse(self.worker.prime(str(first)))
-        first.write_bytes(b"changed-reference")
-        self.assertTrue(self.worker.prime(str(first)))
-        self.assertTrue(self.worker.prime(str(second)))
-        self.assertTrue(self.worker.prime(None))
-        self.assertEqual(self.model.references, [str(first), str(first), str(second)])
+        second.write_bytes(first.read_bytes())
+        original = command(
+            chatterbox_reference=str(first), chatterbox_reference_identity="first"
+        )
+        copied = command(
+            chatterbox_reference=str(second), chatterbox_reference_identity="first"
+        )
+        self.assertFalse(self.worker.prime(command()))
+        self.assertTrue(self.worker.prime(original))
+        self.assertFalse(self.worker.prime(copied))
+        stamp = first.stat()
+        first.write_bytes(b"other")
+        os.utime(first, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        self.render(
+            chatterbox_reference=str(first), chatterbox_reference_identity="other"
+        )
+        self.assertTrue(self.worker.prime(command()))
+        self.assertEqual(self.model.references, [str(first), str(first)])
         self.assertEqual(self.model.restored, [{"builtin": True}])
 
     def test_real_chunks_and_terminal_diagnostics_preserve_seed(self):
@@ -140,13 +150,12 @@ class NanoWorkerTests(unittest.TestCase):
     def test_warm_up_runs_once_and_does_not_replace_priming(self):
         reference = self.path / "ref.wav"
         reference.write_bytes(b"ref")
-        self.assertTrue(
-            self.worker.warm_up(command(chatterbox_reference=str(reference)))
+        warmup = command(
+            chatterbox_reference=str(reference), chatterbox_reference_identity="ref"
         )
-        self.assertFalse(
-            self.worker.warm_up(command(chatterbox_reference=str(reference)))
-        )
-        self.assertFalse(self.worker.prime(str(reference)))
+        self.assertTrue(self.worker.warm_up(warmup))
+        self.assertFalse(self.worker.warm_up(warmup))
+        self.assertFalse(self.worker.prime(warmup))
         self.assertEqual(self.model.seeds, [None])
 
     def test_runtime_probe_does_not_construct_model(self):

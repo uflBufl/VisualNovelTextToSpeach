@@ -1,7 +1,7 @@
 """Python 3.12 entry point for the offline Chatterbox Nano MLX runtime.
 
 The host resolves registry assignments and reference ownership before sending a
-concrete ``chatterbox_reference``. This module imports no application runtime.
+reference path and content identity. This module imports no application runtime.
 """
 
 from __future__ import annotations
@@ -184,25 +184,18 @@ class NanoWorker:
         self.sample_rate = int(self.model.sr)
         self.warmed = False
 
-    def prime(self, reference: object) -> bool:
-        if reference is None:
-            identity = None
-        elif isinstance(reference, str) and reference:
-            path = Path(reference).expanduser().resolve(strict=True)
-            if not path.is_file():
-                raise ValueError("Chatterbox voice reference must be a regular file")
-            stat = path.stat()
-            identity = (str(path), stat.st_size, stat.st_mtime_ns)
-        else:
-            raise ValueError("Chatterbox voice reference must be a path or null")
+    def prime(self, command: Mapping[str, object]) -> bool:
+        # The host uses this same content identity for its waveform cache.
+        reference = command["chatterbox_reference"]
+        identity = command["chatterbox_reference_identity"]
         if identity == self.active_reference:
             return False
         # Conditioning can partially mutate SDK state before raising.
         self.active_reference = object()
-        if identity is None:
+        if reference is None:
             self.model.set_conditionals_from_dict(self.builtin_conditionals)
         else:
-            self.model.prepare_conditionals(identity[0])
+            self.model.prepare_conditionals(str(reference))
         self.active_reference = identity
         return True
 
@@ -240,7 +233,7 @@ class NanoWorker:
 
         if not cancelled.is_set():
             phase("preparing-voice")
-            self.prime(command["chatterbox_reference"])
+            self.prime(command)
         if not cancelled.is_set():
             phase("generating-first-chunk")
             # Close on the inference thread, including cancellation during next().
@@ -296,7 +289,7 @@ class NanoWorker:
     def warm_up(self, command: FrameDocument) -> bool:
         if self.warmed:
             return False
-        self.prime(command["chatterbox_reference"])
+        self.prime(command)
         with closing(self.model.generate_stream("Voice ready.")) as stream:
             for _part in stream:
                 pass
@@ -316,7 +309,7 @@ def serve(
                 worker.render(command, cancelled, emit)
             elif kind in {"prime", "warm-up"}:
                 value = (
-                    worker.prime(command["chatterbox_reference"])
+                    worker.prime(command)
                     if kind == "prime"
                     else worker.warm_up(command)
                 )
