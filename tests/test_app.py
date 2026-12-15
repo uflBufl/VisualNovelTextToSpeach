@@ -59,7 +59,6 @@ from vntts.app import (  # noqa: E402
     SettingsDialog,
     TrayApplication,
     _OnboardingCaptureRequest,
-    build_story_match_recovery_prompt,
     create_application_icon,
     main,
 )
@@ -86,6 +85,7 @@ from vntts.generated_audio import (  # noqa: E402
 from vntts.history import DialogueHistory  # noqa: E402
 from vntts.hotkey_ui import HotkeyRecorder  # noqa: E402
 from vntts.live import LiveDialogReader, ScreenObservation  # noqa: E402
+from vntts.live_scope_ui import StoryMatchPrompt  # noqa: E402
 from vntts.live_tracking import SpeechChunk  # noqa: E402
 from vntts.moss_cpp_installation import MossCppInstallRequired  # noqa: E402
 from vntts.native_capture import CaptureError  # noqa: E402
@@ -289,9 +289,7 @@ class TrayApplicationTest(unittest.TestCase):
                 return_value=RuntimeControlState(ready=True),
             ),
             patch.object(tray, "_reading_source_choice") as prepare,
-            patch.object(
-                tray, "_start_live_with_available_scope", return_value=True
-            ) as start,
+            patch.object(tray.live_scope, "start", return_value=True) as start,
             patch.object(tray, "show_error") as show_error,
             patch.object(tray, "set_status") as status,
             patch.object(tray.voice_auditions, "suspend") as suspend,
@@ -3951,9 +3949,7 @@ class TrayApplicationTest(unittest.TestCase):
         tray.set_ready(True)
         with (
             patch.object(tray, "run_onboarding") as setup,
-            patch.object(
-                tray, "_start_live_with_available_scope", return_value=True
-            ) as start,
+            patch.object(tray.live_scope, "start", return_value=True) as start,
         ):
             self.assertTrue(tray.toggle_live())
             start.assert_called_once_with()
@@ -4062,7 +4058,7 @@ class TrayApplicationTest(unittest.TestCase):
                 if starting:
                     reader.clear_queue()
                     pool = ManualThreadPool()
-                    tray.live_scope_runner.thread_pool = pool
+                    tray.live_scope.runner.thread_pool = pool
                     with (
                         patch.object(
                             controller, "unresolved_live_speakers", return_value=None
@@ -4077,7 +4073,7 @@ class TrayApplicationTest(unittest.TestCase):
                             tray.compact_controller.dialogue.toPlainText(), dialogue
                         )
                         pool.run_next()
-                        self.wait_until(lambda: not tray.live_scope_runner.active)
+                        self.wait_until(lambda: not tray.live_scope.runner.active)
                     self.assertFalse(controller.is_live_running)
                     self.assertIn(
                         "not recognized confidently", tray.dashboard.status.text()
@@ -4485,7 +4481,7 @@ class TrayApplicationTest(unittest.TestCase):
     def test_live_preflight_identifies_current_scope_silently_then_starts(self):
         controller = Mock(is_live_running=False)
         controller.unresolved_live_speakers.side_effect = [None, ()]
-        controller.identify_live_scope.return_value = True
+        controller.prepare_live_scope.return_value = Mock()
         controller.toggle_live.return_value = True
         tray_application = TrayApplication(
             self.application,
@@ -4494,16 +4490,16 @@ class TrayApplicationTest(unittest.TestCase):
         )
         tray_application.set_ready(True)
         runner = Mock(active=False)
-        tray_application.live_scope_runner = runner
+        tray_application.live_scope.runner = runner
 
         self.assertFalse(tray_application.toggle_live())
 
         runner.start.assert_called_once_with(
-            controller.identify_live_scope, cancellation=ANY
+            controller.prepare_live_scope, cancellation=ANY
         )
         controller.toggle_live.assert_not_called()
 
-        tray_application._live_scope_finished(True, None)
+        tray_application.live_scope.finished(Mock(accept=Mock(return_value=True)), None)
 
         controller.toggle_live.assert_called_once_with()
         controller.read_once.assert_not_called()
@@ -4613,7 +4609,7 @@ class TrayApplicationTest(unittest.TestCase):
         )
         self.addCleanup(tray.shutdown)
         tray.set_ready(True)
-        tray.live_scope_runner = Mock(active=False)
+        tray.live_scope.runner = Mock(active=False)
         tray.dashboard.focus_game_on_start.setChecked(True)
         with (
             patch("vntts.app.sys.platform", "darwin"),
@@ -4622,11 +4618,11 @@ class TrayApplicationTest(unittest.TestCase):
             ) as reveal,
         ):
             tray._toggle_presented_reading()
-            tray._live_scope_finished(False, None)
-            tray._retry_live_scope_when_focused()
+            tray.live_scope.finished(None, None)
+            tray.live_scope.retry_when_focused()
             self.wait_until(lambda: not tray.focus_handoff_runner.active)
         reveal.assert_called_once_with(cancel=ANY)
-        self.assertTrue(tray.live_scope_focus_timer.isActive())
+        self.assertTrue(tray.live_scope.waiting_for_focus)
         controller.toggle_live.assert_not_called()
 
     def test_cold_explicit_start_hands_off_before_loading_and_never_again(self):
@@ -4689,27 +4685,27 @@ class TrayApplicationTest(unittest.TestCase):
         tray.set_ready(True)
         self.addCleanup(tray.shutdown)
         runner = Mock(active=False)
-        tray.live_scope_runner = runner
+        tray.live_scope.runner = runner
         tray.show_dashboard()
         self.assertFalse(tray.toggle_live())
-        cancellation = tray._live_scope_cancellation
-        tray._live_scope_finished(False, None)
-        with patch.object(tray, "_offer_story_match_recovery") as recovery:
+        cancellation = tray.live_scope.request.cancellation
+        tray.live_scope.finished(None, None)
+        with patch.object(tray.live_scope, "_offer_recovery") as recovery:
             self.assertIn("switch to the game", tray.dashboard.status.text())
             self.assertEqual(tray.live_action.text(), "Cancel start")
-            tray._retry_live_scope_when_focused()
+            tray.live_scope.retry_when_focused()
             self.assertEqual(runner.start.call_count, 1)
             recovery.assert_not_called()
         controller._is_game_focused.return_value = True
-        tray._retry_live_scope_when_focused()
+        tray.live_scope.retry_when_focused()
         self.assertEqual(runner.start.call_count, 2)
         runner.start.assert_called_with(
-            controller.identify_live_scope, cancellation=cancellation
+            controller.prepare_live_scope, cancellation=cancellation
         )
         controller.live_scope_identification_failure = None
-        tray._live_scope_finished(True, None)
+        tray.live_scope.finished(Mock(accept=Mock(return_value=True)), None)
         controller.toggle_live.assert_called_once_with()
-        self.assertFalse(tray.live_scope_focus_timer.isActive())
+        self.assertFalse(tray.live_scope.waiting_for_focus)
 
     def test_stop_while_waiting_for_focus_cancels_request_and_timer(self):
         controller = Mock(is_live_running=False)
@@ -4723,14 +4719,14 @@ class TrayApplicationTest(unittest.TestCase):
         tray.set_ready(True)
         self.addCleanup(tray.shutdown)
         runner = Mock(active=False)
-        tray.live_scope_runner = runner
+        tray.live_scope.runner = runner
         tray.toggle_live()
-        cancellation = tray._live_scope_cancellation
-        tray._live_scope_finished(False, None)
+        cancellation = tray.live_scope.request.cancellation
+        tray.live_scope.finished(None, None)
         tray.emergency_stop()
         self.assertTrue(cancellation.is_set())
-        self.assertFalse(tray.live_scope_focus_timer.isActive())
-        tray._retry_live_scope_when_focused()
+        self.assertFalse(tray.live_scope.waiting_for_focus)
+        tray.live_scope.retry_when_focused()
         self.assertEqual(runner.start.call_count, 1)
         controller.toggle_live.assert_not_called()
 
@@ -4746,16 +4742,22 @@ class TrayApplicationTest(unittest.TestCase):
         )
         tray.set_ready(True)
         self.addCleanup(tray.shutdown)
-        tray.live_scope_runner = Mock(active=False)
+        tray.live_scope.runner = Mock(active=False)
         tray.toggle_live()
-        with patch("vntts.app.record_diagnostic_event") as event:
-            tray._live_scope_finished(True, None)
+
+        def lost_focus():
+            controller.live_scope_identification_failure = "focus-lost"
+            return False
+
+        match = Mock()
+        match.accept.side_effect = lost_focus
+        tray.live_scope.finished(match, None)
+        match.accept.assert_called_once_with()
         controller.toggle_live.assert_not_called()
-        self.assertTrue(tray.live_scope_focus_timer.isActive())
-        self.assertEqual(event.call_args.kwargs["outcome"], "focus-lost")
+        self.assertTrue(tray.live_scope.waiting_for_focus)
         controller._is_game_focused.return_value = True
-        tray._retry_live_scope_when_focused()
-        self.assertEqual(tray.live_scope_runner.start.call_count, 2)
+        tray.live_scope.retry_when_focused()
+        self.assertEqual(tray.live_scope.runner.start.call_count, 2)
 
     def test_late_scope_success_cannot_restart_after_stop_or_target_turnover(self):
         for changed in ("observation_serial", "capture_target", "settings", "window"):
@@ -4770,16 +4772,16 @@ class TrayApplicationTest(unittest.TestCase):
                 )
                 tray.set_ready(True)
                 self.addCleanup(tray.shutdown)
-                tray.live_scope_runner = Mock(active=False)
+                tray.live_scope.runner = Mock(active=False)
                 tray.toggle_live()
                 if changed == "window":
                     controller.capture_target.last_window = object()
                 else:
                     setattr(controller, changed, object())
-                tray._live_scope_finished(True, None)
+                tray.live_scope.finished(Mock(accept=Mock(return_value=True)), None)
                 controller.toggle_live.assert_not_called()
-                self.assertFalse(tray.live_scope_focus_timer.isActive())
-                self.assertIsNone(tray._live_scope_generation)
+                self.assertFalse(tray.live_scope.waiting_for_focus)
+                self.assertIsNone(tray.live_scope.request)
 
     def test_focus_wait_rejects_controller_stop_or_target_change(self):
         for changed in ("observation_serial", "capture_target", "settings"):
@@ -4794,15 +4796,15 @@ class TrayApplicationTest(unittest.TestCase):
                 )
                 tray.set_ready(True)
                 self.addCleanup(tray.shutdown)
-                tray.live_scope_runner = Mock(active=False)
+                tray.live_scope.runner = Mock(active=False)
                 tray.toggle_live()
-                cancellation = tray._live_scope_cancellation
-                tray._live_scope_finished(False, None)
+                cancellation = tray.live_scope.request.cancellation
+                tray.live_scope.finished(None, None)
                 setattr(controller, changed, object())
-                tray._retry_live_scope_when_focused()
+                tray.live_scope.retry_when_focused()
                 self.assertTrue(cancellation.is_set())
-                self.assertFalse(tray.live_scope_focus_timer.isActive())
-                self.assertEqual(tray.live_scope_runner.start.call_count, 1)
+                self.assertFalse(tray.live_scope.waiting_for_focus)
+                self.assertEqual(tray.live_scope.runner.start.call_count, 1)
                 controller.toggle_live.assert_not_called()
 
     def test_live_scope_identification_failure_does_not_start(self):
@@ -4814,10 +4816,10 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=controller),
         )
         tray_application.set_ready(True)
-        tray_application.live_scope_runner = Mock(active=False)
+        tray_application.live_scope.runner = Mock(active=False)
 
         self.assertFalse(tray_application.toggle_live())
-        tray_application._live_scope_finished(False, None)
+        tray_application.live_scope.finished(None, None)
 
         controller.toggle_live.assert_not_called()
         self.assertIn("complete dialog line", tray_application.dashboard.status.text())
@@ -4829,6 +4831,7 @@ class TrayApplicationTest(unittest.TestCase):
         controller.live_scope_identification_failure = "story-line-no-match"
         controller.live_scope_identification_match_result = "expected-no-match"
         controller.live_scope_identification_diagnostics = {
+            "match_result": "expected-no-match",
             "eligible_line_count": 42,
             "best_candidate_edit_distance": 3,
         }
@@ -4838,24 +4841,13 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=controller),
         )
         tray_application.set_ready(True)
-        tray_application.live_scope_runner = Mock(active=False)
+        tray_application.live_scope.runner = Mock(active=False)
 
         self.assertFalse(tray_application.toggle_live())
         tray_application.dashboard.show_reading()
-        with patch("vntts.app.QMessageBox") as message_box:
-            continue_button, stories_button, cancel_button = (
-                QPushButton(tray_application.dashboard),
-                QPushButton(tray_application.dashboard),
-                QPushButton(tray_application.dashboard),
-            )
-            prompt = message_box.return_value
-            prompt.addButton.side_effect = (
-                continue_button,
-                stories_button,
-                cancel_button,
-            )
-            prompt.clickedButton.return_value = stories_button
-            tray_application._live_scope_finished(False, None)
+        tray_application.live_scope.finished(None, None)
+        tray_application.live_scope.prompt.stories_button.click()
+        self.application.processEvents()
 
         self.assertIn("Stories is open", tray_application.dashboard.status.text())
         self.assertTrue(tray_application.dashboard.isVisible())
@@ -4888,21 +4880,10 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=controller),
         )
         tray_application.compact_controller.set_warning("Previous start failed")
-        with patch("vntts.app.QMessageBox") as message_box:
-            continue_button, stories_button, cancel_button = (
-                QPushButton(tray_application.dashboard),
-                QPushButton(tray_application.dashboard),
-                QPushButton(tray_application.dashboard),
-            )
-            prompt = message_box.return_value
-            prompt.addButton.side_effect = (
-                continue_button,
-                stories_button,
-                cancel_button,
-            )
-            prompt.clickedButton.return_value = continue_button
-
-            self.assertTrue(tray_application._offer_story_match_recovery("No match"))
+        prompt = self._unmatched_story(tray_application)
+        prompt.continue_button.click()
+        controller.start_live_from_ocr.assert_not_called()
+        self.application.processEvents()
 
         controller.start_live_from_ocr.assert_called_once_with()
         self.assertNotIn(
@@ -4921,114 +4902,147 @@ class TrayApplicationTest(unittest.TestCase):
         )
         tray_application.shutdown()
 
+    def _unmatched_story(self, tray):
+        controller = tray.controller
+        controller.live_scope_identification_failure = "story-line-no-match"
+        controller.live_scope_identification_match_result = None
+        controller.prepare_live_scope.return_value = None
+        pool = ManualThreadPool()
+        tray.live_scope.runner.thread_pool = pool
+        tray.live_scope.identify()
+        pool.run_next()
+        self.application.processEvents()
+        prompt = tray.live_scope.prompt
+        self.assertIsNotNone(prompt)
+        self.assertTrue(prompt.isVisible())
+        return prompt
+
     def test_story_match_recovery_names_each_outcome_and_escape(self):
-        prompt, read, stories, stop = build_story_match_recovery_prompt(
+        prompt = StoryMatchPrompt(
             "The visible dialogue does not match the prepared story at this point."
         )
         self.addCleanup(prompt.deleteLater)
         self.assertIn("does not match", prompt.text())
         self.assertIn("Prepared recordings remain available", prompt.informativeText())
-        self.assertEqual(read.text(), "Start live reading")
-        self.assertEqual(stories.text(), "Open Stories...")
-        self.assertEqual(stop.text(), "Stay stopped")
-        self.assertIs(prompt.defaultButton(), read)
-        self.assertIs(prompt.escapeButton(), stop)
+        self.assertEqual(prompt.continue_button.text(), "Start live reading")
+        self.assertEqual(prompt.stories_button.text(), "Open Stories...")
+        self.assertEqual(prompt.cancel_button.text(), "Stay stopped")
+        self.assertIs(prompt.defaultButton(), prompt.continue_button)
+        self.assertIs(prompt.escapeButton(), prompt.cancel_button)
 
     def test_sequence_recovery_offers_matching_retry_without_promising_ocr(self):
-        prompt, retry, stories, stop = build_story_match_recovery_prompt(
+        prompt = StoryMatchPrompt(
             "The visible dialogue does not match the prepared story.",
             can_read_visible_dialogue=False,
         )
         self.addCleanup(prompt.deleteLater)
-        self.assertEqual(retry.text(), "Try matching again")
+        self.assertEqual(prompt.continue_button.text(), "Try matching again")
         self.assertIn("needs a matching story line", prompt.informativeText())
         self.assertNotIn("start reading the dialogue", prompt.informativeText())
-        self.assertIs(prompt.defaultButton(), retry)
-        self.assertIs(prompt.escapeButton(), stop)
-        self.assertEqual(stories.text(), "Open Stories...")
+        self.assertIs(prompt.defaultButton(), prompt.continue_button)
+        self.assertIs(prompt.escapeButton(), prompt.cancel_button)
+        self.assertEqual(prompt.stories_button.text(), "Open Stories...")
 
     def test_sequence_recovery_retries_identification_instead_of_ocr_start(self):
-        controller = Mock(is_live_running=False)
+        tray, controller, _pool = self._cold_reading_tray()
+        self.addCleanup(tray.shutdown)
         controller.can_start_live_from_ocr.return_value = False
-        tray = TrayApplication(
-            self.application,
-            AppSettings(),
-            controller_factory=Mock(return_value=controller),
-        )
-        tray.live_scope_runner = Mock(active=False)
-        with patch("vntts.app.QMessageBox") as message_box:
-            retry, stories, stop = (QPushButton(tray.dashboard) for _ in range(3))
-            prompt = message_box.return_value
-            prompt.addButton.side_effect = (retry, stories, stop)
-            prompt.clickedButton.return_value = retry
-            self.assertFalse(tray._offer_story_match_recovery("No match"))
+        prompt = self._unmatched_story(tray)
+        first = tray.live_scope.request
+        prompt.continue_button.click()
+        self.application.processEvents()
         controller.start_live_from_ocr.assert_not_called()
-        tray.live_scope_runner.start.assert_called_once_with(
-            controller.identify_live_scope, cancellation=ANY
-        )
+        self.assertTrue(first.cancellation.is_set())
+        self.assertTrue(tray.live_scope.runner.active)
         self.assertIn("Identifying", tray.dashboard.status.text())
-        self.assertEqual(tray._live_scope_generation, tray.session_owner.generation)
-        tray.shutdown()
+        self.assertEqual(
+            tray.live_scope.request.generation, tray.session_owner.generation
+        )
+        self.assertIsNot(tray.live_scope.request, first)
 
     def test_story_recovery_ignores_a_choice_after_lifecycle_change_or_stop(self):
-        controller = Mock(is_live_running=False)
-        tray = TrayApplication(
-            self.application,
-            AppSettings(),
-            controller_factory=Mock(return_value=controller),
-        )
-        for interrupt in (tray._begin_controller_lifecycle, tray.emergency_stop):
-            with self.subTest(interrupt=interrupt.__name__):
-                with patch("vntts.app.QMessageBox") as message_box:
-                    read, stories, stop = (
-                        QPushButton(tray.dashboard) for _ in range(3)
-                    )
-                    prompt = message_box.return_value
-                    prompt.addButton.side_effect = (read, stories, stop)
-                    prompt.clickedButton.return_value = read
-                    prompt.exec.side_effect = interrupt
-                    self.assertFalse(tray._offer_story_match_recovery("No match"))
-                    prompt.deleteLater.assert_called_once_with()
+        for interrupt in ("_begin_controller_lifecycle", "emergency_stop", "shutdown"):
+            with self.subTest(interrupt=interrupt):
+                tray, controller, _pool = self._cold_reading_tray()
+                self.addCleanup(tray.shutdown)
+                prompt = self._unmatched_story(tray)
+                prompt.continue_button.click()
+                getattr(tray, interrupt)()
+                self.application.processEvents()
                 controller.start_live_from_ocr.assert_not_called()
-        tray.shutdown()
+                self.assertIsNone(tray.live_scope.prompt)
+                self.assertFalse(tray.live_scope.pending)
 
-    def test_story_recovery_closes_on_emergency_stop_inside_modal_event_loop(self):
-        controller = Mock(is_live_running=False)
-        tray = TrayApplication(
-            self.application,
-            AppSettings(),
-            controller_factory=Mock(return_value=controller),
-        )
-        QTimer.singleShot(0, tray.emergency_stop)
-        self.assertFalse(tray._offer_story_match_recovery("No match"))
+    def test_story_recovery_closes_on_emergency_stop_while_prompt_is_open(self):
+        tray, controller, _pool = self._cold_reading_tray()
+        self.addCleanup(tray.shutdown)
+        prompt = self._unmatched_story(tray)
+        self.assertIs(self.application.activeModalWidget(), prompt)
+        tray.emergency_stop()
+        self.application.processEvents()
         controller.start_live_from_ocr.assert_not_called()
         self.assertIsNone(self.application.activeModalWidget())
-        tray.shutdown()
 
     def test_story_match_recovery_can_leave_reading_stopped(self):
-        controller = Mock(is_live_running=False)
-        tray_application = TrayApplication(
-            self.application,
-            AppSettings(),
-            controller_factory=Mock(return_value=controller),
-        )
-        with patch("vntts.app.QMessageBox") as message_box:
-            read, stories, stop = (
-                QPushButton(tray_application.dashboard) for _ in range(3)
-            )
-            prompt = message_box.return_value
-            prompt.addButton.side_effect = (read, stories, stop)
-            prompt.clickedButton.return_value = stop
-
-            self.assertFalse(
-                tray_application._offer_story_match_recovery(
-                    "The visible dialogue does not match the prepared story."
-                )
-            )
-
+        tray, controller, _pool = self._cold_reading_tray()
+        self.addCleanup(tray.shutdown)
+        self._unmatched_story(tray).cancel_button.click()
+        self.application.processEvents()
         controller.start_live_from_ocr.assert_not_called()
-        self.assertIn("remains stopped", tray_application.dashboard.status.text())
-        tray_application.shutdown()
+        self.assertIn("remains stopped", tray.dashboard.status.text())
+        self.assertFalse(tray.live_scope.pending)
+
+    def test_stale_story_mismatch_cannot_offer_or_start_ocr_for_another_source(self):
+        for stage in ("matching", "choosing"):
+            for changed in ("settings", "capture_target", "observation_serial"):
+                with self.subTest(stage=stage, changed=changed):
+                    tray, controller, _pool = self._cold_reading_tray()
+                    self.addCleanup(tray.shutdown)
+                    if stage == "matching":
+                        tray.live_scope.runner.thread_pool = ManualThreadPool()
+                        tray.live_scope.identify()
+                        controller.live_scope_identification_failure = (
+                            "story-line-no-match"
+                        )
+                    else:
+                        self._unmatched_story(tray).continue_button.click()
+                    setattr(controller, changed, object())
+                    if stage == "matching":
+                        tray.live_scope.finished(None, None)
+                    self.application.processEvents()
+                    self.assertIsNone(tray.live_scope.prompt)
+                    self.assertFalse(tray.live_scope.pending)
+                    controller.start_live_from_ocr.assert_not_called()
+
+    def test_old_scope_error_does_not_cancel_a_reentrant_restart(self):
+        for stage in ("focus", "accept"):
+            with self.subTest(stage=stage):
+                tray, controller, _pool = self._cold_reading_tray()
+                self.addCleanup(tray.shutdown)
+                controller.settings = controller.settings.updated(capture_mode="window")
+                scope = tray.live_scope
+                scope.runner.thread_pool = ManualThreadPool()
+                scope.identify()
+                first = scope.request
+
+                def replace():
+                    scope.cancel()
+                    scope.identify()
+                    raise OSError("old window")
+
+                with patch.object(tray, "show_error") as errors:
+                    if stage == "focus":
+                        controller._is_game_focused.side_effect = replace
+                        scope.retry_when_focused()
+                    else:
+                        match = Mock()
+                        match.accept.side_effect = replace
+                        scope.finished(match, None)
+                    errors.assert_not_called()
+                self.assertTrue(first.cancellation.is_set())
+                self.assertIsNot(scope.request, first)
+                self.assertTrue(scope.runner.active)
+                self.assertFalse(scope.request.cancellation.is_set())
 
     def test_live_scope_failure_explains_empty_capture(self):
         controller = Mock(is_live_running=False)
@@ -5040,10 +5054,10 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=controller),
         )
         tray_application.set_ready(True)
-        tray_application.live_scope_runner = Mock(active=False)
+        tray_application.live_scope.runner = Mock(active=False)
 
         self.assertFalse(tray_application.toggle_live())
-        tray_application._live_scope_finished(False, None)
+        tray_application.live_scope.finished(None, None)
 
         self.assertIn("no dialog text", tray_application.dashboard.status.text())
         tray_application.shutdown()
@@ -5058,10 +5072,10 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=controller),
         )
         tray_application.set_ready(True)
-        tray_application.live_scope_runner = Mock(active=False)
+        tray_application.live_scope.runner = Mock(active=False)
 
         self.assertFalse(tray_application.toggle_live())
-        tray_application._live_scope_finished(False, None)
+        tray_application.live_scope.finished(None, None)
 
         message = tray_application.dashboard.status.text()
         self.assertIn("not recognized confidently", message)
@@ -5080,10 +5094,10 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=controller),
         )
         tray_application.set_ready(True)
-        tray_application.live_scope_runner = Mock(active=False)
+        tray_application.live_scope.runner = Mock(active=False)
 
         self.assertFalse(tray_application.toggle_live())
-        tray_application._live_scope_finished(True, None)
+        tray_application.live_scope.finished(Mock(accept=Mock(return_value=True)), None)
 
         controller.toggle_live.assert_called_once_with()
         tray_application.shutdown()
@@ -5098,14 +5112,14 @@ class TrayApplicationTest(unittest.TestCase):
         )
         tray_application.set_ready(True)
         runner = Mock(active=False)
-        tray_application.live_scope_runner = runner
+        tray_application.live_scope.runner = runner
 
         self.assertFalse(tray_application.toggle_live())
         self.assertEqual(tray_application.live_action.text(), "Cancel start")
         self.assertFalse(tray_application.toggle_live())
 
         runner.start.assert_called_once_with(
-            controller.identify_live_scope, cancellation=ANY
+            controller.prepare_live_scope, cancellation=ANY
         )
         runner.cancel.assert_called_once_with()
         self.wait_until(lambda: controller.emergency_stop.called)
@@ -5122,11 +5136,11 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=controller),
         )
         tray_application.set_ready(True)
-        tray_application.live_scope_runner = Mock(active=False)
+        tray_application.live_scope.runner = Mock(active=False)
 
         self.assertFalse(tray_application.toggle_live())
         tray_application.session_owner.begin()
-        tray_application._live_scope_finished(True, None)
+        tray_application.live_scope.finished(Mock(accept=Mock(return_value=True)), None)
 
         controller.toggle_live.assert_not_called()
         tray_application.shutdown()
@@ -5141,11 +5155,11 @@ class TrayApplicationTest(unittest.TestCase):
         )
         tray_application.set_ready(True)
         runner = Mock(active=False)
-        tray_application.live_scope_runner = runner
+        tray_application.live_scope.runner = runner
 
         self.assertFalse(tray_application.toggle_live())
         tray_application.emergency_stop()
-        tray_application._live_scope_finished(True, None)
+        tray_application.live_scope.finished(Mock(accept=Mock(return_value=True)), None)
 
         runner.cancel.assert_called_once_with()
         controller.emergency_stop.assert_called_once_with()
@@ -5200,7 +5214,7 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=controller),
         )
         tray.lifecycle.ready = True
-        tray.live_scope_runner = Mock(active=False)
+        tray.live_scope.runner = Mock(active=False)
         owner = tray.voice_auditions
         service = Mock(root=root / "previews")
         service.authorization_stamp.return_value = ()
@@ -5230,7 +5244,7 @@ class TrayApplicationTest(unittest.TestCase):
 
             controller.read_once.side_effect = start_reading
             controller.toggle_live.side_effect = start_reading
-            tray.live_scope_runner.start.side_effect = lambda _identify, **_kwargs: (
+            tray.live_scope.runner.start.side_effect = lambda _identify, **_kwargs: (
                 start_reading()
             )
             if start == "read_once":
@@ -5239,8 +5253,8 @@ class TrayApplicationTest(unittest.TestCase):
             else:
                 tray.toggle_live()
                 if start == "identify_scope":
-                    tray.live_scope_runner.start.assert_called_once_with(
-                        controller.identify_live_scope, cancellation=ANY
+                    tray.live_scope.runner.start.assert_called_once_with(
+                        controller.prepare_live_scope, cancellation=ANY
                     )
                 else:
                     controller.toggle_live.assert_called_once_with()
@@ -5282,7 +5296,11 @@ class TrayApplicationTest(unittest.TestCase):
                 controller.live_reader.runtime_control_snapshot.return_value = {
                     flag: state == flag for flag in ("speaking", "queued", "paused")
                 }
-                tray._live_scope_generation = 0 if state == "starting" else None
+                if state == "starting":
+                    tray.live_scope.runner.thread_pool = ManualThreadPool()
+                    tray.live_scope.identify()
+                else:
+                    tray.live_scope.cancel()
                 tray.live_stop_runner.active = state == "stopping"
                 tray.lifecycle.busy = state == "busy"
                 tray.lifecycle.shutting_down = state == "shutting-down"
@@ -5336,7 +5354,7 @@ class TrayApplicationTest(unittest.TestCase):
             suspend.assert_not_called()
         tray.pregeneration_dialog = None
         controller.unresolved_live_speakers.return_value = None
-        controller.identify_live_scope = None
+        controller.prepare_live_scope = None
         with patch.object(tray.voice_auditions, "suspend") as suspend:
             self.assertFalse(tray.toggle_live())
             suspend.assert_not_called()
@@ -5596,10 +5614,10 @@ class TrayApplicationTest(unittest.TestCase):
             live=False
         )
         scope_pool = ManualThreadPool()
-        tray.live_scope_runner.thread_pool = scope_pool
-        controller.identify_live_scope.return_value = True
-        tray._identify_live_scope_then_start()
-        cancellation = tray._live_scope_cancellation
+        tray.live_scope.runner.thread_pool = scope_pool
+        controller.prepare_live_scope.return_value = Mock()
+        tray.live_scope.identify()
+        cancellation = tray.live_scope.request.cancellation
         tray.open_voice_previews()
         self.assertFalse(cancellation.is_set())
         play = Mock()
@@ -10418,8 +10436,9 @@ class TrayApplicationTest(unittest.TestCase):
         )
         generation = tray._begin_controller_lifecycle()
         tray.lifecycle.reading_start = ReadingStart(generation, start_live=True)
-        cancellation = tray._live_scope_cancellation = Event()
-        tray._live_scope_generation = generation
+        tray.live_scope.runner.thread_pool = ManualThreadPool()
+        tray.live_scope.identify()
+        cancellation = tray.live_scope.request.cancellation
         pool = ManualThreadPool()
         tray.live_stop_runner.thread_pool = pool
         chosen = WindowInfo(42, "Chosen game", 123)
@@ -10664,7 +10683,7 @@ class TrayApplicationTest(unittest.TestCase):
                         tray, "_reading_source_choice", return_value=(None, False)
                     ),
                     patch.object(tray, "run_onboarding") as setup,
-                    patch.object(tray, "_start_live_with_available_scope") as start,
+                    patch.object(tray.live_scope, "start") as start,
                 ):
                     self.assertFalse(tray.toggle_live())
                     setup.assert_called_once_with(
@@ -11573,8 +11592,8 @@ class TrayApplicationTest(unittest.TestCase):
                 patch("vntts.app.sys.platform", "win32"),
                 patch("vntts.app.keyboard.GlobalHotKeys") as listener_factory,
                 patch.object(
-                    tray,
-                    "_start_live_with_available_scope",
+                    tray.live_scope,
+                    "start",
                     side_effect=lambda: actions.append(("live", get_ident())),
                 ),
             ):
@@ -12001,7 +12020,7 @@ class TrayApplicationTest(unittest.TestCase):
         with patch.object(tray, "run_onboarding") as setup:
             tray.dashboard.live_button.click()
             self.assertTrue(tray.dashboard.live_button.isEnabled())
-            self.assertFalse(tray.live_scope_focus_timer.isActive())
+            self.assertFalse(tray.live_scope.waiting_for_focus)
             controller.toggle_live.assert_not_called()
             tray.dashboard.live_button.click()
             self.assertEqual(
@@ -14374,7 +14393,7 @@ class TrayApplicationTest(unittest.TestCase):
             ("capture-target-unavailable", "check the capture source"),
             (None, "try Start again"),
         ):
-            tray._report_live_scope_failure(failure)
+            tray.live_scope._report_failure(failure)
             self.assertIn(
                 instruction, tray.compact_controller.action_reason.toPlainText()
             )
@@ -14391,7 +14410,7 @@ class TrayApplicationTest(unittest.TestCase):
             return True
 
         controller.toggle_live.side_effect = start_live
-        self.assertTrue(tray._start_live_with_available_scope())
+        self.assertTrue(tray.live_scope.start())
         self.assertEqual(tray.compact_controller._warning, "")
         self.assertEqual(tray.compact_controller.dialogue.toPlainText(), "")
         self.assertFalse(tray.compact_controller.sequence_expected_button.isHidden())

@@ -231,9 +231,7 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
         tray.initial_start_runner.thread_pool = pool
         with (
             patch.object(tray, "schedule_hotkeys"),
-            patch.object(
-                tray, "_start_live_with_available_scope", return_value=True
-            ) as start,
+            patch.object(tray.live_scope, "start", return_value=True) as start,
         ):
             wizard.accept()
             self.application.processEvents()
@@ -593,9 +591,7 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
         self.assertEqual(candidate, saved)
         self.assertEqual(tray._runtime_settings(), selected)
         self.assertTrue(tray._runtime_control_state().ready)
-        with patch.object(
-            tray, "_start_live_with_available_scope", return_value=True
-        ) as start:
+        with patch.object(tray.live_scope, "start", return_value=True) as start:
             self.assertTrue(tray.toggle_live())
         start.assert_called_once_with()
         controller.apply_settings.assert_not_called()
@@ -679,6 +675,54 @@ class PreparationReadingLifecycleTest(unittest.TestCase):
                 tray.settings = saved.updated(**update)
                 self.assertEqual(tray._runtime_settings(), selected.updated(**update))
                 self.assertTrue(tray._runtime_control_state().ready)
+
+    def test_stories_veto_revokes_story_lookup_focus_wait_and_recovery(self):
+        for stage in ("worker", "focus", "prompt", "click", "retry"):
+            with self.subTest(stage=stage):
+                tray, controller, panel, _saved = self._tray()
+                scope = tray.live_scope
+                pool = ManualThreadPool()
+                scope.runner.thread_pool = pool
+                match = Mock(accept=Mock(return_value=True))
+                controller.prepare_live_scope.return_value = (
+                    match if stage == "worker" else None
+                )
+                controller.live_scope_identification_failure = (
+                    "focus-wait" if stage == "focus" else "story-line-no-match"
+                )
+                controller.live_scope_identification_match_result = None
+                controller.can_start_live_from_ocr.return_value = stage != "retry"
+                panel.closeCancelled.connect(tray._preparation_close_cancelled)
+                scope.identify()
+                request = scope.request
+                if stage != "worker":
+                    pool.run_next()
+                    self.application.processEvents()
+                    if stage == "focus":
+                        self.assertTrue(scope.waiting_for_focus)
+                    else:
+                        self.assertTrue(scope.prompt.isVisible())
+                        if stage != "prompt":
+                            scope.prompt.continue_button.click()
+
+                def veto():
+                    panel.closeCancelled.emit()
+                    if stage == "worker":
+                        pool.run_next()
+                    self.application.processEvents()
+
+                with patch.object(panel, "reject", side_effect=veto):
+                    tray.request_quit()
+                    self.application.processEvents()
+                self.assertFalse(tray.lifecycle.closing)
+                self.assertTrue(request.cancellation.is_set())
+                self.assertFalse(scope.pending)
+                self.assertFalse(scope.waiting_for_focus)
+                self.assertIsNone(scope.prompt)
+                self.assertEqual(pool.tasks, [])
+                match.accept.assert_not_called()
+                controller.start_live_from_ocr.assert_not_called()
+                controller.toggle_live.assert_not_called()
 
     def test_stories_veto_cannot_restore_an_old_speaker_prompt_or_click(self):
         for click in (None, "choose_button", "continue_button"):

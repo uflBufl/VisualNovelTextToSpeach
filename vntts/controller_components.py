@@ -1134,6 +1134,37 @@ class RuntimeLifecycleComponent:
                 setattr(self.controller, attribute, None)
 
 
+@dataclass(frozen=True, repr=False)
+class PreparedLiveScope:
+    """Keep the match private until its owner is ready to start reading."""
+
+    _controller: AppController
+    _matching: ChapterVoicePreloader
+    _line: ChapterDialogue
+    _request_refusal: Callable[[], str | None]
+    _finish: Callable[..., None]
+
+    def accept(self) -> bool:
+        controller = self._controller
+        with controller.story_cursor_lock:
+            try:
+                refusal = self._request_refusal()
+                if refusal is not None:
+                    self._finish(refusal)
+                    return False
+                preloader = controller.chapter_voice_preloader
+                preloader.current_match = self._matching.current_match
+                preloader.last_resolution_diagnostics = (
+                    self._matching.last_resolution_diagnostics
+                )
+                controller.dialog_handler(self._line.speaker, self._line.text)
+                self._finish("matched")
+                return True
+            except Exception as error:
+                self._finish("error", error_type=type(error).__name__)
+                raise
+
+
 @dataclass(frozen=True)
 class LiveSessionComponent:
     controller: AppController
@@ -1155,37 +1186,22 @@ class LiveSessionComponent:
             controller.status_handler("Reading current dialog")
         return bool(accepted)
 
-    def identify_scope(self, *, cancellation: _Cancellation | None = None) -> bool:
+    def prepare_scope(
+        self, *, cancellation: _Cancellation | None = None
+    ) -> PreparedLiveScope | None:
         controller = self.controller
-        if controller.shutdown_requested.is_set() is True:
-            return False
-        if not controller.is_ready or controller.is_live_running:
-            return False
-        voice_router = controller.voice_router
-        if voice_router is None:
-            return False
-        controller._refresh_prepared_audio()
-        target = controller.capture_target
-        settings = controller.settings
-        preloader = controller.chapter_voice_preloader
-        observation_serial = controller.observation_serial
-        with controller.story_cursor_lock:
-            lease = controller._story_observation_lease_locked()
         bootstrap_id = uuid4().hex
-        controller.live_scope_identification_token = bootstrap_id
         window = None
         text = ""
         match_result = None
-        uncertain: tuple[OCRResult, float] | None = None
-        controller.live_scope_identification_failure = None
-        controller.live_scope_identification_match_result = None
-        controller.live_scope_identification_diagnostics = {}
 
-        def finish(outcome: str, **details: object) -> bool:
-            if controller.live_scope_identification_token == bootstrap_id:
-                controller.live_scope_identification_failure = (
-                    None if outcome == "matched" else outcome
-                )
+        def finish(outcome: str, **details: object) -> None:
+            with controller.story_cursor_lock:
+                if controller.live_scope_identification_token == bootstrap_id:
+                    controller.live_scope_identification_token = None
+                    controller.live_scope_identification_failure = (
+                        None if outcome == "matched" else outcome
+                    )
             record_diagnostic_event(
                 "runtime",
                 "live-scope-bootstrap",
@@ -1195,13 +1211,45 @@ class LiveSessionComponent:
                 match_result=str(match_result) if match_result is not None else None,
                 **details,
             )
-            return False
+
+        # A cancelled task can still enter the pool after its replacement.
+        # Claim ownership before any blocking refresh and never reclaim it.
+        with controller.story_cursor_lock:
+            if cancellation is not None and cancellation.is_set():
+                finish("cancelled")
+                return None
+            controller.live_scope_identification_token = bootstrap_id
+            controller.live_scope_identification_failure = None
+            controller.live_scope_identification_match_result = None
+            controller.live_scope_identification_diagnostics = {}
+            voice_router = controller.voice_router
+            if (
+                controller.shutdown_requested.is_set()
+                or not controller.is_ready
+                or controller.is_live_running
+                or voice_router is None
+            ):
+                finish("cancelled")
+                return None
+            target = controller.capture_target
+            settings = controller.settings
+            observation_serial = controller.observation_serial
+
+        def cancelled() -> bool:
+            return (
+                controller.live_scope_identification_token != bootstrap_id
+                or (cancellation is not None and cancellation.is_set())
+                or controller.observation_serial != observation_serial
+            )
 
         def request_refusal() -> str | None:
-            refusal = self._scope_request_refusal(
-                bootstrap_id,
-                observation_serial,
-                cancellation,
+            if (
+                cancelled()
+                or controller.shutdown_requested.is_set()
+                or controller.is_live_running
+            ):
+                return "cancelled"
+            refusal = self._scope_capture_refusal(
                 target,
                 settings,
                 preloader,
@@ -1210,45 +1258,47 @@ class LiveSessionComponent:
             if refusal is not None:
                 return refusal
             with controller.story_cursor_lock:
+                # The native focus probe can overlap a stop or a new request.
                 return (
                     "cancelled"
-                    if controller._story_observation_lease_locked(lease).stale
+                    if cancelled()
+                    or controller._story_observation_lease_locked(lease).stale
                     else None
                 )
 
         try:
+            controller._refresh_prepared_audio(cancelled=cancelled)
+            with controller.story_cursor_lock:
+                preloader = controller.chapter_voice_preloader
+                lease = controller._story_observation_lease_locked()
             refusal = request_refusal()
             if refusal is not None:
-                return finish("focus-wait" if refusal == "focus-lost" else refusal)
+                finish("focus-wait" if refusal == "focus-lost" else refusal)
+                return None
             window = getattr(target, "last_window", None)
 
             character, text, uncertain = self._read_scope_snapshot(
                 settings, voice_router, target, request_refusal, lease
             )
-            line, match_result, refusal = self._bind_scope_snapshot(
-                character, text, uncertain, preloader, request_refusal, lease
+            prepared, match_result, refusal = self._match_scope_snapshot(
+                character, text, uncertain, request_refusal, lease, finish
             )
-            with controller.story_cursor_lock:
-                refusal = refusal or request_refusal()
-                if refusal is not None:
-                    return finish(refusal)
-                assert line is not None
-                controller.dialog_handler(line.speaker, line.text)
-                finish("matched")
-                return True
+            if refusal is not None:
+                finish(refusal)
+            return prepared
         except Exception as error:
             finish("error", error_type=type(error).__name__)
             raise
 
-    def _bind_scope_snapshot(
+    def _match_scope_snapshot(
         self,
         character: str | None,
         text: str,
         uncertain: tuple[OCRResult, float] | None,
-        preloader: ChapterVoicePreloader,
         request_refusal: Callable[[], str | None],
         lease: _StoryObservationLease,
-    ) -> tuple[ChapterDialogue | None, object, str | None]:
+        finish: Callable[..., None],
+    ) -> tuple[PreparedLiveScope | None, object, str | None]:
         controller = self.controller
         match_result: object = None
         refusal = request_refusal()
@@ -1298,14 +1348,16 @@ class LiveSessionComponent:
                 refusal = "cancelled"
             if refusal is not None:
                 return None, match_result, refusal
-            preloader.current_match = matching.current_match
-            preloader.last_resolution_diagnostics = matching.last_resolution_diagnostics
-            lease.owner = controller._story_matching_owner_locked()
             controller.live_scope_identification_match_result = str(match_result)
-            self._record_scope_identification_diagnostics(observed_character, character)
+            self._record_scope_identification_diagnostics(
+                matching, observed_character, character
+            )
             if line is None:
                 return None, match_result, "story-line-no-match"
-            return line, match_result, None
+            prepared = PreparedLiveScope(
+                controller, matching, line, request_refusal, finish
+            )
+            return prepared, match_result, None
 
     def _read_scope_snapshot(
         self,
@@ -1349,11 +1401,8 @@ class LiveSessionComponent:
         )
         return character, text, uncertain
 
-    def _scope_request_refusal(
+    def _scope_capture_refusal(
         self,
-        bootstrap_id: str,
-        observation_serial: int,
-        cancellation: _Cancellation | None,
         target: object,
         settings: AppSettings,
         preloader: ChapterVoicePreloader,
@@ -1361,14 +1410,6 @@ class LiveSessionComponent:
     ) -> str | None:
         controller = self.controller
 
-        if (
-            controller.live_scope_identification_token != bootstrap_id
-            or controller.shutdown_requested.is_set()
-            or (cancellation is not None and cancellation.is_set())
-            or controller.observation_serial != observation_serial
-            or controller.is_live_running
-        ):
-            return "cancelled"
         if (
             controller.capture_target is not target
             or controller.settings is not settings
@@ -1390,13 +1431,14 @@ class LiveSessionComponent:
 
     def _record_scope_identification_diagnostics(
         self,
+        matching: ChapterVoicePreloader,
         observed_character: str | None,
         character: str,
     ) -> None:
         controller = self.controller
         latest = controller.get_latest_diagnostic()
         controller.live_scope_identification_diagnostics = {
-            **controller.chapter_voice_preloader.last_resolution_diagnostics,
+            **matching.last_resolution_diagnostics,
             "live_sequence_mode": controller.settings.live_sequence_mode,
             "plan_speech_line_count": (
                 sum(

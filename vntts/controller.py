@@ -39,6 +39,7 @@ from vntts.chapter_voice_preload import _normalize as _normalize_story_text
 from vntts.controller_components import (
     DiagnosticsComponent,
     LiveSessionComponent,
+    PreparedLiveScope,
     RuntimeLifecycleComponent,
     VoiceAssignmentComponent,
 )
@@ -987,8 +988,14 @@ class AppController:
     def read_once(self) -> bool:
         return self.live_session.read_once()
 
+    def prepare_live_scope(
+        self, *, cancellation: _Cancellation | None = None
+    ) -> PreparedLiveScope | None:
+        return self.live_session.prepare_scope(cancellation=cancellation)
+
     def identify_live_scope(self, *, cancellation: _Cancellation | None = None) -> bool:
-        return self.live_session.identify_scope(cancellation=cancellation)
+        prepared = self.prepare_live_scope(cancellation=cancellation)
+        return prepared is not None and prepared.accept()
 
     def toggle_live(self) -> bool:
         return self.live_session.toggle()
@@ -1619,7 +1626,11 @@ class AppController:
             self.settings = self.settings.with_offline_preferences(selected)
 
     def _refresh_prepared_audio(
-        self, *, force: bool = False, reuse_inventory: bool = False
+        self,
+        *,
+        force: bool = False,
+        reuse_inventory: bool = False,
+        cancelled: Callable[[], bool] | None = None,
     ) -> None:
         """Refresh session metadata without replacing capture or accepted speech."""
         if not force and self.prepared_audio_snapshot is None:
@@ -1628,19 +1639,22 @@ class AppController:
         if not any(
             (settings.game_window_title, settings.story_index, settings.game_pack)
         ):
-            self.prepared_audio_snapshot = None
-            self.prepared_audio_inventory = None
-            self.reading_content.retain_catalogs(())
-            self.discovered_story_preloader = None
-            self.prepared_audio_library = None
-            self.current_voice_snapshot = None
-            self.automatic_prepared_reading = False
-            self.chapter_voice_preloader = ChapterVoicePreloader()
-            backend = self.speech_backend
-            if isinstance(backend, GeneratedAudioFallbackBackend):
-                backend.library = None
-                backend.line_resolver = self.chapter_voice_preloader
-                backend.generated_reservations.clear()
+            with self.story_cursor_lock:
+                if self.settings is not settings or (cancelled and cancelled()):
+                    return
+                self.prepared_audio_snapshot = None
+                self.prepared_audio_inventory = None
+                self.reading_content.retain_catalogs(())
+                self.discovered_story_preloader = None
+                self.prepared_audio_library = None
+                self.current_voice_snapshot = None
+                self.automatic_prepared_reading = False
+                self.chapter_voice_preloader = ChapterVoicePreloader()
+                backend = self.speech_backend
+                if isinstance(backend, GeneratedAudioFallbackBackend):
+                    backend.library = None
+                    backend.line_resolver = self.chapter_voice_preloader
+                    backend.generated_reservations.clear()
             return
         previous = self.prepared_audio_snapshot
         previous_voices = self.current_voice_snapshot
@@ -1651,9 +1665,9 @@ class AppController:
         now = monotonic()
         check_archive = force or now - self._prepared_audio_checked_at >= 1.0
         changed = force or previous is None or (check_archive and previous.changed())
-        if check_archive:
-            self._prepared_audio_checked_at = now
         if not changed and not voices_changed:
+            if check_archive:
+                self._prepared_audio_checked_at = now
             return
         reader = self.live_reader
         epoch = (
@@ -1722,6 +1736,7 @@ class AppController:
         ):
             if (
                 self.shutdown_requested.is_set()
+                or (cancelled is not None and cancelled())
                 or self.settings is not settings
                 or self.speech_backend is not backend
                 or (
@@ -1731,6 +1746,8 @@ class AppController:
                 )
             ):
                 return
+            if check_archive:
+                self._prepared_audio_checked_at = now
             self._fish_context_cache.clear()
             self.prepared_audio_snapshot = snapshot
             self.prepared_audio_inventory = inventory

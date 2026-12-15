@@ -2510,7 +2510,6 @@ def _render_stories(
         create_missing_voice_reuse_review_fixture,
     )
     from tests.terminal_conflict_fixtures import create_terminal_conflict_review
-    from vntts.app import build_story_match_recovery_prompt
     from vntts.asset_ui import AssetManagerDialog
     from vntts.authoring.failure_reference_audit import publish_failure_reference_audit
     from vntts.authoring.failure_reference_audit_ui import FailureReferenceAuditDialog
@@ -2544,6 +2543,7 @@ def _render_stories(
     from vntts.game_content_importer import ImporterAvailability
     from vntts.history import DialogueHistory
     from vntts.history_ui import DialogueHistoryDialog
+    from vntts.live_scope_ui import StoryMatchPrompt
     from vntts.ocr import DialogRegion
     from vntts.onboarding import DiagnosticResult, OnboardingDiagnostics
     from vntts.pregeneration_generation import OfflineGenerationProgress
@@ -3162,7 +3162,7 @@ def _render_stories(
     def story_match_recovery(
         *, larger_text: bool = False, can_read_visible_dialogue: bool = True
     ) -> QMessageBox:
-        prompt, _read, _stories, _stop = build_story_match_recovery_prompt(
+        prompt = StoryMatchPrompt(
             "The visible dialogue does not match the prepared story at this point.",
             can_read_visible_dialogue=can_read_visible_dialogue,
         )

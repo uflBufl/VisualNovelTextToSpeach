@@ -187,9 +187,9 @@ class VoiceEditorController:
         if session.playback is not None:
             session.playback.play = play
             return
-        if tray._live_scope_generation is not None:
+        if tray.live_scope.pending:
             session.resume_live = True
-            tray._cancel_live_scope()
+            tray.live_scope.cancel()
             tray._apply_controller_action_state()
         if not tray._needs_modal_stop():
             play()

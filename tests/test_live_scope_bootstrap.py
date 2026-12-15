@@ -91,6 +91,90 @@ class LiveScopeBootstrapTest(unittest.TestCase):
         self.assertNotIn(self.line.text, repr(self.events.call_args))
         self.assertNotIn(self.line.speaker, repr(self.events.call_args))
 
+    def test_prepared_scope_publishes_only_on_acceptance_and_only_once(self):
+        controller = self.controller
+        prepared = controller.prepare_live_scope(cancellation=self.cancellation)
+        controller.dialog_handler.assert_not_called()
+        self.assertIsNone(controller.unresolved_live_speakers())
+        self.assertNotIn(self.line.text, repr(prepared))
+        self.assertTrue(prepared.accept())
+        self.assert_outcome("matched")
+        self.assertEqual(
+            controller.chapter_voice_preloader.current_match.chapter, self.line.chapter
+        )
+        self.assertFalse(prepared.accept())
+        controller.dialog_handler.assert_called_once_with(
+            self.line.speaker, self.line.text
+        )
+
+    def test_prepared_scope_rechecks_ownership_and_focus_before_publishing(self):
+        controller = self.controller
+        for change, outcome in (
+            (self.cancellation.set, "cancelled"),
+            (controller.stop_live, "cancelled"),
+            (lambda: setattr(controller.live_reader, "run_id", "next"), "cancelled"),
+            (lambda: setattr(self.target, "last_window", Mock()), "target-changed"),
+            (
+                lambda: setattr(self.target.is_focused, "return_value", False),
+                "focus-lost",
+            ),
+        ):
+            with self.subTest(outcome=outcome):
+                self.cancellation.clear()
+                prepared = controller.prepare_live_scope(cancellation=self.cancellation)
+                change()
+                self.assertFalse(prepared.accept())
+                self.assertEqual(controller.live_scope_identification_failure, outcome)
+                self.assert_outcome(outcome)
+                self.assertIsNone(controller.unresolved_live_speakers())
+
+    def test_stop_during_final_focus_probe_prevents_publication(self):
+        prepared = self.controller.prepare_live_scope(cancellation=self.cancellation)
+        self.target.is_focused.side_effect = lambda: self.cancellation.set() or True
+        self.assertFalse(prepared.accept())
+        self.assert_outcome("cancelled")
+
+    def test_cancelled_queued_task_cannot_claim_a_newer_match(self):
+        controller = self.controller
+        prepared = controller.prepare_live_scope()
+        self.cancellation.set()
+        with patch.object(controller, "_refresh_prepared_audio") as refresh:
+            self.assertIsNone(
+                controller.prepare_live_scope(cancellation=self.cancellation)
+            )
+            refresh.assert_not_called()
+        self.assertTrue(prepared.accept())
+        self.assert_outcome("matched")
+
+    def test_cancelled_refresh_cannot_replace_the_restarted_readers_catalog(self):
+        controller = self.controller
+        controller.settings = controller.settings.updated(game_window_title="Game")
+        controller.prepared_audio_snapshot = Mock(sources=(), catalogs=())
+        controller.prepared_audio_snapshot.changed.return_value = True
+        old, new = (
+            Mock(sources=(), catalogs=(), preloader=ChapterVoicePreloader((self.line,)))
+            for _ in range(2)
+        )
+        old.for_settings.return_value = old
+        new.for_settings.return_value = new
+        controller.prepared_audio_discovery_factory = Mock(side_effect=(old, new))
+        restarted = []
+
+        def restart_while_building_routes(_voices):
+            self.cancellation.set()
+            restarted.append(controller.prepare_live_scope())
+
+        old.library_for.side_effect = restart_while_building_routes
+        with patch("vntts.controller.CurrentVoiceSnapshot.capture"):
+            self.assertIsNone(
+                controller.prepare_live_scope(cancellation=self.cancellation)
+            )
+        self.assertIs(controller.prepared_audio_snapshot, new)
+        self.assertIs(controller.chapter_voice_preloader, new.preloader)
+        self.assertTrue(restarted[0].accept())
+        self.read.assert_called_once()
+        self.assert_outcome("matched")
+
     def test_screen_mode_cannot_bootstrap_story_scope_from_a_window_mock(self):
         self.controller.settings = self.controller.settings.updated(
             capture_mode="screen"

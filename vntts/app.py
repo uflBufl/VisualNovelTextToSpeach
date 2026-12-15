@@ -153,6 +153,7 @@ from vntts.hotkey_ui import HotkeyRecorder, hotkey_display_text, hotkey_recordin
 from vntts.hotkeys import validate_hotkey_assignments
 from vntts.inline_notice import NoticeFrame
 from vntts.live import ScreenObservation
+from vntts.live_scope_ui import LiveScopeController
 from vntts.macos import (
     configure_macos_launch_at_login,
     get_macos_permission_status,
@@ -209,7 +210,6 @@ from vntts.reading_diagnostics import (
     record_diagnostic_event,
     selected_recording_target,
 )
-from vntts.reading_status import FINDING_CHAPTER, WAITING_FOR_WINDOW
 from vntts.reading_stop import ReadingStop, ReadingStopCoordinator, stop_reading
 from vntts.release_backends import speech_model_profile, speech_model_selection
 from vntts.release_smoke_test import (
@@ -253,7 +253,6 @@ from vntts.support import (
     SupportBundleBuilder,
     SupportDocument,
     capture_unhandled_errors,
-    collect_active_content_identity,
     configure_application_error_log,
     configure_audio_lifecycle_log,
     configure_game_import_log,
@@ -377,45 +376,6 @@ class AppSignals(QObject):
     live_requested = Signal()
     unknown_speaker = Signal(str)
     preparation_line = Signal(object, object, bool, str, str)
-
-
-def build_story_match_recovery_prompt(
-    message: str,
-    parent: QWidget | None = None,
-    *,
-    can_read_visible_dialogue: bool = True,
-) -> tuple[QMessageBox, QPushButton, QPushButton, QPushButton]:
-    """Offer the existing recovery routes when a live story line cannot match."""
-    prompt = QMessageBox(parent)
-    prompt.setIcon(QMessageBox.Icon.Warning)
-    prompt.setWindowTitle("Story line not matched")
-    prompt.setText(message)
-    prompt.setInformativeText(
-        "You can start reading the dialogue visible on screen now. Prepared "
-        "recordings remain available if a later line matches."
-        if can_read_visible_dialogue
-        else "This reading mode needs a matching story line. Keep a complete "
-        "dialogue line visible and try again, or open Stories to check the selected story."
-    )
-    continue_button = prompt.addButton(
-        "Start live reading" if can_read_visible_dialogue else "Try matching again",
-        QMessageBox.ButtonRole.AcceptRole,
-    )
-    stories_button = prompt.addButton(
-        "Open Stories...", QMessageBox.ButtonRole.ActionRole
-    )
-    cancel_button = prompt.addButton("Stay stopped", QMessageBox.ButtonRole.RejectRole)
-    assert continue_button is not None
-    assert stories_button is not None
-    assert cancel_button is not None
-    set_action_icon(
-        continue_button, "play" if can_read_visible_dialogue else "refresh-cw"
-    )
-    set_action_icon(stories_button, "list")
-    set_action_icon(cancel_button, "square")
-    prompt.setDefaultButton(continue_button)
-    prompt.setEscapeButton(cancel_button)
-    return prompt, continue_button, stories_button, cancel_button
 
 
 class SettingsDialog(QDialog):
@@ -2106,21 +2066,10 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._onboarding_test_generation: int | None = None
         self._onboarding_capture_request: _OnboardingCaptureRequest | None = None
         self._onboarding_preview_settings: AppSettings | None = None
-        self.live_scope_runner = LatestTaskRunner(self)
-        self.live_scope_runner.finished.connect(self._live_scope_finished)
+        self.live_scope = LiveScopeController(self)
         self._focus_handoff_cancel = Event()
         self.focus_handoff_runner = LatestTaskRunner(self)
         self.focus_handoff_runner.finished.connect(self._finish_focus_handoff)
-        self._live_scope_generation: int | None = None
-        self._live_scope_cancellation: Event | None = None
-        self._live_scope_target: object | None = None
-        self._live_scope_settings: object | None = None
-        self._live_scope_observation_serial: object | None = None
-        self._live_scope_window: object | None = None
-        self.live_scope_focus_timer = QTimer(self)
-        self.live_scope_focus_timer.setSingleShot(True)
-        self.live_scope_focus_timer.setInterval(200)
-        self.live_scope_focus_timer.timeout.connect(self._retry_live_scope_when_focused)
         self.diagnostics_refresh_runner = LatestTaskRunner(self)
         self.diagnostics_refresh_runner.finished.connect(
             self._diagnostics_refresh_finished
@@ -2550,7 +2499,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return
         self.speaker_mapping.cancel_recovery()
         self.voice_editor.cancel_resume()
-        self._cancel_live_scope()
+        self.live_scope.cancel()
         self.voice_auditions.suspend()
         self._stop_live_then(
             partial(self._apply_capture_source, window),
@@ -3531,7 +3480,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self._reveal_reading_window(self.controller.settings)
         if from_ocr:
             return self._start_live_from_ocr()
-        return self._start_live_with_available_scope()
+        return self.live_scope.start()
 
     def _reveal_reading_window(self, settings: AppSettings) -> None:
         if sys.platform != "darwin" or settings.capture_mode != "window":
@@ -3673,285 +3622,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
         return running
 
-    def _start_live_with_available_scope(
-        self, *, allow_scope_bootstrap: bool = True
-    ) -> bool:
-        unresolved = getattr(self.controller, "unresolved_live_speakers", None)
-        result = unresolved() if callable(unresolved) else ()
-        if result is None:
-            self.signals.live_changed.emit(False)
-            if allow_scope_bootstrap:
-                self._identify_live_scope_then_start()
-            else:
-                message = (
-                    "Current line not found. Keep the line visible and try Start again."
-                )
-                self.compact_controller.set_warning(message)
-                self.set_status(message)
-            return False
-        return self._toggle_controller_live()
-
-    def _identify_live_scope_then_start(self) -> bool:
-        if self.live_scope_runner.active or self._live_scope_generation is not None:
-            self.set_status(FINDING_CHAPTER)
-            return False
-        identify = getattr(self.controller, "identify_live_scope", None)
-        if not callable(identify):
-            message = (
-                "Story identification is unavailable. Open Reading to check readiness."
-            )
-            self.compact_controller.set_warning(message)
-            self.set_status(message)
-            return False
-        self.voice_auditions.suspend()
-        self._live_scope_generation = self.session_owner.generation
-        self._live_scope_cancellation = Event()
-        self._live_scope_target = self.controller.capture_target
-        self._live_scope_settings = self.controller.settings
-        self._live_scope_observation_serial = self.controller.observation_serial
-        self._live_scope_window = (
-            getattr(self._live_scope_target, "last_window", None)
-            if self.controller.settings.capture_mode != "screen"
-            else None
-        )
-        self.set_status(FINDING_CHAPTER)
-        self.live_scope_runner.start(
-            identify, cancellation=self._live_scope_cancellation
-        )
-        self._apply_controller_action_state()
-        return False
-
-    def _cancel_live_scope(self) -> None:
-        pending = self._live_scope_generation is not None
-        if self._live_scope_cancellation is not None:
-            self._live_scope_cancellation.set()
-        self._live_scope_cancellation = None
-        self._live_scope_generation = None
-        self._live_scope_target = None
-        self._live_scope_settings = None
-        self._live_scope_observation_serial = None
-        self._live_scope_window = None
-        self.live_scope_focus_timer.stop()
-        if pending or self.live_scope_runner.active:
-            self.live_scope_runner.cancel()
-
-    def _wait_for_live_scope_focus(self) -> None:
-        self.set_status(WAITING_FOR_WINDOW)
-        self.live_scope_focus_timer.start()
-        self._apply_controller_action_state()
-
-    def _live_scope_request_refusal(self) -> str | None:
-        if (
-            self._live_scope_cancellation is None
-            or self._live_scope_cancellation.is_set()
-            or self.controller.observation_serial != self._live_scope_observation_serial
-        ):
-            return "cancelled"
-        if (
-            self.controller.capture_target is not self._live_scope_target
-            or self.controller.settings is not self._live_scope_settings
-            or (
-                self._live_scope_window is not None
-                and getattr(self._live_scope_target, "last_window", None)
-                != self._live_scope_window
-            )
-        ):
-            return "target-changed"
-        return None
-
-    def _retry_live_scope_when_focused(self) -> None:
-        if not self.lifecycle.may_continue(self._live_scope_generation):
-            self._cancel_live_scope()
-            self._apply_controller_action_state()
-            return
-        refusal = self._live_scope_request_refusal()
-        if refusal is not None:
-            self.controller.live_scope_identification_failure = refusal
-            self._live_scope_finished(False, None)
-            return
-        try:
-            focused = (
-                self.controller.settings.capture_mode == "screen"
-                or self.controller._is_game_focused()
-            )
-            refusal = self._live_scope_request_refusal()
-            if refusal is not None:
-                self.controller.live_scope_identification_failure = refusal
-                self._live_scope_finished(False, None)
-                return
-            if self.controller.settings.capture_mode != "screen":
-                self._live_scope_window = getattr(
-                    self._live_scope_target, "last_window", None
-                )
-        except Exception as error:
-            self._live_scope_finished(None, error)
-            return
-        if not focused:
-            self.live_scope_focus_timer.start()
-            return
-        self.set_status(FINDING_CHAPTER)
-        self.live_scope_runner.start(
-            self.controller.identify_live_scope,
-            cancellation=self._live_scope_cancellation,
-        )
-
-    def _live_scope_finished(
-        self, identified: bool | None, error: Exception | None
-    ) -> None:
-        generation = self._live_scope_generation
-        if not self.lifecycle.may_continue(generation):
-            self._cancel_live_scope()
-            self._apply_controller_action_state()
-            return
-        failure = getattr(self.controller, "live_scope_identification_failure", None)
-        if error is None and identified is True:
-            refusal = self._live_scope_request_refusal()
-            if refusal is not None:
-                identified, failure = False, refusal
-            elif self.controller.settings.capture_mode != "screen":
-                try:
-                    focused = self.controller._is_game_focused()
-                    refusal = self._live_scope_request_refusal()
-                    if refusal is not None:
-                        identified, failure = False, refusal
-                    elif not focused:
-                        identified, failure = False, "focus-lost"
-                        record_diagnostic_event(
-                            "runtime",
-                            "live-scope-bootstrap",
-                            outcome="focus-lost",
-                            phase="before-start",
-                        )
-                except Exception as focus_error:
-                    error = focus_error
-        if error is None and failure in {"focus-wait", "focus-lost"}:
-            self._wait_for_live_scope_focus()
-            return
-        self._cancel_live_scope()
-        self._apply_controller_action_state()
-        if error is not None:
-            self.show_error(f"Unable to identify the current story chapter: {error}")
-            self.signals.live_changed.emit(False)
-            return
-        if identified is not True:
-            self._report_live_scope_failure(failure)
-            return
-        self._start_live_with_available_scope(allow_scope_bootstrap=False)
-
-    def _report_live_scope_failure(self, failure: object) -> None:
-        match_result = getattr(
-            self.controller,
-            "live_scope_identification_match_result",
-            None,
-        )
-        if match_result:
-            details = getattr(
-                self.controller,
-                "live_scope_identification_diagnostics",
-                {},
-            )
-            details = dict(details) if isinstance(details, dict) else {}
-            details["match_result"] = match_result
-            self.support_log.add(
-                "live-scope",
-                f"Initial story matcher result: {match_result}",
-                **details,
-                **collect_active_content_identity(self.settings),
-            )
-        if failure == "no-dialog-text":
-            message = (
-                "Live reading could not start: no dialog text was recognized "
-                "in the dialogue box"
-            )
-        elif failure == "ocr-uncertain":
-            message = (
-                "Live reading could not start: dialogue text or speaker name "
-                "was not recognized confidently. Wait for the full dialogue "
-                "or check the reading areas."
-            )
-        elif failure == "capture-target-unavailable":
-            message = (
-                "Live reading could not start: check the screen capture source in Settings"
-                if self.settings.capture_mode == "screen"
-                else "Open or restore the selected game window, then press Start reading again."
-            )
-        elif failure == "target-changed":
-            message = "Live reading cancelled: the selected capture source changed"
-        elif failure == "cancelled":
-            message = "Live reading start cancelled"
-        elif failure == "story-line-no-match":
-            message = (
-                "The visible dialogue does not match the prepared story at this point."
-            )
-            self._offer_story_match_recovery(message)
-            return
-        else:
-            message = (
-                "Live reading could not start: keep a complete dialog line "
-                "visible and try again"
-            )
-        if failure not in ("cancelled", "target-changed"):
-            self.compact_controller.set_warning(
-                {
-                    "no-dialog-text": "No dialogue found. Keep a full line visible and try Start again.",
-                    "ocr-uncertain": "The line is hard to read. Wait for the full dialogue or check its area in Reading.",
-                    "capture-target-unavailable": (
-                        "Capture is unavailable. Open Reading to check the capture source."
-                    ),
-                }.get(
-                    failure if isinstance(failure, str) else "",
-                    "Current line not found. Keep the line visible and try Start again.",
-                )
-            )
-        self.set_status(message)
-        self.signals.live_changed.emit(False)
-
-    def _offer_story_match_recovery(self, message: str) -> bool:
-        generation = self.session_owner.generation
-        self.show_dashboard()
-        self.dashboard.show_reading()
-        can_read_visible_dialogue = self.controller.can_start_live_from_ocr()
-        prompt, continue_button, stories_button, _cancel_button = (
-            build_story_match_recovery_prompt(
-                message,
-                self.dashboard,
-                can_read_visible_dialogue=can_read_visible_dialogue,
-            )
-        )
-        cancelled = False
-
-        def reading_changed(_running: bool) -> None:
-            nonlocal cancelled
-            cancelled = True
-            prompt.reject()
-
-        self.signals.live_changed.connect(reading_changed)
-        try:
-            prompt.exec()
-            clicked = prompt.clickedButton()
-        finally:
-            self.signals.live_changed.disconnect(reading_changed)
-            prompt.deleteLater()
-        if cancelled or not self.lifecycle.may_continue(generation):
-            return False
-        if clicked is continue_button:
-            if not can_read_visible_dialogue:
-                return self._identify_live_scope_then_start()
-            return self._start_live_from_ocr(new_session=True)
-        if clicked is stories_button:
-            self.dashboard.show_stories()
-            self.set_status(
-                "Stories is open: select and prepare the story currently shown in "
-                "the game, then return to Reading and start again."
-            )
-        else:
-            self.set_status(
-                "Live reading remains stopped: current story line was not matched."
-            )
-        self.signals.live_changed.emit(False)
-        return False
-
     def _cancel_reading_requests(self) -> None:
+        self.live_scope.cancel()
         self._cancel_focus_handoff()
         if not self.voice_editor.stop_playback():
             self.reading_stop.cancel_action()
@@ -3960,7 +3632,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.speaker_mapping.cancel_recovery()
         if self.narrator_dialog is not None:
             self.narrator_dialog.reject()
-        self._cancel_live_scope()
 
     def emergency_stop(self) -> None:
         self._cancel_reading_requests()
@@ -5193,8 +4864,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         ):
             dialog.failures_panel.stop()
             return
-        if self._live_scope_generation is not None:
-            self._cancel_live_scope()
+        if self.live_scope.pending:
+            self.live_scope.cancel()
         if self._needs_modal_stop():
             self._stop_live_then(
                 play,
@@ -5578,8 +5249,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 return
             self._refresh_preparation_settings()
         should_resume_live = (
-            bool(self.controller.is_live_running)
-            or self._live_scope_generation is not None
+            bool(self.controller.is_live_running) or self.live_scope.pending
             if resume_live is None
             else bool(resume_live)
         )
@@ -6329,7 +5999,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             ),
             indexed_current=indexed_current,
             live=live if isinstance(live, bool) else self._reported_live,
-            starting=self._live_scope_generation is not None
+            starting=self.live_scope.pending
             or bool(snapshot.get("starting", one_shot is True)),
             paused=bool(snapshot.get("paused", self._reported_speech_paused)),
             speaking=bool(snapshot.get("speaking", False)),
@@ -6339,14 +6009,14 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             playback_voice=str(snapshot.get("playback_voice") or ""),
             reading_notice=str(snapshot.get("reading_notice") or ""),
             loading_voice=self.lifecycle.loading_voice,
-            finding_current_line=self._live_scope_generation is not None,
+            finding_current_line=self.live_scope.pending,
             window_hint=(
                 self._reading_window_hint
                 if not unavailable_reason and self.lifecycle.accepting_actions
                 else None
             ),
             waiting_for_game=(
-                self.live_scope_focus_timer.isActive()
+                self.live_scope.waiting_for_focus
                 or (
                     live is True
                     and getattr(self.controller, "game_focused", True) is False
@@ -6359,7 +6029,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 "stopping"
                 if self.live_stop_runner.active
                 else "starting"
-                if self._live_scope_generation is not None
+                if self.live_scope.pending
                 else None
             ),
             needs_readiness_check=bool(
@@ -6554,7 +6224,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.speaker_mapping.cancel_recovery()
         self.voice_editor.cancel_resume()
         self.voice_auditions.cancel_warmup()
-        self._cancel_live_scope()
+        self.live_scope.cancel()
         self._cancel_diagnostics_refresh()
         if self.readiness_dialog is not None:
             self.readiness_dialog.suspend_checks()
@@ -6735,6 +6405,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def shutdown(self) -> None:
         if not self.lifecycle.begin_shutdown():
             return
+        self.live_scope.cancel()
         self.speaker_mapping.shutdown()
         self.speech_runtime_timer.stop()
         self._clear_preparation_reading_position()
@@ -6786,7 +6457,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.model_setup.shutdown()
         self.live_stop_runner.cancel()
         self._cancel_calibration()
-        self._cancel_live_scope()
         self._cancel_diagnostics_refresh()
         self.initial_start_runner.cancel()
         self.profile_restart_runner.cancel()
@@ -6800,6 +6470,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if self.lifecycle.shutting_down:
             return
         # A Stories veto may re-enter the event loop before reject() returns.
+        self.live_scope.cancel()
         self.speaker_mapping.cancel_recovery()
         self.voice_editor.cancel_resume()
         self.reading_stop.cancel_action()
