@@ -57,6 +57,7 @@ from vntts.fish_model import fish_gguf_requested
 from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.generation_database import (
     GenerationProgress,
+    generation_batch_session,
     read_progress,
     read_progress_queue_sha256,
     require_registered_output,
@@ -470,6 +471,9 @@ class OfflineGenerationWorker:
                     and self.backend_factory is not None,
                 ) as handoff,
                 self._backend_generation_session(generation_input, voice_plan, handoff),
+                generation_batch_session(
+                    generation_state_path(generation_input.output_directory)
+                ),
             ):
                 session = self._backend_session
                 yield (

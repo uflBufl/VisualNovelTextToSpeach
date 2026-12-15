@@ -253,7 +253,8 @@ class OfflineGenerationSessionTest(unittest.TestCase):
                     root, backend=backend, model="model-id"
                 )
                 items = [
-                    queue_item(name, character="Narrator") for name in ("one", "two")
+                    queue_item(name, character="Narrator")
+                    for name in ("one", "two", "three")
                 ]
                 write_queue(source.queue, items)
                 manifest = write_manifest(source.directory)
@@ -291,10 +292,17 @@ class OfflineGenerationSessionTest(unittest.TestCase):
                     ),
                     worker.generation_session(source, plan),
                 ):
-                    for item in items:
-                        result = worker.generate(
-                            source, plan, queue_ids=(item["queue_id"],)
-                        )
+                    worker.generate(source, plan, queue_ids=(items[0]["queue_id"],))
+                    worker.recover_unavailable_audio(source, voice_plan=plan)
+                    with patch.object(
+                        generation_database,
+                        "_has_publication_markers",
+                        side_effect=AssertionError("Rescanned an audited story"),
+                    ):
+                        for item in items[1:]:
+                            result = worker.generate(
+                                source, plan, queue_ids=(item["queue_id"],)
+                            )
                     self.assertEqual(result.generated, len(items))
                     saved = result.state.read_bytes()
                     write_queue(source.queue, list(reversed(items)))

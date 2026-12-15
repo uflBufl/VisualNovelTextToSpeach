@@ -13,6 +13,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from threading import get_ident
 from time import perf_counter, process_time
 from uuid import uuid4
 
@@ -158,6 +159,64 @@ class GenerationProgress:
     recovery_queue_ids: frozenset[str] | None = None
 
 
+@dataclass
+class _BatchSession:
+    path: Path
+    owner: int | None
+    connection: sqlite3.Connection | None = None
+    identity: os.stat_result | None = None
+    unmarked_version: int | None = None
+
+    def matches(self, info: os.stat_result) -> bool:
+        # Even two different SQLite images can have identical file headers.
+        # Check for replacement outside SQLite before reusing its page cache.
+        previous = self.identity
+        return (
+            previous is not None
+            and os.path.samestat(previous, info)
+            and previous.st_mode == info.st_mode
+            and previous.st_size == info.st_size
+            and previous.st_mtime_ns == info.st_mtime_ns
+            and previous.st_ctime_ns == info.st_ctime_ns
+        )
+
+    def refresh_after_write(self) -> None:
+        try:
+            current = self.path.stat(follow_symlinks=False)
+        except OSError:
+            self.close()
+            return
+        if self.identity is None or not os.path.samestat(self.identity, current):
+            self.close()
+        else:
+            self.identity = current
+
+    def close(self) -> None:
+        self.unmarked_version = None
+        self.identity = None
+        if self.connection is not None:
+            self.connection.close()
+            self.connection = None
+
+
+_batch_session: ContextVar[_BatchSession | None] = ContextVar(
+    "generation_batch_session", default=None
+)
+
+
+@contextmanager
+def generation_batch_session(path: Path) -> Iterator[None]:
+    """Reuse a single SQLite handle between batches, never an open transaction."""
+    session = _BatchSession(path.expanduser().resolve(), get_ident())
+    token = _batch_session.set(session)
+    try:
+        yield
+    finally:
+        _batch_session.reset(token)
+        session.owner = None
+        session.close()
+
+
 def state_path(output: Path) -> Path:
     """Return the only working-state authority."""
     return output / "generation-state.sqlite3"
@@ -166,8 +225,7 @@ def state_path(output: Path) -> Path:
 def require_registered_output(output: Path) -> None:
     """Refuse unregistered saved work before a caller considers fresh synthesis."""
     database = state_path(output)
-    validate_database_path(database)
-    if database.exists():
+    if validate_database_path(database) is not None:
         return
     try:
         contents = tuple(output.iterdir())
@@ -207,8 +265,9 @@ def _path(path: Path) -> Path:
     return path.parent.resolve() / path.name
 
 
-def validate_database_path(path: Path) -> None:
+def validate_database_path(path: Path) -> os.stat_result | None:
     """Admit the database and SQLite sidecars without reading item evidence."""
+    identity = None
     if path.parent.is_symlink():
         raise ValueError(
             f"Generation database directory is a symbolic link: {path.parent}"
@@ -226,6 +285,9 @@ def validate_database_path(path: Path) -> None:
             continue
         if not stat.S_ISREG(info.st_mode):
             raise ValueError(f"Generation database must be a regular file: {candidate}")
+        if candidate is path:
+            identity = info
+    return identity
 
 
 def _verify(connection: sqlite3.Connection, *, snapshot: bool = False) -> None:
@@ -248,22 +310,58 @@ def _verify(connection: sqlite3.Connection, *, snapshot: bool = False) -> None:
         raise ValueError("Unsupported generation database journal mode")
 
 
+def _connect(path: Path, *, write: bool) -> sqlite3.Connection:
+    return sqlite3.connect(
+        path.as_uri() + ("?mode=rw" if write else "?mode=ro"),
+        uri=True,
+        timeout=30,
+        isolation_level=None,
+    )
+
+
 @contextmanager
-def _connection(path: Path, *, write: bool = False) -> Iterator[sqlite3.Connection]:
+def _handle(path: Path, *, write: bool, batch: bool) -> Iterator[sqlite3.Connection]:
+    identity = validate_database_path(path)
+    session = _batch_session.get() if batch else None
+    if (
+        session is None
+        or session.path != path
+        or session.owner != get_ident()
+        or (session.connection is not None and session.connection.in_transaction)
+        or identity is None
+        or not identity.st_ino
+    ):
+        with closing(_connect(path, write=write)) as connection:
+            yield connection
+        return
+    if session.connection is not None and not session.matches(identity):
+        session.close()
+    try:
+        if session.connection is None:
+            session.connection = _connect(path, write=True)
+            if not os.path.samestat(identity, path.stat(follow_symlinks=False)):
+                raise ValueError("Generation database changed while opening")
+            session.identity = identity
+        yield session.connection
+        if write:
+            session.refresh_after_write()
+    except BaseException:
+        session.close()
+        raise
+
+
+@contextmanager
+def _connection(
+    path: Path, *, write: bool = False, batch: bool = False
+) -> Iterator[sqlite3.Connection]:
     with measure_generation_phase("database-write" if write else "database-read"):
         path = _path(path)
-        validate_database_path(path)
         try:
-            with closing(
-                sqlite3.connect(
-                    path.as_uri() + ("?mode=rw" if write else "?mode=ro"),
-                    uri=True,
-                    timeout=30,
-                    isolation_level=None,
-                )
-            ) as connection:
+            with _handle(path, write=write, batch=batch) as connection:
                 connection.execute("PRAGMA trusted_schema=OFF")
                 if write:
+                    if batch:
+                        connection.execute("PRAGMA query_only=OFF")
                     connection.execute("PRAGMA synchronous=FULL")
                 else:
                     connection.execute("PRAGMA query_only=ON")
@@ -340,6 +438,14 @@ class _SelectedItems(dict[str, object]):
     """Missing IDs are outside the read scope, never implicit deletions."""
 
 
+def _data_version(connection: sqlite3.Connection) -> int:
+    return int(connection.execute("PRAGMA data_version").fetchone()[0])
+
+
+def _marked(item: dict[str, object]) -> bool:
+    return "config_rebase" in item or "terminal_conflict_resolution" in item
+
+
 def _read_items(
     connection: sqlite3.Connection,
     selected_line_ids: frozenset[str] | None,
@@ -379,6 +485,14 @@ def _read_items(
                     chunk,
                 )
             )
+    # The initial audio audit already decodes the complete state.
+    session = _batch_session.get()
+    if (
+        isinstance(items, _SelectedItems)
+        or session is None
+        or connection is not session.connection
+    ):
+        session = None
     for query, parameters in queries:
         for key, *values, payload in connection.execute(query, parameters):
             item = _object(payload)
@@ -387,6 +501,11 @@ def _read_items(
                     "Generation database item index differs from its evidence"
                 )
             items[key] = item
+            if session is not None and _marked(item):
+                session.unmarked_version = None
+                session = None
+    if session is not None:
+        session.unmarked_version = _data_version(connection)
     return items
 
 
@@ -452,7 +571,7 @@ def read_state(
     )
     if sum(selections) > 1:
         raise ValueError("Choose only one generation state selection")
-    with _connection(path) as connection:
+    with _connection(path, batch=True) as connection:
         return _read(
             connection,
             selected_line_ids=selected_line_ids,
@@ -460,6 +579,31 @@ def read_state(
             failures_only=failures_only,
             allowed_queue_ids=allowed_queue_ids,
         )
+
+
+def _has_publication_markers(connection: sqlite3.Connection) -> bool:
+    return (
+        connection.execute(
+            "SELECT 1 FROM items WHERE json_type(payload,'$.config_rebase') IS NOT NULL "
+            "OR json_type(payload,'$.terminal_conflict_resolution') IS NOT NULL LIMIT 1"
+        ).fetchone()
+        is not None
+    )
+
+
+def _needs_publication_check(connection: sqlite3.Connection) -> bool:
+    session = _batch_session.get()
+    if session is None or connection is not session.connection:
+        return _has_publication_markers(connection)
+    # Compare only on this connection, inside the snapshot that supplies the
+    # batch. Other writers change data_version. Our own writes do not.
+    version = _data_version(connection)
+    if session.unmarked_version == version:
+        return False
+    if _has_publication_markers(connection):
+        return True
+    session.unmarked_version = version
+    return False
 
 
 def read_generation_batch(
@@ -470,17 +614,14 @@ def read_generation_batch(
     include_progress: bool,
 ) -> GenerationBatch:
     """Keep resume evidence and the initial progress event in one read transaction."""
-    with _connection(path) as connection:
+    with _connection(path, batch=True) as connection:
         state = _read_metadata(connection)
         # Recovery can modify a different item. Both authoring extensions bind
         # the complete state, even when only an unselected item carries one.
         if (
             state.get("active") is not None
             or "reviewed_waveform_publication" in state
-            or connection.execute(
-                "SELECT 1 FROM items WHERE json_type(payload,'$.config_rebase') IS NOT NULL "
-                "OR json_type(payload,'$.terminal_conflict_resolution') IS NOT NULL LIMIT 1"
-            ).fetchone()
+            or _needs_publication_check(connection)
         ):
             _validate_item_headers(connection, allowed_queue_ids)
             state["items"] = _read_items(connection, None, None, False)
@@ -763,6 +904,7 @@ def _write_items(
     items: dict[str, object],
     changed_items: tuple[str, ...] | None,
 ) -> None:
+    session = _batch_session.get()
     selected = tuple(items) if changed_items is None else changed_items
     for key in selected:
         if not isinstance(key, str):
@@ -785,6 +927,8 @@ def _write_items(
             or index[3] not in _REVIEWS[index[2]]
         ):
             raise ValueError("Generation database item status is malformed")
+        if session is not None and connection is session.connection and _marked(item):
+            session.unmarked_version = None
         values = (key, *index, _encode(item))
         connection.execute(
             "INSERT INTO items VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(queue_id) DO UPDATE SET line_id=excluded.line_id,text_sha256=excluded.text_sha256,status=excluded.status,review_status=excluded.review_status,voice_character=excluded.voice_character,audio_path=excluded.audio_path,audio_sha256=excluded.audio_sha256,attempts=excluded.attempts,payload=excluded.payload WHERE items.payload<>excluded.payload",
@@ -866,14 +1010,14 @@ def write_state(
     controls_unchanged: bool = False,
 ) -> None:
     """Save state; skip controls only when the caller guarantees they are unchanged."""
-    path = _path(path)
-    validate_database_path(path)
     if isinstance(state.get("items"), _SelectedItems):
         if changed_items is None:
             raise ValueError("Selected generation state requires item-level writes")
-    elif not path.exists() and _initialize(path, state):
+    elif not path.expanduser().exists(follow_symlinks=False) and _initialize(
+        _path(path), state
+    ):
         return
-    with _connection(path, write=True) as connection:
+    with _connection(path, write=True, batch=True) as connection:
         _write(connection, state, changed_items, controls_unchanged=controls_unchanged)
 
 

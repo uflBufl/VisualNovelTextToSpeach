@@ -8,6 +8,8 @@ import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from contextvars import copy_context
+from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -53,6 +55,15 @@ def state():
             ]
         },
     }
+
+
+def read_first_batch(path):
+    return database.read_generation_batch(
+        path,
+        selected_queue_ids=frozenset({"one"}),
+        allowed_queue_ids=frozenset({"one", "two"}),
+        include_progress=True,
+    )
 
 
 class GenerationDatabaseTest(unittest.TestCase):
@@ -755,14 +766,163 @@ class GenerationDatabaseTest(unittest.TestCase):
                 else:
                     value["items"]["two"][marker] = None
                 database.write_state(path, value)
-                batch = database.read_generation_batch(
-                    path,
-                    selected_queue_ids=frozenset({"one"}),
-                    allowed_queue_ids=frozenset(value["items"]),
-                    include_progress=True,
-                )
+                batch = read_first_batch(path)
                 self.assertEqual(batch.state, value)
                 self.assertIsNone(batch.initial_progress)
+
+    def test_batch_session_reuses_negative_marker_probe_across_ordinary_writes(self):
+        with TemporaryDirectory() as directory:
+            path = database.state_path(Path(directory))
+            value = state()
+            database.write_state(path, value)
+            with (
+                patch.object(
+                    database,
+                    "_has_publication_markers",
+                    wraps=database._has_publication_markers,
+                ) as probe,
+                database.generation_batch_session(path),
+            ):
+                before = database.snapshot_file(path)
+                self.assertEqual(set(read_first_batch(path).state["items"]), {"one"})
+                value["game"] = "Updated"
+                database.write_state(
+                    path, value, changed_items=(), controls_unchanged=True
+                )
+                self.assertEqual(read_first_batch(path).state["game"], "Updated")
+                value["items"]["one"] = item(attempts=3)
+                database.write_state(path, value, changed_items=("one",))
+                self.assertEqual(
+                    read_first_batch(path).state["items"], {"one": item(attempts=3)}
+                )
+                probe.assert_called_once()
+                self.assertEqual(database.read_snapshot(before), state())
+                self.assertEqual(
+                    database.read_snapshot(database.snapshot_file(path)), value
+                )
+
+    def test_batch_session_detects_new_markers_on_unselected_items(self):
+        markers = ("config_rebase", "terminal_conflict_resolution")
+        writers = ("local", "external", "external_then_local")
+        for marker, writer in product(markers, writers):
+            with (
+                self.subTest(marker=marker, writer=writer),
+                TemporaryDirectory() as root,
+            ):
+                path = database.state_path(Path(root))
+                value = state()
+                database.write_state(path, value)
+                with database.generation_batch_session(path):
+                    selected = read_first_batch(path).state
+                    self.assertEqual(set(selected["items"]), {"one"})
+                    value["items"]["two"][marker] = None
+                    if writer == "local":
+                        database.write_state(path, value, changed_items=("two",))
+                    else:
+                        with closing(sqlite3.connect(path)) as connection, connection:
+                            connection.execute(
+                                "UPDATE items SET payload=? WHERE queue_id='two'",
+                                (json.dumps(value["items"]["two"]),),
+                            )
+                        if writer == "external_then_local":
+                            database.write_state(path, selected, changed_items=())
+                    batch = read_first_batch(path)
+                    self.assertEqual(batch.state, value)
+                    self.assertIsNone(batch.initial_progress)
+
+    def test_batch_session_detects_external_commit_even_with_unchanged_file_stats(self):
+        with TemporaryDirectory() as directory:
+            path = database.state_path(Path(directory))
+            value = state()
+            database.write_state(path, value)
+            with (
+                database.generation_batch_session(path),
+                patch.object(database._BatchSession, "matches", return_value=True),
+            ):
+                self.assertEqual(list(read_first_batch(path).state["items"]), ["one"])
+                with closing(sqlite3.connect(path)) as connection, connection:
+                    connection.execute(
+                        "UPDATE items SET payload=json_set(payload,'$.config_rebase',NULL) "
+                        "WHERE queue_id='two'"
+                    )
+                value["items"]["two"]["config_rebase"] = None
+                self.assertEqual(read_first_batch(path).state, value)
+
+    def test_batch_session_accepts_only_full_reads_as_evidence_of_absence(self):
+        with TemporaryDirectory() as directory:
+            path = database.state_path(Path(directory))
+            value = state()
+            value["items"]["two"]["config_rebase"] = None
+            database.write_state(path, value)
+            with database.generation_batch_session(path):
+                subset = database.read_state(
+                    path, selected_queue_ids=frozenset({"one"})
+                )
+                self.assertEqual(list(subset["items"]), ["one"])
+                self.assertEqual(read_first_batch(path).state, value)
+
+    def test_closed_batch_session_cannot_reopen_from_a_copied_context(self):
+        with TemporaryDirectory() as directory:
+            path = database.state_path(Path(directory))
+            database.write_state(path, state())
+            with database.generation_batch_session(path):
+                context = copy_context()
+                read_first_batch(path)
+            with patch.object(
+                database,
+                "_has_publication_markers",
+                wraps=database._has_publication_markers,
+            ) as probe:
+                context.run(read_first_batch, path)
+                context.run(read_first_batch, path)
+                self.assertEqual(probe.call_count, 2)
+
+    @unittest.skipUnless(os.name == "posix", "uses POSIX change time")
+    def test_batch_session_reopens_after_in_place_restore_with_same_header(self):
+        with TemporaryDirectory() as directory:
+            path = database.state_path(Path(directory))
+            database.write_state(path, state())
+            replacement = path.with_name("replacement.sqlite3")
+            value = state()
+            value["items"]["two"]["config_rebase"] = None
+            database.write_state(replacement, value)
+            before = path.stat()
+            payload = replacement.read_bytes()
+            self.assertEqual(before.st_size, len(payload))
+            self.assertEqual(path.read_bytes()[:100], payload[:100])
+            with database.generation_batch_session(path):
+                self.assertEqual(list(read_first_batch(path).state["items"]), ["one"])
+                path.write_bytes(payload)
+                os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+                self.assertEqual(read_first_batch(path).state, value)
+
+    def test_batch_session_keeps_committed_marker_after_rollback(self):
+        with TemporaryDirectory() as directory:
+            path = database.state_path(Path(directory))
+            value = state()
+            value["items"]["two"]["config_rebase"] = None
+            database.write_state(path, value)
+            with database.generation_batch_session(path):
+                self.assertEqual(read_first_batch(path).state, value)
+                invalid = state()
+                invalid["items"]["one"]["status"] = "invalid"
+                with self.assertRaisesRegex(ValueError, "item status"):
+                    database.write_state(path, invalid, changed_items=("two", "one"))
+                self.assertEqual(read_first_batch(path).state, value)
+
+    @unittest.skipUnless(os.name == "posix", "replaces an open database")
+    def test_batch_session_detects_replacement_with_same_revision(self):
+        with TemporaryDirectory() as directory:
+            path = database.state_path(Path(directory))
+            database.write_state(path, state())
+            replacement = path.with_name("replacement.sqlite3")
+            value = state()
+            value["items"]["two"]["config_rebase"] = None
+            database.write_state(replacement, value)
+            with database.generation_batch_session(path):
+                self.assertEqual(set(read_first_batch(path).state["items"]), {"one"})
+                replacement.replace(path)
+                self.assertEqual(read_first_batch(path).state, value)
 
     def test_generation_batch_without_observer_still_accounts_for_other_failures(self):
         with TemporaryDirectory() as directory:
