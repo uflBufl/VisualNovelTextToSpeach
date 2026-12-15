@@ -110,7 +110,7 @@ class SettingsTest(unittest.TestCase):
     @patch("sys.platform", "win32")
     @patch("platform.machine", lambda: "AMD64")
     def test_windows_fish_migrates_both_preferences_and_roundtrips_q8(self):
-        from vntts.pregeneration_voices import resolve_pregeneration_settings
+        from vntts.pregeneration.jobs.voices import resolve_pregeneration_settings
         from vntts.speech.backends.fish.model import (
             MODEL_4BIT_REPO,
             MODEL_GGUF,
@@ -824,7 +824,7 @@ class SettingsTest(unittest.TestCase):
         )
         self.assertEqual(warnings, [])
 
-    @patch("vntts.pregeneration_voices.pocket_model_ready", lambda: True)
+    @patch("vntts.pregeneration.jobs.voices.pocket_model_ready", lambda: True)
     def test_settings_round_trip_as_json(self):
         with TemporaryDirectory() as temporary_directory:
             path = Path(temporary_directory) / "settings.json"

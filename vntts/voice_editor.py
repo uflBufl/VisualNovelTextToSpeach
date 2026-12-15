@@ -16,7 +16,7 @@ from vntts.settings import AppSettings, AppSettingsChanges, user_preferences
 if TYPE_CHECKING:
     from vntts.app import TrayApplication
     from vntts.game_narrator_ui import GameNarratorDialog
-    from vntts.pregeneration_ui import OfflineAudioPreparationDialog
+    from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog
 
 
 @dataclass

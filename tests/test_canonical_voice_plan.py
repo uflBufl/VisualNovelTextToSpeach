@@ -16,8 +16,8 @@ from vntts.authoring.source_reference_bindings import (
     SOURCE_REFERENCE_BINDINGS_FIELD,
     queue_voice_overrides_sha256,
 )
-from vntts.pregeneration_setup import PregenerationJobStore, inspect_story_index
-from vntts.pregeneration_voices import (
+from vntts.pregeneration.jobs.setup import PregenerationJobStore, inspect_story_index
+from vntts.pregeneration.jobs.voices import (
     VoiceDecisionStore,
     VoicePlanStore,
 )

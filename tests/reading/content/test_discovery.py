@@ -32,7 +32,7 @@ from vntts.generated_audio import (
     LiveTTSRoute,
 )
 from vntts.path_safety import read_regular_bytes
-from vntts.pregeneration_setup import (
+from vntts.pregeneration.jobs.setup import (
     PregenerationJobStore,
     inspect_story_index,
     open_reading_catalog,
@@ -265,9 +265,9 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             pack, *_ = write_synthetic_game_pack(root / "assets")
             store, _copies = self.store_with_pack_copies(root, pack)
             with (
-                patch("vntts.pregeneration_setup.story_catalog_minimum_bytes", 0),
+                patch("vntts.pregeneration.jobs.setup.story_catalog_minimum_bytes", 0),
                 patch(
-                    "vntts.pregeneration_setup.get_local_data_directory",
+                    "vntts.pregeneration.jobs.setup.get_local_data_directory",
                     return_value=root,
                 ),
                 patch(
@@ -357,7 +357,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             pack, line_id, _, text_hash, _ = write_synthetic_game_pack(Path(temporary))
             with (
                 patch(
-                    "vntts.pregeneration_setup.load_story_index_snapshot",
+                    "vntts.pregeneration.jobs.setup.load_story_index_snapshot",
                     wraps=load_story_index_snapshot,
                 ) as parse,
                 patch(
@@ -641,9 +641,9 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             self.assertTrue(partial.source_audio_authoritative)
             self.assertFalse(partial.has_original_speech)
             with (
-                patch("vntts.pregeneration_setup.story_catalog_minimum_bytes", 0),
+                patch("vntts.pregeneration.jobs.setup.story_catalog_minimum_bytes", 0),
                 patch(
-                    "vntts.pregeneration_setup._story_catalog_path",
+                    "vntts.pregeneration.jobs.setup._story_catalog_path",
                     return_value=root / "catalog.sqlite3",
                 ),
             ):
@@ -1551,9 +1551,9 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             root = Path(temporary)
             pack, *_ = write_synthetic_game_pack(root)
             with (
-                patch("vntts.pregeneration_setup.story_catalog_minimum_bytes", 0),
+                patch("vntts.pregeneration.jobs.setup.story_catalog_minimum_bytes", 0),
                 patch(
-                    "vntts.pregeneration_setup.get_local_data_directory",
+                    "vntts.pregeneration.jobs.setup.get_local_data_directory",
                     return_value=root,
                 ),
             ):

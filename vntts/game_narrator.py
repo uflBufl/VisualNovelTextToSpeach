@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from vntts.document_identity import file_sha256, is_sha256
-from vntts.pregeneration_voices import (
+from vntts.pregeneration.jobs.voices import (
     Cancellation,
     VoiceCandidate,
     VoiceCatalog,

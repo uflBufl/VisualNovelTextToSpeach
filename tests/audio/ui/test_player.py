@@ -6,7 +6,7 @@ import numpy as np
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, QUrl
 from PySide6.QtWidgets import QApplication, QWidget
 
-from tests.pregeneration_fixtures import clean_wav_bytes
+from tests.pregeneration.job_fixtures import clean_wav_bytes
 from vntts import support
 from vntts.audio.clips import (
     PcmClip,

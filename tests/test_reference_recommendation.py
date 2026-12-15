@@ -1,7 +1,7 @@
 import unittest
 from dataclasses import replace
 
-from vntts.pregeneration_voices import VoiceCandidate
+from vntts.pregeneration.jobs.voices import VoiceCandidate
 from vntts.preview_content_advisor import PreviewContentCheck
 from vntts.reference_recommendation import recommended_reference
 from vntts.speech.content_advice import assess_speech_content

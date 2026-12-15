@@ -11,10 +11,10 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QIcon, QPalette
 from PySide6.QtWidgets import QApplication, QWidget
 
-from tests.pregeneration_fixtures import ambiguous_fixture
+from tests.pregeneration.job_fixtures import ambiguous_fixture
 from tests.qt_task_fixtures import ManualThreadPool
 from vntts.action_icons import action_icon
-from vntts.pregeneration_audition_ui import ReferenceColumn, VoiceAuditionPanel
+from vntts.pregeneration.ui.audition import ReferenceColumn, VoiceAuditionPanel
 
 
 class VoiceReferencePaletteTest(unittest.TestCase):

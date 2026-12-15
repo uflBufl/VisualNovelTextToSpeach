@@ -71,20 +71,7 @@ from vntts.game_narrator import (
 from vntts.inline_notice import InlineNotice
 from vntts.model_download_ui import ModelSetup
 from vntts.pocket_setup_ui import PocketSetupControl
-from vntts.pregeneration_audition import (
-    COMPARISON_PREVIEW_TEXT,
-    VoiceAuditionPreviewService,
-)
-from vntts.pregeneration_audition_queue import (
-    VoiceAuditionCoordinator,
-    VoiceAuditionSession,
-)
-from vntts.pregeneration_audition_ui import (
-    RecordingIdentity,
-    VoiceAuditionPanel,
-    VoiceAuditionUIError,
-)
-from vntts.pregeneration_voices import (
+from vntts.pregeneration.jobs.voices import (
     Cancellation,
     PregenerationVoiceError,
     VoiceCandidate,
@@ -94,6 +81,19 @@ from vntts.pregeneration_voices import (
     pregeneration_narrator_source_id,
     resolve_pregeneration_settings,
     voice_catalog_for_manifest,
+)
+from vntts.pregeneration.playback.audition import (
+    COMPARISON_PREVIEW_TEXT,
+    VoiceAuditionPreviewService,
+)
+from vntts.pregeneration.playback.coordinator import (
+    VoiceAuditionCoordinator,
+    VoiceAuditionSession,
+)
+from vntts.pregeneration.ui.audition import (
+    RecordingIdentity,
+    VoiceAuditionPanel,
+    VoiceAuditionUIError,
 )
 from vntts.reference_transcripts import (
     TRANSCRIPT_BACKENDS,

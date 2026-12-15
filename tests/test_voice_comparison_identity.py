@@ -11,12 +11,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from tests.pregeneration_fixtures import (  # noqa: E402
+from tests.pregeneration.job_fixtures import (  # noqa: E402
     ambiguous_fixture,
     clean_wav_bytes,
 )
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
-from vntts.pregeneration_audition_ui import VoiceAuditionPanel  # noqa: E402
+from vntts.pregeneration.ui.audition import VoiceAuditionPanel  # noqa: E402
 from vntts.speech.backends.fish.model import (  # noqa: E402
     MODEL_GGUF,
     MODEL_GGUF_IDENTITY,

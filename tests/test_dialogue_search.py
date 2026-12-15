@@ -14,7 +14,7 @@ from vntts.dialogue_search import (
     MemoryDialogueStore,
     text_projection,
 )
-from vntts.pregeneration_setup import (
+from vntts.pregeneration.jobs.setup import (
     _cached_story_index_document,
     open_reading_catalog,
 )
@@ -67,9 +67,9 @@ class IndexedDialogueSearchTests(unittest.TestCase):
             [{**row, "sequence": index} for index, row in enumerate(rows, 1)],
         )
         with (
-            patch("vntts.pregeneration_setup.story_catalog_minimum_bytes", 0),
+            patch("vntts.pregeneration.jobs.setup.story_catalog_minimum_bytes", 0),
             patch(
-                "vntts.pregeneration_setup._story_catalog_path",
+                "vntts.pregeneration.jobs.setup._story_catalog_path",
                 side_effect=lambda checksum, evidence: (
                     self.root / "cache" / f"{checksum}-{evidence}.sqlite3"
                 ),

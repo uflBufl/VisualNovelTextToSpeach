@@ -7,7 +7,9 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from unittest.mock import Mock, call, patch
 
-from vntts import game_content_importer, pregeneration_generation
+from vntts import game_content_importer
+from vntts.pregeneration.contract import OfflineGenerationCancelled
+from vntts.pregeneration.jobs import generation
 from vntts.reading.sequence import prepare as prepared_sequence
 from vntts.speech.errors import TTSSynthesisError
 from vntts.speech.runtime import preparation as runtime_preparation
@@ -49,13 +51,11 @@ class TerminateProcessTest(unittest.TestCase):
                     ),
                 ),
                 (
-                    pregeneration_generation,
-                    pregeneration_generation.OfflineGenerationCancelled,
-                    lambda factory, event: (
-                        pregeneration_generation.OfflineGenerationWorker(
-                            popen_factory=factory
-                        )._run_subprocess(["publisher"], event)
-                    ),
+                    generation,
+                    OfflineGenerationCancelled,
+                    lambda factory, event: generation.OfflineGenerationWorker(
+                        popen_factory=factory
+                    )._run_subprocess(["publisher"], event),
                 ),
             )
             for module, error_type, run in cases:
@@ -117,9 +117,7 @@ class TerminateProcessTest(unittest.TestCase):
                 installation_file=Path(directory) / "installation.json",
                 popen_factory=factory,
             )
-            worker = pregeneration_generation.OfflineGenerationWorker(
-                popen_factory=factory
-            )
+            worker = generation.OfflineGenerationWorker(popen_factory=factory)
             runners = (
                 (
                     prepared_sequence,
@@ -132,8 +130,8 @@ class TerminateProcessTest(unittest.TestCase):
                     lambda event: importer._run(["publisher"], event),
                 ),
                 (
-                    pregeneration_generation,
-                    pregeneration_generation.OfflineGenerationCancelled,
+                    generation,
+                    OfflineGenerationCancelled,
                     lambda event: worker._run_subprocess(["publisher"], event),
                 ),
                 (

@@ -48,7 +48,7 @@ from tests.pocket_model_fixtures import (
     pocket_model_readiness,
     public_pocket_model_readiness,
 )
-from tests.pregeneration_fixtures import (  # noqa: E402
+from tests.pregeneration.job_fixtures import (  # noqa: E402
     ambiguous_fixture,
     fixture,
 )
@@ -113,18 +113,18 @@ from vntts.ocr.result import OCRResult  # noqa: E402
 from vntts.ocr.ui.corrections import OCRCorrectionsDialog  # noqa: E402
 from vntts.onboarding import DiagnosticResult  # noqa: E402
 from vntts.onboarding_ui import OnboardingWizard, ReadingTestPhase  # noqa: E402
-from vntts.pregeneration_audition import VoiceAuditionCancelled  # noqa: E402
-from vntts.pregeneration_audition_ui import VoiceAuditionPanel  # noqa: E402
-from vntts.pregeneration_failures import PreparationFailure  # noqa: E402
-from vntts.pregeneration_failures_ui import PreparationFailuresPanel  # noqa: E402
-from vntts.pregeneration_pack import (  # noqa: E402
+from vntts.pregeneration.jobs.failures import PreparationFailure  # noqa: E402
+from vntts.pregeneration.jobs.pack import (  # noqa: E402
     OfflinePackPublisher,
     OfflinePackResult,
 )
-from vntts.pregeneration_setup import ContentDiscovery, GameContent  # noqa: E402
-from vntts.pregeneration_ui import OfflineAudioPreparationDialog  # noqa: E402
-from vntts.pregeneration_voices import resolve_pregeneration_settings  # noqa: E402
-from vntts.preparation_state import PreparationStage  # noqa: E402
+from vntts.pregeneration.jobs.setup import ContentDiscovery, GameContent  # noqa: E402
+from vntts.pregeneration.jobs.voices import resolve_pregeneration_settings  # noqa: E402
+from vntts.pregeneration.playback.audition import VoiceAuditionCancelled  # noqa: E402
+from vntts.pregeneration.state import PreparationStage  # noqa: E402
+from vntts.pregeneration.ui.audition import VoiceAuditionPanel  # noqa: E402
+from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog  # noqa: E402
+from vntts.pregeneration.ui.failures import PreparationFailuresPanel  # noqa: E402
 from vntts.profiles import GameProfileStore  # noqa: E402
 from vntts.reading.live import LiveDialogReader, ScreenObservation  # noqa: E402
 from vntts.reading.sequence.status import SequenceUnavailableReason  # noqa: E402
@@ -176,7 +176,9 @@ class TrayApplicationTest(unittest.TestCase):
         self.enterContext(pocket_model_readiness(False))
         self.enterContext(public_pocket_model_readiness())
         self.preview_warmup = self.enterContext(
-            patch("vntts.pregeneration_audition.VoiceAuditionPreviewService.warmup")
+            patch(
+                "vntts.pregeneration.playback.audition.VoiceAuditionPreviewService.warmup"
+            )
         )
         self.audio_runtime_check = self.enterContext(
             patch("vntts.app.check_audio_runtime")
@@ -3078,7 +3080,7 @@ class TrayApplicationTest(unittest.TestCase):
             tray.shutdown()
 
     def test_old_saved_story_selection_cannot_pin_another_story_after_restart(self):
-        from tests.test_pregeneration_pack import game_fixture
+        from tests.pregeneration.jobs.test_pack import game_fixture
         from vntts.reading.content.discovery import (
             PreparedAudioSnapshot,
             discover_prepared_audio,
@@ -15389,7 +15391,7 @@ class TrayApplicationTest(unittest.TestCase):
     def test_explicit_pack_preserves_manual_recovery_and_rejects_auto_advance(
         self,
     ):
-        from tests.test_pregeneration_pack import game_fixture, linear_plan
+        from tests.pregeneration.jobs.test_pack import game_fixture, linear_plan
 
         with TemporaryDirectory() as directory:
             root = Path(directory)

@@ -298,7 +298,7 @@ class UiCatalogTest(unittest.TestCase):
             _catalog_generation_input,
             _catalog_offline_content,
         )
-        from vntts.pregeneration_setup import (
+        from vntts.pregeneration.jobs.setup import (
             PregenerationJobStore,
             load_verified_story_index_document,
         )

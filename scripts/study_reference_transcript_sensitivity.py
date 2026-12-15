@@ -34,7 +34,7 @@ from typing import Any, cast
 from vntts.cli import cli_error, print_json
 from vntts.document_identity import sha256_file
 from vntts.path_safety import read_regular_bytes
-from vntts.pregeneration_voices import (
+from vntts.pregeneration.jobs.voices import (
     STORY_LINE_ROUTE,
     validated_player_voice_candidates,
 )

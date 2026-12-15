@@ -114,14 +114,12 @@ class CiUnitTestRunnerTest(unittest.TestCase):
     def test_catalog_and_pregeneration_shards_preserve_every_exact_test_once(self):
         values = (
             "tests.test_settings.SettingsTest.test_value",
-            "tests.test_self_service_pregeneration.JourneyTest.test_first",
-            "tests.test_self_service_pregeneration.JourneyTest.test_last",
+            "tests.pregeneration.ui.test_dialog.JourneyTest.test_first",
+            "tests.pregeneration.ui.test_dialog.JourneyTest.test_last",
             "tests.test_ui_catalog.CatalogTest.test_render",
             "tests.test_ui_catalog_schema.SchemaTest.test_field",
         )
-        prep, remaining = _isolate_module(
-            values, "tests.test_self_service_pregeneration"
-        )
+        prep, remaining = _isolate_module(values, "tests.pregeneration.ui.test_dialog")
         catalog, remaining = _isolate_module(remaining, "tests.test_ui_catalog")
         self.assertEqual(prep, values[1:3])
         self.assertEqual(catalog, values[3:4])
@@ -187,7 +185,7 @@ class CiUnitTestRunnerTest(unittest.TestCase):
             "tests.test_app.AppTest.test_ui",
             "tests.test_asset_ui.AssetTest.test_ui",
             "tests.ocr.test_review.OcrTest.test_ui",
-            "tests.test_self_service_pregeneration.JourneyTest.test_ui",
+            "tests.pregeneration.ui.test_dialog.JourneyTest.test_ui",
             "tests.test_settings.SettingsTest.test_value",
         )
         for system in ("Darwin", "Windows", "Linux"):
@@ -208,7 +206,7 @@ class CiUnitTestRunnerTest(unittest.TestCase):
             ):
                 self.assertEqual(
                     _run_sharded_full_discovery(
-                        system, ["tests.test_self_service_pregeneration"]
+                        system, ["tests.pregeneration.ui.test_dialog"]
                     ),
                     0,
                 )

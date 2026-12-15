@@ -5,21 +5,23 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from tests.pocket_model_fixtures import pocket_model_readiness
-from tests.pregeneration_fixtures import clean_wav_bytes
+from tests.pregeneration.job_fixtures import clean_wav_bytes
 from tests.story_fixtures import write_content
 from tests.voice_manifest_fixtures import write_player_candidate_manifest
 from vntts.document_identity import sha256_file
-from vntts.pregeneration_audition import (
+from vntts.pregeneration.jobs.queue import PregenerationInputStore
+from vntts.pregeneration.jobs.setup import PregenerationJobStore, inspect_story_index
+from vntts.pregeneration.jobs.voices import VoiceDecisionStore, VoicePlanStore
+from vntts.pregeneration.playback.audition import (
     COMPARISON_PREVIEW_TEXT,
     VoiceAuditionPreview,
     preview_identity,
 )
-from vntts.pregeneration_queue import PregenerationInputStore
-from vntts.pregeneration_setup import PregenerationJobStore, inspect_story_index
-from vntts.pregeneration_voices import VoiceDecisionStore, VoicePlanStore
+from vntts.pregeneration.playback.reference_qualification import (
+    qualify_story_references,
+)
 from vntts.preview_content_advisor import PreviewContentAdvisor
 from vntts.settings import AppSettings
-from vntts.story_reference_qualification import qualify_story_references
 from vntts.voice_library import VoiceLibrary, VoiceLibraryError
 from vntts.voices import (
     CharacterVoiceRegistry,
@@ -171,7 +173,7 @@ class ReferenceRecommendationPlanningTest(unittest.TestCase):
             self.baseline.source_id,
         )
         inputs = PregenerationInputStore(self.jobs)
-        with patch("vntts.pregeneration_voices._REFERENCE_POLICY", "old-policy"):
+        with patch("vntts.pregeneration.jobs.voices._REFERENCE_POLICY", "old-policy"):
             initial = self._plan(library=library)
             prepared = inputs.materialize(self.job, initial)
             old_binding = library.binding("Rhiannon")

@@ -266,7 +266,7 @@ def _references_in_jobs(root: Path, jobs: Path) -> set[str] | None:
 
 
 def _references_in_catalog(root: Path, jobs: Path) -> set[str] | None:
-    from vntts.preparation_catalog import PreparationCatalog
+    from vntts.pregeneration.jobs.catalog import PreparationCatalog
 
     references: set[str] = set()
     try:

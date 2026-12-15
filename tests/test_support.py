@@ -1897,8 +1897,8 @@ class GenerationStallLogTest(unittest.TestCase):
                     "worker": True,
                     "frames": [
                         {
-                            "module": "tests.test_generation_stall",
-                            "file": "tests/test_generation_stall.py",
+                            "module": "tests.pregeneration.jobs.test_stall",
+                            "file": "tests/pregeneration/jobs/test_stall.py",
                             "function": "blocked_worker",
                             "line": 42,
                         }

@@ -65,7 +65,7 @@ from vntts.path_safety import (
     read_regular_bytes,
     read_regular_text,
 )
-from vntts.pregeneration_setup import (
+from vntts.pregeneration.jobs.setup import (
     GameContent,
     PregenerationJob,
     PregenerationSetupError,
@@ -103,7 +103,7 @@ from vntts.voices import (
 
 if TYPE_CHECKING:
     from vntts.game_voice_inventory import GameVoiceReferenceSession
-    from vntts.pregeneration_voices import VoiceCatalog
+    from vntts.pregeneration.jobs.voices import VoiceCatalog
 
 
 class GameContentImportError(PregenerationSetupError):
@@ -762,7 +762,7 @@ class Reverse1999GameImporter:
         speech_backend: str = "",
     ) -> CoveringVoiceCatalog | None:
         """Reuse only an existing, complete extractor result for a larger selection."""
-        from vntts.pregeneration_voices import PregenerationVoiceError
+        from vntts.pregeneration.jobs.voices import PregenerationVoiceError
 
         command = self.command()
         indexes = self.output_root.resolve() / "reverse1999"
@@ -2176,7 +2176,7 @@ def _covering_voice_catalog(
     from r1999extractor.player_voice_cache import CANDIDATE_ADMISSION_POLICY_VERSION
     from r1999extractor.story_voice_candidates import REPORT_SCHEMA, REPORT_VERSION
 
-    from vntts.pregeneration_voices import validated_player_voice_catalog
+    from vntts.pregeneration.jobs.voices import validated_player_voice_catalog
 
     catalog, variants = validated_player_voice_catalog(
         manifest, speech_backend=backend, verify_audio=False

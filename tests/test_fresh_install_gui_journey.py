@@ -22,7 +22,7 @@ from tests.pocket_model_fixtures import (
     pocket_model_readiness,
     public_pocket_model_readiness,
 )
-from tests.pregeneration_fixtures import (  # noqa: E402
+from tests.pregeneration.job_fixtures import (  # noqa: E402
     InProcessPocketGenerator,
 )
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
@@ -38,18 +38,18 @@ from vntts.generated_audio import (  # noqa: E402
 from vntts.huggingface_assets import SnapshotSize  # noqa: E402
 from vntts.ocr.regions import DialogRegion  # noqa: E402
 from vntts.onboarding_ui import OnboardingWizard  # noqa: E402
-from vntts.pregeneration_queue import PregenerationInputStore  # noqa: E402
-from vntts.pregeneration_recovery import OfflineRecoveryWorker  # noqa: E402
-from vntts.pregeneration_setup import (  # noqa: E402
+from vntts.pregeneration.jobs.queue import PregenerationInputStore  # noqa: E402
+from vntts.pregeneration.jobs.recovery import OfflineRecoveryWorker  # noqa: E402
+from vntts.pregeneration.jobs.setup import (  # noqa: E402
     ContentDiscovery,
     PregenerationJobStore,
     inspect_story_index,
 )
-from vntts.pregeneration_ui import OfflineAudioPreparationDialog  # noqa: E402
-from vntts.pregeneration_voices import (  # noqa: E402
+from vntts.pregeneration.jobs.voices import (  # noqa: E402
     VoiceDecisionStore,
     VoicePlanStore,
 )
+from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog  # noqa: E402
 from vntts.reading.content.discovery import discover_prepared_audio  # noqa: E402
 from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
 from vntts.settings import AppSettings, load_app_settings  # noqa: E402
@@ -478,7 +478,7 @@ def _second_process(root):
         with (
             patch.object(tray.tray, "show"),
             patch(
-                "vntts.pregeneration_ui.Reverse1999GameImporter",
+                "vntts.pregeneration.ui.dialog.Reverse1999GameImporter",
                 return_value=forbidden_importer,
             ),
         ):

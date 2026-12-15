@@ -65,7 +65,7 @@ from vntts.json_types import has_schema_version as _has_exact_schema_version
 from vntts.json_types import is_json_object
 from vntts.numeric_values import optional_finite_number
 from vntts.path_safety import read_regular_bytes
-from vntts.pregeneration_contract import (
+from vntts.pregeneration.contract import (
     AUTOMATIC_RECOVERY_LIVE_FALLBACK_ACTIONS,
     TERMINAL_LINE_FAILURE_KINDS,
     is_terminal_line_failure,

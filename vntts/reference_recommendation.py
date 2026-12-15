@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping, Sequence
 
-from vntts.pregeneration_voices import VoiceCandidate
+from vntts.pregeneration.jobs.voices import VoiceCandidate
 from vntts.preview_content_advisor import PreviewContentAdvisor, PreviewContentCheck
 
 
@@ -22,7 +22,10 @@ def cached_reference_checks(
     advisor = advisor or PreviewContentAdvisor()
     if not (advisor.root / "content-advice").is_dir():
         return {}
-    from vntts.pregeneration_audition import VoiceAuditionError, preview_identity
+    from vntts.pregeneration.playback.audition import (
+        VoiceAuditionError,
+        preview_identity,
+    )
 
     checks = {}
     for candidate in candidates:

@@ -13,7 +13,7 @@ from vntts_artifacts.story_index import write_story_index_document
 from tests.test_source_audio_semantics import publish_semantic_story, semantic_story
 from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.game_content_importer import Reverse1999GameImporter
-from vntts.pregeneration_setup import PregenerationJobStore, inspect_story_index
+from vntts.pregeneration.jobs.setup import PregenerationJobStore, inspect_story_index
 from vntts.source_audio_semantics import (
     SourceAudioSemanticEvidenceError,
     load_source_audio_semantic_evidence,

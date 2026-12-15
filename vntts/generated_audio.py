@@ -67,7 +67,7 @@ from vntts.dialog import is_symbol_only_text
 from vntts.document_identity import canonical_document_sha256, is_lowercase_sha256
 from vntts.json_types import has_schema_version
 from vntts.path_safety import read_regular_bytes
-from vntts.pregeneration_contract import (
+from vntts.pregeneration.contract import (
     AUTOMATIC_RECOVERY_LIVE_FALLBACK_ACTIONS,
     is_terminal_line_failure,
 )

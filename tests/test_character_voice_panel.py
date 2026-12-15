@@ -15,7 +15,7 @@ from PySide6.QtCore import QCoreApplication  # noqa: E402
 from PySide6.QtGui import QInputMethodEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from tests.pregeneration_fixtures import (  # noqa: E402
+from tests.pregeneration.job_fixtures import (  # noqa: E402
     ambiguous_fixture,
     clean_wav_bytes,
 )
@@ -23,8 +23,8 @@ from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from vntts.audio.clips import PcmClip, PlaybackSnapshot  # noqa: E402
 from vntts.audio.ui.player import QtPcmPlayer  # noqa: E402
 from vntts.document_identity import sha256_file  # noqa: E402
-from vntts.pregeneration_audition import VoiceAuditionReference  # noqa: E402
-from vntts.pregeneration_audition_ui import (  # noqa: E402
+from vntts.pregeneration.playback.audition import VoiceAuditionReference  # noqa: E402
+from vntts.pregeneration.ui.audition import (  # noqa: E402
     ReferenceColumn,
     VoiceAuditionPanel,
 )

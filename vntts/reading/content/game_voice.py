@@ -86,7 +86,7 @@ class LiveGameVoiceReferences:
     def _prepare(
         self, character: str, cancellation: Cancellation | None
     ) -> CharacterVoice | None:
-        from vntts.pregeneration_voices import (
+        from vntts.pregeneration.jobs.voices import (
             STORY_LINE_ROUTE,
             automatic_voice_reference_is_eligible,
         )

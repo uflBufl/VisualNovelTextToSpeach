@@ -123,7 +123,7 @@ from vntts.ocr.worker import (
     recognize_dialogue_band,
     recognize_native_dialogue,
 )
-from vntts.pregeneration_setup import PregenerationJobStore
+from vntts.pregeneration.jobs.setup import PregenerationJobStore
 from vntts.profiles import GameProfileStore, resolve_story_region
 from vntts.reading.auto_advance import DialogueAdvancer
 from vntts.reading.auto_advance_policy import (

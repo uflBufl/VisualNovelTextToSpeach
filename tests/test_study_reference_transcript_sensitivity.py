@@ -16,7 +16,7 @@ from scripts.study_reference_transcript_sensitivity import (
     transcript_discrepancy,
 )
 from tests.voice_manifest_fixtures import write_player_candidate_manifest
-from vntts.pregeneration_voices import PLAYER_VOICE_CANDIDATES_FIELD
+from vntts.pregeneration.jobs.voices import PLAYER_VOICE_CANDIDATES_FIELD
 
 
 class TranscriptSensitivityTest(unittest.TestCase):

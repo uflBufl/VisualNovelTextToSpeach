@@ -7,13 +7,13 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from tests.pregeneration_fixtures import ambiguous_fixture
+from tests.pregeneration.job_fixtures import ambiguous_fixture
 from vntts.authoring.failure_repair import FailureRepairPolicy
 from vntts.authoring.missing_voice_policy import MissingVoicePolicy
 from vntts.authoring.workspace_creation import _resume_run_config
-from vntts.pregeneration_audition import BackendConfig, preview_identity
-from vntts.pregeneration_queue import _generation_controls_match
-from vntts.pregeneration_voices import VoiceCandidate, _synthesis_controls
+from vntts.pregeneration.jobs.queue import _generation_controls_match
+from vntts.pregeneration.jobs.voices import VoiceCandidate, _synthesis_controls
+from vntts.pregeneration.playback.audition import BackendConfig, preview_identity
 from vntts.settings import AppSettings
 from vntts.speech.backends.fish.backend import FishTTSVoiceRouterBackend
 from vntts.speech.backends.fish.model import (

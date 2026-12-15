@@ -12,8 +12,8 @@ from tests.voice_manifest_fixtures import (
     write_player_candidate_manifest,
 )
 from vntts.document_identity import sha256_file
-from vntts.pregeneration_setup import PregenerationJobStore, inspect_story_index
-from vntts.pregeneration_voices import (
+from vntts.pregeneration.jobs.setup import PregenerationJobStore, inspect_story_index
+from vntts.pregeneration.jobs.voices import (
     PLAYER_VOICE_CANDIDATES_FIELD,
     PregenerationVoiceError,
     ReferenceRanking,
@@ -158,7 +158,7 @@ class ReferenceTrialPlanningTest(unittest.TestCase):
             with (
                 self.subTest(backend=backend, cloning=cloning),
                 patch(
-                    "vntts.pregeneration_voices.pocket_model_ready",
+                    "vntts.pregeneration.jobs.voices.pocket_model_ready",
                     return_value=cloning,
                 ),
                 patch("vntts.reference_selection.make_reference_selector") as factory,

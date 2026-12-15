@@ -19,13 +19,15 @@ from vntts_artifacts.voice_generation_queue import VoiceGenerationQueue
 
 import vntts.authoring.bulk_generation as bulk
 from tests.bulk_generation_fixtures import SyntheticRenderer, queue_item, write_queue
-from tests.test_pregeneration_generation import generation_inputs
+from tests.pregeneration.jobs.test_generation import generation_inputs
 from vntts.authoring.failure_repair import FailureRepairPolicy
 from vntts.authoring.generation_lease import BulkGenerationError
 from vntts.authoring.generation_state import load_generation_state
 from vntts.generation_database import read_state, write_state
-from vntts.pregeneration_generation import (
+from vntts.pregeneration.contract import (
     OfflineGenerationCancelled,
+)
+from vntts.pregeneration.jobs.generation import (
     OfflineGenerationWorker,
 )
 from vntts.speech.synthesis import SynthesisCompletion
@@ -64,7 +66,7 @@ class SubprocessGenerationCancellationTest(unittest.TestCase):
                 worker = OfflineGenerationWorker(popen_factory=factory)
                 environment = os.environ.copy()
                 with patch(
-                    "vntts.pregeneration_generation.sys",
+                    "vntts.pregeneration.jobs.generation.sys",
                     SimpleNamespace(
                         platform=platform,
                         frozen=frozen,
@@ -388,7 +390,7 @@ run_bulk_generation(sys.argv[1], sys.argv[2], SyntheticRenderer(inspect_state=wa
         try:
             with (
                 patch(
-                    "vntts.pregeneration_generation.capture_generation_cancellation",
+                    "vntts.pregeneration.jobs.generation.capture_generation_cancellation",
                     side_effect=capture,
                 ),
                 self.assertRaises(OfflineGenerationCancelled),

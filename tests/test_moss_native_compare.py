@@ -16,7 +16,7 @@ from unittest.mock import Mock, patch
 from scripts import moss_native_compare as compare
 from scripts import moss_native_pause_probe as probe
 from tests.authoring_fixtures import tree_hashes
-from tests.pregeneration_fixtures import clean_wav_bytes
+from tests.pregeneration.job_fixtures import clean_wav_bytes
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
 from tests.speech.backends.moss.native_fixtures import FakeNativeBackend as _FakeBackend
 from vntts.settings import AppSettings

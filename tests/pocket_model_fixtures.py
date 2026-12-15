@@ -18,9 +18,9 @@ def pocket_model_readiness(ready: bool) -> Iterator[Mock]:
             "model_download_ui",
             "speech.backends.pocket.model",
             "pocket_setup_ui",
-            "pregeneration_audition",
-            "pregeneration_ui",
-            "pregeneration_voices",
+            "pregeneration.playback.audition",
+            "pregeneration.ui.dialog",
+            "pregeneration.jobs.voices",
             "speech.presentation",
         ):
             stack.enter_context(patch(f"vntts.{module}.pocket_model_ready", capability))

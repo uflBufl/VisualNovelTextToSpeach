@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from unittest.mock import Mock, patch
 
-from tests.pregeneration_fixtures import clean_wav_bytes
+from tests.pregeneration.job_fixtures import clean_wav_bytes
 from tests.voice_manifest_fixtures import write_manifest
 from vntts.game_narrator import (
     _preview_plan,
@@ -15,8 +15,8 @@ from vntts.game_narrator import (
     merge_voice_plans,
     narrator_preview_plan,
 )
-from vntts.pregeneration_audition import VoiceAuditionPreviewService
-from vntts.pregeneration_voices import VoiceCandidate, VoiceCatalog
+from vntts.pregeneration.jobs.voices import VoiceCandidate, VoiceCatalog
+from vntts.pregeneration.playback.audition import VoiceAuditionPreviewService
 from vntts.settings import AppSettings
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import CharacterVoiceRegistry

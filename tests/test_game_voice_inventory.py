@@ -13,7 +13,7 @@ from r1999extractor.reverse1999_index import index_version
 from r1999extractor.story_audio import wwise_event_id
 from r1999extractor.story_voice_candidates import BankSnapshot, StoryVoiceCandidateError
 
-from tests.pregeneration_fixtures import clean_wav_bytes
+from tests.pregeneration.job_fixtures import clean_wav_bytes
 from vntts.game_content_importer import Reverse1999GameImporter
 from vntts.game_voice_inventory import GameVoiceReferenceSession
 from vntts.voices import CharacterVoiceRegistry

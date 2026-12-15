@@ -16,7 +16,7 @@ from tests.symlink_support import symlink_or_skip
 from vntts.audio.cache import PersistentAudioCache
 from vntts.audio.store import AudioCatalogError, SharedAudioStore, SharedAudioStoreError
 from vntts.path_safety import open_regular_binary
-from vntts.pregeneration_queue import (
+from vntts.pregeneration.jobs.queue import (
     PregenerationQueueError,
     _normalize_reference_wav,
     _write_effective_voices,
@@ -51,7 +51,7 @@ class SharedReferenceAudioTest(unittest.TestCase):
             source, expected = self.source(root)
             original = source.read_bytes()
             with patch(
-                "vntts.pregeneration_queue._normalize_reference_wav",
+                "vntts.pregeneration.jobs.queue._normalize_reference_wav",
                 wraps=_normalize_reference_wav,
             ) as normalize:
                 first, controls = materialize(root, source, expected, "first")
@@ -145,13 +145,13 @@ from pathlib import Path
 import sys
 from unittest.mock import patch
 from tests.test_shared_reference_audio import materialize
-from vntts.pregeneration_queue import _normalize_reference_wav
+from vntts.pregeneration.jobs.queue import _normalize_reference_wav
 root, source, expected, job = sys.argv[1:]
 def normalize(*args):
     with (Path(root) / "normalizations").open("a") as witness:
         witness.write("normalized\\n")
     _normalize_reference_wav(*args)
-with patch("vntts.pregeneration_queue._normalize_reference_wav", side_effect=normalize):
+with patch("vntts.pregeneration.jobs.queue._normalize_reference_wav", side_effect=normalize):
     materialize(Path(root), Path(source), expected, job)
 """
             processes = [

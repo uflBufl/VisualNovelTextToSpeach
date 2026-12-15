@@ -145,7 +145,7 @@ class CharacterVoice:
         """Resolve an older or audio-only assignment only when it is actually read."""
         if self.reference_transcript is not None or self.pending_subtitles is None:
             return self.reference_transcript
-        from vntts.pregeneration_voices import (
+        from vntts.pregeneration.jobs.voices import (
             VoiceCandidate,
             _reference_duration_seconds,
         )

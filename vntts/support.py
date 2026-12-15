@@ -3675,7 +3675,10 @@ def collect_build_identity() -> SupportDocument:
             "vntts.speech.backends.moss.cpp_backend",
             "MossCppVoiceRouterBackend._generate",
         ),
-        ("vntts.pregeneration_audition", "VoiceAuditionPreviewService.generate"),
+        (
+            "vntts.pregeneration.playback.audition",
+            "VoiceAuditionPreviewService.generate",
+        ),
         ("vntts.native_resources", "NativeResourceSampler._run"),
     ):
         try:

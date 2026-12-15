@@ -40,11 +40,11 @@ if TYPE_CHECKING:
     from vntts.ocr.result import OCRResult
     from vntts.ocr.ui.review import OCRReviewDialog
     from vntts.onboarding_ui import OnboardingWizard
-    from vntts.pregeneration_audition_ui import VoiceAuditionPanel
-    from vntts.pregeneration_queue import PregenerationInput
-    from vntts.pregeneration_setup import GameContent, PregenerationJob
-    from vntts.pregeneration_ui import OfflineAudioPreparationDialog
-    from vntts.pregeneration_voices import VoicePlan
+    from vntts.pregeneration.jobs.queue import PregenerationInput
+    from vntts.pregeneration.jobs.setup import GameContent, PregenerationJob
+    from vntts.pregeneration.jobs.voices import VoicePlan
+    from vntts.pregeneration.ui.audition import VoiceAuditionPanel
+    from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog
     from vntts.support import RuntimeSupportLog
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -54,7 +54,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from tests.pocket_model_fixtures import pocket_model_readiness  # noqa: E402
 from vntts.cleanup import cleanup_on_exit, temporary_directory  # noqa: E402
-from vntts.pregeneration_audition import VoiceAuditionReference  # noqa: E402
+from vntts.pregeneration.playback.audition import VoiceAuditionReference  # noqa: E402
 from vntts.ui_catalog import (  # noqa: E402
     UICatalog,
     _write_catalog,
@@ -1158,7 +1158,7 @@ def _prepare_settings_screenshot(
 def _prepare_offline_preparation_screenshot(
     widget: QWidget, story_id: str, app: QApplication
 ) -> None:
-    from vntts.pregeneration_ui import OfflineAudioPreparationDialog
+    from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog
 
     if story_id.startswith(
         "offline-preparation.voice-overview-compact-"
@@ -1502,7 +1502,7 @@ def _catalog_offline_content(root: Path) -> GameContent:
     from vntts_artifacts.story_index import write_story_index_document
 
     from vntts.document_identity import sha256_file
-    from vntts.pregeneration_setup import GameContent, StorySelection
+    from vntts.pregeneration.jobs.setup import GameContent, StorySelection
 
     story_index = root / "story-index.jsonl"
     chapters = (
@@ -1592,8 +1592,8 @@ def _catalog_generation_input(job: PregenerationJob) -> PregenerationInput:
     from vntts_artifacts.voice_manifest import write_voice_manifest
 
     from vntts.document_identity import canonical_document_sha256, sha256_file
-    from vntts.pregeneration_queue import PregenerationInput
-    from vntts.pregeneration_setup import load_verified_story_index_document
+    from vntts.pregeneration.jobs.queue import PregenerationInput
+    from vntts.pregeneration.jobs.setup import load_verified_story_index_document
 
     source = Path(job.story_index)
     story = load_verified_story_index_document(source, job.story_index_sha256)
@@ -2548,16 +2548,19 @@ def _render_stories(
     from vntts.history_ui import DialogueHistoryDialog
     from vntts.ocr.regions import DialogRegion
     from vntts.onboarding import DiagnosticResult, OnboardingDiagnostics
-    from vntts.pregeneration_generation import OfflineGenerationProgress
-    from vntts.pregeneration_pack import OfflinePackResult, OfflinePreparationChanges
-    from vntts.pregeneration_setup import (
+    from vntts.pregeneration.jobs.generation import OfflineGenerationProgress
+    from vntts.pregeneration.jobs.pack import (
+        OfflinePackResult,
+        OfflinePreparationChanges,
+    )
+    from vntts.pregeneration.jobs.setup import (
         ContentDiscovery,
         GenerationResourceEstimate,
         PregenerationJobStore,
     )
-    from vntts.pregeneration_ui import OfflineAudioPreparationDialog
-    from vntts.pregeneration_voices import VoiceCandidate, VoiceGroup, VoicePlan
-    from vntts.preparation_state import PreparationStage
+    from vntts.pregeneration.jobs.voices import VoiceCandidate, VoiceGroup, VoicePlan
+    from vntts.pregeneration.state import PreparationStage
+    from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog
     from vntts.profiles import GameProfile, GameProfileStore
     from vntts.profiles_ui import GameProfilesDialog
     from vntts.readiness_ui import ReadinessDialog

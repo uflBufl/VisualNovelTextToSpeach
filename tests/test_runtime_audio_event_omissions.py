@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from tests.bulk_generation_fixtures import SyntheticRenderer
-from tests.pregeneration_fixtures import fixture
+from tests.pregeneration.job_fixtures import fixture
 from vntts.authoring.bulk_generation import (
     _generation_progress_event,
     _reconcile_interrupted_attempt,
@@ -19,12 +19,12 @@ from vntts.authoring.generation_state import (
 )
 from vntts.document_identity import sha256_file
 from vntts.generated_audio import GeneratedAudioLibrary
-from vntts.pregeneration_generation import (
+from vntts.pregeneration.jobs.generation import (
     OfflineGenerationWorker,
     _durable_ready_line_ids,
 )
-from vntts.pregeneration_pack import OfflinePackPublisher
-from vntts.pregeneration_queue import (
+from vntts.pregeneration.jobs.pack import OfflinePackPublisher
+from vntts.pregeneration.jobs.queue import (
     PregenerationQueueError,
     _self_service_omission_decisions,
     initialize_audio_event_omissions,
@@ -98,7 +98,7 @@ class RuntimeAudioEventOmissionsTest(unittest.TestCase):
 
             with (
                 patch(
-                    "vntts.pregeneration_queue._self_service_omission_decisions",
+                    "vntts.pregeneration.jobs.queue._self_service_omission_decisions",
                     side_effect=change_queue,
                 ),
                 self.assertRaisesRegex(PregenerationQueueError, "queue changed"),

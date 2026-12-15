@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import vntts.authoring.generation_review as generation_review
-from tests.pregeneration_fixtures import ambiguous_fixture
+from tests.pregeneration.job_fixtures import ambiguous_fixture
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
 from tests.symlink_support import symlink_or_skip
 from vntts import (
@@ -21,9 +21,6 @@ from vntts import (
     game_audio_decoder,
     game_content_importer,
     model_assets,
-    pregeneration_audition,
-    pregeneration_audition_ui,
-    pregeneration_setup,
     support,
     versioned_json,
     voice_candidate_cache,
@@ -55,6 +52,9 @@ from vntts.path_safety import (
     read_regular_text,
     safe_relative_path,
 )
+from vntts.pregeneration.jobs import setup
+from vntts.pregeneration.playback import audition
+from vntts.pregeneration.ui import audition as audition_ui
 from vntts.reading.speaker_corpus import LiveSpeakerCorpus
 from vntts.speech.runtime.ownership import read_record
 from vntts.voice_library import VoiceLibrary, VoiceLibraryError
@@ -504,7 +504,7 @@ class TextDocumentAdmissionTest(unittest.TestCase):
                     None,
                 ),
                 (
-                    lambda: pregeneration_setup._is_outdated_reverse1999_index(path),
+                    lambda: setup._is_outdated_reverse1999_index(path),
                     True,
                     None,
                     False,
@@ -540,7 +540,7 @@ class TextDocumentAdmissionTest(unittest.TestCase):
             self.assertEqual(set(extensions), {"line-1", "line-2"})
             cases = (
                 (game_content_importer, "_read_story_metadata", metadata, 1),
-                (pregeneration_setup, "_is_outdated_reverse1999_index", True, 1),
+                (setup, "_is_outdated_reverse1999_index", True, 1),
                 (legacy_import, "_load_jsonl_metadata_optional", metadata, 1),
                 (chapter_voice_preload, "_load_source_audio_extensions", extensions, 4),
             )
@@ -691,10 +691,10 @@ class BoundedDocumentAdmissionTest(unittest.TestCase):
                 ),
                 (
                     "preview sidecar",
-                    lambda: pregeneration_audition._cached_preview_metadata(
+                    lambda: audition._cached_preview_metadata(
                         root / "verified.wav", "identity", plan
                     ),
-                    pregeneration_audition.VoiceAuditionError,
+                    audition.VoiceAuditionError,
                     None,
                 ),
             )
@@ -835,9 +835,7 @@ class VerifiedEvidenceAdmissionTest(unittest.TestCase):
                 ),
                 (
                     "audition WAV",
-                    lambda: pregeneration_audition_ui._read_verified_audio(
-                        path, digest
-                    ),
+                    lambda: audition_ui._read_verified_audio(path, digest),
                     OSError,
                 ),
             )

@@ -13,8 +13,8 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from vntts.pregeneration_queue import _write_effective_voices
-from vntts.pregeneration_voices import _materialize_voice_catalog
+from vntts.pregeneration.jobs.queue import _write_effective_voices
+from vntts.pregeneration.jobs.voices import _materialize_voice_catalog
 from vntts.speech.backends.qwen.backend import (
     QwenTTSVoiceRouterBackend,
     _require_qwen_model,

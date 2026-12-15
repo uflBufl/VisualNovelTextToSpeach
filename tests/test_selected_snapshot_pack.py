@@ -13,19 +13,22 @@ from vntts_artifacts.story_index import (
 )
 
 from tests.authoring_fixtures import tree_hashes
-from tests.pregeneration_fixtures import InProcessPocketGenerator
+from tests.pregeneration.job_fixtures import InProcessPocketGenerator
 from tests.story_fixtures import semantic_evidence_document, semantic_evidence_entry
 from vntts.document_identity import sha256_file
 from vntts.game_pack import import_game_pack
 from vntts.generated_audio import GeneratedAudioLibrary
-from vntts.pregeneration_pack import (
+from vntts.pregeneration.jobs.pack import (
     OfflinePackError,
     OfflinePackPublisher,
     inspect_story_audio,
 )
-from vntts.pregeneration_queue import PregenerationInputStore, PregenerationQueueError
-from vntts.pregeneration_setup import PregenerationJobStore, inspect_story_index
-from vntts.pregeneration_voices import PregenerationVoiceError, VoicePlanStore
+from vntts.pregeneration.jobs.queue import (
+    PregenerationInputStore,
+    PregenerationQueueError,
+)
+from vntts.pregeneration.jobs.setup import PregenerationJobStore, inspect_story_index
+from vntts.pregeneration.jobs.voices import PregenerationVoiceError, VoicePlanStore
 from vntts.selected_story_snapshot import (
     _source_receipts,
     create_selected_story_snapshot,
@@ -179,11 +182,11 @@ class SelectedSnapshotPackTest(unittest.TestCase):
         plan = planner.create(job, settings)
         with (
             patch(
-                "vntts.pregeneration_setup.load_verified_story_records",
+                "vntts.pregeneration.jobs.setup.load_verified_story_records",
                 side_effect=AssertionError("reloaded dialogue"),
             ),
             patch(
-                "vntts.pregeneration_setup._validated_source_audio_coverage",
+                "vntts.pregeneration.jobs.setup._validated_source_audio_coverage",
                 side_effect=AssertionError("rechecked originals"),
             ),
         ):
@@ -211,7 +214,7 @@ class SelectedSnapshotPackTest(unittest.TestCase):
                     path.write_bytes(original)
                 self.assertEqual(planner.create(job, settings).groups, plan.groups)
 
-    @patch("vntts.pregeneration_setup.reusable_file_signature", return_value=None)
+    @patch("vntts.pregeneration.jobs.setup.reusable_file_signature", return_value=None)
     def test_selection_rechecks_bytes_without_reliable_file_times(self, _signature):
         job, _, _ = self.prepare("current", ("1",))
         jobs = PregenerationJobStore(self.root / "current" / "jobs")
@@ -219,7 +222,7 @@ class SelectedSnapshotPackTest(unittest.TestCase):
         settings = AppSettings()
         plan = planner.create(job, settings)
         with patch(
-            "vntts.pregeneration_setup.load_verified_story_records"
+            "vntts.pregeneration.jobs.setup.load_verified_story_records"
         ) as reload_story:
             self.assertEqual(planner.create(job, settings).groups, plan.groups)
             reload_story.assert_not_called()
@@ -355,7 +358,7 @@ class SelectedSnapshotPackTest(unittest.TestCase):
                 self.source.write_bytes(self.source.read_bytes() + b"\n")
 
         with patch(
-            "vntts.pregeneration_pack._record_publication_phase",
+            "vntts.pregeneration.jobs.pack._record_publication_phase",
             side_effect=change_catalog,
         ):
             with self.assertRaisesRegex(OfflinePackError, "catalog|source story"):

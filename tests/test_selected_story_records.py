@@ -14,8 +14,8 @@ from tests.story_fixtures import write_story_index, write_verified_source_story
 from vntts.chapter_voice_preload import _validated_source_audio_coverage
 from vntts.document_identity import sha256_file
 from vntts.path_safety import open_regular_binary
-from vntts.pregeneration_pack import StoryAudioInspector
-from vntts.pregeneration_setup import (
+from vntts.pregeneration.jobs.pack import StoryAudioInspector
+from vntts.pregeneration.jobs.setup import (
     PregenerationJobStore,
     StoryContentChanged,
     _cached_story_index_document,
@@ -34,9 +34,12 @@ class SelectedStoryRecordsTest(unittest.TestCase):
         self.root = Path(temporary.name).resolve()
         self.path = write_story_index(self.root / "content")
         self.catalog = self.root / "catalog.sqlite3"
-        self.minimum = patch("vntts.pregeneration_setup.story_catalog_minimum_bytes", 0)
+        self.minimum = patch(
+            "vntts.pregeneration.jobs.setup.story_catalog_minimum_bytes", 0
+        )
         self.location = patch(
-            "vntts.pregeneration_setup._story_catalog_path", return_value=self.catalog
+            "vntts.pregeneration.jobs.setup._story_catalog_path",
+            return_value=self.catalog,
         )
         self.minimum.start()
         self.location.start()
@@ -52,11 +55,11 @@ class SelectedStoryRecordsTest(unittest.TestCase):
     def test_restart_parses_only_requested_original_records(self):
         with (
             patch(
-                "vntts.pregeneration_setup.load_verified_story_index_document",
+                "vntts.pregeneration.jobs.setup.load_verified_story_index_document",
                 side_effect=AssertionError("full parse on cache hit"),
             ),
             patch(
-                "vntts.pregeneration_setup.load_story_index_snapshot",
+                "vntts.pregeneration.jobs.setup.load_story_index_snapshot",
                 wraps=load_story_index_snapshot,
             ) as parser,
         ):
@@ -78,9 +81,9 @@ import json
 from pathlib import Path
 import sys
 from unittest.mock import patch
-from vntts.pregeneration_setup import load_verified_story_records
+from vntts.pregeneration.jobs.setup import load_verified_story_records
 source, catalog, checksum, line = sys.argv[1:]
-with patch("vntts.pregeneration_setup.story_catalog_minimum_bytes", 0), patch("vntts.pregeneration_setup._story_catalog_path", return_value=Path(catalog)), patch("vntts.pregeneration_setup.load_verified_story_index_document", side_effect=AssertionError("full parse after restart")):
+with patch("vntts.pregeneration.jobs.setup.story_catalog_minimum_bytes", 0), patch("vntts.pregeneration.jobs.setup._story_catalog_path", return_value=Path(catalog)), patch("vntts.pregeneration.jobs.setup.load_verified_story_index_document", side_effect=AssertionError("full parse after restart")):
     document = load_verified_story_records(source, checksum, (line,))
 print(json.dumps([record.line_id for record in document.records]))
 """
@@ -104,7 +107,7 @@ print(json.dumps([record.line_id for record in document.records]))
     def test_source_order_uses_verified_offsets_and_default_keeps_request_order(self):
         requested = tuple(record.line_id for record in reversed(self.full.records))
         with patch(
-            "vntts.pregeneration_setup.load_verified_story_index_document",
+            "vntts.pregeneration.jobs.setup.load_verified_story_index_document",
             side_effect=AssertionError("full parse for ordering"),
         ):
             requested_view = load_verified_story_records(
@@ -123,7 +126,7 @@ print(json.dumps([record.line_id for record in document.records]))
         with closing(sqlite3.connect(self.catalog)) as connection, connection:
             connection.execute("DELETE FROM record_locations")
         with patch(
-            "vntts.pregeneration_setup.load_verified_story_index_document",
+            "vntts.pregeneration.jobs.setup.load_verified_story_index_document",
             wraps=load_verified_story_index_document,
         ) as canonical:
             source_view = load_verified_story_records(
@@ -138,7 +141,7 @@ print(json.dumps([record.line_id for record in document.records]))
         )
         selection = self.content.selections[-1]
         with patch(
-            "vntts.pregeneration_setup.load_verified_story_index_document",
+            "vntts.pregeneration.jobs.setup.load_verified_story_index_document",
             side_effect=AssertionError("full parse for readiness"),
         ):
             coverage = inspector.inspect(selection.selection_id)
@@ -159,7 +162,7 @@ print(json.dumps([record.line_id for record in document.records]))
             self.content, PregenerationJobStore(self.root / "jobs"), selection_ids=ids
         )
         with patch(
-            "vntts.pregeneration_pack.load_verified_story_records",
+            "vntts.pregeneration.jobs.pack.load_verified_story_records",
             wraps=load_verified_story_records,
         ) as read:
             for selection_id in ids:
@@ -188,7 +191,8 @@ print(json.dumps([record.line_id for record in document.records]))
             return result
 
         with patch(
-            "vntts.pregeneration_setup._read_selected_story_rows", side_effect=changed
+            "vntts.pregeneration.jobs.setup._read_selected_story_rows",
+            side_effect=changed,
         ):
             with self.assertRaisesRegex(StoryContentChanged, "evidence changed"):
                 load_verified_story_records(self.path, self.checksum, self.selected)
@@ -197,7 +201,7 @@ print(json.dumps([record.line_id for record in document.records]))
         with closing(sqlite3.connect(self.catalog)) as connection, connection:
             connection.execute("DELETE FROM record_locations")
         with patch(
-            "vntts.pregeneration_setup.load_verified_story_index_document",
+            "vntts.pregeneration.jobs.setup.load_verified_story_index_document",
             wraps=load_verified_story_index_document,
         ) as canonical:
             selected = load_verified_story_records(
@@ -228,7 +232,7 @@ print(json.dumps([record.line_id for record in document.records]))
 
                 try:
                     with patch(
-                        "vntts.pregeneration_setup.inspect_story_index",
+                        "vntts.pregeneration.jobs.setup.inspect_story_index",
                         side_effect=rebuild_then_change,
                     ):
                         with self.assertRaises(StoryContentChanged):
@@ -275,7 +279,9 @@ print(json.dumps([record.line_id for record in document.records]))
             with open_regular_binary(path) as stream:
                 yield TransientEditStream(stream)
 
-        with patch("vntts.pregeneration_setup.open_regular_binary", transient_edit):
+        with patch(
+            "vntts.pregeneration.jobs.setup.open_regular_binary", transient_edit
+        ):
             selected = load_verified_story_records(
                 self.path, self.checksum, self.selected
             )
@@ -294,7 +300,7 @@ print(json.dumps([record.line_id for record in document.records]))
         line_ids = (whole.records[0].line_id,)
         _cached_story_index_document.cache_clear()
         with patch(
-            "vntts.pregeneration_setup.load_verified_story_index_document",
+            "vntts.pregeneration.jobs.setup.load_verified_story_index_document",
             side_effect=AssertionError("full semantic parse"),
         ):
             selected = load_verified_story_records(
@@ -316,7 +322,7 @@ print(json.dumps([record.line_id for record in document.records]))
         content = inspect_story_index(source)
         _cached_story_index_document.cache_clear()
         with patch(
-            "vntts.pregeneration_setup.load_verified_story_index_document",
+            "vntts.pregeneration.jobs.setup.load_verified_story_index_document",
             wraps=load_verified_story_index_document,
         ) as canonical:
             selected = load_verified_story_records(

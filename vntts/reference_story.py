@@ -19,7 +19,7 @@ from vntts.application_directories import get_local_data_directory
 from vntts.chapter_voice_preload import _source_audio_evidence_payload
 from vntts.content_revision import SourceSignature, source_signature
 from vntts.path_safety import open_regular_binary
-from vntts.pregeneration_setup import _story_catalog_path
+from vntts.pregeneration.jobs.setup import _story_catalog_path
 from vntts.story_catalog import StoryCatalog
 from vntts.voices import is_narrator, synthesis_character_for_line
 

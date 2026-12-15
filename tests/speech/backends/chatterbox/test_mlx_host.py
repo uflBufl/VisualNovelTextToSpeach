@@ -12,7 +12,7 @@ import numpy as np
 
 from tests.speech.worker.process_fixtures import FakeProcess
 from vntts.document_identity import file_sha256
-from vntts.pregeneration_voices import (
+from vntts.pregeneration.jobs.voices import (
     _synthesis_controls,
     resolve_pregeneration_settings,
 )
@@ -373,8 +373,8 @@ class ChatterboxMlxHostTests(unittest.TestCase):
         self.assertEqual(process.commands[-1]["generation_profile"], "default")
 
     def test_bundled_preview_identity_separates_mlx_from_legacy_runtime(self):
-        from vntts.pregeneration_audition import preview_identity
-        from vntts.pregeneration_voices import VoiceCandidate
+        from vntts.pregeneration.jobs.voices import VoiceCandidate
+        from vntts.pregeneration.playback.audition import preview_identity
 
         candidate = VoiceCandidate("character:hero", "Hero", "hero", ("a" * 64,))
 

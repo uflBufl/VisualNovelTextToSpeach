@@ -188,15 +188,15 @@ from vntts.onboarding import OnboardingDiagnostics, capture_timed_out
 from vntts.onboarding_ui import OnboardingWizard, ReadingTestPhase
 from vntts.package_self_test import run_package_ocr_self_test, run_package_self_test
 from vntts.player_session import PlayerSessionOwner
-from vntts.pregeneration_audition import VoiceAuditionPreviewService
-from vntts.pregeneration_audition_queue import (
+from vntts.pregeneration.jobs.generation import OfflineGenerationWorker
+from vntts.pregeneration.jobs.setup import GameContent
+from vntts.pregeneration.jobs.voices import VoicePlan, resolve_pregeneration_settings
+from vntts.pregeneration.playback.audition import VoiceAuditionPreviewService
+from vntts.pregeneration.playback.coordinator import (
     VoiceAuditionCoordinator,
     VoiceAuditionSession,
 )
-from vntts.pregeneration_generation import OfflineGenerationWorker
-from vntts.pregeneration_setup import GameContent
-from vntts.pregeneration_ui import OfflineAudioPreparationDialog
-from vntts.pregeneration_voices import VoicePlan, resolve_pregeneration_settings
+from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog
 from vntts.profiles import GameProfileStore
 from vntts.profiles_ui import GameProfilesDialog
 from vntts.qt_dialogs import confirm_export_destination

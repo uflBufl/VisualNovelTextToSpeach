@@ -433,7 +433,7 @@ def _run_discovered_shards(
         if len(app_ids) > midpoint:
             app_shards.append(("qt-app-2", app_ids[midpoint:]))
         pregeneration_ids, remainder_ids = _isolate_module(
-            remainder_ids, "tests.test_self_service_pregeneration"
+            remainder_ids, "tests.pregeneration.ui.test_dialog"
         )
         catalog_ids, remainder_ids = _isolate_module(
             remainder_ids, "tests.test_ui_catalog"

@@ -10,7 +10,7 @@ Offline audio is prepared by each player for the stories they choose. The
 application owns discovery, voice planning, generation, bounded recovery,
 validation and publication.
 
-`OfflineAudioPreparationDialog` in `vntts/pregeneration_ui.py` has these stages:
+`OfflineAudioPreparationDialog` in `vntts/pregeneration/ui/dialog.py` has these stages:
 
 1. `Choose stories`: select detected or imported content and stories. `Find game`,
    `Game folder...` and the additional import controls discover supported content.
@@ -30,7 +30,7 @@ as it becomes available in the current job.
 
 ## Voice decisions
 
-`pregeneration_voices` combines exact source evidence, explicit assignments,
+`vntts.pregeneration.jobs.voices` combines exact source evidence, explicit assignments,
 saved voice-library decisions and eligible reference candidates into a
 checksum-bound `VoicePlan`. Distinct exact queue bindings remain separate even
 when their display names match. Narrator fallback is an explicit route; a similar
@@ -41,7 +41,7 @@ generation. The player can inspect an existing voice, choose another candidate,
 or explicitly link names with `Link same person...` and undo that link with
 `Unlink name`. Identity suggestions do not themselves rewrite source names.
 
-`VoiceAuditionPanel` in `pregeneration_audition_ui.py` is a candidate selector,
+`VoiceAuditionPanel` in `vntts/pregeneration/ui/audition.py` is a candidate selector,
 not the old mandatory A/B questionnaire. It provides original-reference playback,
 a generated `Preview`, editable preview text, `Game phrase` to cycle available
 source excerpts and `Save` for the selected voice. When comparing a replacement,
@@ -64,12 +64,12 @@ silently switches every unsupported MOSS configuration to Pocket.
 
 ## Immutable inputs and resumable state
 
-`pregeneration_setup` discovers versioned content artifacts, stores the selected
+`vntts.pregeneration.jobs.setup` discovers versioned content artifacts, stores the selected
 story/line identities and estimates preparation resources. The job identity
 binds the imported source revision and selected scope. Incompatible or damaged
 saved work cannot silently become a valid resume target.
 
-Voice planning and `pregeneration_queue` materialize an identity-addressed
+Voice planning and `vntts.pregeneration.jobs.queue` materialize an identity-addressed
 private input directory. It contains the selected story records, effective voice
 manifest, validated reference copies, exact queue and `input.json` hash ledger.
 Selected semantic source-audio evidence is projected to the chosen stories and
@@ -86,7 +86,7 @@ written during generation or review. See [bulk generation](authoring-bulk-genera
 
 ## Generation, quality and recovery
 
-`pregeneration_generation.OfflineGenerationWorker` owns each exact generation
+`vntts.pregeneration.jobs.generation.OfflineGenerationWorker` owns each exact generation
 run and its cancellation. It validates the private input and selected controls,
 uses durable SQLite progress, and retains an isolated MOSS backend only within
 its validated serial generation/recovery session when configured. Other workers
@@ -100,7 +100,7 @@ identity is not an applied Pocket sampling seed. Diagnostic pace, repetition or
 perceptual-artifact signals must not be described as calibrated automatic
 rejection authority without the corresponding held-out evaluation.
 
-`pregeneration_recovery` recomputes an exact failure plan from current queue and
+`vntts.pregeneration.jobs.recovery` recomputes an exact failure plan from current queue and
 state authority after each batch. It runs only supported bounded actions such as
 safe interrupted-work resume, sentence segmentation, edge-silence repair and
 eligible seeded retry. A queue/action pair is not repeatedly spent in one
@@ -118,7 +118,7 @@ route authority cannot be shipped as completed WAVs.
 
 ## Publication and playback discovery
 
-`pregeneration_pack.OfflinePackPublisher` requires terminal coverage and publishes
+`vntts.pregeneration.jobs.pack.OfflinePackPublisher` requires terminal coverage and publishes
 an immutable portable pack containing selected story records, effective voices,
 approved WAVs, explicit live fallbacks, omissions and projected source evidence.
 A compatible earlier self-service pack can form a cumulative successor: unchanged

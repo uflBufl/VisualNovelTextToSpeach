@@ -4,13 +4,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from tests.pregeneration_fixtures import fixture
+from tests.pregeneration.job_fixtures import fixture
 from tests.story_fixtures import write_story_index
 from vntts import data_folder
 from vntts.application_directories import get_local_data_directory
 from vntts.game_pack import import_game_pack
-from vntts.pregeneration_pack import OfflinePackPublisher
-from vntts.pregeneration_setup import PregenerationJobStore, inspect_story_index
+from vntts.pregeneration.jobs.pack import OfflinePackPublisher
+from vntts.pregeneration.jobs.setup import PregenerationJobStore, inspect_story_index
 from vntts.selected_story_snapshot import create_selected_story_snapshot
 from vntts.settings import AppSettings, load_app_settings
 

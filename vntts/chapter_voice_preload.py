@@ -348,7 +348,7 @@ class ChapterVoicePreloader:
     ) -> ChapterVoicePreloader:
         if not path:
             return cls(lookahead_rows=lookahead_rows)
-        from vntts.pregeneration_setup import (
+        from vntts.pregeneration.jobs.setup import (
             open_reading_catalog,
             story_catalog_minimum_bytes,
         )

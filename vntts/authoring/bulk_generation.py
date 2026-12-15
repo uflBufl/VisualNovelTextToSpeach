@@ -307,10 +307,10 @@ from vntts.generation_database import (
 from vntts.generation_database import state_path as generation_state_path
 from vntts.json_types import is_json_object as _is_json_document
 from vntts.path_safety import read_regular_bytes
-from vntts.pregeneration_contract import (
+from vntts.pregeneration.contract import (
     AUTOMATIC_RECOVERY_LIVE_FALLBACK_ACTIONS as AUTOMATIC_RECOVERY_LIVE_FALLBACK_ACTIONS,
 )
-from vntts.pregeneration_contract import (
+from vntts.pregeneration.contract import (
     supports_generation_seed,
 )
 from vntts.reading_diagnostics import record_diagnostic_event

@@ -46,7 +46,7 @@ from vntts.authoring.workspace_inspection import (
 )
 from vntts.document_identity import canonical_document_sha256
 from vntts.json_types import has_schema_version
-from vntts.pregeneration_voices import (
+from vntts.pregeneration.jobs.voices import (
     PLAYER_VOICE_CANDIDATES_FIELD,
     PLAYER_VOICE_CANDIDATES_VERSION,
     player_voice_catalog_is_current,

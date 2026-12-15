@@ -1074,8 +1074,11 @@ class ControlDashboardTest(unittest.TestCase):
 
     def test_story_discovery_never_opens_an_orphan_coverage_window(self):
 
-        from vntts.pregeneration_setup import ContentDiscovery, PregenerationJobStore
-        from vntts.pregeneration_ui import OfflineAudioPreparationDialog
+        from vntts.pregeneration.jobs.setup import (
+            ContentDiscovery,
+            PregenerationJobStore,
+        )
+        from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog
 
         with TemporaryDirectory() as directory:
             dashboard = ControlDashboard(AppSettings())

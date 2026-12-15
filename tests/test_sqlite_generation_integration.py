@@ -17,8 +17,12 @@ from vntts_artifacts.voice_generation_queue import VoiceGenerationQueue
 
 import vntts.authoring.bulk_generation as bulk
 from tests.bulk_generation_fixtures import SyntheticRenderer, queue_item, write_queue
+from tests.pregeneration.jobs.test_queue import (
+    PocketRenderer,
+    write_content,
+    write_manifest,
+)
 from tests.symlink_support import symlink_or_skip
-from tests.test_pregeneration_queue import PocketRenderer, write_content, write_manifest
 from vntts.authoring.generation_failures import generation_failure_report
 from vntts.authoring.generation_fallback import authorize_live_fallback
 from vntts.authoring.generation_lease import GenerationLease, process_is_alive
@@ -34,14 +38,16 @@ from vntts.authoring.generation_state import (
 from vntts.authoring.missing_voice_policy import NARRATOR_ROLES, MissingVoicePolicy
 from vntts.document_identity import sha256_file
 from vntts.generation_database import read_state, state_path
-from vntts.pregeneration_generation import (
+from vntts.pregeneration.contract import (
     OfflineGenerationError,
+)
+from vntts.pregeneration.jobs.generation import (
     OfflineGenerationWorker,
 )
-from vntts.pregeneration_pack import OfflinePackPublisher
-from vntts.pregeneration_queue import PregenerationInputStore
-from vntts.pregeneration_setup import PregenerationJobStore, inspect_story_index
-from vntts.pregeneration_voices import VoicePlanStore
+from vntts.pregeneration.jobs.pack import OfflinePackPublisher
+from vntts.pregeneration.jobs.queue import PregenerationInputStore
+from vntts.pregeneration.jobs.setup import PregenerationJobStore, inspect_story_index
+from vntts.pregeneration.jobs.voices import VoicePlanStore
 from vntts.settings import AppSettings
 from vntts.speech.backends.moss.cpp_installation import moss_cpp_requested
 from vntts.speech.synthesis import SynthesisCompletion

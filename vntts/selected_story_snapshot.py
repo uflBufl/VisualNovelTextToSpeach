@@ -174,7 +174,7 @@ def _digest(payload: bytes | None) -> str | None:
 
 
 def _changed(message: str) -> None:
-    from vntts.pregeneration_setup import StoryContentChanged
+    from vntts.pregeneration.jobs.setup import StoryContentChanged
 
     raise StoryIndexError(message) from StoryContentChanged(message)
 
@@ -296,7 +296,7 @@ def _remember_receipt(
 def _catalog_source_receipt(
     source_sha256: str, evidence_sha256: str | None
 ) -> _SourceReceipt | None:
-    from vntts.pregeneration_setup import (
+    from vntts.pregeneration.jobs.setup import (
         _story_catalog_path,
         story_catalog_schema_version,
     )
@@ -347,7 +347,7 @@ def _validate_source_semantics(
 
 def _build_receipt(document: StoryIndexDocument, payload: bytes) -> _SourceReceipt:
     # Picker grouping proves completeness, including split stages and legacy chapters.
-    from vntts.pregeneration_setup import _story_selections
+    from vntts.pregeneration.jobs.setup import _story_selections
 
     selections = tuple(
         (selection.selection_id, tuple(selection.line_ids))

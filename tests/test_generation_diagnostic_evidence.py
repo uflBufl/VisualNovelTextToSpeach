@@ -10,7 +10,7 @@ from vntts_artifacts.file_integrity import sha256_file
 from tests.bulk_generation_fixtures import SyntheticRenderer, queue_item, write_queue
 from vntts import generation_database
 from vntts.authoring import bulk_generation
-from vntts.pregeneration_generation import OfflineGenerationWorker
+from vntts.pregeneration.jobs.generation import OfflineGenerationWorker
 from vntts.speech.synthesis import SynthesisChunkStream, SynthesisCompletion
 
 

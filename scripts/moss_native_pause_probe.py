@@ -29,7 +29,7 @@ from vntts.authoring.speech_quality import measure_generated_speech_samples
 from vntts.cleanup import attempt_cleanup
 from vntts.document_identity import sha256_file
 from vntts.path_safety import open_regular_binary
-from vntts.pregeneration_audition import _mono_pcm
+from vntts.pregeneration.playback.audition import _mono_pcm
 from vntts.reference_quality import ReferenceQualityReport, analyze_reference
 from vntts.runtime_config import initialize_voice_registry
 from vntts.settings import AppSettings, get_settings_path, load_app_settings

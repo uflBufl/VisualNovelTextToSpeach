@@ -106,7 +106,7 @@ class PreparedSequenceAdmissionTest(unittest.TestCase):
             self.story.write_bytes(original)
 
     def test_pack_reader_uses_captured_story_bytes_and_admits_its_source(self):
-        import vntts.pregeneration_pack as pack
+        import vntts.pregeneration.jobs.pack as pack
 
         fixtures.write_plan(self.output, self.story, self.bundle)
         original = self.story.read_bytes()

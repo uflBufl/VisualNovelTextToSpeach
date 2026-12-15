@@ -77,7 +77,7 @@ from vntts.generation_database import snapshot_sha256
 from vntts.json_types import decode_json, has_schema_version
 from vntts.json_types import is_json_object as _is_json_document
 from vntts.path_safety import read_regular_bytes
-from vntts.pregeneration_contract import (
+from vntts.pregeneration.contract import (
     PlannedLiveFallback,
     use_automatic_live_fallback,
 )

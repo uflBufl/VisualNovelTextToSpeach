@@ -7,7 +7,11 @@ from threading import Event
 from unittest.mock import Mock, patch
 
 from tests.bulk_generation_fixtures import SyntheticRenderer, queue_item, write_queue
-from tests.pregeneration_fixtures import FakeBackend, ambiguous_fixture, clean_wav_bytes
+from tests.pregeneration.job_fixtures import (
+    FakeBackend,
+    ambiguous_fixture,
+    clean_wav_bytes,
+)
 from tests.story_fixtures import write_content
 from tests.voice_manifest_fixtures import write_manifest
 from vntts.authoring.cli import create_parser
@@ -19,16 +23,19 @@ from vntts.authoring.missing_voice_policy import (
 )
 from vntts.authoring.workbench import AuthoringWorkbenchError
 from vntts.authoring.workspace_creation import _resume_run_config
-from vntts.pregeneration_audition import VoiceAuditionPreviewService, preview_identity
-from vntts.pregeneration_audition_queue import VoiceAuditionCoordinator
-from vntts.pregeneration_queue import PregenerationInputStore
-from vntts.pregeneration_setup import PregenerationJobStore, inspect_story_index
-from vntts.pregeneration_voices import (
+from vntts.pregeneration.jobs.queue import PregenerationInputStore
+from vntts.pregeneration.jobs.setup import PregenerationJobStore, inspect_story_index
+from vntts.pregeneration.jobs.voices import (
     VoiceCandidate,
     VoicePlanStore,
     _synthesis_controls,
     resolve_pregeneration_settings,
 )
+from vntts.pregeneration.playback.audition import (
+    VoiceAuditionPreviewService,
+    preview_identity,
+)
+from vntts.pregeneration.playback.coordinator import VoiceAuditionCoordinator
 from vntts.settings import AppSettings
 from vntts.speech.backends.zonos.model import ZONOS_MODEL_IDENTITY
 from vntts.voice_library import VoiceLibrary

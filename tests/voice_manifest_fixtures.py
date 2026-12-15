@@ -17,7 +17,7 @@ from vntts.authoring.source_reference_bindings import (
     queue_voice_overrides_sha256,
 )
 from vntts.document_identity import sha256_file
-from vntts.pregeneration_voices import (
+from vntts.pregeneration.jobs.voices import (
     PLAYER_VOICE_CANDIDATES_FIELD,
     PLAYER_VOICE_CANDIDATES_VERSION,
 )

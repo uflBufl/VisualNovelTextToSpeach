@@ -26,7 +26,11 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 from vntts_artifacts.file_integrity import sha256_file
 
-from tests.pregeneration_fixtures import FakeBackend, ambiguous_fixture, clean_wav_bytes
+from tests.pregeneration.job_fixtures import (
+    FakeBackend,
+    ambiguous_fixture,
+    clean_wav_bytes,
+)
 from tests.qt_task_fixtures import ManualThreadPool
 from tests.story_fixtures import write_content
 from tests.symlink_support import symlink_or_skip
@@ -43,14 +47,17 @@ from vntts.game_narrator import (
 )
 from vntts.game_narrator_ui import GameNarratorDialog
 from vntts.inline_notice import ERROR_ACCENT
-from vntts.pregeneration_audition import VoiceAuditionError, VoiceAuditionPreviewService
-from vntts.pregeneration_audition_ui import ReferenceColumn
-from vntts.pregeneration_setup import PregenerationJobStore, inspect_story_index
-from vntts.pregeneration_voices import (
+from vntts.pregeneration.jobs.setup import PregenerationJobStore, inspect_story_index
+from vntts.pregeneration.jobs.voices import (
     PregenerationVoiceError,
     VoicePlanStore,
     voice_catalog_for_manifest,
 )
+from vntts.pregeneration.playback.audition import (
+    VoiceAuditionError,
+    VoiceAuditionPreviewService,
+)
+from vntts.pregeneration.ui.audition import ReferenceColumn
 from vntts.reference_quality import analyze_reference_bytes
 from vntts.runtime_config import initialize_voice_registry
 from vntts.settings import AppSettings
@@ -1869,7 +1876,7 @@ class GameNarratorTest(unittest.TestCase):
         second.write_bytes(clean_wav_bytes(seconds=2))
 
         with patch(
-            "vntts.pregeneration_voices.sha256_file", wraps=sha256_file
+            "vntts.pregeneration.jobs.voices.sha256_file", wraps=sha256_file
         ) as check:
             plan = game_character_preview_plan(
                 self.settings, manifest, "Rhiannon", "Preview."
@@ -2820,7 +2827,7 @@ class GameNarratorTest(unittest.TestCase):
         self.bind_narrator()
         before = self.library.bindings()
         with patch(
-            "vntts.pregeneration_voices.reusable_file_signature", return_value=None
+            "vntts.pregeneration.jobs.voices.reusable_file_signature", return_value=None
         ):
             plan = imported_character_preview_plan(
                 self.settings, self.manifest, "character:centurion", "Preview."

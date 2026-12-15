@@ -15,7 +15,7 @@ from scripts.study_reference_preview_signals import (
     summarize,
     terminal_pitch_change,
 )
-from tests.pregeneration_fixtures import clean_wav_bytes
+from tests.pregeneration.job_fixtures import clean_wav_bytes
 
 
 class PreviewSignalStudyTest(unittest.TestCase):

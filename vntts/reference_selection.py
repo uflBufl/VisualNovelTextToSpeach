@@ -26,7 +26,7 @@ from vntts.authoring.speaker_identity_model import (
 )
 from vntts.document_identity import sha256_file
 from vntts.path_safety import read_regular_bytes
-from vntts.pregeneration_voices import (
+from vntts.pregeneration.jobs.voices import (
     STORY_LINE_ROUTE,
     ReferenceRanking,
     _candidate_inventory,

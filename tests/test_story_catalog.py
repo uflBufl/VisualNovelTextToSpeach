@@ -22,7 +22,7 @@ from tests.symlink_support import symlink_or_skip
 from vntts import story_catalog
 from vntts.dialogue_search import projection_may_match, text_projection
 from vntts.path_safety import open_regular_binary
-from vntts.pregeneration_setup import (
+from vntts.pregeneration.jobs.setup import (
     PregenerationJobStore,
     StoryContentChanged,
     _cached_story_index_document,
@@ -63,9 +63,12 @@ class StoryCatalogTest(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.path = write_story_index(self.root / "content")
         self.catalog = self.root / "cache" / "catalog.sqlite3"
-        self.minimum = patch("vntts.pregeneration_setup.story_catalog_minimum_bytes", 0)
+        self.minimum = patch(
+            "vntts.pregeneration.jobs.setup.story_catalog_minimum_bytes", 0
+        )
         self.location = patch(
-            "vntts.pregeneration_setup._story_catalog_path", return_value=self.catalog
+            "vntts.pregeneration.jobs.setup._story_catalog_path",
+            return_value=self.catalog,
         )
         self.minimum.start()
         self.location.start()
@@ -92,7 +95,7 @@ class StoryCatalogTest(unittest.TestCase):
         original = StoryCatalog.line_ids
         with (
             patch(
-                "vntts.pregeneration_setup._cached_story_index_document",
+                "vntts.pregeneration.jobs.setup._cached_story_index_document",
                 side_effect=AssertionError("canonical parse on cache hit"),
             ),
             patch.object(

@@ -24,8 +24,8 @@ from vntts.authoring.listening_import import (
 from vntts.authoring.listening_import import (
     _safe_relative as listening_relative,
 )
-from vntts.pregeneration_pack import OfflinePackError
-from vntts.pregeneration_pack import _safe_relative as offline_pack_relative
+from vntts.pregeneration.jobs.pack import OfflinePackError
+from vntts.pregeneration.jobs.pack import _safe_relative as offline_pack_relative
 
 
 class RelativePathContractTest(unittest.TestCase):

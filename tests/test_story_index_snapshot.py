@@ -10,7 +10,7 @@ from vntts_artifacts import StoryIndexError, load_story_index_document
 
 import vntts.game_content_importer as importer
 import vntts.game_pack as game_pack
-import vntts.pregeneration_setup as setup
+import vntts.pregeneration.jobs.setup as setup
 import vntts.story_index_snapshot as snapshots
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
 from tests.story_fixtures import write_story_index

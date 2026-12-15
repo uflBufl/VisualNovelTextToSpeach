@@ -7,10 +7,13 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from tests.pregeneration_fixtures import clean_wav_bytes
+from tests.pregeneration.job_fixtures import clean_wav_bytes
 from tests.voice_manifest_fixtures import write_player_candidate_manifest
 from vntts.content_revision import source_signature
-from vntts.pregeneration_voices import PLAYER_VOICE_CANDIDATES_FIELD, ReferenceRanking
+from vntts.pregeneration.jobs.voices import (
+    PLAYER_VOICE_CANDIDATES_FIELD,
+    ReferenceRanking,
+)
 from vntts.reference_selection import study, typicality_scores, unit_embedding
 
 
@@ -49,7 +52,7 @@ class ReferenceTypicalityTest(unittest.TestCase):
                 self.assertEqual(selector("Nobody"), ReferenceRanking(None, None))
 
     def test_backend_admission_policy_is_preserved(self):
-        from vntts.pregeneration_voices import PregenerationVoiceError
+        from vntts.pregeneration.jobs.voices import PregenerationVoiceError
         from vntts.reference_selection import make_reference_selector
 
         with TemporaryDirectory() as directory:
@@ -78,7 +81,7 @@ class ReferenceTypicalityTest(unittest.TestCase):
                 make_reference_selector(manifest, speech_backend="moss-tts")("Rhiannon")
 
     def test_runtime_selector_reuses_admitted_catalog_and_reference_facts(self):
-        from vntts.pregeneration_voices import (
+        from vntts.pregeneration.jobs.voices import (
             _VoiceReferenceFacts,
             validated_player_voice_candidates,
         )
@@ -109,7 +112,7 @@ class ReferenceTypicalityTest(unittest.TestCase):
                 manifest, speech_backend="moss-tts"
             )
             facts = _VoiceReferenceFacts()
-            signature = "vntts.pregeneration_voices.reusable_file_signature"
+            signature = "vntts.pregeneration.jobs.voices.reusable_file_signature"
             with patch(signature, new=source_signature):
                 for voice in catalog[0].unique_voices():
                     for reference in voice.references:
@@ -124,7 +127,7 @@ class ReferenceTypicalityTest(unittest.TestCase):
                         return_value=None,
                     ),
                     patch(
-                        "vntts.pregeneration_voices.read_voice_reference_bytes",
+                        "vntts.pregeneration.jobs.voices.read_voice_reference_bytes",
                         wraps=read_voice_reference_bytes,
                     ) as read_reference,
                     patch(
@@ -154,7 +157,7 @@ class ReferenceTypicalityTest(unittest.TestCase):
                     rejected.write_bytes(bad)
 
     def test_runtime_selector_reads_managed_references_once(self):
-        from vntts.pregeneration_voices import (
+        from vntts.pregeneration.jobs.voices import (
             _VoiceReferenceFacts,
             validated_player_voice_candidates,
         )

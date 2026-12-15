@@ -12,20 +12,20 @@ from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton  # noqa: E402
 
-from tests.pregeneration_fixtures import (  # noqa: E402
+from tests.pregeneration.job_fixtures import (  # noqa: E402
     ambiguous_fixture,
     clean_wav_bytes,
 )
+from tests.pregeneration.ui.test_audition import with_second_candidate  # noqa: E402
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
-from tests.test_pregeneration_audition_ui import with_second_candidate  # noqa: E402
 from vntts.document_identity import sha256_file  # noqa: E402
-from vntts.pregeneration_audition import (  # noqa: E402
+from vntts.pregeneration.playback.audition import (  # noqa: E402
     VoiceAuditionCancelled,
     VoiceAuditionPreview,
     VoiceAuditionReference,
     preview_identity,
 )
-from vntts.pregeneration_audition_ui import (  # noqa: E402
+from vntts.pregeneration.ui.audition import (  # noqa: E402
     ReferenceColumn,
     VoiceAuditionPanel,
 )

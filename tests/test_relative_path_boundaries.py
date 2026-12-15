@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 
 from vntts_artifacts.voice_manifest import VoiceManifestEntry, VoiceManifestError
 
-from vntts import live_replay, pregeneration_voices, voices
+from vntts import live_replay, voices
 from vntts.authoring import (
     cohort_bundle,
     legacy_import,
@@ -18,6 +18,7 @@ from vntts.authoring import (
     voice_repair_comparison,
 )
 from vntts.document_identity import canonical_document_sha256
+from vntts.pregeneration.jobs import voices as job_voices
 
 
 class RelativePathBoundariesTest(unittest.TestCase):
@@ -103,9 +104,9 @@ class RelativePathBoundariesTest(unittest.TestCase):
     def test_player_candidate_report_rejects_nul_with_its_domain_error(self):
         with TemporaryDirectory() as directory:
             manifest: dict[str, object] = {
-                pregeneration_voices.PLAYER_VOICE_CANDIDATES_FIELD: {
-                    "schema": pregeneration_voices.PLAYER_VOICE_CANDIDATES_SCHEMA,
-                    "schema_version": pregeneration_voices.PLAYER_VOICE_CANDIDATES_VERSION,
+                job_voices.PLAYER_VOICE_CANDIDATES_FIELD: {
+                    "schema": job_voices.PLAYER_VOICE_CANDIDATES_SCHEMA,
+                    "schema_version": job_voices.PLAYER_VOICE_CANDIDATES_VERSION,
                     "reference_admission_policy": "transcript-bound",
                     "story_index_sha256": "a" * 64,
                     "candidate_report": "evidence/bad\x00.json",
@@ -114,9 +115,9 @@ class RelativePathBoundariesTest(unittest.TestCase):
                 }
             }
             with self.assertRaisesRegex(
-                pregeneration_voices.PregenerationVoiceError, "report path is invalid"
+                job_voices.PregenerationVoiceError, "report path is invalid"
             ):
-                pregeneration_voices._manifest_candidate_variants(
+                job_voices._manifest_candidate_variants(
                     manifest,
                     voices.CharacterVoiceRegistry(),
                     Path(directory) / "manifest.json",

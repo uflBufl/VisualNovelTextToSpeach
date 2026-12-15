@@ -46,13 +46,13 @@ from vntts.path_safety import (
     read_regular_bytes,
     safe_relative_path,
 )
-from vntts.pregeneration_setup import (
+from vntts.pregeneration.jobs.catalog import PreparationCatalogError
+from vntts.pregeneration.jobs.setup import (
     PregenerationJobStore,
     PregenerationSetupError,
     _has_selection_origin,
     open_reading_catalog,
 )
-from vntts.preparation_catalog import PreparationCatalogError
 from vntts.reading.content.catalog import ReadingCatalog
 from vntts.reading.content.dialogue_store import (
     PreparedDialogueStore,

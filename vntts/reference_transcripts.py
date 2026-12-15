@@ -23,8 +23,8 @@ from vntts.path_safety import read_regular_text
 from vntts.speech.content_advice import normalize_speech_text, transcript_discrepancy
 
 if TYPE_CHECKING:
-    from vntts.pregeneration_audition import VoiceAuditionReference
-    from vntts.pregeneration_voices import Cancellation, VoiceCandidate
+    from vntts.pregeneration.jobs.voices import Cancellation, VoiceCandidate
+    from vntts.pregeneration.playback.audition import VoiceAuditionReference
 
 
 TRANSCRIPT_BACKENDS = frozenset({"fish-s2-pro", "qwen-tts"})

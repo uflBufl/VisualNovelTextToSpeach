@@ -6,8 +6,8 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from unittest.mock import Mock, patch
 
-from tests.pregeneration_fixtures import clean_wav_bytes
-from vntts.pregeneration_voices import VoiceCandidate
+from tests.pregeneration.job_fixtures import clean_wav_bytes
+from vntts.pregeneration.jobs.voices import VoiceCandidate
 from vntts.reference_transcripts import (
     ReferenceTranscriber,
     choose_reference_text,

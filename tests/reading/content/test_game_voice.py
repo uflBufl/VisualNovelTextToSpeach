@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 from r1999extractor.story_voice_candidates import StoryVoiceCandidateError
 
-from tests.pregeneration_fixtures import clean_wav_bytes
+from tests.pregeneration.job_fixtures import clean_wav_bytes
 from vntts.game_audio_decoder import DecoderSetupCancelled
 from vntts.game_content_importer import (
     GameContentImportCancelled,

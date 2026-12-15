@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from vntts.app import SettingsDialog
     from vntts.durable_settings import CaptureAreaEdits
     from vntts.ocr.regions import DialogRegion
-    from vntts.pregeneration_ui import OfflineAudioPreparationDialog
+    from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog
 
 
 EDIT_READING_AREAS = 2

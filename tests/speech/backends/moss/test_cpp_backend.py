@@ -30,7 +30,7 @@ from vntts.authoring.generation_failures import (
 )
 from vntts.onboarding import OnboardingDiagnostics
 from vntts.path_safety import open_regular_binary
-from vntts.pregeneration_voices import resolve_pregeneration_settings
+from vntts.pregeneration.jobs.voices import resolve_pregeneration_settings
 from vntts.settings import AppSettings
 from vntts.speech.backends.moss.cpp_backend import (
     MossCppVoiceRouterBackend,
@@ -1166,7 +1166,7 @@ class MossCppBackendTest(unittest.TestCase):
 
     def test_pause_probe_uses_real_adapter_and_preserves_native_responses(self):
         from scripts import moss_native_pause_probe as probe
-        from tests.pregeneration_fixtures import clean_wav_bytes
+        from tests.pregeneration.job_fixtures import clean_wav_bytes
 
         self.reference.write_bytes(clean_wav_bytes())
         output = self.root / "pause-probe"
@@ -1541,8 +1541,8 @@ class MossCppBackendTest(unittest.TestCase):
         self.assertNotIn("private", str(self.native_log.report()))
 
     def test_preview_retry_export_correlates_native_attempts_and_quality(self):
-        from tests.pregeneration_fixtures import ambiguous_fixture
-        from vntts.pregeneration_audition import (
+        from tests.pregeneration.job_fixtures import ambiguous_fixture
+        from vntts.pregeneration.playback.audition import (
             VoiceAuditionIncomplete,
             VoiceAuditionPreviewService,
         )

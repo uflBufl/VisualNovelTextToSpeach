@@ -14,10 +14,13 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from tests.test_pregeneration_generation import generation_inputs
-from vntts.pregeneration_audition import BackendConfig, VoiceAuditionPreviewService
-from vntts.pregeneration_audition_queue import VoiceAuditionCoordinator
-from vntts.pregeneration_generation import OfflineGenerationWorker
+from tests.pregeneration.jobs.test_generation import generation_inputs
+from vntts.pregeneration.jobs.generation import OfflineGenerationWorker
+from vntts.pregeneration.playback.audition import (
+    BackendConfig,
+    VoiceAuditionPreviewService,
+)
+from vntts.pregeneration.playback.coordinator import VoiceAuditionCoordinator
 from vntts.speech.backends.fish.backend import FishTTSVoiceRouterBackend
 from vntts.speech.backends.fish.model import (
     MODEL_4BIT_IDENTITY,

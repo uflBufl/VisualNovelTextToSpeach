@@ -617,9 +617,9 @@ class AuthoringGamePackTest(unittest.TestCase):
     def test_self_service_preset_inputs_record_actual_narrator_and_character_voices(
         self,
     ):
-        from tests.pregeneration_fixtures import voice_impact_fixture
-        from vntts.pregeneration_queue import PregenerationInputStore
-        from vntts.pregeneration_voices import VoicePlanStore
+        from tests.pregeneration.job_fixtures import voice_impact_fixture
+        from vntts.pregeneration.jobs.queue import PregenerationInputStore
+        from vntts.pregeneration.jobs.voices import VoicePlanStore
 
         with TemporaryDirectory() as directory:
             root = Path(directory)
