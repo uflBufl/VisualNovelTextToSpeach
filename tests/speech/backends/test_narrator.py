@@ -19,23 +19,31 @@ from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 
 class NarratorVoiceTest(unittest.TestCase):
-    def test_chatterbox_drops_only_the_old_narrator_conditioning(self):
+    def test_chatterbox_switches_narrator_and_restores_cached_conditioning(self):
         router = object.__new__(ChatterboxNanoVoiceRouterBackend)
-        router.conditionals = {"narrator": object(), "other": object()}
-        fallback = Path("default.wav")
-        controller = SimpleNamespace(
-            voice_router=router,
-            settings=SimpleNamespace(tts_speaker_wav=fallback),
-        )
-        source = Path("narrator.wav")
-        voice = CharacterVoice("Narrator", "Custom", references=(source,))
-        AppController._apply_narrator_voice(controller, voice)
-        self.assertEqual(router.narrator_reference, source)
-        self.assertEqual(set(router.conditionals), {"other"})
-        router.conditionals["narrator"] = object()
-        AppController._apply_narrator_voice(controller, None)
-        self.assertEqual(router.narrator_reference, fallback)
-        self.assertEqual(set(router.conditionals), {"other"})
+        router.registry = CharacterVoiceRegistry()
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "narrator.wav"
+            source.write_bytes(b"selected")
+            fallback = Path(directory) / "default.wav"
+            fallback.write_bytes(b"default")
+            controller = SimpleNamespace(
+                voice_router=router,
+                settings=SimpleNamespace(tts_speaker_wav=fallback),
+            )
+            voice = CharacterVoice("Narrator", "Custom", references=(source,))
+            AppController._apply_narrator_voice(controller, voice)
+            selected = router._voice_prompt("Narrator")
+            self.assertEqual(selected.source, source)
+            prompt = object()
+            router.conditionals = {selected.state_key: prompt}
+            AppController._apply_narrator_voice(controller, None)
+            default = router._voice_prompt("Narrator")
+            self.assertEqual(default.source, fallback)
+            self.assertNotIn(default.state_key, router.conditionals)
+            AppController._apply_narrator_voice(controller, voice)
+            restored = router._voice_prompt("Narrator")
+            self.assertIs(router._resolve_conditionals(restored), prompt)
 
     def test_streaming_narrator_switch_uses_the_selected_recording(self):
         with TemporaryDirectory() as directory:

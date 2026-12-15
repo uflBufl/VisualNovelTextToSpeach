@@ -109,7 +109,6 @@ class MossTTSVoiceRouterBackend(StreamingVoiceRouterBackend):
         cache_path = voice_artifact_cache_path(
             self.prompt_cache_directory,
             voice_key=voice_key,
-            source=source,
             source_identity=conditioning.source_identity,
             model_identity=f"{self.model_name}:{self.sample_rate}",
             suffix=".safetensors",

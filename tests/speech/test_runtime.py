@@ -13,10 +13,10 @@ from vntts.document_identity import file_sha256
 from vntts.speech.errors import TTSConfigurationError
 from vntts.speech.profiles import validate_speed, validate_volume
 from vntts.speech.runtime import (
+    _source_identity,
     activate_backend_runtime,
     shutdown_speech_backend,
     voice_artifact_cache_path,
-    voice_source_identity,
 )
 
 
@@ -182,7 +182,7 @@ class SpeechBackendRuntimeTest(unittest.TestCase):
             first = voice_artifact_cache_path(
                 root,
                 voice_key="Alice Voice",
-                source=source,
+                source_identity=_source_identity(source),
                 model_identity="model:v1",
                 suffix=".state",
             )
@@ -190,7 +190,7 @@ class SpeechBackendRuntimeTest(unittest.TestCase):
             second = voice_artifact_cache_path(
                 root,
                 voice_key="Alice Voice",
-                source=source,
+                source_identity=_source_identity(source),
                 model_identity="model:v1",
                 suffix=".state",
             )
@@ -208,10 +208,10 @@ class SpeechBackendRuntimeTest(unittest.TestCase):
             first.write_bytes(b"same reference bytes")
             second.write_bytes(first.read_bytes())
 
-            first_identity = voice_source_identity("voice", first)
-            second_identity = voice_source_identity("voice", second)
+            first_identity = _source_identity(first)
+            second_identity = _source_identity(second)
             second.write_bytes(b"changed reference!!")
-            changed_identity = voice_source_identity("voice", second)
+            changed_identity = _source_identity(second)
 
         self.assertEqual(first_identity, second_identity)
         self.assertNotEqual(first_identity, changed_identity)
@@ -234,13 +234,13 @@ class SpeechBackendRuntimeTest(unittest.TestCase):
                         "vntts.speech.runtime.file_sha256", wraps=file_sha256
                     ) as hash_file,
                 ):
-                    first = voice_source_identity("voice", source)
-                    self.assertEqual(voice_source_identity("voice", source), first)
+                    first = _source_identity(source)
+                    self.assertEqual(_source_identity(source), first)
                     self.assertEqual(hash_file.call_count, 1 if reliable else 2)
 
                     source.write_bytes(b"other")
                     os.utime(source, ns=(info.st_atime_ns, info.st_mtime_ns))
-                    self.assertNotEqual(voice_source_identity("voice", source), first)
+                    self.assertNotEqual(_source_identity(source), first)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from pathlib import Path
+from typing import TypedDict
 
 import numpy as np
 from numpy.typing import NDArray
@@ -12,7 +13,7 @@ from vntts.bounded_cache import BoundedCache
 from vntts.speech.backends.common import _read_cached_audio, _store_cached_audio
 from vntts.speech.catalog import CHATTERBOX_REPO, PINNED_REVISIONS
 from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
-from vntts.speech.runtime import SpeechCacheKeyFactory
+from vntts.speech.runtime import SpeechCacheKeyFactory, resolved_file_identity
 from vntts.speech.synthesis import SynthesisCachePolicy, SynthesisRequest
 from vntts.voices import CharacterVoiceRegistry, is_narrator
 
@@ -22,9 +23,14 @@ MODEL_IDENTITY = (
 SAMPLE_RATE = 24000
 
 
+class VoiceReference(TypedDict):
+    chatterbox_reference: str | None
+    chatterbox_reference_identity: str | None
+
+
 def voice_reference(
     registry: CharacterVoiceRegistry, character: str, narrator: str | Path | None
-) -> str | None:
+) -> VoiceReference:
     voice = registry.resolve(character)
     if is_narrator(character) or voice is None:
         source = narrator
@@ -35,13 +41,19 @@ def voice_reference(
             f"Voice {voice.character!r} has no reference recording"
         )
     if not source:
-        return None
+        return VoiceReference(
+            chatterbox_reference=None, chatterbox_reference_identity=None
+        )
     path = Path(source).expanduser()
     if not path.is_file():
         raise TTSConfigurationError(
             f"Chatterbox voice reference does not exist: {path}"
         )
-    return str(path.resolve())
+    path = path.resolve()
+    return VoiceReference(
+        chatterbox_reference=str(path),
+        chatterbox_reference_identity=resolved_file_identity(path),
+    )
 
 
 class ChatterboxAudioCache:
@@ -69,7 +81,7 @@ class ChatterboxAudioCache:
             model_identity=MODEL_IDENTITY,
         )
 
-    def key(self, request: SynthesisRequest, reference: str | None) -> str:
+    def key(self, request: SynthesisRequest, reference: VoiceReference) -> str:
         if not request.text.strip():
             raise TTSSynthesisError("Chatterbox Nano received empty text")
         if request.generation_profile != "default":
@@ -80,9 +92,10 @@ class ChatterboxAudioCache:
             raise TTSConfigurationError(
                 "Chatterbox Nano seed must be an integer or null"
             )
+        path = reference["chatterbox_reference"]
         return self.keys.key(
-            voice_key="reference" if reference else "builtin",
-            source=reference or "default",
+            voice_key="reference" if path else "builtin",
+            source_identity=reference["chatterbox_reference_identity"] or "default",
             text=request.text,
             speed=1.0,
             seed=request.seed,

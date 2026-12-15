@@ -142,7 +142,6 @@ class FishVoiceRouterBase(StreamingVoiceRouterBackend):
         source_identity = _source_identity(source)
         identity = self.persistent_cache_keys.key(
             voice_key=voice_key,
-            source=source,
             source_identity=source_identity,
             text="",
             speed=1.0,

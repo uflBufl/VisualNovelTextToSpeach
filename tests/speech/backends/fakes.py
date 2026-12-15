@@ -1,10 +1,15 @@
 """Model and audio doubles used by speech backend tests."""
 
+from os import utime
 from pathlib import Path
 from threading import Event
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
+
+from vntts.document_identity import file_sha256
+from vntts.speech.synthesis import SynthesisRequest
+from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 _default_audio_output = object()
 
@@ -155,3 +160,30 @@ class BlockingAudioOutput:
 
         stream.write = write
         return stream
+
+
+def check_prompt_replacement(test, backend, reference):
+    request = SynthesisRequest("Hero", "Same line.", generation_profile="default")
+    another = SynthesisRequest("Hero", "Another line.", generation_profile="default")
+    backend.render(request).collect()
+
+    # A copy from another job should reuse both the waveform and the prompt.
+    copy = reference.with_name("copy.wav")
+    copy.write_bytes(reference.read_bytes())
+    backend.registry = CharacterVoiceRegistry([CharacterVoice("Hero", "hero", copy)])
+    test.assertFalse(backend.prime("Hero"))
+    unchanged = backend.render(request).collect()
+    test.assertEqual(unchanged.diagnostics.cache_source, "memory-cache")
+    backend.render(another).collect()
+
+    stat = copy.stat()
+    copy.write_bytes(b"new prompt")
+    utime(copy, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    with (
+        patch("vntts.content_revision.reusable_file_signature", return_value=None),
+        patch("vntts.speech.runtime.file_sha256", wraps=file_sha256) as reads,
+    ):
+        replaced = backend.render(request).collect()
+        reads.assert_called_once()
+    test.assertEqual(replaced.diagnostics.cache_source, "fresh-generation")
+    test.assertFalse(backend.prime("Hero"))

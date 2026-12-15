@@ -11,6 +11,7 @@ from unittest.mock import patch
 import numpy as np
 
 from tests.speech.worker.process_fixtures import FakeProcess
+from vntts.document_identity import file_sha256
 from vntts.pregeneration_voices import (
     _synthesis_controls,
     resolve_pregeneration_settings,
@@ -111,8 +112,9 @@ class ProtocolProcess(FakeProcess):
             # A cancelled next() may already have produced another old chunk.
             self.chunk(request_id, -0.75, index=1)
             self.terminal(request_id, cancelled=True)
-        elif kind == "prime":
-            self.emit({"type": "primed", "request_id": request_id, "value": True})
+        elif kind in {"prime", "warm-up"}:
+            reply = "primed" if kind == "prime" else "warmed"
+            self.emit({"type": reply, "request_id": request_id, "value": True})
 
 
 class ChatterboxMlxHostTests(unittest.TestCase):
@@ -212,6 +214,42 @@ class ChatterboxMlxHostTests(unittest.TestCase):
         backend.prime("Narrator")
         self.assertIsNone(process.commands[-1]["chatterbox_reference"])
 
+    def test_worker_and_audio_cache_share_the_current_reference(self):
+        first, second = self.references()
+        backend, process = self.backend(
+            CharacterVoiceRegistry([CharacterVoice("Hero", "hero", first)])
+        )
+        request = self.request("Hero")
+        with patch(
+            "vntts.speech.worker.client._serialize_registry", side_effect=AssertionError
+        ):
+            backend.warm_up()
+            self.assertIsNone(process.commands[-1]["chatterbox_reference_identity"])
+            backend.prime("Hero")
+            original = process.commands[-1]["chatterbox_reference_identity"]
+            self.assertIsNotNone(original)
+            backend.render(request).collect()
+        self.assertEqual(
+            process.commands[-1]["chatterbox_reference_identity"], original
+        )
+
+        stamp = first.stat()
+        first.write_bytes(second.read_bytes())
+        os.utime(first, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        with (
+            patch("vntts.content_revision.reusable_file_signature", return_value=None),
+            patch("vntts.speech.runtime.file_sha256", wraps=file_sha256) as reads,
+        ):
+            result = backend.render(request).collect()
+            reads.assert_called_once()
+        self.assertEqual(result.diagnostics.cache_source, "fresh-generation")
+        self.assertNotEqual(
+            process.commands[-1]["chatterbox_reference_identity"], original
+        )
+        self.assertEqual(
+            backend.render(request).collect().diagnostics.cache_source, "memory-cache"
+        )
+
     def test_identity_tracks_content_and_assignment_and_excludes_legacy_model(self):
         first, second = self.references()
         hero = CharacterVoice("Hero", "hero", aliases=("Alias",), references=(first,))
@@ -236,7 +274,7 @@ class ChatterboxMlxHostTests(unittest.TestCase):
         )
         self.assertEqual(cache.keys.model, MODEL_IDENTITY)
         legacy_key = legacy.key(
-            voice_key="builtin", source="default", text="A line.", speed=1.0
+            voice_key="builtin", source_identity="default", text="A line.", speed=1.0
         )
         self.assertNotEqual(legacy_key, backend.synthesis_key(self.request()))
         cache.disk.put(legacy_key, np.full(4, -0.5, dtype=np.float32))

@@ -699,21 +699,20 @@ class IsolatedSpeechBackend:
             name=f"vntts-{self.name}-worker-stderr",
             daemon=True,
         ).start()
-        self._send(
-            process,
-            {
-                "type": "initialize",
-                "backend": self.name,
-                "runtime_site": str(self.runtime_site),
-                "registry": _serialize_registry(self.registry),
-                "options": options,
-                "asset_progress": self.name
-                in {"moss-tts", "qwen-tts", "zonos3-mini", "fish-s2-pro"}
-                and self.startup_progress is not None,
-                "model_progress": self.name in {"qwen-tts", "zonos3-mini"},
-                "fish_startup_trace": startup_trace is not None,
-            },
-        )
+        initial: FrameDocument = {
+            "type": "initialize",
+            "backend": self.name,
+            "runtime_site": str(self.runtime_site),
+            "options": options,
+            "asset_progress": self.name
+            in {"moss-tts", "qwen-tts", "zonos3-mini", "fish-s2-pro"}
+            and self.startup_progress is not None,
+            "model_progress": self.name in {"qwen-tts", "zonos3-mini"},
+            "fish_startup_trace": startup_trace is not None,
+        }
+        if self._mlx_cache is None:
+            initial["registry"] = _serialize_registry(self.registry)
+        self._send(process, initial)
         deadline = monotonic() + self.startup_timeout
         cancelled = cancellation or self._startup_cancelled
         while True:
@@ -1128,7 +1127,7 @@ class IsolatedSpeechBackend:
             raise TTSConfigurationError("Speech worker synthesis key is malformed")
         return value
 
-    def _chatterbox_reference(self, voice: str) -> str | None:
+    def _chatterbox_reference(self, voice: str) -> mlx_host.VoiceReference:
         from vntts.speech.backends.chatterbox.mlx_host import voice_reference
 
         return voice_reference(self.registry, voice, self.narrator_reference)
@@ -1211,9 +1210,7 @@ class IsolatedSpeechBackend:
             )
             self._apply_result_metrics(result)
             return result
-        result = yield from self._render_frames(
-            request, {"chatterbox_reference": reference}
-        )
+        result = yield from self._render_frames(request, reference)
         if (
             policy is not SynthesisCachePolicy.BYPASS
             and result.completion is SynthesisCompletion.COMPLETE
@@ -1615,18 +1612,12 @@ class IsolatedSpeechBackend:
     def prime(
         self, character: str, *, cancellation: Callable[[], bool] | None = None
     ) -> bool:
-        return bool(
-            self._request_value(
-                "prime",
-                voice=character,
-                cancellation=cancellation,
-                **(
-                    {"chatterbox_reference": self._chatterbox_reference(character)}
-                    if self._mlx_cache is not None
-                    else {}
-                ),
-            )
+        options: Mapping[str, object] = (
+            self._chatterbox_reference(character)
+            if self._mlx_cache is not None
+            else {"voice": character}
         )
+        return bool(self._request_value("prime", cancellation=cancellation, **options))
 
     def warm_up(
         self,
@@ -1645,8 +1636,8 @@ class IsolatedSpeechBackend:
                 bool(
                     self._request_value(
                         "warm-up",
-                        chatterbox_reference=self._chatterbox_reference("Narrator"),
                         cancellation=cancellation,
+                        **self._chatterbox_reference("Narrator"),
                     )
                 )
             )
@@ -1758,23 +1749,21 @@ class IsolatedSpeechBackend:
         **values: object,
     ) -> object:
         request_id = uuid.uuid4().hex
-        self._send(
-            process,
-            {
-                "type": command_type,
-                "request_id": request_id,
-                "registry": _serialize_registry(
-                    self.registry,
-                    (str(values["voice"]),) if values.get("voice") else (),
-                ),
-                "narrator_reference": (
-                    str(self.narrator_reference)
-                    if isinstance(self.narrator_reference, Path)
-                    else self.narrator_reference
-                ),
-                **values,
-            },
-        )
+        command: FrameDocument = {
+            "type": command_type,
+            "request_id": request_id,
+            **values,
+        }
+        if self._mlx_cache is None:
+            command["registry"] = _serialize_registry(
+                self.registry, (str(values["voice"]),) if values.get("voice") else ()
+            )
+            command["narrator_reference"] = (
+                str(self.narrator_reference)
+                if isinstance(self.narrator_reference, Path)
+                else self.narrator_reference
+            )
+        self._send(process, command)
         deadline = monotonic() + self.request_timeout
         while True:
             if self._closed or (

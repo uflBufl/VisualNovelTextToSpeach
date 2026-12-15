@@ -344,7 +344,6 @@ class QwenTTSVoiceRouterBackend(StreamingVoiceRouterBackend):
             source_identity = _source_identity(source)
         identity = self.persistent_cache_keys.key(
             voice_key="qwen-conditioning-v2",
-            source=source,
             source_identity=source_identity,
             text="",
             speed=1.0,
@@ -394,7 +393,6 @@ class QwenTTSVoiceRouterBackend(StreamingVoiceRouterBackend):
         max_seconds = moss_generation_limits(text)[1]
         return self.persistent_cache_keys.key(
             voice_key=conditioning.cache_identity,
-            source=conditioning.source,
             source_identity=conditioning.source_identity,
             text=text,
             speed=self.speed,

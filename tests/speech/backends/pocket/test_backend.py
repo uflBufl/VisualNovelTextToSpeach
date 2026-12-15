@@ -14,6 +14,7 @@ from tests.speech.backends.fakes import (
     FakeStreamingAudioOutput,
     FakeTensor,
     _default_audio_output,
+    check_prompt_replacement,
 )
 from vntts.audio.observer import playback_preparation_context
 from vntts.audio.playback import (
@@ -134,7 +135,7 @@ class PocketTTSBackendTest(unittest.TestCase):
             explicit_runtime=True,
             model_name="english_18m_2026-10",
         )
-        backend._resolve_voice_state("Narrator")
+        self.assertTrue(backend.prime("Narrator"))
         self.assertEqual(model.prompt_calls, [str(small_preset)])
         self.assertIn("english_18m_2026-10", backend._model_identity)
 
@@ -380,7 +381,9 @@ class PocketTTSBackendTest(unittest.TestCase):
         disabled_request = SynthesisRequest(
             **{**base, "text": "Memory cache without durable storage."}
         )
-        with patch.object(backend, "_persistent_cache_key", side_effect=AssertionError):
+        with patch.object(
+            backend.persistent_cache_keys, "key", side_effect=AssertionError
+        ):
             disabled = backend.render(disabled_request).collect()
             disabled_memory = backend.render(disabled_request).collect()
         self.assertFalse(backend.persistent_audio_cache.directory.exists())
@@ -390,7 +393,9 @@ class PocketTTSBackendTest(unittest.TestCase):
         refreshed = backend.render(
             SynthesisRequest(**base, cache_policy=SynthesisCachePolicy.REFRESH)
         ).collect()
-        with patch.object(backend, "_persistent_cache_key", side_effect=AssertionError):
+        with patch.object(
+            backend.persistent_cache_keys, "key", side_effect=AssertionError
+        ):
             bypassed = backend.render(
                 SynthesisRequest(**base, cache_policy=SynthesisCachePolicy.BYPASS)
             ).collect()
@@ -592,6 +597,27 @@ class PocketTTSBackendTest(unittest.TestCase):
 
         self.assertEqual(len(first_model.stream_calls), 1)
         self.assertEqual(second_model.stream_calls, [])
+
+    def test_same_path_prompt_replacement_invalidates_audio_and_voice_state(self):
+        root = Path(self.temporary_directory.name)
+        reference = root / "hero.wav"
+        reference.write_bytes(b"old prompt")
+        registry = CharacterVoiceRegistry([CharacterVoice("Hero", "hero", reference)])
+        model = FakePocketModel()
+        model.get_state_for_audio_prompt = Mock(
+            side_effect=lambda source: Path(source).read_text(encoding="utf-8")
+        )
+        backend, _model, _output = self.create_backend(registry, model=model)
+        check_prompt_replacement(self, backend, reference)
+        self.assertEqual(
+            model.stream_calls,
+            [
+                ("old prompt", "Same line."),
+                ("old prompt", "Another line."),
+                ("new prompt", "Same line."),
+            ],
+        )
+        self.assertEqual(model.get_state_for_audio_prompt.call_count, 2)
 
     def test_voice_state_is_exported_and_reloaded_after_restart(self):
         with TemporaryDirectory() as temporary_directory:

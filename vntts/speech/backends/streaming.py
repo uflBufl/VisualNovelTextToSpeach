@@ -60,6 +60,7 @@ from vntts.speech.profiles import (
 )
 from vntts.speech.runtime import (
     SpeechCacheKeyFactory,
+    _source_identity,
 )
 from vntts.speech.synthesis import (
     SynthesisCachePolicy,
@@ -1139,8 +1140,9 @@ class StreamingVoiceRouterBackend(ABC):
         return str(
             self.persistent_cache_keys.key(
                 voice_key=voice_key,
-                source=source,
-                source_identity=source_identity,
+                source_identity=source_identity
+                if source_identity is not None
+                else _source_identity(source),
                 text=text,
                 speed=self.speed,
                 language=self.language,

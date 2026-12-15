@@ -1,6 +1,8 @@
 """Shared audio conversion, cache access and streaming timing."""
 
 from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
 from typing import TypeAlias, TypeVar
 
 import numpy as np
@@ -10,6 +12,7 @@ from vntts.audio.cache import PersistentAudioCache
 from vntts.bounded_cache import BoundedCache
 from vntts.numeric_values import optional_finite_number
 from vntts.speech.errors import TTSConfigurationError
+from vntts.speech.runtime import SpeechCacheKeyFactory
 from vntts.speech.synthesis import SynthesisCachePolicy
 
 PlaybackGuard = Callable[[], bool] | None
@@ -17,6 +20,27 @@ ProgressCallback = Callable[[int, int, str], object]
 Clock = Callable[[], float]
 AudioArray: TypeAlias = NDArray[np.float32]
 _CacheKey = TypeVar("_CacheKey")
+
+
+@dataclass(frozen=True)
+class VoicePrompt:
+    """One reference selection for both waveform and model-state caches."""
+
+    voice_key: str
+    source: str | Path | None
+    source_identity: str
+
+    @property
+    def state_key(self) -> tuple[str, str]:
+        return self.voice_key, self.source_identity
+
+    def audio_key(self, keys: SpeechCacheKeyFactory, text: str, speed: float) -> str:
+        return keys.key(
+            voice_key=self.voice_key,
+            source_identity=self.source_identity,
+            text=text,
+            speed=speed,
+        )
 
 
 def _read_cached_audio(

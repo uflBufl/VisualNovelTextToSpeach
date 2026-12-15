@@ -37,6 +37,7 @@ from vntts.speech.backends.common import (
     Clock,
     PlaybackGuard,
     ProgressCallback,
+    VoicePrompt,
     _finite_streaming_seconds,
     _read_cached_audio,
     _store_cached_audio,
@@ -57,6 +58,7 @@ from vntts.speech.errors import (
 from vntts.speech.profiles import validate_speed, validate_volume
 from vntts.speech.runtime import (
     SpeechCacheKeyFactory,
+    _source_identity,
     activate_backend_runtime,
     voice_artifact_cache_path,
 )
@@ -75,6 +77,7 @@ from vntts.speech.synthesis import (
 from vntts.voices import (
     CharacterVoice,
     CharacterVoiceRegistry,
+    pocket_tts_preset_voices,
 )
 
 
@@ -341,17 +344,28 @@ class PocketTTSVoiceRouterBackend:
 
     def synthesis_key(self, request: SynthesisRequest) -> str:
         spoken_text, _profile, _policy = self._validate_render_request(request)
-        voice_key, source = self._resolve_voice_source(request.voice)
-        return self._persistent_cache_key(voice_key, spoken_text, source)
+        prompt = self._voice_prompt(self._resolve_voice_source(request.voice))
+        return prompt.audio_key(self.persistent_cache_keys, spoken_text, self.speed)
+
+    @staticmethod
+    def _voice_prompt(source: tuple[str, str | Path]) -> VoicePrompt:
+        voice_key, reference = source
+        identity = (
+            reference
+            if isinstance(reference, str) and reference in pocket_tts_preset_voices
+            else _source_identity(reference)
+        )
+        return VoicePrompt(voice_key, reference, identity)
 
     def _prepare_request(
         self, request: SynthesisRequest, *, source: tuple[str, str | Path] | None = None
     ) -> PocketTTSPreparedSpeech:
         spoken_text, profile, cache_policy = self._validate_render_request(request)
-        voice_key, reference = source or self._resolve_voice_source(request.voice)
-        cache_key = voice_key, str(reference), spoken_text
+        source = source or self._resolve_voice_source(request.voice)
+        prompt = self._voice_prompt(source)
+        cache_key = (*prompt.state_key, spoken_text)
         persistent_key = (
-            self._persistent_cache_key(voice_key, spoken_text, reference)
+            prompt.audio_key(self.persistent_cache_keys, spoken_text, self.speed)
             if cache_policy is not SynthesisCachePolicy.BYPASS
             and (
                 self.persistent_audio_cache.max_entries > 0
@@ -369,11 +383,9 @@ class PocketTTSVoiceRouterBackend:
         voice_state = None
         if cached_audio is None:
             with self.model_lock:
-                _voice_key, voice_state = self._resolve_voice_state(
-                    request.voice, source=(voice_key, reference)
-                )
+                voice_state = self._resolve_voice_state(prompt)
         return PocketTTSPreparedSpeech(
-            voice_key,
+            prompt.voice_key,
             voice_state,
             spoken_text,
             cache_key,
@@ -382,7 +394,7 @@ class PocketTTSVoiceRouterBackend:
             cache_source,
             profile,
             cache_policy,
-            pocket_voice_reference_identifier(voice_key, reference),
+            pocket_voice_reference_identifier(*source),
         )
 
     def _render_prepared(
@@ -522,11 +534,11 @@ class PocketTTSVoiceRouterBackend:
                 self.active_generation_cancel = None
 
     def prime(self, character: str) -> bool:
-        voice_key, source = self._resolve_voice_source(character)
+        prompt = self._voice_prompt(self._resolve_voice_source(character))
         with self.model_lock:
-            if (voice_key, str(source)) in self.voice_states:
+            if prompt.state_key in self.voice_states:
                 return False
-            self._resolve_voice_state(character)
+            self._resolve_voice_state(prompt)
         return True
 
     def speak(
@@ -795,19 +807,16 @@ class PocketTTSVoiceRouterBackend:
             raise TTSSynthesisError("Pocket TTS generated no audio")
         return True, underflowed_any, first_audio_ms
 
-    def _resolve_voice_state(
-        self, character: str, *, source: tuple[str, str | Path] | None = None
-    ) -> tuple[str, object]:
-        voice_key, reference = source or self._resolve_voice_source(character)
-        state_key = voice_key, str(reference)
+    def _resolve_voice_state(self, prompt: VoicePrompt) -> object:
+        state_key = prompt.state_key
         cached = self.voice_states.get(state_key)
         if cached is not None:
-            return voice_key, cached
+            return cached
 
         report_preparation = playback_preparation_context.get()
         if report_preparation is not None:
             report_preparation("preparing-voice")
-        cache_path = self._voice_state_cache_path(voice_key, reference)
+        cache_path = self._voice_state_cache_path(*state_key)
         if cache_path.is_file():
             try:
                 state = self.model.get_state_for_audio_prompt(str(cache_path))
@@ -815,8 +824,9 @@ class PocketTTSVoiceRouterBackend:
                 state = None
             if state is not None:
                 self.voice_states[state_key] = state
-                return voice_key, state
+                return state
 
+        reference = prompt.source
         try:
             state = self.model.get_state_for_audio_prompt(
                 str(self._prepared_presets.get(str(reference), reference))
@@ -828,30 +838,28 @@ class PocketTTSVoiceRouterBackend:
                     "Add voice cloning to Pocket TTS in Settings > Models to use a recording."
                 ) from error
             raise TTSConfigurationError(
-                f"Pocket TTS could not prepare voice {voice_key!r}: {message}"
+                f"Pocket TTS could not prepare voice {prompt.voice_key!r}: {message}"
             ) from error
         self.voice_states[state_key] = state
         self._save_voice_state(state, cache_path)
-        return voice_key, state
+        return state
 
     def _resolve_voice_source(self, character: str) -> tuple[str, str | Path]:
         return resolve_pocket_voice_source(
             self.registry, self.narrator_reference, character
         )
 
-    def _voice_state_cache_path(self, voice_key: str, source: str | Path) -> Path:
+    def _voice_state_cache_path(self, voice_key: str, source_identity: str) -> Path:
         model_identity = self._model_identity or (
             f"{type(self.model).__module__}.{type(self.model).__qualname__}:"
             f"{self.sample_rate}"
         )
-        return Path(
-            voice_artifact_cache_path(
-                self.voice_state_cache_directory,
-                voice_key=voice_key,
-                source=source,
-                model_identity=model_identity,
-                suffix=".safetensors",
-            )
+        return voice_artifact_cache_path(
+            self.voice_state_cache_directory,
+            voice_key=voice_key,
+            source_identity=source_identity,
+            model_identity=model_identity,
+            suffix=".safetensors",
         )
 
     def _save_voice_state(self, state: object, cache_path: Path) -> bool:
@@ -863,18 +871,6 @@ class PocketTTSVoiceRouterBackend:
         except OSError, RuntimeError, TypeError, ValueError:
             return False
         return True
-
-    def _persistent_cache_key(
-        self, voice_key: str, text: str, source: str | Path
-    ) -> str:
-        return str(
-            self.persistent_cache_keys.key(
-                voice_key=voice_key,
-                source=source,
-                text=text,
-                speed=self.speed,
-            )
-        )
 
     def _cached_chunks(self, audio: AudioArray) -> Iterator[AudioArray]:
         for start in range(0, len(audio), self.cached_stream_chunk_samples):

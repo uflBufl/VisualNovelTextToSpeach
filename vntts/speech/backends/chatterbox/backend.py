@@ -28,6 +28,7 @@ from vntts.speech.backends.common import (
     Clock,
     PlaybackGuard,
     ProgressCallback,
+    VoicePrompt,
     _read_cached_audio,
     _store_cached_audio,
     _to_float32_array,
@@ -41,6 +42,7 @@ from vntts.speech.errors import (
 from vntts.speech.profiles import validate_speed, validate_volume
 from vntts.speech.runtime import (
     SpeechCacheKeyFactory,
+    _source_identity,
     activate_backend_runtime,
     voice_artifact_cache_path,
 )
@@ -59,7 +61,6 @@ from vntts.voices import (
     CharacterVoice,
     CharacterVoiceRegistry,
     is_narrator,
-    normalize_character_name,
 )
 
 
@@ -199,7 +200,7 @@ class ChatterboxNanoVoiceRouterBackend(SynchronousPcmPlaybackMixin):
         self.playback_latency = playback_latency
         self.sample_rate = int(self.model.sr)
         self.default_conditionals = getattr(self.model, "conds", None)
-        self.conditionals: dict[str, object] = {}
+        self.conditionals: dict[tuple[str, str], object] = {}
         self.conditioning_cache_directory = Path(
             conditioning_cache_directory
             or get_local_data_directory()
@@ -216,7 +217,7 @@ class ChatterboxNanoVoiceRouterBackend(SynchronousPcmPlaybackMixin):
         self.last_synthesis_ms: float | None = None
         self.last_first_audio_ms: float | None = None
         self.last_playback_ms: float | None = None
-        self.audio_cache: BoundedCache[tuple[str, str], AudioArray] = BoundedCache(
+        self.audio_cache: BoundedCache[tuple[str, str, str], AudioArray] = BoundedCache(
             audio_cache_size
         )
         self.persistent_audio_cache = PersistentAudioCache(
@@ -257,18 +258,16 @@ class ChatterboxNanoVoiceRouterBackend(SynchronousPcmPlaybackMixin):
 
     def synthesis_key(self, request: SynthesisRequest) -> str:
         spoken_text, _profile, _policy = self._validate_render_request(request)
-        return self._persistent_cache_key(request.voice, spoken_text)
+        prompt = self._voice_prompt(request.voice)
+        return prompt.audio_key(self.persistent_cache_keys, spoken_text, self.speed)
 
     def prime(self, character: str) -> bool:
         """Load or create a speaker embedding before dialogue is complete."""
         with self.synthesis_lock:
-            normalized_character = normalize_character_name(character) or "narrator"
-            if normalized_character == "narrator":
+            prompt = self._voice_prompt(character)
+            if prompt.source is None or prompt.state_key in self.conditionals:
                 return False
-            voice = self.registry.resolve(character)
-            if voice is None or voice.speaker in self.conditionals:
-                return False
-            self._resolve_conditionals(character)
+            self._resolve_conditionals(prompt)
             return True
 
     def synthesize(self, character: str, text: str) -> object:
@@ -304,10 +303,10 @@ class ChatterboxNanoVoiceRouterBackend(SynchronousPcmPlaybackMixin):
         profile: str,
         cache_policy: SynthesisCachePolicy,
     ) -> Generator[SynthesisChunk, None, SynthesisResult]:
-        normalized_character = normalize_character_name(request.voice) or "narrator"
-        cache_key = normalized_character, spoken_text
+        prompt = self._voice_prompt(request.voice)
+        cache_key = (*prompt.state_key, spoken_text)
         persistent_key = (
-            self._persistent_cache_key(request.voice, spoken_text)
+            prompt.audio_key(self.persistent_cache_keys, spoken_text, self.speed)
             if cache_policy is not SynthesisCachePolicy.BYPASS
             and (
                 self.persistent_audio_cache.max_entries > 0
@@ -331,7 +330,7 @@ class ChatterboxNanoVoiceRouterBackend(SynchronousPcmPlaybackMixin):
                 completion = SynthesisCompletion.COMPLETE
             if audio is None and completion is SynthesisCompletion.COMPLETE:
                 try:
-                    self.model.conds = self._resolve_conditionals(request.voice)
+                    self.model.conds = self._resolve_conditionals(prompt)
                     generated = self.model.generate(spoken_text)
                     audio = _to_float32_array(generated)
                 except Exception as error:
@@ -431,7 +430,6 @@ class ChatterboxNanoVoiceRouterBackend(SynchronousPcmPlaybackMixin):
         self.narrator_reference = (
             voice.references[0] if voice and voice.references else fallback
         )
-        self.conditionals.pop("narrator", None)
 
     def set_volume(self, volume: int | float) -> None:
         self.volume = validate_volume(volume)
@@ -451,14 +449,22 @@ class ChatterboxNanoVoiceRouterBackend(SynchronousPcmPlaybackMixin):
             self.torch_module.set_num_threads(target)
         return self.live_mode_active
 
-    def _resolve_conditionals(self, character: str) -> object:
+    def _voice_prompt(self, character: str) -> VoicePrompt:
         voice = self.registry.resolve(character)
         if is_narrator(character) or voice is None:
-            if self.narrator_reference:
-                return self._prepare_conditionals(
-                    "narrator",
-                    self.narrator_reference,
-                )
+            if not self.narrator_reference:
+                return VoicePrompt("narrator", None, "embedded-default")
+            key, reference = "narrator", self.narrator_reference
+        elif voice.references:
+            key, reference = voice.speaker, voice.references[0]
+        else:
+            raise TTSConfigurationError(
+                f"Voice {voice.character!r} has no reference recording"
+            )
+        return VoicePrompt(key, reference, _source_identity(reference))
+
+    def _resolve_conditionals(self, prompt: VoicePrompt) -> object:
+        if prompt.source is None:
             if self.default_conditionals is not None:
                 return self.default_conditionals
             raise TTSConfigurationError(
@@ -466,17 +472,11 @@ class ChatterboxNanoVoiceRouterBackend(SynchronousPcmPlaybackMixin):
                 "a narrator recording in Voices."
             )
 
-        cached = self.conditionals.get(voice.speaker)
+        key = prompt.state_key
+        cached = self.conditionals.get(key)
         if cached is not None:
             return cached
-        if not voice.references:
-            raise TTSConfigurationError(
-                f"Voice {voice.character!r} has no reference recording"
-            )
-        return self._prepare_conditionals(voice.speaker, voice.references[0])
-
-    def _prepare_conditionals(self, key: str, reference: str | Path) -> object:
-        cache_path = self._conditioning_cache_path(key, reference)
+        cache_path = self._conditioning_cache_path(prompt)
         cached = self._load_conditionals(cache_path)
         if cached is not None:
             self.conditionals[key] = cached
@@ -489,7 +489,7 @@ class ChatterboxNanoVoiceRouterBackend(SynchronousPcmPlaybackMixin):
                 dtype=np.asarray(wav).dtype,
             )
         try:
-            self.model.prepare_conditionals(str(reference))
+            self.model.prepare_conditionals(str(prompt.source))
         finally:
             if callable(normalizer):
                 self.model.norm_loudness = normalizer
@@ -498,20 +498,17 @@ class ChatterboxNanoVoiceRouterBackend(SynchronousPcmPlaybackMixin):
         self._save_conditionals(conditionals, cache_path)
         return conditionals
 
-    def _conditioning_cache_path(self, key: str, reference: str | Path) -> Path:
-        reference = Path(reference).expanduser().resolve()
+    def _conditioning_cache_path(self, prompt: VoicePrompt) -> Path:
         model_identity = (
             f"{type(self.model).__module__}.{type(self.model).__qualname__}:"
             f"{getattr(self.model, 'model_label', 'nano')}:{self.sample_rate}"
         )
-        return Path(
-            voice_artifact_cache_path(
-                self.conditioning_cache_directory,
-                voice_key=key,
-                source=reference,
-                model_identity=model_identity,
-                suffix=".pt",
-            )
+        return voice_artifact_cache_path(
+            self.conditioning_cache_directory,
+            voice_key=prompt.voice_key,
+            source_identity=prompt.source_identity,
+            model_identity=model_identity,
+            suffix=".pt",
         )
 
     def _load_conditionals(self, cache_path: Path) -> object | None:
@@ -536,23 +533,6 @@ class ChatterboxNanoVoiceRouterBackend(SynchronousPcmPlaybackMixin):
         except OSError, RuntimeError, TypeError, ValueError:
             return False
         return True
-
-    def _persistent_cache_key(self, character: str, text: str) -> str:
-        voice = self.registry.resolve(character)
-        if is_narrator(character) or voice is None:
-            voice_key = "narrator"
-            source = self.narrator_reference or "embedded-default"
-        else:
-            voice_key = voice.speaker
-            source = voice.references[0] if voice.references else "missing-reference"
-        return str(
-            self.persistent_cache_keys.key(
-                voice_key=voice_key,
-                source=source,
-                text=text,
-                speed=self.speed,
-            )
-        )
 
     def _prepare_audio(self, audio: object, fade_seconds: float = 0.01) -> AudioArray:
         prepared = np.asarray(audio, dtype=np.float32).squeeze().copy()
