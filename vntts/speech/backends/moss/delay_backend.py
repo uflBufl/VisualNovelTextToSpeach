@@ -314,7 +314,7 @@ class MossTTSDelayVoiceRouterBackend:
             raise TTSConfigurationError(
                 "MOSS Delay currently supports only checksum-bound BYPASS renders"
             )
-        _voice_key, reference = self._resolve_voice_source(request.voice)
+        reference = self._resolve_voice_source(request.voice)
         _local_tokens, max_audio_seconds = moss_generation_limits(text)
         max_new_tokens = max(
             1,
@@ -392,8 +392,8 @@ class MossTTSDelayVoiceRouterBackend:
             first_chunk_ms,
         )
 
-    def _resolve_voice_source(self, character: str) -> tuple[str, Path]:
-        voice_key, source = resolve_required_voice_reference(
+    def _resolve_voice_source(self, character: str) -> Path:
+        return resolve_required_voice_reference(
             self.registry,
             character,
             self.narrator_reference,
@@ -403,8 +403,7 @@ class MossTTSDelayVoiceRouterBackend:
                 "voice override for narration or configure a narrator reference."
             ),
             error_type=TTSConfigurationError,
-        )
-        return str(voice_key), Path(source)
+        ).source
 
     @staticmethod
     def _generated_token_count(outputs: _Tensor, input_ids: _Tensor) -> int:

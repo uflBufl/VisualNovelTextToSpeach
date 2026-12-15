@@ -270,17 +270,34 @@ class CharacterVoiceRegistry:
         ]
         return cls(voices)
 
+    def _lookup(
+        self, character: str | None, *, use_assignment: bool = True
+    ) -> CharacterVoice | None:
+        key = normalize_character_name(synthesis_character(character))
+        if use_assignment and key in self.assignments:
+            return self.assignments[key]
+        return self.voices.get(key)
+
     def resolve(
         self, character: str | None, *, use_assignment: bool = True
     ) -> CharacterVoice | None:
-        normalized_name = normalize_character_name(synthesis_character(character))
-        if use_assignment and normalized_name in self.assignments:
-            voice = self.assignments[normalized_name]
-        else:
-            voice = self.voices.get(normalized_name)
+        voice = self._lookup(character, use_assignment=use_assignment)
         if voice is not None:
             _validate_voice_reference_ownership(voice)
         return voice
+
+    def resolve_with_reference(
+        self, character: str | None
+    ) -> tuple[CharacterVoice | None, Path | None]:
+        """Keep the first checked path for this request only."""
+        voice = self._lookup(character)
+        if voice is None or not voice.references:
+            return voice, None
+        source = _validate_voice_reference_ownership(voice)
+        if source is None:
+            # External recordings may be links. Follow their current target.
+            source = voice.references[0].expanduser().resolve()
+        return voice, source
 
     def resolve_source(self, source_id: str) -> CharacterVoice | None:
         if source_id == default_voice_choice_id:
@@ -899,11 +916,13 @@ def _contained_manifest_reference(
     return resolved
 
 
-def _validate_voice_reference_ownership(voice: CharacterVoice) -> None:
+def _validate_voice_reference_ownership(voice: CharacterVoice) -> Path | None:
+    """Check all owned recordings and return the canonical first path, if any."""
     root = voice.reference_root
     if root is None:
-        return
+        return None
     root = Path(root).resolve()
+    first = None
     for reference in voice.references:
         lexical = Path(reference)
         try:
@@ -918,11 +937,15 @@ def _validate_voice_reference_ownership(voice: CharacterVoice) -> None:
             if current.is_symlink():
                 raise VoiceManifestError("Voice reference must not use symlinks")
         try:
-            lexical.resolve().relative_to(root)
+            resolved = lexical.resolve()
+            resolved.relative_to(root)
         except ValueError as error:
             raise VoiceManifestError(
                 "Voice reference must stay within the manifest directory"
             ) from error
+        if first is None:
+            first = resolved
+    return first
 
 
 def find_default_voice_manifest(
@@ -1226,6 +1249,33 @@ def is_narrator(character: str | None) -> bool:
     return str(normalize_character_name(synthesis_character(character))) == "narrator"
 
 
+@dataclass(frozen=True)
+class ResolvedVoiceReference:
+    voice_key: str
+    source: Path
+    selected_voice: CharacterVoice | None
+
+    def transcript(self, registry: CharacterVoiceRegistry) -> str | None:
+        if self.selected_voice is not None:
+            return (self.selected_voice.conditioning_transcript or "").strip() or None
+        # An override or unknown role has no matching selected voice. Only
+        # unambiguous metadata for the effective recording can be used.
+        return reference_transcript_for_source(registry, self.source)
+
+
+def resolve_narrator_reference(
+    override: str | os.PathLike[str] | None,
+    voice: CharacterVoice | None,
+    primary: Path | None,
+) -> Path | None:
+    if override is None:
+        return None
+    path = Path(override).expanduser()
+    if voice is not None and voice.references and path == voice.references[0]:
+        return primary
+    return path.resolve()
+
+
 def resolve_required_voice_reference(
     registry: CharacterVoiceRegistry,
     character: str | None,
@@ -1234,21 +1284,29 @@ def resolve_required_voice_reference(
     backend_name: str,
     missing_message: str,
     error_type: type[Exception] = ValueError,
-) -> tuple[str, Path]:
-    """Resolve one narrator/character reference required by a cloning backend."""
-    voice = registry.resolve(character)
-    if is_narrator(character) or voice is None:
-        voice_key = "narrator"
-        source = narrator_reference
-    else:
+    use_registry_narrator: bool = False,
+) -> ResolvedVoiceReference:
+    """Resolve the recording and retain its matching role for transcript users."""
+    narrator = is_narrator(character)
+    voice, primary = registry.resolve_with_reference(character)
+    if voice is not None and not narrator:
         voice_key = voice.speaker
-        source = voice.references[0] if voice.references else None
+        source = primary
+    else:
+        voice_key = "narrator"
+        source = resolve_narrator_reference(narrator_reference, voice, primary)
+        if source is None and use_registry_narrator:
+            if narrator:
+                source = primary
+            else:
+                _, source = registry.resolve_with_reference("Narrator")
     if source is None:
         raise error_type(missing_message)
-    source = Path(source).expanduser()
     if not source.is_file():
         raise error_type(f"{backend_name} voice reference does not exist: {source}")
-    return voice_key, source.resolve()
+    return ResolvedVoiceReference(
+        voice_key, source, voice if source == primary else None
+    )
 
 
 def reference_transcript_for_source(
@@ -1262,7 +1320,10 @@ def reference_transcript_for_source(
         for voice in (*registry.unique_voices(), *registry.assignments.values())
         if voice is not None
         and voice.references
-        and Path(voice.references[0]).expanduser().resolve() == source
+        and (
+            voice.references[0] == source
+            or voice.references[0].expanduser().resolve() == source
+        )
     ]
     preferred = [voice for voice in candidates if voice.speaker == voice_key]
     transcripts = {

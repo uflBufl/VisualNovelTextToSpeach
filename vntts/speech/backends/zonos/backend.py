@@ -21,10 +21,15 @@ from vntts.speech.backends.streaming import (
     VoiceConditioning,
 )
 from vntts.speech.backends.zonos.model import ZONOS_MODEL, ZONOS_MODEL_IDENTITY
-from vntts.speech.cache import _source_identity
+from vntts.speech.cache import resolved_file_identity
 from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
 from vntts.speech.synthesis import SynthesisRequest
-from vntts.voices import ZONOS_AUTO_SPEAKER, CharacterVoiceRegistry, is_narrator
+from vntts.voices import (
+    ZONOS_AUTO_SPEAKER,
+    CharacterVoiceRegistry,
+    is_narrator,
+    resolve_narrator_reference,
+)
 
 ZONOS_ANNOUNCEMENT_PROFILE = "aligned-announcement-v1"
 _ANNOUNCEMENT_ASSETS = Path(__file__).with_name("assets")
@@ -363,21 +368,17 @@ class ZonosTTSVoiceRouterBackend(StreamingVoiceRouterBackend):
         self.device = "metal"
 
     def _resolve_conditioning(self, character: str) -> VoiceConditioning:
-        voice = self.registry.resolve(character)
-        if is_narrator(character) or voice is None:
-            voice_key = "narrator"
-            source = self.narrator_reference
-        else:
-            voice_key = voice.speaker
-            source = (
-                voice.references[0] if voice.references else self.narrator_reference
-            )
-        path = None if source is None else Path(source).expanduser().resolve()
+        voice, path = self.registry.resolve_with_reference(character)
+        narrator = is_narrator(character)
+        voice_key = "narrator" if voice is None or narrator else voice.speaker
+        if narrator or path is None:
+            path = resolve_narrator_reference(self.narrator_reference, voice, path)
         if path is not None and not path.is_file():
             raise TTSConfigurationError(
                 f"ZONOS3-Mini voice reference does not exist: {path}"
             )
-        source_identity = _source_identity(path)
+        # Keep the existing identity for the built-in automatic speaker.
+        source_identity = resolved_file_identity(path) if path is not None else "None"
         identity = self.persistent_cache_keys.key(
             voice_key="zonos-embedding-v1"
             if path is not None

@@ -13,7 +13,7 @@ from vntts.speech.backends.qwen.backend import QwenTTSVoiceRouterBackend
 from vntts.speech.backends.zonos.backend import ZonosTTSVoiceRouterBackend
 from vntts.speech.cache import SpeechCacheKeyFactory
 from vntts.speech.synthesis import SynthesisCachePolicy, SynthesisRequest
-from vntts.voices import CharacterVoiceRegistry
+from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 
 class SynthesisKeyTest(unittest.TestCase):
@@ -28,11 +28,16 @@ class SynthesisKeyTest(unittest.TestCase):
                 self.subTest(backend=backend_type.name),
                 TemporaryDirectory() as directory,
             ):
-                source = Path(directory) / "reference.wav"
-                source.write_bytes(b"first")
+                root = Path(directory).resolve()
+                source = root / "reference.wav"
                 backend = object.__new__(backend_type)
                 backend.narrator_reference = source
-                backend.registry = CharacterVoiceRegistry()
+                backend.registry = CharacterVoiceRegistry(
+                    [
+                        CharacterVoice(name, name, source, reference_root=root)
+                        for name in ("Ada", "Narrator")
+                    ]
+                )
                 backend.speed = 1.0
                 backend.language = "English"
                 backend.generation_profile = "stable"
@@ -48,11 +53,17 @@ class SynthesisKeyTest(unittest.TestCase):
                     sample_rate=16_000,
                 )
 
-                def identities():
-                    voice = backend._resolve_conditioning("Narrator")
-                    return voice.cache_identity, backend._persistent_conditioning_key(
-                        voice, "A line."
+                def identities(character):
+                    with patch.object(
+                        Path, "resolve", autospec=True, side_effect=Path.resolve
+                    ) as resolve:
+                        voice = backend._resolve_conditioning(character)
+                        saved = backend._persistent_conditioning_key(voice, "A line.")
+                    self.assertEqual(
+                        sum(call.args[0] == source for call in resolve.call_args_list),
+                        1,
                     )
+                    return voice.cache_identity, saved
 
                 with (
                     patch(
@@ -61,13 +72,17 @@ class SynthesisKeyTest(unittest.TestCase):
                     ),
                     patch("vntts.speech.cache.file_sha256", wraps=file_sha256) as reads,
                 ):
-                    memory, saved = identities()
-                    reads.assert_called_once()
-                    source.write_bytes(b"other")
-                    changed_memory, changed_saved = identities()
-                    self.assertNotEqual(memory, changed_memory)
-                    self.assertNotEqual(saved, changed_saved)
-                    self.assertEqual(reads.call_count, 2)
+                    for character in ("Narrator", "Ada"):
+                        with self.subTest(character=character):
+                            reads.reset_mock()
+                            source.write_bytes(b"first")
+                            memory, saved = identities(character)
+                            reads.assert_called_once()
+                            source.write_bytes(b"other")
+                            changed_memory, changed_saved = identities(character)
+                            self.assertNotEqual(memory, changed_memory)
+                            self.assertNotEqual(saved, changed_saved)
+                            self.assertEqual(reads.call_count, 2)
 
     def test_request_identity_ignores_storage_policy_without_loading_conditioning(self):
         for backend_type in (
@@ -81,7 +96,9 @@ class SynthesisKeyTest(unittest.TestCase):
             ):
                 backend = object.__new__(backend_type)
                 backend.registry = CharacterVoiceRegistry()
-                backend.narrator_reference = "alba"
+                reference = Path(directory) / "reference.wav"
+                reference.write_bytes(b"voice")
+                backend.narrator_reference = reference
                 backend.speed = 1.0
                 backend.language = "English"
                 backend.generation_profile = (
@@ -91,7 +108,7 @@ class SynthesisKeyTest(unittest.TestCase):
                 backend.streaming_first_chunk_frames = 4
                 backend.streaming_interval = 0.25
                 backend.persistent_audio_cache = PersistentAudioCache(
-                    directory, sample_rate=16_000, max_entries=0
+                    Path(directory) / "cache", sample_rate=16_000, max_entries=0
                 )
                 backend.persistent_cache_keys = SpeechCacheKeyFactory(
                     backend.persistent_audio_cache,
@@ -107,10 +124,6 @@ class SynthesisKeyTest(unittest.TestCase):
                 backend._resolve_conditioning_prompt = Mock(
                     side_effect=AssertionError("loaded prompt codes")
                 )
-                if backend_type is not ChatterboxNanoVoiceRouterBackend:
-                    backend._resolve_voice_source = Mock(
-                        return_value=("narrator", Path(directory) / "reference.wav")
-                    )
                 request = SynthesisRequest(
                     voice="Narrator",
                     text="  Hello   world.  ",
@@ -133,7 +146,7 @@ class SynthesisKeyTest(unittest.TestCase):
                 backend.model.generate.assert_not_called()
                 backend._resolve_voice_state.assert_not_called()
                 backend._resolve_conditioning_prompt.assert_not_called()
-                self.assertEqual(list(Path(directory).iterdir()), [])
+                self.assertEqual(list(Path(directory).iterdir()), [reference])
 
 
 if __name__ == "__main__":

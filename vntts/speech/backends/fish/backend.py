@@ -2,7 +2,6 @@
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
-from pathlib import Path
 from typing import Any, ClassVar, Protocol, cast
 
 import numpy as np
@@ -22,7 +21,7 @@ from vntts.speech.backends.streaming import (
     StreamingVoiceRouterBackend,
     VoiceConditioning,
 )
-from vntts.speech.cache import _source_identity
+from vntts.speech.cache import resolved_file_identity
 from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
 from vntts.speech.synthesis import (
     SynthesisCachePolicy,
@@ -35,7 +34,6 @@ from vntts.speech.synthesis import (
 )
 from vntts.voices import (
     CharacterVoiceRegistry,
-    reference_transcript_for_source,
     resolve_required_voice_reference,
 )
 
@@ -117,29 +115,18 @@ class FishVoiceRouterBase(StreamingVoiceRouterBackend):
     _generation_profiles: ClassVar[Mapping[str, Mapping[str, float]]] = {"stable": {}}
 
     def _resolve_conditioning(self, character: str) -> VoiceConditioning:
-        narrator_reference = self.narrator_reference
-        if narrator_reference is None:
-            narrator = self.registry.resolve("Narrator")
-            if narrator is not None and narrator.references:
-                narrator_reference = narrator.references[0]
-        voice_key, source = resolve_required_voice_reference(
+        reference = resolve_required_voice_reference(
             self.registry,
             character,
-            narrator_reference,
+            self.narrator_reference,
             backend_name=self.display_name,
             missing_message="Fish S2 Pro requires a voice reference recording.",
             error_type=TTSConfigurationError,
+            use_registry_narrator=True,
         )
-        voice = self.registry.resolve(character)
-        if (
-            voice
-            and voice.references
-            and Path(voice.references[0]).expanduser().resolve() == source
-        ):
-            transcript = (voice.conditioning_transcript or "").strip() or None
-        else:
-            transcript = reference_transcript_for_source(self.registry, source)
-        source_identity = _source_identity(source)
+        voice_key, source = reference.voice_key, reference.source
+        transcript = reference.transcript(self.registry)
+        source_identity = resolved_file_identity(source)
         identity = self.persistent_cache_keys.key(
             voice_key=voice_key,
             source_identity=source_identity,

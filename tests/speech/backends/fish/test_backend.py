@@ -139,6 +139,55 @@ class FishBackendTests(unittest.TestCase):
             )
             yield backend, model, mlx
 
+    def test_assigned_voice_ignores_invalid_narrator_reference(self):
+        with self.batch_backend() as (backend, model, _mlx):
+            donor = backend.registry.resolve("Ada")
+            source = donor.reference.resolve()
+            registry = CharacterVoiceRegistry(
+                [
+                    donor,
+                    replace(donor, character="Guest", reference_transcript="Other."),
+                    replace(
+                        donor,
+                        character="Narrator",
+                        reference_root=source.parent / "voices",
+                    ),
+                ]
+            )
+            registry.set_assignment("Guest", "character:ada")
+            backend.registry = registry
+            with patch.object(
+                registry,
+                "resolve_with_reference",
+                wraps=registry.resolve_with_reference,
+            ) as resolve:
+                backend.prepare("Guest", "Hello.")
+            resolve.assert_called_once_with("Guest")
+            model._prepare_reference_prompt.assert_called_once_with(
+                str(source), donor.reference_transcript
+            )
+
+    def test_unknown_role_uses_narrator_and_omits_ambiguous_override_transcript(self):
+        with self.batch_backend() as (backend, model, _mlx):
+            narrator = replace(backend.registry.resolve("Ada"), character="Narrator")
+            donor = backend.registry.resolve("Bea")
+            backend.registry = CharacterVoiceRegistry(
+                [
+                    narrator,
+                    donor,
+                    replace(donor, character="Guest", reference_transcript="Other."),
+                ]
+            )
+            backend.prepare("Unknown", "Hello.")
+            model._prepare_reference_prompt.assert_called_once_with(
+                str(narrator.reference.resolve()), narrator.reference_transcript
+            )
+            backend.narrator_reference = donor.reference
+            backend.prepare("Unknown", "Hello.")
+            model._prepare_reference_prompt.assert_called_with(
+                str(donor.reference.resolve()), None
+            )
+
     def test_batch_keeps_conditioning_instructions_results_and_scalar_caches_separate(
         self,
     ):

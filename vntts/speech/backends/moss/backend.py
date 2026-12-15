@@ -17,11 +17,11 @@ from vntts.speech.backends.streaming import (
     StreamingVoiceRouterBackend,
     VoiceConditioning,
 )
-from vntts.speech.cache import _source_identity, voice_artifact_cache_path
+from vntts.speech.cache import resolved_file_identity, voice_artifact_cache_path
 from vntts.speech.errors import TTSConfigurationError
 from vntts.speech.runtime.activation import activate_backend_runtime
 from vntts.speech.synthesis import SynthesisRequest
-from vntts.voices import resolve_required_voice_reference
+from vntts.voices import ResolvedVoiceReference, resolve_required_voice_reference
 
 
 class MossTTSVoiceRouterBackend(StreamingVoiceRouterBackend):
@@ -90,8 +90,12 @@ class MossTTSVoiceRouterBackend(StreamingVoiceRouterBackend):
         return model
 
     def _resolve_conditioning(self, character: str) -> VoiceConditioning:
-        voice_key, source = self._resolve_voice_source(character)
-        return VoiceConditioning(voice_key, source, _source_identity(source))
+        reference = self._resolve_voice_source(character)
+        return VoiceConditioning(
+            reference.voice_key,
+            reference.source,
+            resolved_file_identity(reference.source),
+        )
 
     def _resolve_conditioning_prompt(
         self, character: str, conditioning: VoiceConditioning
@@ -134,8 +138,8 @@ class MossTTSVoiceRouterBackend(StreamingVoiceRouterBackend):
             pass
         return voice_key, codes
 
-    def _resolve_voice_source(self, character: str) -> tuple[str, Path]:
-        voice_key, source = resolve_required_voice_reference(
+    def _resolve_voice_source(self, character: str) -> ResolvedVoiceReference:
+        return resolve_required_voice_reference(
             self.registry,
             character,
             self.narrator_reference,
@@ -146,7 +150,6 @@ class MossTTSVoiceRouterBackend(StreamingVoiceRouterBackend):
             ),
             error_type=TTSConfigurationError,
         )
-        return str(voice_key), Path(source)
 
     def _generate(
         self, prepared: PreparedStreamingSpeech, request: SynthesisRequest

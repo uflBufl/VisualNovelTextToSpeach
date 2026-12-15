@@ -26,7 +26,7 @@ from vntts.speech.backends.streaming import (
     VoiceConditioning,
     streaming_options,
 )
-from vntts.speech.cache import _source_identity
+from vntts.speech.cache import resolved_file_identity
 from vntts.speech.contracts import SpeechBackendCapabilities
 from vntts.speech.errors import TTSConfigurationError
 from vntts.speech.profiles import validate_volume
@@ -308,8 +308,8 @@ class QwenTTSVoiceRouterBackend(StreamingVoiceRouterBackend):
             return voice_key, prompt
         return voice_key, (str(source), transcript)
 
-    def _resolve_voice_source(self, character: str) -> tuple[str, Path]:
-        voice_key, source = resolve_required_voice_reference(
+    def _resolve_conditioning(self, character: str) -> VoiceConditioning:
+        reference = resolve_required_voice_reference(
             self.registry,
             character,
             self.narrator_reference,
@@ -317,20 +317,9 @@ class QwenTTSVoiceRouterBackend(StreamingVoiceRouterBackend):
             missing_message="Qwen3-TTS requires a voice reference recording.",
             error_type=TTSConfigurationError,
         )
-        return str(voice_key), Path(source)
-
-    def _resolve_conditioning(self, character: str) -> VoiceConditioning:
-        voice_key, source = self._resolve_voice_source(character)
-        voice = self.registry.resolve(character)
-        if (
-            voice is not None
-            and voice.references
-            and Path(voice.references[0]).expanduser().resolve() == source
-        ):
-            transcript = (voice.conditioning_transcript or "").strip() or None
-        else:
-            transcript = reference_transcript_for_source(self.registry, source)
-        return self._reference_conditioning(voice_key, source, transcript)
+        return self._reference_conditioning(
+            reference.voice_key, reference.source, reference.transcript(self.registry)
+        )
 
     def _reference_conditioning(
         self,
@@ -341,7 +330,7 @@ class QwenTTSVoiceRouterBackend(StreamingVoiceRouterBackend):
         source_identity: str | None = None,
     ) -> VoiceConditioning:
         if source_identity is None:
-            source_identity = _source_identity(source)
+            source_identity = resolved_file_identity(source)
         identity = self.persistent_cache_keys.key(
             voice_key="qwen-conditioning-v2",
             source_identity=source_identity,

@@ -778,25 +778,37 @@ class QwenBackendTest(unittest.TestCase):
                     model_factory=lambda _name, lazy=False: model,
                     persistent_audio_cache_directory=root / "cache",
                 )
+                voices.set_assignment("Guest", "character:second")
                 with patch.object(voices, "unique_voices", side_effect=AssertionError):
-                    for character in ("First", "Second"):
+                    for character, donor in (
+                        ("First", "First"),
+                        ("Second", "Second"),
+                        ("Guest", "Second"),
+                    ):
+                        text = (
+                            "Another line." if character == "Guest" else "A new line."
+                        )
                         with patch.object(
-                            backend,
-                            "_resolve_conditioning",
-                            wraps=backend._resolve_conditioning,
+                            voices,
+                            "resolve_with_reference",
+                            wraps=voices.resolve_with_reference,
                         ) as resolve:
-                            prepared = backend.prepare(character, "A new line.")
+                            prepared = backend.prepare(character, text)
                         resolve.assert_called_once_with(character)
                         self.assertEqual(prepared.voice_key, "Shared speaker")
                         self.assertEqual(
-                            prepared.prompt_audio_codes[1], f"{character} words."
+                            prepared.prompt_audio_codes[1], f"{donor} words."
                         )
                         backend.render(
-                            SynthesisRequest(voice=character, text="A new line.")
+                            SynthesisRequest(voice=character, text=text)
                         ).collect()
             self.assertEqual(
                 model.conditionings,
-                [(str(reference), "First words."), (str(reference), "Second words.")],
+                [
+                    (str(reference), "First words."),
+                    (str(reference), "Second words."),
+                    (str(reference), "Second words."),
+                ],
             )
 
     def test_preparation_uses_one_conditioning_snapshot_for_prompt_and_cache(self):
