@@ -4,8 +4,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from vntts.moss_runtime import RetainedMossRuntime, _is_moss_backend, _LockedStream
-from vntts.speech_worker import IsolatedSpeechBackend
-from vntts.synthesis import SynthesisChunkStream, SynthesisRequest
+from vntts.speech.synthesis import SynthesisChunkStream, SynthesisRequest
+from vntts.speech.worker.client import IsolatedSpeechBackend
 from vntts.voices import CharacterVoiceRegistry
 
 

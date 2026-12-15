@@ -9,15 +9,11 @@ from numpy.typing import NDArray
 from vntts.application_directories import get_local_data_directory
 from vntts.audio.cache import PersistentAudioCache
 from vntts.bounded_cache import BoundedCache
-from vntts.speech_backend import (
-    TTSConfigurationError,
-    TTSSynthesisError,
-    _read_cached_audio,
-    _store_cached_audio,
-)
-from vntts.speech_backend_runtime import SpeechCacheKeyFactory
-from vntts.speech_catalog import CHATTERBOX_REPO, PINNED_REVISIONS
-from vntts.synthesis import SynthesisCachePolicy, SynthesisRequest
+from vntts.speech.backends import _read_cached_audio, _store_cached_audio
+from vntts.speech.catalog import CHATTERBOX_REPO, PINNED_REVISIONS
+from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
+from vntts.speech.runtime import SpeechCacheKeyFactory
+from vntts.speech.synthesis import SynthesisCachePolicy, SynthesisRequest
 from vntts.voices import CharacterVoiceRegistry, is_narrator
 
 MODEL_IDENTITY = (

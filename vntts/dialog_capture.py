@@ -51,7 +51,7 @@ from vntts.ocr.result import (
 from vntts.ocr.review import UncertainFrameRecorder
 from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.ocr.worker import recognize_dialog_image_result
-from vntts.services.tts_engine import AudioPlaybackError, TTSError
+from vntts.speech.errors import AudioPlaybackError, TTSError
 from vntts.voices import VoiceManifestError
 
 Clock: TypeAlias = Callable[[], float]

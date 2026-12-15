@@ -9,8 +9,9 @@ from threading import Event
 from time import monotonic
 from unittest.mock import patch
 
-from vntts.speech_backend import TTSSynthesisError
-from vntts.speech_worker import IsolatedSpeechBackend, _write_frame
+from vntts.speech.errors import TTSSynthesisError
+from vntts.speech.worker.bootstrap import write_frame
+from vntts.speech.worker.client import IsolatedSpeechBackend
 from vntts.voices import CharacterVoiceRegistry
 
 
@@ -35,7 +36,7 @@ class ModelDownloadCancellationTests(unittest.TestCase):
                 backend.interpreter = Path(sys.executable)
                 backend.runtime_site = Path(__file__).resolve().parent
                 health = BytesIO()
-                _write_frame(
+                write_frame(
                     health,
                     {
                         "type": "health",
@@ -47,7 +48,7 @@ class ModelDownloadCancellationTests(unittest.TestCase):
                     },
                 )
                 downloading = BytesIO()
-                _write_frame(
+                write_frame(
                     downloading,
                     {
                         "type": "asset_progress",

@@ -39,26 +39,23 @@ from vntts.moss_cpp_installation import moss_cpp_requested as moss_cpp_requested
 from vntts.native_resources import NativeResourceSampler, NativeResourceSnapshot
 from vntts.numeric_values import optional_finite_number
 from vntts.path_safety import open_regular_binary
-from vntts.services.tts_engine import (
-    TTSConfigurationError,
-    TTSSynthesisError,
-    validate_volume,
-)
-from vntts.speech_backend import (
+from vntts.speech.backends import (
     MossTTSPreparedSpeech,
     MossTTSVoiceRouterBackend,
-    SpeechBackendCapabilities,
     get_moss_tts_generation_profile,
     moss_tts_generation_profiles,
 )
-from vntts.speech_backend_runtime import _source_identity
-from vntts.support import native_speech_context, record_native_speech
-from vntts.synthesis import (
+from vntts.speech.contracts import SpeechBackendCapabilities
+from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
+from vntts.speech.profiles import validate_volume
+from vntts.speech.runtime import _source_identity
+from vntts.speech.synthesis import (
     SynthesisChunk,
     SynthesisCompletion,
     SynthesisRequest,
     SynthesisResult,
 )
+from vntts.support import native_speech_context, record_native_speech
 from vntts.voices import CharacterVoiceRegistry
 
 _NATIVE_SAMPLE_RATE = 48000

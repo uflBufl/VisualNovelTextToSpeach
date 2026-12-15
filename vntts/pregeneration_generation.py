@@ -89,8 +89,8 @@ from vntts.pregeneration_setup import (
     load_verified_story_index_document,
 )
 from vntts.pregeneration_voices import VoicePlan
-from vntts.speech_backend_runtime import shutdown_speech_backend
-from vntts.speech_worker import (
+from vntts.speech.runtime import shutdown_speech_backend
+from vntts.speech.worker.factories import (
     FishWorkerHandoff,
     RetainedWorkerRuntime,
     _RetainedBackend,

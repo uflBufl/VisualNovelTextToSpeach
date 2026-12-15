@@ -16,7 +16,7 @@ from vntts.runtime_paths import (
     source_runtime_project,
 )
 from vntts.runtime_platform import RUNTIME_ENVIRONMENT_VARIABLES, runtime_python_version
-from vntts.services.tts_engine import TTSConfigurationError
+from vntts.speech.errors import TTSConfigurationError
 
 
 def _sync_source_runtime(backend: str, project: Path) -> None:

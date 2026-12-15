@@ -233,7 +233,6 @@ from vntts.release_smoke_test import (
 from vntts.runtime_config import get_hotkey, get_live_hotkey
 from vntts.runtime_paths import configure_bundled_dependencies
 from vntts.section_button import SectionButton
-from vntts.services.tts_engine import SpeechRuntimeError
 from vntts.settings import (
     AppSettings,
     audio_source_policy_labels,
@@ -250,14 +249,18 @@ from vntts.settings import (
 )
 from vntts.settings_navigation import SettingsNavigation
 from vntts.speaker_mapping_ui import SpeakerMappingController
-from vntts.speech_backend import default_moss_tts_model
-from vntts.speech_presentation import (
+from vntts.speech.backends import default_moss_tts_model
+from vntts.speech.errors import SpeechRuntimeError
+from vntts.speech.presentation import (
     playback_labels,
     playback_status_label,
     reading_policy_label,
     speech_runtime_label,
 )
-from vntts.speech_worker import RetainedWorkerRuntime, create_pocket_worker_backend
+from vntts.speech.worker.factories import (
+    RetainedWorkerRuntime,
+    create_pocket_worker_backend,
+)
 from vntts.support import (
     DesktopSessionTimingLog,
     GenerationTimelineLog,
@@ -6165,7 +6168,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                         self._runtime_settings(), narrator
                     )
         else:
-            from vntts.speech_presentation import narrator_voice_label
+            from vntts.speech.presentation import narrator_voice_label
 
             library = getattr(self.controller, "voice_library", None)
             if isinstance(library, VoiceLibrary):

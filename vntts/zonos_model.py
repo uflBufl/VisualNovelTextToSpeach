@@ -12,7 +12,7 @@ from vntts.huggingface_assets import (
 )
 from vntts.pocket_model import asset_path, cache_roots
 from vntts.runtime_preparation import Cancellation, check_runtime_cancelled
-from vntts.services.tts_engine import TTSConfigurationError
+from vntts.speech.errors import TTSConfigurationError
 
 MODEL_REPO = "Zyphra/ZONOS3-Mini"
 MODEL_REVISION = "2921b8821772b0bd10a04456863d21abf9d2f283"

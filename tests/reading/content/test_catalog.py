@@ -26,7 +26,7 @@ from vntts.reading.content.discovery import (
 )
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
-from vntts.speech_backend_contract import SpeechBackendCapabilities
+from vntts.speech.contracts import SpeechBackendCapabilities
 from vntts.voice_library import VoiceLibrary
 
 

@@ -10,15 +10,15 @@ from typing import Protocol, TypeAlias, TypeGuard
 from vntts.application_directories import get_local_data_directory
 from vntts.audio.playback import PreparedPlayback
 from vntts.moss_cpp_backend import moss_cpp_requested
-from vntts.speech_backend_runtime import shutdown_speech_backend
-from vntts.speech_worker import create_moss_worker_backend
-from vntts.support import record_native_speech
-from vntts.synthesis import (
+from vntts.speech.runtime import shutdown_speech_backend
+from vntts.speech.synthesis import (
     SynthesisChunk,
     SynthesisChunkStream,
     SynthesisRequest,
     SynthesisResult,
 )
+from vntts.speech.worker.factories import create_moss_worker_backend
+from vntts.support import record_native_speech
 from vntts.tts_benchmark import BenchmarkBackend, create_backend
 from vntts.voices import CharacterVoiceRegistry
 

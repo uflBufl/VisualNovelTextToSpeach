@@ -193,20 +193,21 @@ from vntts.runtime_config import (
     initialize_voice_registry,
     initialize_voice_router,
 )
-from vntts.services.tts_engine import TTSConfigurationError, TTSEngine
 from vntts.settings import (
     AppSettings,
     is_live_sequence_audio_mode,
 )
 from vntts.speaker_announcements import announcement_cue, announcement_label
-from vntts.speech_backend import (
+from vntts.speech.backends import (
     ChatterboxNanoVoiceRouterBackend,
     MossTTSPreparedSpeech,
     MossTTSVoiceRouterBackend,
     PocketTTSVoiceRouterBackend,
 )
-from vntts.speech_backend_contract import SpeechBackend
-from vntts.speech_worker import (
+from vntts.speech.contracts import SpeechBackend
+from vntts.speech.engine import TTSEngine
+from vntts.speech.errors import TTSConfigurationError
+from vntts.speech.worker.factories import (
     create_chatterbox_worker_backend,
     create_fish_worker_backend,
     create_moss_worker_backend,

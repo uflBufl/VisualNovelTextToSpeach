@@ -32,19 +32,19 @@ from vntts.runtime_preparation import (
     RuntimePreparationCancelled,
     check_runtime_cancelled,
 )
-from vntts.services.tts_engine import (
-    TTSConfigurationError,
-    TTSInputError,
-    TTSSynthesisError,
-    validate_volume,
-)
-from vntts.speech_backend import (
+from vntts.speech.backends import (
     MossTTSPreparedSpeech,
     ProgressCallback,
     _MossVoiceConditioning,
 )
+from vntts.speech.errors import TTSConfigurationError, TTSInputError, TTSSynthesisError
+from vntts.speech.profiles import validate_volume
+from vntts.speech.synthesis import (
+    SynthesisCachePolicy,
+    SynthesisRequest,
+    SynthesisResult,
+)
 from vntts.support import record_background_operation
-from vntts.synthesis import SynthesisCachePolicy, SynthesisRequest, SynthesisResult
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 _FRAME = 2048

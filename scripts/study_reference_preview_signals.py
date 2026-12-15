@@ -29,7 +29,7 @@ from vntts.authoring.speech_quality import (
 )
 from vntts.path_safety import read_regular_bytes
 from vntts.reference_selection import delivery_features
-from vntts.speech_content_advice import normalize_speech_text
+from vntts.speech.content_advice import normalize_speech_text
 
 
 def terminal_pitch_change(payload: bytes) -> float | None:

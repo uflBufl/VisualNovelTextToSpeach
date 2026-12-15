@@ -25,9 +25,8 @@ from vntts.fish_model import (
 from vntts.huggingface_assets import AssetProgress
 from vntts.pocket_model import asset_path
 from vntts.release_backends import FISH_4BIT_CHOICE
-from vntts.services.tts_engine import TTSConfigurationError
 from vntts.settings import AppSettings
-from vntts.speech_catalog import (
+from vntts.speech.catalog import (
     configured_speech_ready,
     configured_speech_removable,
     prepare_configured_speech,
@@ -35,6 +34,7 @@ from vntts.speech_catalog import (
     speech_model_details,
     speech_model_throughput,
 )
+from vntts.speech.errors import TTSConfigurationError
 
 
 class FishModelTest(unittest.TestCase):
@@ -116,7 +116,7 @@ class FishModelTest(unittest.TestCase):
     def test_default_model_is_local_only_and_unknown_remote_source_is_rejected(self):
         directory = self.model()
         with patch(
-            "vntts.speech_catalog.cached_remote_model", return_value=directory
+            "vntts.speech.catalog.cached_remote_model", return_value=directory
         ) as cached:
             self.assertEqual(fish_model_directory(), directory)
             cached.assert_called_once_with(MODEL_REPO)
@@ -141,7 +141,7 @@ class FishModelTest(unittest.TestCase):
             (snapshot / name).write_bytes(data)
         (snapshot / "codec.safetensors").write_bytes(b"partial")
         with (
-            patch("vntts.speech_catalog.hub_cache", return_value=cache),
+            patch("vntts.speech.catalog.hub_cache", return_value=cache),
             patch("vntts.pocket_model.cache_roots", return_value=(cache,)),
             patch(
                 "vntts.fish_model.model_file_sha256",
@@ -170,7 +170,7 @@ class FishModelTest(unittest.TestCase):
             for name in files:
                 (snapshot / name).write_bytes(self.files[name])
         with (
-            patch("vntts.speech_catalog.hub_cache", return_value=caches[0]),
+            patch("vntts.speech.catalog.hub_cache", return_value=caches[0]),
             patch("vntts.pocket_model.cache_roots", return_value=caches),
         ):
             self.assertEqual(
@@ -180,11 +180,13 @@ class FishModelTest(unittest.TestCase):
     def test_catalogue_ready_requires_runtime_and_complete_model(self):
         with (
             patch(
-                "vntts.speech_catalog.packaged_speech_backend_available",
+                "vntts.speech.catalog.packaged_speech_backend_available",
                 return_value=True,
             ),
-            patch("vntts.speech_worker.resolve_speech_runtime_paths") as runtime,
-            patch("vntts.speech_catalog.fish_model_directory") as model,
+            patch(
+                "vntts.speech.worker.runtime.resolve_speech_runtime_paths"
+            ) as runtime,
+            patch("vntts.speech.catalog.fish_model_directory") as model,
         ):
             self.assertTrue(configured_speech_ready("fish-s2-pro"))
             model.assert_called_once_with(MODEL_REPO, verify=False)
@@ -201,9 +203,9 @@ class FishModelTest(unittest.TestCase):
         cancelled, progress = Event(), Mock()
         with (
             patch("vntts.runtime_installation.ensure_speech_runtime") as runtime,
-            patch("vntts.speech_catalog._prepare_remote") as download,
-            patch("vntts.speech_catalog.fish_model_directory") as model,
-            patch("vntts.speech_catalog.configured_speech_ready", return_value=True),
+            patch("vntts.speech.catalog._prepare_remote") as download,
+            patch("vntts.speech.catalog.fish_model_directory") as model,
+            patch("vntts.speech.catalog.configured_speech_ready", return_value=True),
         ):
             prepare_configured_speech("fish-s2-pro", None, cancelled, progress)
             runtime.assert_called_once()
@@ -230,7 +232,7 @@ class FishModelTest(unittest.TestCase):
         self,
     ):
         with patch(
-            "vntts.speech_catalog.packaged_speech_backend_available", return_value=True
+            "vntts.speech.catalog.packaged_speech_backend_available", return_value=True
         ):
             self.assertEqual(speech_catalog_entries()["fish-s2-pro"][1], MODEL_REPO)
         details = speech_model_details("fish-s2-pro", None)
@@ -256,7 +258,7 @@ class FishModelTest(unittest.TestCase):
             offline_tts_model=MODEL_4BIT_IDENTITY,
         )
         with patch(
-            "vntts.speech_catalog.packaged_speech_backend_available", return_value=True
+            "vntts.speech.catalog.packaged_speech_backend_available", return_value=True
         ):
             entries = speech_catalog_entries(old)
         self.assertEqual(entries["fish-s2-pro"], ("Fish S2 Pro (8-bit)", MODEL_REPO))
@@ -294,16 +296,18 @@ class FourBitFishInstallTest(unittest.TestCase):
             )
         )
         self.enterContext(
-            patch("vntts.speech_catalog.hub_cache", return_value=self.cache)
+            patch("vntts.speech.catalog.hub_cache", return_value=self.cache)
         )
         self.enterContext(
             patch("vntts.pocket_model.cache_roots", return_value=(self.cache,))
         )
         self.enterContext(patch("vntts.runtime_installation.ensure_speech_runtime"))
-        self.enterContext(patch("vntts.speech_worker.resolve_speech_runtime_paths"))
+        self.enterContext(
+            patch("vntts.speech.worker.runtime.resolve_speech_runtime_paths")
+        )
         self.enterContext(
             patch(
-                "vntts.speech_catalog.packaged_speech_backend_available",
+                "vntts.speech.catalog.packaged_speech_backend_available",
                 return_value=True,
             )
         )

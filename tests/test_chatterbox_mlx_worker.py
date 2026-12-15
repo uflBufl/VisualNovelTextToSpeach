@@ -13,7 +13,7 @@ from unittest.mock import patch
 import numpy as np
 
 from vntts.chatterbox_mlx_worker import NanoWorker, main, read_frame, serve
-from vntts.speech_worker_bootstrap import write_frame
+from vntts.speech.worker.bootstrap import write_frame
 
 
 class FakeModel:

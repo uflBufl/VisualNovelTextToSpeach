@@ -49,11 +49,11 @@ class PlaybackPauseTest(unittest.TestCase):
 
 class PlaybackSanitizationTest(unittest.TestCase):
     def test_shared_policy_preserves_backend_shapes_and_input_buffers(self):
-        from vntts.speech_backend import (
+        from vntts.speech.backends import (
             MossTTSVoiceRouterBackend,
             PocketTTSVoiceRouterBackend,
         )
-        from vntts.speech_worker import IsolatedSpeechBackend
+        from vntts.speech.worker.client import IsolatedSpeechBackend
 
         values = np.array([np.nan, np.inf, -np.inf, -2, -0.4, 0, 0.3, 2])
         for backend_type in (

@@ -12,7 +12,7 @@ from vntts.current_voice import CurrentVoiceSnapshot
 from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.reading.content.discovery import DiscoveredAudioLibrary, PreparedAudioSource
 from vntts.settings import AppSettings
-from vntts.synthesis import SynthesisCompletion
+from vntts.speech.synthesis import SynthesisCompletion
 
 
 class StoredSpeakerAnnouncementsTest(unittest.TestCase):

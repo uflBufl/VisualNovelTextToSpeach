@@ -55,8 +55,8 @@ from vntts.runtime_config import (
     initialize_voice_registry,
     initialize_voice_router,
 )
-from vntts.services.tts_engine import TTSEngine
 from vntts.settings import load_app_settings
+from vntts.speech.engine import TTSEngine
 
 
 def listen_for_hotkeys(

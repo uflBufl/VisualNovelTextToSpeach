@@ -44,7 +44,7 @@ from vntts.pregeneration_queue import PregenerationInputStore
 from vntts.pregeneration_setup import PregenerationJobStore, inspect_story_index
 from vntts.pregeneration_voices import VoicePlanStore
 from vntts.settings import AppSettings
-from vntts.synthesis import SynthesisCompletion
+from vntts.speech.synthesis import SynthesisCompletion
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import CharacterVoiceRegistry, remember_voice_binding
 

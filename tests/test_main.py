@@ -91,13 +91,13 @@ from vntts.reading.sequence.status import (
     sequence_unavailable_notice,
 )
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
-from vntts.services.tts_engine import (
+from vntts.settings import AppSettings
+from vntts.speech.contracts import SpeechBackendCapabilities
+from vntts.speech.errors import (
     AudioPlaybackError,
     TTSConfigurationError,
     TTSSynthesisError,
 )
-from vntts.settings import AppSettings
-from vntts.speech_backend import SpeechBackendCapabilities
 from vntts.support import GenerationTimelineLog
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import (
@@ -1791,7 +1791,7 @@ class MainTest(unittest.TestCase):
 
     @staticmethod
     def _blocked_startup_factory(entered, release, instances):
-        from vntts.speech_worker import IsolatedSpeechBackend
+        from vntts.speech.worker.client import IsolatedSpeechBackend
 
         class BlockedBackend(IsolatedSpeechBackend):
             def _prepare_runtime(self, _cancellation):
@@ -1830,7 +1830,7 @@ class MainTest(unittest.TestCase):
     def test_prepared_reading_starts_while_the_retained_fallback_model_is_loading(self):
         from tests.audio.output_fixtures import FakeAudioOutput
         from vntts.generated_audio import GeneratedAudioLibrary
-        from vntts.speech_worker import RetainedWorkerRuntime
+        from vntts.speech.worker.factories import RetainedWorkerRuntime
 
         for scenario in (
             "generated",
@@ -8770,7 +8770,7 @@ class MainTest(unittest.TestCase):
     def _retained_playback_lease(self, kind, backend, registry, root):
         backend.capabilities = SpeechBackendCapabilities(True, False, True)
         if kind == "worker":
-            from vntts.speech_worker import RetainedWorkerRuntime
+            from vntts.speech.worker.factories import RetainedWorkerRuntime
 
             runtime = RetainedWorkerRuntime(
                 "pocket-tts", backend_factory=lambda *_args, **_kwargs: backend

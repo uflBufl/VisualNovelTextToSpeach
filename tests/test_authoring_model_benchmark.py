@@ -33,7 +33,7 @@ from vntts.authoring.model_benchmark import (
 )
 from vntts.authoring.publication import rename_directory_no_replace
 from vntts.document_identity import sha256_file
-from vntts.synthesis import (
+from vntts.speech.synthesis import (
     SynthesisChunk,
     SynthesisChunkStream,
     SynthesisCompletion,

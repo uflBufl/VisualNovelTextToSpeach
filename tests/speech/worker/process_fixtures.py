@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 from io import BytesIO
 
-from vntts.speech_worker import _write_frame
+from vntts.speech.worker.bootstrap import write_frame
 
 
 class FakeProcess:
@@ -12,7 +12,7 @@ class FakeProcess:
     def __init__(self, health: Mapping[str, object] | None) -> None:
         output = BytesIO()
         if health is not None:
-            _write_frame(output, health)
+            write_frame(output, health)
         output.seek(0)
         self.stdin = BytesIO()
         self.stdout = output

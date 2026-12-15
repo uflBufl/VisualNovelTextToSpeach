@@ -51,12 +51,12 @@ from vntts.onboarding import DiagnosticResult, OnboardingDiagnostics  # noqa: E4
 from vntts.onboarding_ui import OnboardingWizard, ReadingTestPhase  # noqa: E402
 from vntts.profiles import GameProfile, GameProfileStore  # noqa: E402
 from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
-from vntts.services.tts_engine import TTSSynthesisError  # noqa: E402
 from vntts.settings import (  # noqa: E402
     AppSettings,
     content_path_setting_names,
     load_app_settings,
 )
+from vntts.speech.errors import TTSSynthesisError  # noqa: E402
 from vntts.ui_text import plain_label_text  # noqa: E402
 
 
@@ -405,7 +405,7 @@ class OnboardingDiagnosticsTest(unittest.TestCase):
     def test_fish_gguf_diagnostics_verify_native_files_without_python_or_download(self):
         from vntts.fish_model import MODEL_GGUF, MODEL_GGUF_Q8
         from vntts.release_backends import SPEECH_MODEL_LABELS
-        from vntts.services.tts_engine import TTSConfigurationError
+        from vntts.speech.errors import TTSConfigurationError
 
         diagnostics = OnboardingDiagnostics()
         for source, model in ((None, MODEL_GGUF), (MODEL_GGUF_Q8, MODEL_GGUF_Q8)):

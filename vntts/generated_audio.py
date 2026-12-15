@@ -76,8 +76,8 @@ from vntts.settings import (
     default_audio_source_policy,
     normalize_audio_source_policy,
 )
-from vntts.speech_backend_contract import SpeechBackend, SpeechBackendCapabilities
-from vntts.speech_backend_runtime import validate_speed, validate_volume
+from vntts.speech.contracts import SpeechBackend, SpeechBackendCapabilities
+from vntts.speech.profiles import validate_speed, validate_volume
 from vntts.voices import is_narrator, is_unattributed_speaker, synthesis_character
 
 if TYPE_CHECKING:

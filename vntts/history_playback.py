@@ -14,7 +14,7 @@ from vntts.audio.output import (
     write_pcm_chunks,
 )
 from vntts.audio.playback import ReplayAudio
-from vntts.speech_backend_runtime import validate_volume
+from vntts.speech.profiles import validate_volume
 
 
 class HistoryAudioPlayer:

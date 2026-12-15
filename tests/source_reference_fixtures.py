@@ -32,7 +32,7 @@ from vntts.authoring.source_reference_review import (
     publish_source_reference_evaluation,
 )
 from vntts.document_identity import sha256_file
-from vntts.synthesis import (
+from vntts.speech.synthesis import (
     SynthesisChunk,
     SynthesisChunkStream,
     SynthesisCompletion,

@@ -28,8 +28,11 @@ from vntts.pregeneration_audition import BackendConfig, preview_identity
 from vntts.pregeneration_queue import _generation_controls_match
 from vntts.pregeneration_voices import VoiceCandidate, _synthesis_controls
 from vntts.settings import AppSettings
-from vntts.speech_backend import MossTTSVoiceRouterBackend
-from vntts.speech_worker import RetainedWorkerRuntime, create_fish_worker_backend
+from vntts.speech.backends import MossTTSVoiceRouterBackend
+from vntts.speech.worker.factories import (
+    RetainedWorkerRuntime,
+    create_fish_worker_backend,
+)
 from vntts.voices import CharacterVoiceRegistry
 
 
@@ -75,7 +78,9 @@ class FishVariantTests(unittest.TestCase):
             )
 
     def test_worker_reports_precision_without_starting_or_reading_model_assets(self):
-        with patch("vntts.speech_worker._runtime_paths") as runtime:
+        with patch(
+            "vntts.speech.worker.runtime.resolve_speech_runtime_paths"
+        ) as runtime:
             for model, identity in (
                 (None, MODEL_IDENTITY),
                 (MODEL_4BIT_REPO, MODEL_4BIT_IDENTITY),

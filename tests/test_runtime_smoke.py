@@ -20,11 +20,12 @@ class RuntimeSmokeTest(unittest.TestCase):
         with (
             patch("sys.prefix", str(runtime)),
             patch(
-                "vntts.speech_worker.resolve_speech_runtime_paths",
+                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                 return_value=(runtime,),
             ),
             patch(
-                "vntts.speech_worker.probe_speech_runtime", return_value={"modules": {}}
+                "vntts.speech.worker.runtime.probe_speech_runtime",
+                return_value={"modules": {}},
             ) as probe,
         ):
             self.assertEqual(
@@ -51,9 +52,12 @@ class RuntimeSmokeTest(unittest.TestCase):
                 patch("sys.prefix", str(ROOT / "backends" / backend / ".venv")),
                 patch("scripts.smoke_speech_runtime.version", return_value="0.1.0"),
                 patch(
-                    "vntts.speech_worker.resolve_speech_runtime_paths", return_value=()
+                    "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                    return_value=(),
                 ),
-                patch("vntts.speech_worker.probe_speech_runtime", return_value={}),
+                patch(
+                    "vntts.speech.worker.runtime.probe_speech_runtime", return_value={}
+                ),
                 patch.dict("sys.modules", {"torch": torch}),
                 patch("scripts.smoke_speech_runtime._forbid_model_loading") as loading,
                 patch(
@@ -111,16 +115,17 @@ class RuntimeSmokeTest(unittest.TestCase):
     def test_metal_absence_requires_explicit_opt_in_and_does_not_hide_other_errors(
         self,
     ):
-        from vntts.services.tts_engine import TTSConfigurationError
+        from vntts.speech.errors import TTSConfigurationError
 
         for backend in ("moss-tts", "fish-s2-pro", "zonos3-mini"):
             with (
                 self.subTest(backend=backend),
                 patch("sys.prefix", str(ROOT / "backends" / backend / ".venv")),
                 patch(
-                    "vntts.speech_worker.resolve_speech_runtime_paths", return_value=()
+                    "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                    return_value=(),
                 ),
-                patch("vntts.speech_worker.probe_speech_runtime") as probe,
+                patch("vntts.speech.worker.runtime.probe_speech_runtime") as probe,
             ):
                 probe.side_effect = TTSConfigurationError(
                     "[metal::load_device] No Metal device available."

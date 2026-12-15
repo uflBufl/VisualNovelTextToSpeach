@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Protocol, TypeGuard
 
 from vntts.audio.playback import TypedPlaybackBackend
-from vntts.synthesis import SynthesisChunkStream, SynthesisRequest
+from vntts.speech.synthesis import SynthesisChunkStream, SynthesisRequest
 
 
 @dataclass(frozen=True)

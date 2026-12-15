@@ -20,7 +20,7 @@ from r1999extractor.source_audio_matching import (
 from vntts.application_directories import get_local_data_directory
 from vntts.authoring.asr_model import WHISPER_TINY_EN
 from vntts.path_safety import read_regular_text
-from vntts.speech_content_advice import normalize_speech_text, transcript_discrepancy
+from vntts.speech.content_advice import normalize_speech_text, transcript_discrepancy
 
 if TYPE_CHECKING:
     from vntts.pregeneration_audition import VoiceAuditionReference

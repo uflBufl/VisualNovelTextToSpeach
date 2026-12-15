@@ -36,7 +36,7 @@ from vntts.reading.sequence.cursor import StoryCursorState
 from vntts.reading.snapshot import read_live_snapshot
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
-from vntts.speech_backend import SpeechBackendCapabilities
+from vntts.speech.contracts import SpeechBackendCapabilities
 from vntts.voices import CharacterVoiceRegistry
 
 

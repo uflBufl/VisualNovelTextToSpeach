@@ -12,7 +12,7 @@ from vntts.model_assets import ModelAssetManager, load_coqui_model_asset
 class CoquiRuntimeTest(unittest.TestCase):
     def test_gui_constructor_rejects_missing_or_damaged_model_without_downloading(self):
         from vntts.coqui_runtime import ManagedCoquiTTS
-        from vntts.services.tts_engine import TTSConfigurationError
+        from vntts.speech.errors import TTSConfigurationError
 
         name = "tts_models/multilingual/multi-dataset/xtts_v2"
         for damage in ("missing", "modified"):

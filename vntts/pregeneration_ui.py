@@ -169,7 +169,7 @@ from vntts.section_button import SectionButton
 from vntts.settings import AppSettings, restart_required_setting_changes
 from vntts.source_audio_progress import SourceAudioProgress
 from vntts.source_audio_semantics import source_audio_semantics_need_migration
-from vntts.speech_presentation import (
+from vntts.speech.presentation import (
     compact_runtime_label,
     speech_configuration_label,
     speech_configuration_rows,

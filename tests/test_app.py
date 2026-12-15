@@ -132,7 +132,6 @@ from vntts.reading.sequence.status import SequenceUnavailableReason  # noqa: E40
 from vntts.reading.tracking import SpeechChunk  # noqa: E402
 from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
 from vntts.reading.ui.scope import StoryMatchPrompt  # noqa: E402
-from vntts.services.tts_engine import SpeechRuntimeError  # noqa: E402
 from vntts.settings import (  # noqa: E402
     AppSettings,
     content_path_setting_names,
@@ -141,6 +140,7 @@ from vntts.settings import (  # noqa: E402
     settings_schema_version,
 )
 from vntts.speaker_mapping_ui import SpeakerPrompt  # noqa: E402
+from vntts.speech.errors import SpeechRuntimeError  # noqa: E402
 from vntts.storage_ui import StorageDialog  # noqa: E402
 from vntts.versioned_json import (  # noqa: E402
     StaleDocumentError,
@@ -8180,7 +8180,7 @@ class TrayApplicationTest(unittest.TestCase):
                 return_value=SPEECH_MODEL_LABELS,
             ),
             patch(
-                "vntts.speech_catalog.packaged_speech_backend_available",
+                "vntts.speech.catalog.packaged_speech_backend_available",
                 return_value=True,
             ),
             patch("vntts.model_download_ui.ModelSetup.download_backend") as download,
@@ -8288,7 +8288,7 @@ class TrayApplicationTest(unittest.TestCase):
                 return_value=SPEECH_MODEL_LABELS,
             ),
             patch(
-                "vntts.speech_catalog.packaged_speech_backend_available",
+                "vntts.speech.catalog.packaged_speech_backend_available",
                 return_value=True,
             ),
             patch(
@@ -8325,7 +8325,7 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertEqual(dialog.settings().offline_model_choice, "pocket-tts")
 
     def test_settings_catalog_distinguishes_two_installed_models_of_one_engine(self):
-        from vntts.speech_catalog import DEFAULT_XTTS
+        from vntts.speech.catalog import DEFAULT_XTTS
 
         for live_model, story_model in (
             ("live-xtts", "story-xtts"),
@@ -8342,7 +8342,7 @@ class TrayApplicationTest(unittest.TestCase):
             with (
                 self.subTest(live=live_model, story=story_model),
                 patch(
-                    "vntts.speech_catalog.packaged_speech_backend_available",
+                    "vntts.speech.catalog.packaged_speech_backend_available",
                     return_value=True,
                 ),
             ):

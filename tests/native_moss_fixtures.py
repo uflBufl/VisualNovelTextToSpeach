@@ -11,7 +11,7 @@ import numpy as np
 
 from scripts import moss_native_pause_probe as probe
 from tests.pregeneration_fixtures import CollectedResult
-from vntts.synthesis import (
+from vntts.speech.synthesis import (
     SynthesisCompletion,
     SynthesisDiagnostics,
     SynthesisLimits,

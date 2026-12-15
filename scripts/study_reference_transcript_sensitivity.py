@@ -44,7 +44,7 @@ from vntts.reference_selection import (
     steady_delivery_pool,
     steady_text_pass,
 )
-from vntts.speech_content_advice import transcript_discrepancy
+from vntts.speech.content_advice import transcript_discrepancy
 from vntts.voices import normalize_character_name
 
 

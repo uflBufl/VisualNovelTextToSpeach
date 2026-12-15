@@ -70,7 +70,7 @@ from vntts.settings import (
     default_audio_source_policy,
     normalize_audio_source_policy,
 )
-from vntts.speech_backend import SpeechBackendCapabilities
+from vntts.speech.contracts import SpeechBackendCapabilities
 from vntts.support import GenerationTimelineLog, generation_timeline_stages
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 

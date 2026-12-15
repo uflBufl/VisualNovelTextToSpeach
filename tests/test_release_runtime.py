@@ -606,14 +606,18 @@ class ReleaseRuntimeTest(unittest.TestCase):
             recipe.mkdir(parents=True)
             (recipe / "uv.lock").write_text("locked")
             (project / "pyproject.toml").write_text("[project]")
-            (project / "vntts").mkdir()
             names = (
                 "__init__.py",
                 "chatterbox_mlx_worker.py",
-                "speech_worker_bootstrap.py",
+                "speech/__init__.py",
+                "speech/worker/__init__.py",
+                "speech/worker/bootstrap.py",
             )
+            source = Path(__file__).resolve().parents[1] / "vntts"
             for name in names:
-                (project / "vntts" / name).write_text("# standalone")
+                target = project / "vntts" / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes((source / name).read_bytes())
             destination = root / "speech-runtimes"
             existing = destination / "_python/cpython-3.14-test/bin/python3.14"
             existing.parent.mkdir(parents=True)
@@ -652,7 +656,30 @@ class ReleaseRuntimeTest(unittest.TestCase):
                 self.assertTrue(existing.stat().st_mode & 0o111)
             self.assertEqual((previous / "model-cache").read_bytes(), b"keep")
             package = destination / "chatterbox-nano/lib/python3.12/site-packages/vntts"
-            self.assertEqual({path.name for path in package.iterdir()}, set(names))
+            self.assertEqual(
+                {
+                    path.relative_to(package).as_posix()
+                    for path in package.rglob("*.py")
+                },
+                set(names),
+            )
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-S",
+                    "-B",
+                    "-c",
+                    "import sys; sys.path.insert(0, sys.argv[1]); "
+                    "from vntts.chatterbox_mlx_worker import main; "
+                    "raise SystemExit(main())",
+                    str(package.parent),
+                ],
+                input=b"",
+                capture_output=True,
+                timeout=30,
+            )
+            self.assertEqual(result.returncode, 2, result.stderr)
             sync = next(command for command in commands if command[1] == "sync")
             self.assertEqual(Path(sync[sync.index("--project") + 1]), recipe)
             self.assertFalse(

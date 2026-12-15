@@ -4,7 +4,7 @@ from dataclasses import replace
 from vntts.pregeneration_voices import VoiceCandidate
 from vntts.preview_content_advisor import PreviewContentCheck
 from vntts.reference_recommendation import recommended_reference
-from vntts.speech_content_advice import assess_speech_content
+from vntts.speech.content_advice import assess_speech_content
 
 
 def content_check(source, observed, *, text="Wait what", seed=0):

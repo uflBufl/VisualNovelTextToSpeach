@@ -13,7 +13,7 @@ from vntts import (
     runtime_preparation,
 )
 from vntts.reading.sequence import prepare as prepared_sequence
-from vntts.services.tts_engine import TTSSynthesisError
+from vntts.speech.errors import TTSSynthesisError
 from vntts.subprocess_utils import terminate_process, terminate_running_process
 
 

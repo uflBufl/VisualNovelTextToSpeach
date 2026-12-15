@@ -20,7 +20,7 @@ from time import monotonic
 from vntts.fish_gguf_installation import FishGgufPaths
 from vntts.moss_cpp_backend import _launch_owned_process, _WindowsKillOnCloseJob
 from vntts.native_resources import NativeResourceSampler
-from vntts.services.tts_engine import TTSInputError, is_fatal_cuda_message
+from vntts.speech.errors import TTSInputError, is_fatal_cuda_message
 from vntts.subprocess_utils import terminate_running_process
 from vntts.support import performance_operation_id, record_background_operation
 

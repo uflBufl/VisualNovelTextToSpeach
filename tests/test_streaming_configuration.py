@@ -9,8 +9,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from vntts.qwen_backend import QwenTTSVoiceRouterBackend
-from vntts.services.tts_engine import TTSConfigurationError
-from vntts.speech_backend import MossTTSVoiceRouterBackend, PocketTTSVoiceRouterBackend
+from vntts.speech.backends import MossTTSVoiceRouterBackend, PocketTTSVoiceRouterBackend
+from vntts.speech.errors import TTSConfigurationError
 from vntts.voices import CharacterVoiceRegistry
 
 
@@ -80,12 +80,14 @@ class StreamingConfigurationTest(unittest.TestCase):
                         with (
                             patch("vntts.qwen_backend.sys.platform", "win32"),
                             patch(
-                                "vntts.speech_backend.activate_pocket_tts_runtime"
+                                "vntts.speech.backends.activate_pocket_tts_runtime"
                             ) as pocket,
                             patch(
-                                "vntts.speech_backend.activate_moss_tts_runtime"
+                                "vntts.speech.backends.activate_moss_tts_runtime"
                             ) as moss,
-                            patch("vntts.speech_backend.PersistentAudioCache") as cache,
+                            patch(
+                                "vntts.speech.backends.PersistentAudioCache"
+                            ) as cache,
                             self.assertRaisesRegex(
                                 TTSConfigurationError, name + " must be a finite number"
                             ),
@@ -303,7 +305,7 @@ class StreamingConfigurationTest(unittest.TestCase):
                         with (
                             patch("vntts.qwen_backend.sys.platform", "win32"),
                             patch(
-                                "vntts.speech_backend.PersistentAudioCache",
+                                "vntts.speech.backends.PersistentAudioCache",
                                 side_effect=AssertionError("cache reached"),
                             ) as cache,
                             self.assertRaisesRegex(

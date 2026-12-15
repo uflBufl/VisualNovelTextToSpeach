@@ -20,7 +20,7 @@ from vntts.qwen_model import (
     qwen_assets_status,
     resolve_qwen_runtime_paths,
 )
-from vntts.services.tts_engine import TTSConfigurationError
+from vntts.speech.errors import TTSConfigurationError
 
 
 class QwenModelTests(unittest.TestCase):
@@ -36,7 +36,9 @@ class QwenModelTests(unittest.TestCase):
             with (
                 self.subTest(platform=platform),
                 patch("vntts.qwen_model.sys.platform", platform),
-                patch("vntts.speech_worker.resolve_speech_runtime_paths") as resolve,
+                patch(
+                    "vntts.speech.worker.runtime.resolve_speech_runtime_paths"
+                ) as resolve,
             ):
                 resolve_qwen_runtime_paths()
                 resolve.assert_called_once_with(expected, None)
@@ -44,7 +46,9 @@ class QwenModelTests(unittest.TestCase):
     def test_explicit_runtime_and_qwen_override_precede_shared_moss_runtime(self):
         with (
             patch("vntts.qwen_model.sys.platform", "darwin"),
-            patch("vntts.speech_worker.resolve_speech_runtime_paths") as resolve,
+            patch(
+                "vntts.speech.worker.runtime.resolve_speech_runtime_paths"
+            ) as resolve,
         ):
             os.environ["VNTTS_QWEN_RUNTIME"] = str(self.root / "configured")
             resolve_qwen_runtime_paths()

@@ -71,7 +71,10 @@ from vntts.pregeneration_contract import (
     is_terminal_line_failure,
     supports_generation_seed,
 )
-from vntts.synthesis import SynthesisCompletion, normalize_short_trailing_ellipsis
+from vntts.speech.synthesis import (
+    SynthesisCompletion,
+    normalize_short_trailing_ellipsis,
+)
 from vntts.voices import synthesis_character_for_line
 
 STATE_SCHEMA = "vntts.authoring-generation-state"

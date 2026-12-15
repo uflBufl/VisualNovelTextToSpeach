@@ -8,15 +8,14 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from vntts.audio.playback import PlaybackStatus, PreparedPlayback
-from vntts.services.tts_engine import (
+from vntts.speech.engine import TTSEngine, prepare_speech_text
+from vntts.speech.errors import (
     AudioPlaybackError,
     TTSConfigurationError,
-    TTSEngine,
     TTSSynthesisError,
-    get_tts_profile,
-    prepare_speech_text,
 )
-from vntts.synthesis import SynthesisCachePolicy
+from vntts.speech.profiles import get_tts_profile
+from vntts.speech.synthesis import SynthesisCachePolicy
 
 _default_audio_output = object()
 
@@ -123,9 +122,7 @@ class TTSEngineTest(unittest.TestCase):
         for volume in (True, "0.5", -1, 2, float("nan"), float("inf")):
             with self.subTest(volume=volume):
                 factory = Mock()
-                with patch(
-                    "vntts.services.tts_engine._load_torch_module"
-                ) as load_torch:
+                with patch("vntts.speech.engine._load_torch_module") as load_torch:
                     with self.assertRaises(TTSConfigurationError):
                         TTSEngine(volume=volume, tts_factory=factory)
                 load_torch.assert_not_called()

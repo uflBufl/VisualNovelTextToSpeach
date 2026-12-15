@@ -13,15 +13,15 @@ from typing import Any, ClassVar, Protocol, cast
 import numpy as np
 
 from vntts.huggingface_assets import AssetProgress
-from vntts.services.tts_engine import TTSConfigurationError, TTSSynthesisError
-from vntts.speech_backend import (
+from vntts.speech.backends import (
     MossTTSPreparedSpeech,
     MossTTSVoiceRouterBackend,
     _MossGeneratedChunk,
     _MossTTSModelFactory,
     _MossVoiceConditioning,
 )
-from vntts.synthesis import SynthesisRequest
+from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
+from vntts.speech.synthesis import SynthesisRequest
 from vntts.voices import ZONOS_AUTO_SPEAKER, CharacterVoiceRegistry, is_narrator
 from vntts.zonos_model import MODEL_REPO, MODEL_REVISION
 
@@ -432,7 +432,7 @@ class ZonosTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
 
     @staticmethod
     def _token_limit(text: str) -> int:
-        from vntts.speech_backend import moss_generation_limits
+        from vntts.speech.synthesis import moss_generation_limits
 
         return max(1, math.ceil(moss_generation_limits(text)[1] * 15) + 32)
 

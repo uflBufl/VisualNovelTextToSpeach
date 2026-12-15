@@ -56,7 +56,7 @@ from vntts.pregeneration_recovery import _saved_generation_state
 from vntts.pregeneration_setup import load_verified_story_index_document
 from vntts.pregeneration_voices import VoicePlan
 from vntts.settings import AppSettings
-from vntts.synthesis import SynthesisCompletion
+from vntts.speech.synthesis import SynthesisCompletion
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 

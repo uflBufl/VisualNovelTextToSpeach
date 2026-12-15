@@ -31,12 +31,13 @@ from vntts.runtime_paths import (
     get_bundle_root,
 )
 from vntts.settings import get_local_data_directory
-from vntts.speech_worker import IsolatedSpeechBackend, resolve_speech_runtime_paths
-from vntts.synthesis import (
+from vntts.speech.synthesis import (
     SynthesisCachePolicy,
     SynthesisCompletion,
     SynthesisRequest,
 )
+from vntts.speech.worker.client import IsolatedSpeechBackend
+from vntts.speech.worker.runtime import resolve_speech_runtime_paths
 from vntts.voices import CharacterVoiceRegistry
 
 required_modules: tuple[str, ...] = (

@@ -12,7 +12,7 @@ from zipfile import BadZipFile, ZipFile
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
 from tests.symlink_support import symlink_or_skip
 from vntts import moss_cpp_installation as setup
-from vntts.services.tts_engine import TTSConfigurationError, TTSSynthesisError
+from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
 
 
 class Response(io.BytesIO):

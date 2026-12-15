@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from vntts.huggingface_assets import download_snapshot
-from vntts.services.tts_engine import TTSConfigurationError
+from vntts.speech.errors import TTSConfigurationError
 
 
 def codec_source(model_dir: Path, configured: str | None) -> str:
@@ -28,7 +28,7 @@ def open_asset(
     from mlx_audio.utils import _is_local_path
 
     from vntts.huggingface_auth import hub_download_token
-    from vntts.speech_catalog import cached_remote_model
+    from vntts.speech.catalog import cached_remote_model
 
     directory = Path(source).expanduser()
     if not directory.exists():

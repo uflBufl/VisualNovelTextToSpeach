@@ -18,7 +18,7 @@ from vntts.application_directories import get_local_data_directory
 from vntts.huggingface_assets import AssetProgress
 from vntts.path_safety import read_regular_text
 from vntts.runtime_preparation import check_runtime_cancelled
-from vntts.services.tts_engine import TTSConfigurationError
+from vntts.speech.errors import TTSConfigurationError
 from vntts.subprocess_utils import terminate_running_process
 
 _HUB = "https://huggingface.co"

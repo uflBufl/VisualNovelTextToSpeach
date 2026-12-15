@@ -11,7 +11,7 @@ import numpy as np
 from numpy.typing import NDArray
 from vntts_artifacts.voice_generation_queue import write_voice_generation_queue
 
-from vntts.synthesis import (
+from vntts.speech.synthesis import (
     SynthesisChunk,
     SynthesisChunkStream,
     SynthesisCompletion,

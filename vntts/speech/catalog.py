@@ -61,7 +61,7 @@ from vntts.release_backends import (
     speech_model_selection,
 )
 from vntts.runtime_platform import runtime_project_name, uses_chatterbox_mlx
-from vntts.services.tts_engine import TTSConfigurationError
+from vntts.speech.errors import TTSConfigurationError
 
 if TYPE_CHECKING:
     from huggingface_hub.utils import DeleteCacheStrategy
@@ -639,13 +639,13 @@ def configured_speech_ready(backend: str | None, model_name: str | None = None) 
 
                 return fish_gguf_ready(model_name)
 
-            from vntts.speech_worker import resolve_speech_runtime_paths
+            from vntts.speech.worker.runtime import resolve_speech_runtime_paths
 
             resolve_speech_runtime_paths(backend)
             fish_model_directory(model_name, verify=False)
             return True
         if backend == "zonos3-mini":
-            from vntts.speech_worker import resolve_speech_runtime_paths
+            from vntts.speech.worker.runtime import resolve_speech_runtime_paths
             from vntts.zonos_model import MODEL_REPO, zonos_files_match_record
 
             resolve_speech_runtime_paths(backend)
@@ -670,7 +670,7 @@ def configured_speech_ready(backend: str | None, model_name: str | None = None) 
                 for path in paths[1:]
                 if path.parent.resolve() == managed.resolve() and path.name in expected
             )
-        from vntts.speech_worker import resolve_speech_runtime_paths
+        from vntts.speech.worker.runtime import resolve_speech_runtime_paths
 
         if backend not in {"moss-tts", "chatterbox-nano"}:
             return False
@@ -816,7 +816,7 @@ def prepare_configured_speech(
         moss_cpp_paths(model_name)
     else:
         from vntts.runtime_installation import ensure_speech_runtime
-        from vntts.speech_worker import resolve_speech_runtime_paths
+        from vntts.speech.worker.runtime import resolve_speech_runtime_paths
 
         if backend == "chatterbox-nano":
             if uses_chatterbox_mlx():

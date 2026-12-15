@@ -14,15 +14,21 @@ from vntts.cleanup import attempt_cleanup
 from vntts.document_identity import file_sha256
 from vntts.path_safety import contained_path
 from vntts.runtime_paths import resolve_speech_runtime_root
-from vntts.services.tts_engine import TTSConfigurationError
-from vntts.services.tts_engine import validate_speed as validate_speed
-from vntts.services.tts_engine import validate_volume as validate_volume
+from vntts.speech.errors import TTSConfigurationError
 
 if TYPE_CHECKING:
     from vntts.runtime_ownership import RuntimeUse
 
 PathInput: TypeAlias = str | Path
 _managed_runtime_uses: dict[str, RuntimeUse] = {}
+
+
+def clear_voice_memory_caches(backend: object) -> None:
+    """Invalidate local voice state without stopping an active speech worker."""
+    for name in ("audio_cache", "voice_states", "prompt_audio_codes", "conditionals"):
+        clear = getattr(getattr(backend, name, None), "clear", None)
+        if callable(clear):
+            clear()
 
 
 def shutdown_speech_backend(

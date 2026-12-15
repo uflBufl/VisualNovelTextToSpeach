@@ -22,7 +22,7 @@ from vntts.authoring.asr_model import (
 from vntts.document_identity import canonical_document_sha256, is_lowercase_sha256
 from vntts.path_safety import open_regular_binary
 from vntts.pregeneration_audition import _count_audition, measure_audition_phase
-from vntts.speech_content_advice import (
+from vntts.speech.content_advice import (
     SPEECH_CONTENT_ADVICE_VERSION,
     SpeechContentAdvice,
     assess_speech_content,

@@ -141,7 +141,7 @@ def _model_directory(model_name: str | None) -> str:
 
 
 def verify_pocket_runtime_version() -> str:
-    from vntts.services.tts_engine import TTSConfigurationError
+    from vntts.speech.errors import TTSConfigurationError
 
     try:
         installed = version("pocket-tts")
@@ -208,8 +208,8 @@ class PocketPublicAssetsStatus:
 def pocket_public_assets_status(
     model_name: str | None = None,
 ) -> PocketPublicAssetsStatus:
-    from vntts.services.tts_engine import TTSConfigurationError
-    from vntts.speech_worker import resolve_speech_runtime_paths
+    from vntts.speech.errors import TTSConfigurationError
+    from vntts.speech.worker.runtime import resolve_speech_runtime_paths
 
     model_name = normalize_pocket_model_name(model_name)
     try:
@@ -293,8 +293,8 @@ def repair_pocket_runtime(
         runtime_installation_available,
     )
     from vntts.runtime_ownership import owned_generation
-    from vntts.services.tts_engine import TTSConfigurationError
-    from vntts.speech_worker import probe_speech_runtime
+    from vntts.speech.errors import TTSConfigurationError
+    from vntts.speech.worker.runtime import probe_speech_runtime
 
     check_runtime_cancelled(cancelled)
     try:
@@ -352,7 +352,7 @@ def prepare_pocket_public_assets(
     """Prepare public preset speech without requiring sign-in or cloning access."""
     from vntts.model_download_worker import download_model_snapshot
     from vntts.runtime_installation import ensure_speech_runtime
-    from vntts.services.tts_engine import TTSConfigurationError
+    from vntts.speech.errors import TTSConfigurationError
 
     model_name = normalize_pocket_model_name(model_name)
     check_runtime_cancelled(cancelled)
@@ -421,7 +421,7 @@ def load_prepared_pocket_model[Model](
     import yaml
     from pocket_tts.utils.config import CONFIGS_DIR
 
-    from vntts.services.tts_engine import TTSConfigurationError
+    from vntts.speech.errors import TTSConfigurationError
 
     model_name = normalize_pocket_model_name(model_name)
     cloning = _existing_cloning_cache(model_name)
@@ -545,7 +545,7 @@ def prepare_pocket_model(
     """Run the pinned runtime's HF client without changing the application's environment."""
     from vntts.huggingface_auth import run_hub_setup
     from vntts.runtime_installation import ensure_speech_runtime
-    from vntts.services.tts_engine import TTSConfigurationError
+    from vntts.speech.errors import TTSConfigurationError
 
     model_name = normalize_pocket_model_name(model_name)
     check_runtime_cancelled(cancel_event)

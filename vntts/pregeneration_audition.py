@@ -79,20 +79,21 @@ from vntts.pregeneration_voices import (
 from vntts.reference_quality import analyze_reference_bytes
 from vntts.release_backends import speech_model_language, speech_model_profile
 from vntts.settings import AppSettings
-from vntts.speech_backend_runtime import shutdown_speech_backend
-from vntts.speech_worker import FishWorkerHandoff, IsolatedSpeechBackend
-from vntts.support import (
-    background_failure_details,
-    performance_operation_id,
-    record_background_operation,
-)
-from vntts.synthesis import (
+from vntts.speech.runtime import shutdown_speech_backend
+from vntts.speech.synthesis import (
     SynthesisCachePolicy,
     SynthesisChunk,
     SynthesisChunkStream,
     SynthesisCompletion,
     SynthesisRequest,
     SynthesisResult,
+)
+from vntts.speech.worker.client import IsolatedSpeechBackend
+from vntts.speech.worker.factories import FishWorkerHandoff
+from vntts.support import (
+    background_failure_details,
+    performance_operation_id,
+    record_background_operation,
 )
 from vntts.tts_benchmark import create_backend
 from vntts.voices import (
@@ -1451,7 +1452,7 @@ def preview_identity(
         if moss_cpp_requested(model):
             document["native_generation_contract"] = NATIVE_GENERATION_CONTRACT
             from vntts.moss_cpp_installation import configured_paths
-            from vntts.speech_backend_runtime import _source_identity
+            from vntts.speech.runtime import _source_identity
 
             document["native_files"] = [
                 _source_identity(path) for path in configured_paths(model)
@@ -1467,7 +1468,7 @@ def preview_identity(
                 )
             }
         else:
-            from vntts.speech_backend import default_moss_tts_model
+            from vntts.speech.backends import default_moss_tts_model
 
             document["model"] = (
                 model or os.environ.get("VNTTS_MOSS_MODEL") or default_moss_tts_model

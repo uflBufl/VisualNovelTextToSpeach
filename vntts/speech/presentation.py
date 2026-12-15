@@ -67,7 +67,7 @@ def _engine_model_identity(
 
             model = configured_paths(model)[1].name
         elif not model:
-            from vntts.speech_backend import default_moss_tts_model
+            from vntts.speech.backends import default_moss_tts_model
 
             model = default_moss_tts_model
     elif backend == "zonos3-mini":

@@ -29,14 +29,14 @@ from vntts.runtime_ownership import (
     read_record,
 )
 from vntts.runtime_paths import find_managed_speech_runtime, managed_runtime_location
-from vntts.services.tts_engine import TTSConfigurationError, TTSSynthesisError
-from vntts.speech_worker import (
-    _read_frame,
-    _write_frame,
+from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
+from vntts.speech.worker.bootstrap import write_frame
+from vntts.speech.worker.protocol import _read_frame
+from vntts.speech.worker.runtime import (
     probe_speech_runtime,
     resolve_speech_runtime_paths,
-    worker_main,
 )
+from vntts.speech.worker.server import worker_main
 
 
 class RuntimeInstallationTest(unittest.TestCase):
@@ -120,7 +120,7 @@ class RuntimeInstallationTest(unittest.TestCase):
                 "vntts.runtime_installation.run_runtime_command",
                 side_effect=self.install,
             ),
-            patch("vntts.speech_worker.probe_speech_runtime", return_value={}),
+            patch("vntts.speech.worker.runtime.probe_speech_runtime", return_value={}),
         ):
             return ensure_speech_runtime("pocket-tts")
 
@@ -132,7 +132,7 @@ class RuntimeInstallationTest(unittest.TestCase):
                 "vntts.runtime_installation.run_runtime_command",
                 side_effect=self.install,
             ) as sync,
-            patch("vntts.speech_worker.probe_speech_runtime", return_value={}),
+            patch("vntts.speech.worker.runtime.probe_speech_runtime", return_value={}),
         ):
             sync_speech_runtimes.sync_installed_runtimes()
             sync.assert_not_called()
@@ -337,7 +337,7 @@ class RuntimeInstallationTest(unittest.TestCase):
                 side_effect=self.install,
             ),
             patch(
-                "vntts.speech_worker.probe_speech_runtime",
+                "vntts.speech.worker.runtime.probe_speech_runtime",
                 side_effect=TTSConfigurationError("dependency import failed"),
             ),
             self.assertRaisesRegex(TTSConfigurationError, "dependency import failed"),
@@ -362,7 +362,9 @@ class RuntimeInstallationTest(unittest.TestCase):
                 "vntts.runtime_installation.run_runtime_command",
                 side_effect=self.install,
             ),
-            patch("vntts.speech_worker.probe_speech_runtime", side_effect=probe),
+            patch(
+                "vntts.speech.worker.runtime.probe_speech_runtime", side_effect=probe
+            ),
         ):
             new = ensure_speech_runtime("pocket-tts")
         self.assertNotEqual(new[0], old[0])
@@ -395,7 +397,9 @@ class RuntimeInstallationTest(unittest.TestCase):
             self.assertEqual(resolve_speech_runtime_paths("pocket-tts"), old)
             with (
                 patch("vntts.runtime_installation.run_runtime_command") as run,
-                patch("vntts.speech_worker.probe_speech_runtime", return_value={}),
+                patch(
+                    "vntts.speech.worker.runtime.probe_speech_runtime", return_value={}
+                ),
             ):
                 self.assertEqual(ensure_speech_runtime("pocket-tts"), old)
                 run.assert_not_called()
@@ -413,7 +417,10 @@ class RuntimeInstallationTest(unittest.TestCase):
                     "vntts.runtime_installation.run_runtime_command",
                     side_effect=self.install,
                 ),
-                patch("vntts.speech_worker.probe_speech_runtime", side_effect=probe),
+                patch(
+                    "vntts.speech.worker.runtime.probe_speech_runtime",
+                    side_effect=probe,
+                ),
             ):
                 new = ensure_speech_runtime("pocket-tts")
             storage = runtime_storage_location(location)
@@ -487,7 +494,8 @@ class RuntimeInstallationTest(unittest.TestCase):
                         side_effect=self.install,
                     ),
                     patch(
-                        "vntts.speech_worker.probe_speech_runtime", side_effect=probe
+                        "vntts.speech.worker.runtime.probe_speech_runtime",
+                        side_effect=probe,
                     ),
                     patch(
                         "vntts.runtime_installation.atomic_write_json",
@@ -500,8 +508,8 @@ class RuntimeInstallationTest(unittest.TestCase):
                 self.assertEqual(list(old[0].parents[1].iterdir()), [old[0].parent])
 
     def test_worker_claim_is_released_after_shutdown_or_startup_failure(self):
-        from tests.speech_worker_fixtures import FakeProcess
-        from vntts.speech_worker import IsolatedSpeechBackend
+        from tests.speech.worker.process_fixtures import FakeProcess
+        from vntts.speech.worker.client import IsolatedSpeechBackend
         from vntts.voices import CharacterVoiceRegistry
 
         paths = self.prepared_runtime()
@@ -550,7 +558,7 @@ class RuntimeInstallationTest(unittest.TestCase):
                 self.assertEqual(list((paths[0].parent / "users").iterdir()), [])
 
     def test_qwen_worker_claims_reused_moss_runtime_before_launch(self):
-        from vntts.speech_worker import IsolatedSpeechBackend
+        from vntts.speech.worker.client import IsolatedSpeechBackend
 
         project = self.root / "backends/moss-tts"
         project.mkdir(parents=True)
@@ -563,7 +571,7 @@ class RuntimeInstallationTest(unittest.TestCase):
                 "vntts.runtime_installation.run_runtime_command",
                 side_effect=self.install,
             ),
-            patch("vntts.speech_worker.probe_speech_runtime", return_value={}),
+            patch("vntts.speech.worker.runtime.probe_speech_runtime", return_value={}),
         ):
             old = ensure_speech_runtime("moss-tts")
             worker = object.__new__(IsolatedSpeechBackend)
@@ -572,7 +580,9 @@ class RuntimeInstallationTest(unittest.TestCase):
             worker.name = "qwen-tts"
             worker.runtime_root = old[0]
             with (
-                patch("vntts.speech_worker.sys", SimpleNamespace(platform="darwin")),
+                patch(
+                    "vntts.speech.worker.client.sys", SimpleNamespace(platform="darwin")
+                ),
                 patch.object(IsolatedSpeechBackend, "_launch_worker"),
             ):
                 worker._start_worker()
@@ -587,7 +597,7 @@ class RuntimeInstallationTest(unittest.TestCase):
             self.assertFalse(old[0].exists())
 
     def test_qwen_worker_keeps_an_explicit_qwen_runtime_claim(self):
-        from vntts.speech_worker import IsolatedSpeechBackend
+        from vntts.speech.worker.client import IsolatedSpeechBackend
 
         worker = object.__new__(IsolatedSpeechBackend)
         worker._initialize_worker_state()
@@ -596,7 +606,7 @@ class RuntimeInstallationTest(unittest.TestCase):
         worker.runtime_root = Path("/runtime")
         use = Mock()
         with (
-            patch("vntts.speech_worker.sys", SimpleNamespace(platform="darwin")),
+            patch("vntts.speech.worker.client.sys", SimpleNamespace(platform="darwin")),
             patch("vntts.runtime_ownership.claim_runtime", return_value=use) as claim,
             patch.object(IsolatedSpeechBackend, "_launch_worker"),
         ):
@@ -621,7 +631,7 @@ class RuntimeInstallationTest(unittest.TestCase):
                 "vntts.runtime_installation.run_runtime_command",
                 side_effect=self.install,
             ),
-            patch("vntts.speech_worker.probe_speech_runtime", return_value={}),
+            patch("vntts.speech.worker.runtime.probe_speech_runtime", return_value={}),
             patch(
                 "vntts.runtime_ownership.shutil.rmtree",
                 side_effect=PermissionError("in use"),
@@ -715,11 +725,11 @@ class RuntimeInstallationTest(unittest.TestCase):
             child.communicate()
 
     def test_direct_import_keeps_runtime_claim_for_process_lifetime(self):
-        from vntts.speech_backend_runtime import activate_backend_runtime
+        from vntts.speech.runtime import activate_backend_runtime
 
         old = self.prepared_runtime()
         with (
-            patch("vntts.speech_backend_runtime._managed_runtime_uses", {}) as uses,
+            patch("vntts.speech.runtime._managed_runtime_uses", {}) as uses,
             patch("sys.path", list(sys.path)),
         ):
             activate_backend_runtime(
@@ -745,7 +755,8 @@ class RuntimeInstallationTest(unittest.TestCase):
                 side_effect=self.install,
             ) as run,
             patch(
-                "vntts.speech_worker.probe_speech_runtime", return_value={"modules": {}}
+                "vntts.speech.worker.runtime.probe_speech_runtime",
+                return_value={"modules": {}},
             ) as probe,
         ):
             paths = ensure_speech_runtime("pocket-tts", progress=progress.append)
@@ -842,7 +853,7 @@ class RuntimeInstallationTest(unittest.TestCase):
                 side_effect=self.install,
             ),
             patch(
-                "vntts.speech_worker.probe_speech_runtime",
+                "vntts.speech.worker.runtime.probe_speech_runtime",
                 side_effect=TTSConfigurationError("bad import"),
             ) as probe,
         ):
@@ -867,7 +878,7 @@ class RuntimeInstallationTest(unittest.TestCase):
             patch(
                 "vntts.runtime_installation.run_runtime_command", side_effect=cancelled
             ),
-            patch("vntts.speech_worker.probe_speech_runtime", return_value={}),
+            patch("vntts.speech.worker.runtime.probe_speech_runtime", return_value={}),
             self.assertRaisesRegex(TTSSynthesisError, "cancelled"),
         ):
             ensure_speech_runtime("pocket-tts", cancellation=cancellation)
@@ -883,7 +894,7 @@ class RuntimeInstallationTest(unittest.TestCase):
             patch(
                 "vntts.runtime_installation.run_runtime_command", side_effect=changed
             ),
-            patch("vntts.speech_worker.probe_speech_runtime", return_value={}),
+            patch("vntts.speech.worker.runtime.probe_speech_runtime", return_value={}),
             self.assertRaisesRegex(TTSConfigurationError, "recipe changed"),
         ):
             ensure_speech_runtime("pocket-tts")
@@ -899,7 +910,7 @@ class RuntimeInstallationTest(unittest.TestCase):
                 "vntts.runtime_installation.run_runtime_command",
                 side_effect=self.install,
             ),
-            patch("vntts.speech_worker.probe_speech_runtime", return_value={}),
+            patch("vntts.speech.worker.runtime.probe_speech_runtime", return_value={}),
         ):
             replacement = ensure_speech_runtime("pocket-tts")
         self.assertNotEqual(replacement, legacy)
@@ -1006,7 +1017,7 @@ class RuntimeInstallationTest(unittest.TestCase):
         with (
             patch("sys.platform", "win32"),
             patch("platform.machine", return_value="AMD64"),
-            patch("vntts.speech_worker.probe_speech_runtime") as probe,
+            patch("vntts.speech.worker.runtime.probe_speech_runtime") as probe,
             patch("vntts.runtime_installation.run_runtime_command") as run,
         ):
             runtime = self.make_environment(self.root / "fish")[0]
@@ -1025,7 +1036,9 @@ class RuntimeInstallationTest(unittest.TestCase):
                 "vntts.runtime_installation.run_runtime_command",
                 side_effect=self.install,
             ) as run,
-            patch("vntts.speech_worker.probe_speech_runtime", return_value={}) as probe,
+            patch(
+                "vntts.speech.worker.runtime.probe_speech_runtime", return_value={}
+            ) as probe,
             self.assertLogs("vntts.runtime_installation", level="INFO") as logged,
         ):
             paths = ensure_speech_runtime("fish-s2-pro")
@@ -1086,7 +1099,7 @@ class RuntimeInstallationTest(unittest.TestCase):
 
     def test_worker_runtime_probe_never_constructs_model(self):
         source, output = BytesIO(), BytesIO()
-        _write_frame(
+        write_frame(
             source,
             {
                 "type": "runtime_probe",
@@ -1097,7 +1110,7 @@ class RuntimeInstallationTest(unittest.TestCase):
         source.seek(0)
         factory = Mock(side_effect=AssertionError("model must not load"))
         with patch(
-            "vntts.speech_worker._module_health",
+            "vntts.speech.worker.server._module_health",
             return_value={"torch": {"version": "test"}},
         ):
             code = worker_main(
@@ -1113,7 +1126,7 @@ class RuntimeInstallationTest(unittest.TestCase):
     def test_probe_rejects_wrong_environment(self):
         paths = self.make_environment(self.root / "environment")
         output = BytesIO()
-        _write_frame(
+        write_frame(
             output,
             {
                 "type": "runtime_health",
@@ -1140,7 +1153,7 @@ class RuntimeInstallationTest(unittest.TestCase):
         ):
             root, interpreter, site = paths
             output = BytesIO()
-            _write_frame(
+            write_frame(
                 output,
                 {
                     "type": "runtime_health",
@@ -1152,7 +1165,9 @@ class RuntimeInstallationTest(unittest.TestCase):
             )
             with (
                 self.subTest(runtime=root, bundle=bundle),
-                patch("vntts.speech_worker.get_bundle_root", return_value=bundle),
+                patch(
+                    "vntts.speech.worker.runtime.get_bundle_root", return_value=bundle
+                ),
                 patch(
                     "vntts.runtime_preparation.run_runtime_command",
                     return_value=output.getvalue(),
@@ -1162,6 +1177,7 @@ class RuntimeInstallationTest(unittest.TestCase):
                 command = run.call_args.args[0]
                 self.assertIn("-I", command)
                 self.assertEqual("-B" not in command, cache_imports)
+                self.assertEqual(command[-1], "" if bundle else str(self.root))
 
     def test_pocket_lock_is_cpu_only(self):
         project = Path(__file__).resolve().parents[1] / "backends/pocket-tts"

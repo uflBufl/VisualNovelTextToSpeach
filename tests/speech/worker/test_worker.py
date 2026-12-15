@@ -16,36 +16,20 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 
-from tests.speech_worker_fixtures import FakeProcess
+from tests.speech.worker.process_fixtures import FakeProcess
 from tests.symlink_support import symlink_or_skip
 from vntts.audio.control import AudioDeviceChangedError
 from vntts.audio.observer import playback_preparation_context
 from vntts.audio.playback import replay_audio_capture_context
 from vntts.fish_batch import FISH_MAX_BATCH_SIZE
 from vntts.model_assets import ModelAssetManager
-from vntts.services.tts_engine import SpeechRuntimeError, TTSInputError
-from vntts.speech_backend import TTSConfigurationError, TTSSynthesisError
-from vntts.speech_worker import (
-    _REQUIRED_MODULES,
-    FatalSpeechWorkerError,
-    IsolatedSpeechBackend,
-    RetainedWorkerRuntime,
-    _backend_runtime_metadata,
-    _is_worker_backend,
-    _is_worker_process,
-    _module_health,
-    _read_frame,
-    _registry_from_document,
-    _result_document,
-    _result_document_value,
-    _runtime_paths,
-    _serialize_registry,
-    _write_frame,
-    create_moss_worker_backend,
-    resolve_speech_runtime_paths,
-    worker_main,
+from vntts.speech.errors import (
+    SpeechRuntimeError,
+    TTSConfigurationError,
+    TTSInputError,
+    TTSSynthesisError,
 )
-from vntts.synthesis import (
+from vntts.speech.synthesis import (
     SynthesisCachePolicy,
     SynthesisChunk,
     SynthesisChunkStream,
@@ -55,6 +39,31 @@ from vntts.synthesis import (
     SynthesisRequest,
     SynthesisResult,
     SynthesisTiming,
+)
+from vntts.speech.worker.bootstrap import write_frame
+from vntts.speech.worker.client import (
+    FatalSpeechWorkerError,
+    IsolatedSpeechBackend,
+    _is_worker_process,
+)
+from vntts.speech.worker.factories import (
+    RetainedWorkerRuntime,
+    create_moss_worker_backend,
+)
+from vntts.speech.worker.protocol import (
+    _read_frame,
+    _registry_from_document,
+    _result_document,
+    _result_document_value,
+    _serialize_registry,
+)
+from vntts.speech.worker.registry import _REQUIRED_MODULES
+from vntts.speech.worker.runtime import resolve_speech_runtime_paths
+from vntts.speech.worker.server import (
+    _backend_runtime_metadata,
+    _is_worker_backend,
+    _module_health,
+    worker_main,
 )
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
@@ -246,7 +255,9 @@ class DeferredWorkerStartupTests(unittest.TestCase):
             ({}, str(Path("model-home") / "hub")),
         ):
             with self.subTest(overrides=overrides):
-                with self.assertLogs("vntts.speech_worker", level="INFO") as logs:
+                with self.assertLogs(
+                    "vntts.speech.worker.client", level="INFO"
+                ) as logs:
                     backend._report_loading_assets(
                         {"HF_HOME": "model-home", **overrides}
                     )
@@ -258,7 +269,7 @@ class DeferredWorkerStartupTests(unittest.TestCase):
         error = TTSConfigurationError("Cannot read /internal-cache/model.bin")
         with (
             patch.object(backend, "_prepare_runtime", side_effect=error),
-            self.assertLogs("vntts.speech_worker", level="ERROR") as logs,
+            self.assertLogs("vntts.speech.worker.client", level="ERROR") as logs,
         ):
             future = backend.load_in_background()
             with self.assertRaises(TTSConfigurationError) as raised:
@@ -272,7 +283,7 @@ class DeferredWorkerStartupTests(unittest.TestCase):
         statuses.clear()
         with (
             patch.object(backend, "warm_up", side_effect=error),
-            self.assertLogs("vntts.speech_worker", level="ERROR") as logs,
+            self.assertLogs("vntts.speech.worker.client", level="ERROR") as logs,
         ):
             backend._warm_background_voices(None, lambda: False)
         self.assertEqual(
@@ -846,7 +857,9 @@ class DeferredWorkerStartupTests(unittest.TestCase):
     def test_thread_start_failure_finishes_owner_and_allows_explicit_retry(self):
         backend = self.backend()
         failure = RuntimeError("cannot start worker thread")
-        with patch("vntts.speech_worker.threading.Thread.start", side_effect=failure):
+        with patch(
+            "vntts.speech.worker.client.threading.Thread.start", side_effect=failure
+        ):
             future = backend.load_in_background()
         with self.assertRaises(RuntimeError) as raised:
             future.result(0)
@@ -882,7 +895,8 @@ class DeferredWorkerStartupTests(unittest.TestCase):
                 successor = backend.load_in_background()
                 owner = backend._startup
                 with patch(
-                    "vntts.speech_worker.threading.Thread.start", side_effect=failure
+                    "vntts.speech.worker.client.threading.Thread.start",
+                    side_effect=failure,
                 ):
                     release.set()
                     with self.assertRaises(RuntimeError) as raised:
@@ -970,11 +984,13 @@ class DeferredWorkerStartupTests(unittest.TestCase):
             launch.assert_not_called()
 
     def test_deferred_qwen_factory_does_not_install_runtime_in_caller(self):
-        from vntts.speech_worker import create_qwen_worker_backend
+        from vntts.speech.worker.factories import create_qwen_worker_backend
 
         with (
             patch("vntts.runtime_installation.ensure_speech_runtime") as install,
-            patch("vntts.speech_worker._isolated_backend_constructor") as constructor,
+            patch(
+                "vntts.speech.worker.factories._isolated_backend_constructor"
+            ) as constructor,
         ):
             create_qwen_worker_backend(CharacterVoiceRegistry(), defer_startup=True)
         install.assert_not_called()
@@ -987,7 +1003,7 @@ class WorkerRenderCancellationTests(unittest.TestCase):
         with (
             patch.object(IsolatedSpeechBackend, "_start_worker"),
             patch(
-                "vntts.speech_worker._runtime_paths",
+                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                 return_value=SYNTHETIC_RUNTIME_PATHS,
             ),
         ):
@@ -1248,7 +1264,7 @@ class WorkerRenderCancellationTests(unittest.TestCase):
             ({"type": "result", "result": _result_document(result)}, b""),
         )
         with (
-            patch("vntts.speech_worker.threading.Thread.start"),
+            patch("vntts.speech.worker.client.threading.Thread.start"),
             patch.object(backend, "_next_frame", side_effect=frames),
         ):
             retried = backend.play_prepared(
@@ -1272,7 +1288,7 @@ class FishBatchWorkerTests(unittest.TestCase):
         process = FakeProcess(None)
         process.pid = 76
         incoming = BytesIO()
-        _write_frame(
+        write_frame(
             incoming,
             {
                 "type": "initialize",
@@ -1295,7 +1311,7 @@ class FishBatchWorkerTests(unittest.TestCase):
                 startup_stage(stage)
             return FakeWorkerBackend(registry)
 
-        with patch("vntts.speech_worker._module_health", return_value={}):
+        with patch("vntts.speech.worker.server._module_health", return_value={}):
             self.assertEqual(
                 worker_main(
                     input_stream=incoming,
@@ -1311,7 +1327,8 @@ class FishBatchWorkerTests(unittest.TestCase):
         with (
             patch("vntts.support.performance_log", log),
             patch(
-                "vntts.speech_worker.resolve_speech_runtime_paths", return_value=paths
+                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                return_value=paths,
             ),
             patch("vntts.runtime_ownership.claim_runtime", return_value=None),
         ):
@@ -1350,7 +1367,7 @@ class FishBatchWorkerTests(unittest.TestCase):
         with (
             patch.object(IsolatedSpeechBackend, "_start_worker"),
             patch(
-                "vntts.speech_worker._runtime_paths",
+                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                 return_value=SYNTHETIC_RUNTIME_PATHS,
             ),
         ):
@@ -1388,7 +1405,7 @@ class FishBatchWorkerTests(unittest.TestCase):
         )
         log = PerformanceLog()
         incoming, outgoing = BytesIO(), BytesIO()
-        _write_frame(
+        write_frame(
             incoming,
             {
                 "type": "initialize",
@@ -1505,7 +1522,7 @@ class FishBatchWorkerTests(unittest.TestCase):
 
         with (
             patch("vntts.support.performance_log", log),
-            patch("vntts.speech_worker.monotonic", side_effect=lambda: now[0]),
+            patch("vntts.speech.worker.client.monotonic", side_effect=lambda: now[0]),
             patch.object(backend, "_next_frame", side_effect=receive) as read,
         ):
             with self.assertRaisesRegex(TTSSynthesisError, "did not answer"):
@@ -1533,7 +1550,7 @@ class FishBatchWorkerTests(unittest.TestCase):
             ({"type": "result", "request_id": "batch-1"}, b""),
         ]
         with (
-            patch("vntts.speech_worker.uuid.uuid4") as uuid4,
+            patch("vntts.speech.worker.client.uuid.uuid4") as uuid4,
             patch.object(backend, "_next_frame", side_effect=frames),
             patch("vntts.support.performance_log", log),
         ):
@@ -1606,7 +1623,7 @@ class FishBatchWorkerTests(unittest.TestCase):
             return next(frames)
 
         with (
-            patch("vntts.speech_worker.uuid.uuid4") as uuid4,
+            patch("vntts.speech.worker.client.uuid.uuid4") as uuid4,
             patch.object(backend, "_next_frame", side_effect=receive),
         ):
             uuid4.return_value.hex = "batch-1"
@@ -1673,7 +1690,7 @@ class FishBatchWorkerTests(unittest.TestCase):
                 worker = FakeWorkerBackend(registry)
                 worker.render_batch = MagicMock()
                 incoming, outgoing = BytesIO(), BytesIO()
-                _write_frame(
+                write_frame(
                     incoming,
                     {
                         "type": "initialize",
@@ -1683,7 +1700,7 @@ class FishBatchWorkerTests(unittest.TestCase):
                         "options": {},
                     },
                 )
-                _write_frame(
+                write_frame(
                     incoming,
                     {
                         "type": "render-batch",
@@ -1692,7 +1709,7 @@ class FishBatchWorkerTests(unittest.TestCase):
                         "requests": lanes,
                     },
                 )
-                _write_frame(incoming, {"type": "shutdown"})
+                write_frame(incoming, {"type": "shutdown"})
                 incoming.seek(0)
                 self.assertEqual(
                     worker_main(
@@ -1726,7 +1743,7 @@ class FishBatchWorkerTests(unittest.TestCase):
 
         worker.render_batch = render_batch
         incoming, outgoing = BytesIO(), BytesIO()
-        _write_frame(
+        write_frame(
             incoming,
             {
                 "type": "initialize",
@@ -1736,7 +1753,7 @@ class FishBatchWorkerTests(unittest.TestCase):
                 "options": {},
             },
         )
-        _write_frame(
+        write_frame(
             incoming,
             {
                 "type": "render-batch",
@@ -1755,7 +1772,7 @@ class FishBatchWorkerTests(unittest.TestCase):
                 ],
             },
         )
-        _write_frame(incoming, {"type": "shutdown"})
+        write_frame(incoming, {"type": "shutdown"})
         incoming.seek(0)
         self.assertEqual(
             worker_main(
@@ -1803,7 +1820,7 @@ class SpeechWorkerTest(unittest.TestCase):
 
                 setattr(backend, command.replace("-", "_"), fail_request)
                 incoming, outgoing = BytesIO(), BytesIO()
-                _write_frame(
+                write_frame(
                     incoming,
                     {
                         "type": "initialize",
@@ -1814,7 +1831,7 @@ class SpeechWorkerTest(unittest.TestCase):
                     },
                 )
                 for request_id in ("first", "second"):
-                    _write_frame(
+                    write_frame(
                         incoming,
                         {
                             "type": command,
@@ -1861,7 +1878,7 @@ class SpeechWorkerTest(unittest.TestCase):
             )
         )
         incoming, outgoing = BytesIO(), BytesIO()
-        _write_frame(
+        write_frame(
             incoming,
             {
                 "type": "initialize",
@@ -1872,7 +1889,7 @@ class SpeechWorkerTest(unittest.TestCase):
             },
         )
         for request_id in ("first", "second", "third"):
-            _write_frame(
+            write_frame(
                 incoming,
                 {
                     "type": "prime",
@@ -1908,7 +1925,7 @@ class SpeechWorkerTest(unittest.TestCase):
                 with (
                     patch.object(IsolatedSpeechBackend, "_start_worker"),
                     patch(
-                        "vntts.speech_worker._runtime_paths",
+                        "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                         return_value=SYNTHETIC_RUNTIME_PATHS,
                     ),
                 ):
@@ -1931,8 +1948,10 @@ class SpeechWorkerTest(unittest.TestCase):
                     patch.object(backend, "_ensure_worker", return_value=process),
                     patch.object(backend, "_send"),
                     patch.object(backend, "_next_frame", return_value=response),
-                    patch("vntts.speech_worker.uuid.uuid4") as uuid4,
-                    self.assertLogs("vntts.speech_worker", level="ERROR") as logs,
+                    patch("vntts.speech.worker.client.uuid.uuid4") as uuid4,
+                    self.assertLogs(
+                        "vntts.speech.worker.client", level="ERROR"
+                    ) as logs,
                     self.assertRaises(FatalSpeechWorkerError) as caught,
                 ):
                     uuid4.return_value.hex = "request-1"
@@ -2009,7 +2028,7 @@ class SpeechWorkerTest(unittest.TestCase):
                     with (
                         patch.object(IsolatedSpeechBackend, "_start_worker"),
                         patch(
-                            "vntts.speech_worker._runtime_paths",
+                            "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                             return_value=(
                                 Path("runtime"),
                                 Path("runtime/python"),
@@ -2035,7 +2054,7 @@ class SpeechWorkerTest(unittest.TestCase):
                         ),
                         patch.object(backend, "_send"),
                         patch.object(backend, "_next_frame", return_value=response),
-                        patch("vntts.speech_worker.uuid.uuid4") as uuid4,
+                        patch("vntts.speech.worker.client.uuid.uuid4") as uuid4,
                     ):
                         uuid4.return_value.hex = "request-1"
                         with self.assertRaisesRegex(
@@ -2154,7 +2173,7 @@ class SpeechWorkerTest(unittest.TestCase):
     def test_installed_only_startup_never_installs_missing_runtime(self):
         with (
             patch(
-                "vntts.speech_worker.resolve_speech_runtime_paths",
+                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                 side_effect=TTSConfigurationError("not installed"),
             ),
             patch("vntts.runtime_installation.ensure_speech_runtime") as install,
@@ -2185,7 +2204,10 @@ class SpeechWorkerTest(unittest.TestCase):
                     }
                 )
 
-            with patch("vntts.speech_worker._runtime_paths", return_value=paths):
+            with patch(
+                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                return_value=paths,
+            ):
                 backend = IsolatedSpeechBackend(
                     "moss-tts",
                     CharacterVoiceRegistry(),
@@ -2210,8 +2232,11 @@ class SpeechWorkerTest(unittest.TestCase):
             )
             launch = MagicMock(return_value=process)
             with (
-                patch("vntts.speech_worker._runtime_paths", return_value=paths),
-                patch("vntts.speech_worker.probe_speech_runtime") as probe,
+                patch(
+                    "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                    return_value=paths,
+                ),
+                patch("vntts.speech.worker.runtime.probe_speech_runtime") as probe,
                 patch("vntts.runtime_installation.ensure_speech_runtime") as prepare,
                 self.assertRaisesRegex(SpeechRuntimeError, "invalid installed"),
             ):
@@ -2226,8 +2251,8 @@ class SpeechWorkerTest(unittest.TestCase):
             prepare.assert_not_called()
 
     def test_broken_interpreter_reports_import_error_before_worker_initialization(self):
-        root = Path(__file__).resolve().parents[1]
-        from vntts.speech_worker import _worker_bootstrap
+        root = Path(__file__).resolve().parents[3]
+        from vntts.speech.worker.runtime import _worker_bootstrap
 
         result = subprocess.run(
             [
@@ -2265,7 +2290,7 @@ class SpeechWorkerTest(unittest.TestCase):
             with (
                 self.subTest(field=field),
                 patch(
-                    "vntts.speech_worker._runtime_paths",
+                    "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                     return_value=SYNTHETIC_RUNTIME_PATHS,
                 ),
                 self.assertRaisesRegex(TTSConfigurationError, f"unexpected {field}"),
@@ -2299,7 +2324,10 @@ class SpeechWorkerTest(unittest.TestCase):
                     }
                 )
 
-            with patch("vntts.speech_worker._runtime_paths", return_value=paths):
+            with patch(
+                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                return_value=paths,
+            ):
                 backend = IsolatedSpeechBackend(
                     "pocket-tts",
                     CharacterVoiceRegistry(),
@@ -2330,7 +2358,8 @@ class RejectHostDependencies(importlib.abc.MetaPathFinder):
         return None
 
 sys.meta_path.insert(0, RejectHostDependencies())
-from vntts.speech_worker import probe_speech_runtime, worker_main
+from vntts.speech.worker.runtime import probe_speech_runtime
+from vntts.speech.worker.server import worker_main
 assert callable(probe_speech_runtime) and callable(worker_main)
 print("worker-import-ready")
 """
@@ -2341,7 +2370,7 @@ print("worker-import-ready")
                 "-B",
                 "-c",
                 source,
-                str(Path(__file__).resolve().parents[1]),
+                str(Path(__file__).resolve().parents[3]),
             ],
             capture_output=True,
             text=True,
@@ -2379,8 +2408,11 @@ print("worker-import-ready")
 
             with (
                 patch.dict(os.environ, overrides),
-                patch("vntts.speech_worker._runtime_paths", return_value=paths),
-                self.assertLogs("vntts.speech_worker", level="INFO") as logs,
+                patch(
+                    "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                    return_value=paths,
+                ),
+                self.assertLogs("vntts.speech.worker.client", level="INFO") as logs,
             ):
                 backend = IsolatedSpeechBackend(
                     "moss-tts",
@@ -2423,8 +2455,11 @@ print("worker-import-ready")
                     "vntts.model_assets.get_local_data_directory",
                     return_value=root / "appdata",
                 ),
-                patch("vntts.speech_worker._runtime_paths", return_value=paths),
-                self.assertLogs("vntts.speech_worker", level="INFO") as logs,
+                patch(
+                    "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                    return_value=paths,
+                ),
+                self.assertLogs("vntts.speech.worker.client", level="INFO") as logs,
             ):
                 for reading_first in (False, True):
                     if reading_first:
@@ -2673,7 +2708,7 @@ print("worker-import-ready")
 
         backend.render = observe_render
         incoming, outgoing = BytesIO(), BytesIO()
-        _write_frame(
+        write_frame(
             incoming,
             {
                 "type": "initialize",
@@ -2686,7 +2721,7 @@ print("worker-import-ready")
         for index, narrator in enumerate((None, None, None, "bella")):
             if index == 2:
                 registry.set_assignment("Ada", "preset:marius")
-            _write_frame(
+            write_frame(
                 incoming,
                 {
                     "type": "render",
@@ -2700,7 +2735,7 @@ print("worker-import-ready")
                     "narrator_reference": narrator,
                 },
             )
-        _write_frame(incoming, {"type": "shutdown"})
+        write_frame(incoming, {"type": "shutdown"})
         incoming.seek(0)
         self.assertEqual(
             worker_main(
@@ -2729,8 +2764,8 @@ print("worker-import-ready")
         self.assertEqual(results, ["0", "1", "2", "3"])
 
     def test_worker_reuses_scoped_pocket_sources_across_speaker_switches(self):
-        from tests.test_speech_backend import FakePocketModel
-        from vntts.speech_backend import PocketTTSVoiceRouterBackend
+        from tests.speech.test_backends import FakePocketModel
+        from vntts.speech.backends import PocketTTSVoiceRouterBackend
 
         registry = CharacterVoiceRegistry()
         with TemporaryDirectory() as directory:
@@ -2743,7 +2778,7 @@ print("worker-import-ready")
                 persistent_audio_cache_directory=root / "audio",
             )
             incoming, outgoing = BytesIO(), BytesIO()
-            _write_frame(
+            write_frame(
                 incoming,
                 {
                     "type": "initialize",
@@ -2754,7 +2789,7 @@ print("worker-import-ready")
                 },
             )
             for index, source in enumerate(("anna", "alba", "anna")):
-                _write_frame(
+                write_frame(
                     incoming,
                     {
                         "type": "render",
@@ -2773,9 +2808,9 @@ print("worker-import-ready")
                         },
                     },
                 )
-            _write_frame(incoming, {"type": "shutdown"})
+            write_frame(incoming, {"type": "shutdown"})
             incoming.seek(0)
-            with patch("vntts.speech_worker.clear_voice_memory_caches") as clear:
+            with patch("vntts.speech.worker.server.clear_voice_memory_caches") as clear:
                 self.assertEqual(
                     worker_main(
                         input_stream=incoming,
@@ -2817,11 +2852,11 @@ print("worker-import-ready")
             paths = root, root / "bin/python", root / "lib/site-packages"
             statuses = []
             process = FakeProcess(None)
-            _write_frame(
+            write_frame(
                 process.stdout,
                 {"type": "asset_progress", "message": "Downloading Qwen3-TTS model..."},
             )
-            _write_frame(
+            write_frame(
                 process.stdout,
                 {
                     "type": "health",
@@ -2834,7 +2869,10 @@ print("worker-import-ready")
                 },
             )
             process.stdout.seek(0)
-            with patch("vntts.speech_worker._runtime_paths", return_value=paths):
+            with patch(
+                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                return_value=paths,
+            ):
                 backend = IsolatedSpeechBackend(
                     "qwen-tts",
                     CharacterVoiceRegistry(),
@@ -2856,7 +2894,7 @@ print("worker-import-ready")
     def test_qwen_worker_forwards_asset_stages_before_ready(self):
         registry = CharacterVoiceRegistry()
         incoming, outgoing = BytesIO(), BytesIO()
-        _write_frame(
+        write_frame(
             incoming,
             {
                 "type": "initialize",
@@ -2897,7 +2935,7 @@ print("worker-import-ready")
     def test_worker_protocol_streams_typed_pcm_and_results(self):
         registry = CharacterVoiceRegistry()
         input_stream = BytesIO()
-        _write_frame(
+        write_frame(
             input_stream,
             {
                 "type": "initialize",
@@ -2912,8 +2950,8 @@ print("worker-import-ready")
             "registry": _serialize_registry(registry),
             "narrator_reference": None,
         }
-        _write_frame(input_stream, {"type": "prime", "voice": "Narrator", **common})
-        _write_frame(
+        write_frame(input_stream, {"type": "prime", "voice": "Narrator", **common})
+        write_frame(
             input_stream,
             {
                 "type": "render",
@@ -2925,11 +2963,11 @@ print("worker-import-ready")
                 **common,
             },
         )
-        _write_frame(
+        write_frame(
             input_stream,
             {"type": "set-live-mode", "active": True, **common},
         )
-        _write_frame(input_stream, {"type": "shutdown"})
+        write_frame(input_stream, {"type": "shutdown"})
         input_stream.seek(0)
         output_stream = BytesIO()
 
@@ -2972,7 +3010,7 @@ print("worker-import-ready")
             return backend
 
         incoming, outgoing = BytesIO(), BytesIO()
-        _write_frame(
+        write_frame(
             incoming,
             {
                 "type": "initialize",
@@ -3011,7 +3049,7 @@ print("worker-import-ready")
                         return_value="exact-loaded-model-key"
                     )
                 input_stream, output_stream = BytesIO(), BytesIO()
-                _write_frame(
+                write_frame(
                     input_stream,
                     {
                         "type": "initialize",
@@ -3021,7 +3059,7 @@ print("worker-import-ready")
                         "options": {},
                     },
                 )
-                _write_frame(
+                write_frame(
                     input_stream,
                     {
                         "type": "synthesis-key",
@@ -3035,7 +3073,7 @@ print("worker-import-ready")
                         "narrator_reference": "/references/narrator.wav",
                     },
                 )
-                _write_frame(input_stream, {"type": "shutdown"})
+                write_frame(input_stream, {"type": "shutdown"})
                 input_stream.seek(0)
                 self.assertEqual(
                     worker_main(
@@ -3080,13 +3118,13 @@ print("worker-import-ready")
                 raise OSError("cannot load system libsndfile.dll") from error
 
         incoming = BytesIO()
-        _write_frame(
+        write_frame(
             incoming,
             {"type": "runtime_probe", "backend": "qwen-tts", "runtime_site": "."},
         )
         incoming.seek(0)
         with (
-            patch("vntts.speech_worker._module_health", side_effect=load_failed),
+            patch("vntts.speech.worker.server._module_health", side_effect=load_failed),
             patch("sys.stderr", new_callable=StringIO) as errors,
         ):
             self.assertEqual(
@@ -3112,7 +3150,8 @@ print("worker-import-ready")
 
             with (
                 patch(
-                    "vntts.speech_worker.importlib.import_module", return_value=module
+                    "vntts.speech.worker.server.importlib.import_module",
+                    return_value=module,
                 ),
                 self.assertRaisesRegex(TTSConfigurationError, "outside"),
             ):
@@ -3133,8 +3172,8 @@ print("worker-import-ready")
             )
             site_packages.mkdir(parents=True)
 
-            resolved_root, resolved_python, resolved_site = _runtime_paths(
-                "pocket-tts", root
+            resolved_root, resolved_python, resolved_site = (
+                resolve_speech_runtime_paths("pocket-tts", root)
             )
 
             self.assertEqual(resolved_root, root.resolve())
@@ -3149,9 +3188,9 @@ print("worker-import-ready")
             site_packages = root / "Lib/site-packages"
             site_packages.mkdir(parents=True)
 
-            with patch("vntts.speech_worker.sys.platform", "win32"):
-                resolved_root, resolved_python, resolved_site = _runtime_paths(
-                    "pocket-tts", root
+            with patch("vntts.speech.worker.runtime.sys.platform", "win32"):
+                resolved_root, resolved_python, resolved_site = (
+                    resolve_speech_runtime_paths("pocket-tts", root)
                 )
 
             self.assertEqual(resolved_root, root)
@@ -3182,8 +3221,8 @@ print("worker-import-ready")
                 ),
                 patch("vntts.runtime_paths.get_bundle_root", return_value=bundle_root),
             ):
-                resolved_root, resolved_python, resolved_site = _runtime_paths(
-                    "pocket-tts"
+                resolved_root, resolved_python, resolved_site = (
+                    resolve_speech_runtime_paths("pocket-tts")
                 )
 
             self.assertEqual(resolved_root, root)
@@ -3204,7 +3243,7 @@ print("worker-import-ready")
                     TTSConfigurationError, "complete release package"
                 ) as raised,
             ):
-                _runtime_paths("pocket-tts")
+                resolve_speech_runtime_paths("pocket-tts")
 
             self.assertNotIn("uv sync", str(raised.exception))
 
@@ -3226,7 +3265,7 @@ print("worker-import-ready")
                 patch("vntts.runtime_paths.get_bundle_root", return_value=bundle_root),
                 self.assertRaisesRegex(TTSConfigurationError, "outside.*package"),
             ):
-                _runtime_paths("pocket-tts")
+                resolve_speech_runtime_paths("pocket-tts")
 
     def test_bundled_runtime_accepts_only_contained_nested_paths(self):
         for escape, inside in (
@@ -3363,7 +3402,7 @@ print("worker-import-ready")
 
             with (
                 patch(
-                    "vntts.speech_worker._runtime_paths",
+                    "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                     return_value=(root, interpreter, runtime_site),
                 ),
             ):
@@ -3375,7 +3414,7 @@ print("worker-import-ready")
             self.assertEqual(command[0], str(interpreter))
             self.assertIn("-I", command)
             self.assertIn("-B", command)
-            self.assertEqual(command[-1], str(Path(__file__).resolve().parents[1]))
+            self.assertEqual(command[-1], str(Path(__file__).resolve().parents[3]))
             self.assertNotIn("site-packages", command)
             backend._terminate_process(backend.process)
             backend.health = {"device": "cuda", "accelerator": {"name": "Old GPU"}}
@@ -3414,10 +3453,13 @@ print("worker-import-ready")
 
             with (
                 patch(
-                    "vntts.speech_worker._runtime_paths",
+                    "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                     return_value=(runtime_root, interpreter, runtime_site),
                 ),
-                patch("vntts.speech_worker.get_bundle_root", return_value=bundle_root),
+                patch(
+                    "vntts.speech.worker.client.get_bundle_root",
+                    return_value=bundle_root,
+                ),
                 patch("vntts.pocket_model.pocket_model_cache", return_value=None),
                 patch(
                     "vntts.pocket_model.pocket_public_model_cache", return_value=None
@@ -3471,10 +3513,13 @@ print("worker-import-ready")
 
             with (
                 patch(
-                    "vntts.speech_worker._runtime_paths",
+                    "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                     return_value=(runtime_root, interpreter, runtime_site),
                 ),
-                patch("vntts.speech_worker.get_bundle_root", return_value=bundle_root),
+                patch(
+                    "vntts.speech.worker.client.get_bundle_root",
+                    return_value=bundle_root,
+                ),
                 patch(
                     "vntts.pocket_model.pocket_model_cache",
                     return_value=bundle_root / "prepared-model",
@@ -3509,7 +3554,7 @@ print("worker-import-ready")
 
         with patch.object(IsolatedSpeechBackend, "_start_worker"):
             with patch(
-                "vntts.speech_worker._runtime_paths",
+                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                 return_value=SYNTHETIC_RUNTIME_PATHS,
             ):
                 IsolatedSpeechBackend.__init__(
@@ -3528,7 +3573,7 @@ print("worker-import-ready")
         with (
             patch.object(IsolatedSpeechBackend, "_start_worker"),
             patch(
-                "vntts.speech_worker._runtime_paths",
+                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                 return_value=SYNTHETIC_RUNTIME_PATHS,
             ),
         ):
@@ -3577,7 +3622,7 @@ print("worker-import-ready")
         with (
             patch.object(IsolatedSpeechBackend, "_start_worker"),
             patch(
-                "vntts.speech_worker._runtime_paths",
+                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                 return_value=SYNTHETIC_RUNTIME_PATHS,
             ),
         ):
@@ -3614,7 +3659,7 @@ print("worker-import-ready")
         with (
             patch.object(IsolatedSpeechBackend, "_start_worker"),
             patch(
-                "vntts.speech_worker._runtime_paths",
+                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                 return_value=SYNTHETIC_RUNTIME_PATHS,
             ),
         ):
@@ -3663,7 +3708,7 @@ print("worker-import-ready")
 
         with patch.object(IsolatedSpeechBackend, "_start_worker"):
             with patch(
-                "vntts.speech_worker._runtime_paths",
+                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                 return_value=SYNTHETIC_RUNTIME_PATHS,
             ):
                 IsolatedSpeechBackend.__init__(
@@ -3680,7 +3725,7 @@ print("worker-import-ready")
         backend = object.__new__(IsolatedSpeechBackend)
         with patch.object(IsolatedSpeechBackend, "_start_worker"):
             with patch(
-                "vntts.speech_worker._runtime_paths",
+                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                 return_value=SYNTHETIC_RUNTIME_PATHS,
             ):
                 IsolatedSpeechBackend.__init__(
@@ -3698,7 +3743,7 @@ print("worker-import-ready")
                 "_next_frame",
                 side_effect=(queue.Empty(), response),
             ),
-            patch("vntts.speech_worker.uuid.uuid4") as uuid4,
+            patch("vntts.speech.worker.client.uuid.uuid4") as uuid4,
         ):
             uuid4.return_value.hex = "request-1"
             self.assertTrue(backend.prime("Narrator"))
@@ -3709,7 +3754,7 @@ print("worker-import-ready")
                 with (
                     patch.object(IsolatedSpeechBackend, "_start_worker"),
                     patch(
-                        "vntts.speech_worker._runtime_paths",
+                        "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                         return_value=SYNTHETIC_RUNTIME_PATHS,
                     ),
                 ):
@@ -3738,7 +3783,7 @@ print("worker-import-ready")
                     patch.object(
                         backend, "_next_frame", side_effect=(queue.Empty(), response)
                     ),
-                    patch("vntts.speech_worker.uuid.uuid4") as uuid4,
+                    patch("vntts.speech.worker.client.uuid.uuid4") as uuid4,
                 ):
                     uuid4.return_value.hex = "identity-1"
                     if (
@@ -3766,7 +3811,7 @@ print("worker-import-ready")
                 with (
                     patch.object(IsolatedSpeechBackend, "_start_worker"),
                     patch(
-                        "vntts.speech_worker._runtime_paths",
+                        "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                         return_value=SYNTHETIC_RUNTIME_PATHS,
                     ),
                 ):
@@ -3801,7 +3846,7 @@ print("worker-import-ready")
         backend = object.__new__(IsolatedSpeechBackend)
         with patch.object(IsolatedSpeechBackend, "_start_worker"):
             with patch(
-                "vntts.speech_worker._runtime_paths",
+                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                 return_value=SYNTHETIC_RUNTIME_PATHS,
             ):
                 IsolatedSpeechBackend.__init__(
@@ -3825,7 +3870,7 @@ print("worker-import-ready")
         with (
             patch.object(IsolatedSpeechBackend, "_start_worker"),
             patch(
-                "vntts.speech_worker._runtime_paths",
+                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                 return_value=SYNTHETIC_RUNTIME_PATHS,
             ),
         ):
@@ -3852,9 +3897,9 @@ print("worker-import-ready")
             patch.object(backend, "_ensure_worker", return_value=process),
             patch.object(backend, "_send"),
             patch.object(backend, "_next_frame", side_effect=(*chunks, queue.Empty())),
-            patch("vntts.speech_worker.uuid.uuid4") as uuid4,
+            patch("vntts.speech.worker.client.uuid.uuid4") as uuid4,
             patch(
-                "vntts.speech_worker.monotonic",
+                "vntts.speech.worker.client.monotonic",
                 side_effect=(0, 0.4, 0.5, 1.2, 1.3, 1.8, 2.4),
             ),
         ):
@@ -3871,7 +3916,7 @@ print("worker-import-ready")
         with (
             patch.object(IsolatedSpeechBackend, "_start_worker"),
             patch(
-                "vntts.speech_worker._runtime_paths",
+                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                 return_value=SYNTHETIC_RUNTIME_PATHS,
             ),
         ):
@@ -3898,7 +3943,7 @@ print("worker-import-ready")
             patch.object(backend, "_ensure_worker", return_value=process),
             patch.object(backend, "_send"),
             patch.object(backend, "_next_frame", side_effect=chunks),
-            patch("vntts.speech_worker.monotonic", side_effect=lambda: now[0]),
+            patch("vntts.speech.worker.client.monotonic", side_effect=lambda: now[0]),
         ):
             rendered = backend.render(SynthesisRequest("Narrator", "Hello"))
             try:
@@ -3922,7 +3967,7 @@ print("worker-import-ready")
                 with (
                     patch.object(IsolatedSpeechBackend, "_start_worker"),
                     patch(
-                        "vntts.speech_worker._runtime_paths",
+                        "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                         return_value=SYNTHETIC_RUNTIME_PATHS,
                     ),
                 ):
@@ -3959,13 +4004,15 @@ print("worker-import-ready")
                 if failure == "send":
                     expected = ValueError
                 with (
-                    patch("vntts.speech_worker.threading.Thread.start"),
+                    patch("vntts.speech.worker.client.threading.Thread.start"),
                     patch.object(
                         backend,
                         "_startup_cancelled",
                         return_value=failure == "cancelled",
                     ),
-                    patch("vntts.speech_worker.monotonic", side_effect=(0, 9999)),
+                    patch(
+                        "vntts.speech.worker.client.monotonic", side_effect=(0, 9999)
+                    ),
                     patch.object(backend, "_next_frame", return_value=(message, b"")),
                     patch.object(
                         backend,
@@ -3979,7 +4026,9 @@ print("worker-import-ready")
                 ):
                     # Use a live deadline for the health-response cases.
                     if failure != "timeout":
-                        with patch("vntts.speech_worker.monotonic", return_value=0):
+                        with patch(
+                            "vntts.speech.worker.client.monotonic", return_value=0
+                        ):
                             backend._start_worker()
                     else:
                         backend._start_worker()
@@ -3996,7 +4045,7 @@ print("worker-import-ready")
         with (
             patch.object(IsolatedSpeechBackend, "_start_worker"),
             patch(
-                "vntts.speech_worker._runtime_paths",
+                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                 return_value=SYNTHETIC_RUNTIME_PATHS,
             ),
         ):
@@ -4050,7 +4099,7 @@ print("worker-import-ready")
             ({"type": "result", "result": _result_document(expected)}, b""),
         )
         with (
-            patch("vntts.speech_worker.threading.Thread.start"),
+            patch("vntts.speech.worker.client.threading.Thread.start"),
             patch.object(backend, "_next_frame", side_effect=frames),
         ):
             result = backend.render(request).collect()
@@ -4063,7 +4112,7 @@ print("worker-import-ready")
         rejected = FakeProcess(None)
         backend.process_factory.return_value = rejected
         with (
-            patch("vntts.speech_worker.threading.Thread.start"),
+            patch("vntts.speech.worker.client.threading.Thread.start"),
             self.assertRaisesRegex(TTSSynthesisError, "startup was cancelled"),
         ):
             backend.prime("Narrator")
@@ -4074,7 +4123,7 @@ print("worker-import-ready")
         with (
             patch.object(IsolatedSpeechBackend, "_start_worker"),
             patch(
-                "vntts.speech_worker._runtime_paths",
+                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                 return_value=SYNTHETIC_RUNTIME_PATHS,
             ),
         ):
@@ -4089,7 +4138,7 @@ print("worker-import-ready")
 
         backend.process_factory = start_process
         with (
-            patch("vntts.speech_worker.threading.Thread.start"),
+            patch("vntts.speech.worker.client.threading.Thread.start"),
             patch.object(backend, "_next_frame") as next_frame,
             self.assertRaisesRegex(TTSSynthesisError, "startup was cancelled"),
         ):
@@ -4105,7 +4154,7 @@ print("worker-import-ready")
         with (
             patch.object(IsolatedSpeechBackend, "_start_worker"),
             patch(
-                "vntts.speech_worker._runtime_paths",
+                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                 return_value=SYNTHETIC_RUNTIME_PATHS,
             ),
         ):
@@ -4139,7 +4188,7 @@ print("worker-import-ready")
                 with (
                     patch.object(IsolatedSpeechBackend, "_start_worker"),
                     patch(
-                        "vntts.speech_worker._runtime_paths",
+                        "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                         return_value=SYNTHETIC_RUNTIME_PATHS,
                     ),
                 ):
@@ -4250,7 +4299,7 @@ print("worker-import-ready")
 
             with (
                 patch(
-                    "vntts.speech_worker._runtime_paths",
+                    "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                     return_value=(root, interpreter, runtime_site),
                 ),
                 self.assertRaisesRegex(TTSSynthesisError, "cancelled"),

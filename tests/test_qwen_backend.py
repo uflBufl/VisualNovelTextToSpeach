@@ -23,14 +23,15 @@ from vntts.qwen_backend import (
     QwenTTSVoiceRouterBackend,
     _require_qwen_model,
 )
-from vntts.services.tts_engine import TTSConfigurationError
-from vntts.speech_worker import (
-    IsolatedSpeechBackend,
-    _registry_from_document,
-    _serialize_registry,
-    create_qwen_worker_backend,
+from vntts.speech.errors import TTSConfigurationError
+from vntts.speech.synthesis import (
+    SynthesisCachePolicy,
+    SynthesisCompletion,
+    SynthesisRequest,
 )
-from vntts.synthesis import SynthesisCachePolicy, SynthesisCompletion, SynthesisRequest
+from vntts.speech.worker.client import IsolatedSpeechBackend
+from vntts.speech.worker.factories import create_qwen_worker_backend
+from vntts.speech.worker.protocol import _registry_from_document, _serialize_registry
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 
@@ -286,7 +287,7 @@ class QwenBackendTest(unittest.TestCase):
                         "vntts.runtime_installation.ensure_speech_runtime"
                     ) as prepare,
                     patch(
-                        "vntts.speech_worker._isolated_backend_constructor"
+                        "vntts.speech.worker.factories._isolated_backend_constructor"
                     ) as construct,
                     self.assertRaises(TTSConfigurationError),
                 ):
@@ -321,13 +322,13 @@ class QwenBackendTest(unittest.TestCase):
         root = Path("/tmp/test-moss-mlx-runtime")
         registry = CharacterVoiceRegistry()
         with (
-            patch("vntts.speech_worker.sys.platform", "darwin"),
+            patch("vntts.speech.worker.factories.sys.platform", "darwin"),
             patch(
                 "vntts.runtime_installation.ensure_speech_runtime",
                 return_value=(root, None, None),
             ) as prepare,
             patch(
-                "vntts.speech_worker._isolated_backend_constructor",
+                "vntts.speech.worker.factories._isolated_backend_constructor",
                 return_value="worker",
             ) as construct,
         ):
@@ -345,7 +346,9 @@ class QwenBackendTest(unittest.TestCase):
                 return_value=(root, root / "python", root / "site"),
             ) as resolve,
             patch("vntts.runtime_installation.ensure_speech_runtime") as install,
-            patch("vntts.speech_worker._isolated_backend_constructor") as construct,
+            patch(
+                "vntts.speech.worker.factories._isolated_backend_constructor"
+            ) as construct,
         ):
             create_qwen_worker_backend(CharacterVoiceRegistry(), allow_download=False)
         resolve.assert_called_once_with()
@@ -381,7 +384,7 @@ class QwenBackendTest(unittest.TestCase):
             with (
                 self.subTest(deferred=deferred),
                 patch.dict(os.environ, {"VNTTS_QWEN_RUNTIME": str(root)}),
-                patch("vntts.speech_worker.sys.platform", "darwin"),
+                patch("vntts.speech.worker.factories.sys.platform", "darwin"),
                 patch(
                     "vntts.runtime_installation.ensure_speech_runtime",
                     return_value=(root, root / "python", root / "site"),
@@ -394,7 +397,9 @@ class QwenBackendTest(unittest.TestCase):
                     self.addCleanup(backend.shutdown)
                     backend._prepare_runtime(None)
                 else:
-                    with patch("vntts.speech_worker._isolated_backend_constructor"):
+                    with patch(
+                        "vntts.speech.worker.factories._isolated_backend_constructor"
+                    ):
                         create_qwen_worker_backend(CharacterVoiceRegistry())
                 ensure.assert_called_once_with(
                     "qwen-tts",
@@ -416,7 +421,7 @@ class QwenBackendTest(unittest.TestCase):
                             "vntts.runtime_installation.ensure_speech_runtime"
                         ) as prepare,
                         patch(
-                            "vntts.speech_worker._isolated_backend_constructor"
+                            "vntts.speech.worker.factories._isolated_backend_constructor"
                         ) as construct,
                     ):
                         with self.assertRaises(TTSConfigurationError):
@@ -430,13 +435,13 @@ class QwenBackendTest(unittest.TestCase):
         root = Path("C:/qwen-runtime")
         registry = CharacterVoiceRegistry()
         with (
-            patch("vntts.speech_worker.sys.platform", "win32"),
+            patch("vntts.speech.worker.factories.sys.platform", "win32"),
             patch(
                 "vntts.runtime_installation.ensure_speech_runtime",
                 return_value=(root, None, None),
             ) as prepare,
             patch(
-                "vntts.speech_worker._isolated_backend_constructor",
+                "vntts.speech.worker.factories._isolated_backend_constructor",
                 return_value="worker",
             ) as construct,
         ):

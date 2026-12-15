@@ -20,7 +20,7 @@ from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Protocol, TypeAlias, cast
 
-from vntts.speech_worker_bootstrap import (
+from vntts.speech.worker.bootstrap import (
     FRAME_LENGTH,
     WritableBinaryStream,
     cancellable_commands,

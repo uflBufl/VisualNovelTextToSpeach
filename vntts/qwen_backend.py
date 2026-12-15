@@ -12,18 +12,18 @@ from typing import Any, ClassVar, Protocol, cast
 
 from vntts.audio.output import AudioOutput
 from vntts.huggingface_assets import AssetProgress
-from vntts.services.tts_engine import TTSConfigurationError, validate_volume
-from vntts.speech_backend import (
+from vntts.speech.backends import (
     MossTTSPreparedSpeech,
     MossTTSVoiceRouterBackend,
     _moss_streaming_options,
     _MossGeneratedChunk,
     _MossTTSModelFactory,
     _MossVoiceConditioning,
-    moss_generation_limits,
 )
-from vntts.speech_backend_contract import SpeechBackendCapabilities
-from vntts.synthesis import SynthesisRequest
+from vntts.speech.contracts import SpeechBackendCapabilities
+from vntts.speech.errors import TTSConfigurationError
+from vntts.speech.profiles import validate_volume
+from vntts.speech.synthesis import SynthesisRequest, moss_generation_limits
 from vntts.voices import (
     CharacterVoiceRegistry,
     reference_transcript_for_source,

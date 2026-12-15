@@ -2020,7 +2020,7 @@ class VoiceLibraryReadCacheTest(unittest.TestCase):
         self,
     ):
         from vntts.settings import AppSettings
-        from vntts.speech_presentation import narrator_voice_label
+        from vntts.speech.presentation import narrator_voice_label
 
         with TemporaryDirectory() as directory:
             library = VoiceLibrary(directory)

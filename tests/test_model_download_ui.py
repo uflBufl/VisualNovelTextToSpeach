@@ -44,13 +44,13 @@ from vntts.release_backends import (  # noqa: E402
     SPEECH_MODEL_LABELS,
     speech_model_choice,
 )
-from vntts.services.tts_engine import TTSConfigurationError  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
-from vntts.speech_catalog import (  # noqa: E402
+from vntts.speech.catalog import (  # noqa: E402
     SpeechModelDetails,
     SpeechModelMemory,
     SpeechModelThroughput,
 )
+from vntts.speech.errors import TTSConfigurationError  # noqa: E402
 from vntts.ui_text import make_text_copyable  # noqa: E402
 
 
@@ -87,7 +87,7 @@ class ModelDownloadUITest(unittest.TestCase):
         owner = QDialog()
         self.addCleanup(owner.close)
         with (
-            patch("vntts.speech_catalog.speech_catalog_entries", return_value={}),
+            patch("vntts.speech.catalog.speech_catalog_entries", return_value={}),
             patch("vntts.model_download_ui.sign_out_of_hub") as sign_out,
         ):
             panel = ModelCatalogPanel(setup, owner)
@@ -121,7 +121,7 @@ class ModelDownloadUITest(unittest.TestCase):
         owner = QDialog()
         self.addCleanup(owner.close)
         with (
-            patch("vntts.speech_catalog.speech_catalog_entries", return_value={}),
+            patch("vntts.speech.catalog.speech_catalog_entries", return_value={}),
             patch("vntts.model_download_ui.sign_out_of_hub") as sign_out,
         ):
             panel = ModelCatalogPanel(setup, owner)
@@ -143,7 +143,7 @@ class ModelDownloadUITest(unittest.TestCase):
         self.addCleanup(owner.close)
         pool = ManualThreadPool()
         with (
-            patch("vntts.speech_catalog.speech_catalog_entries", return_value={}),
+            patch("vntts.speech.catalog.speech_catalog_entries", return_value={}),
             patch("vntts.async_ui.QThreadPool.globalInstance", return_value=pool),
             patch("vntts.pocket_setup_ui.sign_in_to_hub") as sign_in,
         ):
@@ -213,7 +213,7 @@ class ModelDownloadUITest(unittest.TestCase):
         self.addCleanup(owner.close)
         self.hub_account.return_value = "signed-in"
         with (
-            patch("vntts.speech_catalog.speech_catalog_entries", return_value={}),
+            patch("vntts.speech.catalog.speech_catalog_entries", return_value={}),
             patch(
                 "vntts.model_download_ui.sign_out_of_hub",
                 side_effect=OSError("secret path"),
@@ -268,7 +268,7 @@ class ModelDownloadUITest(unittest.TestCase):
         pool = ManualThreadPool()
         with (
             pocket_model_readiness(False),
-            patch("vntts.speech_catalog.speech_catalog_entries", return_value={}),
+            patch("vntts.speech.catalog.speech_catalog_entries", return_value={}),
             patch("vntts.async_ui.QThreadPool.globalInstance", return_value=pool),
             patch("vntts.pocket_setup_ui.prepare_pocket_model"),
         ):
@@ -981,7 +981,7 @@ class ModelDownloadUITest(unittest.TestCase):
     def test_configured_readiness_uses_local_catalogue_admission(self):
         setup = self.make_setup()
         with patch(
-            "vntts.speech_catalog.configured_speech_ready", return_value=False
+            "vntts.speech.catalog.configured_speech_ready", return_value=False
         ) as ready:
             for backend in (MOSS_BACKEND, COQUI_BACKEND, "chatterbox-nano"):
                 with self.subTest(backend=backend):
@@ -1006,11 +1006,11 @@ class ModelDownloadUITest(unittest.TestCase):
         )
         with (
             patch(
-                "vntts.speech_catalog.speech_catalog_entries",
+                "vntts.speech.catalog.speech_catalog_entries",
                 return_value={COQUI_BACKEND: ("XTTS", "live-xtts")},
             ),
             patch(
-                "vntts.speech_catalog.configured_speech_removable", return_value=False
+                "vntts.speech.catalog.configured_speech_removable", return_value=False
             ),
             patch.object(setup, "is_ready_for_use", return_value=False),
             patch.object(setup, "download_backend") as download,
@@ -1032,7 +1032,7 @@ class ModelDownloadUITest(unittest.TestCase):
                     download.assert_called_once_with(COQUI_BACKEND, model)
 
     def test_reading_picker_preserves_custom_live_model_without_story_overrides(self):
-        from vntts.speech_catalog import DEFAULT_MOSS
+        from vntts.speech.catalog import DEFAULT_MOSS
 
         setup = self.make_setup()
         owner = QDialog()
@@ -1045,7 +1045,7 @@ class ModelDownloadUITest(unittest.TestCase):
         )
         with (
             patch(
-                "vntts.speech_catalog.packaged_speech_backend_available",
+                "vntts.speech.catalog.packaged_speech_backend_available",
                 return_value=True,
             ),
             patch.object(setup, "is_ready_for_use", return_value=True),
@@ -1053,7 +1053,7 @@ class ModelDownloadUITest(unittest.TestCase):
                 "vntts.model_download_ui.managed_model_removable", return_value=False
             ),
             patch(
-                "vntts.speech_catalog.configured_speech_removable", return_value=False
+                "vntts.speech.catalog.configured_speech_removable", return_value=False
             ),
         ):
             dialog = ReadingModelDialog(setup, settings, owner)
@@ -1089,7 +1089,7 @@ class ModelDownloadUITest(unittest.TestCase):
         installed = set()
         with (
             patch(
-                "vntts.speech_catalog.speech_catalog_entries",
+                "vntts.speech.catalog.speech_catalog_entries",
                 return_value={COQUI_BACKEND: ("XTTS", "configured-xtts")},
             ),
             patch.object(
@@ -1098,7 +1098,7 @@ class ModelDownloadUITest(unittest.TestCase):
                 side_effect=lambda backend, **_: backend in installed,
             ),
             patch(
-                "vntts.speech_catalog.configured_speech_removable", return_value=False
+                "vntts.speech.catalog.configured_speech_removable", return_value=False
             ),
             patch.object(setup, "download_backend") as download,
         ):
@@ -1141,7 +1141,7 @@ class ModelDownloadUITest(unittest.TestCase):
         self.addCleanup(owner.close)
         with (
             patch(
-                "vntts.speech_catalog.speech_catalog_entries",
+                "vntts.speech.catalog.speech_catalog_entries",
                 return_value={
                     POCKET_BACKEND: ("Pocket TTS", None),
                     POCKET_18M_MODEL: ("Pocket TTS 18M", POCKET_18M_MODEL),
@@ -1181,7 +1181,7 @@ class ModelDownloadUITest(unittest.TestCase):
         self.addCleanup(owner.close)
         with (
             patch(
-                "vntts.speech_catalog.speech_catalog_entries",
+                "vntts.speech.catalog.speech_catalog_entries",
                 return_value={QWEN_BACKEND: ("Qwen", None)},
             ),
             patch.object(setup, "is_ready_for_use", return_value=True),
@@ -1206,14 +1206,14 @@ class ModelDownloadUITest(unittest.TestCase):
         setup.runner.thread_pool = ManualThreadPool()
         with (
             patch(
-                "vntts.speech_catalog.speech_catalog_entries",
+                "vntts.speech.catalog.speech_catalog_entries",
                 return_value={"zonos3-mini": ("ZONOS3-Mini", None)},
             ),
             patch(
-                "vntts.speech_catalog.configured_speech_ready", return_value=False
+                "vntts.speech.catalog.configured_speech_ready", return_value=False
             ) as ready,
             patch(
-                "vntts.speech_catalog.configured_speech_removable", return_value=False
+                "vntts.speech.catalog.configured_speech_removable", return_value=False
             ),
             patch(
                 "vntts.model_download_ui.packaged_speech_backend_available",
@@ -1236,7 +1236,7 @@ class ModelDownloadUITest(unittest.TestCase):
             with patch.object(setup, "open_dialog"):
                 panel.cards["zonos3-mini"].download.click()
             self.assertEqual(setup.backend, "zonos3-mini")
-            with patch("vntts.speech_catalog.prepare_configured_speech") as prepare:
+            with patch("vntts.speech.catalog.prepare_configured_speech") as prepare:
                 setup._download(Event())
             self.assertEqual(prepare.call_args.args[:2], ("zonos3-mini", None))
 
@@ -1248,17 +1248,17 @@ class ModelDownloadUITest(unittest.TestCase):
         setup.runner.thread_pool = ManualThreadPool()
         with (
             patch("vntts.runtime_platform.sys", SimpleNamespace(platform="win32")),
-            patch("vntts.speech_catalog.sys", SimpleNamespace(platform="win32")),
+            patch("vntts.speech.catalog.sys", SimpleNamespace(platform="win32")),
             patch("platform.machine", return_value="AMD64"),
             patch(
-                "vntts.speech_catalog.speech_catalog_entries",
+                "vntts.speech.catalog.speech_catalog_entries",
                 return_value={MODEL_GGUF: ("Fish S2 Pro", MODEL_GGUF)},
             ),
             patch(
-                "vntts.speech_catalog.configured_speech_ready", return_value=False
+                "vntts.speech.catalog.configured_speech_ready", return_value=False
             ) as ready,
             patch(
-                "vntts.speech_catalog.configured_speech_removable", return_value=False
+                "vntts.speech.catalog.configured_speech_removable", return_value=False
             ),
         ):
             self.assertEqual(setup.ready_models(), {})
@@ -1300,7 +1300,7 @@ class ModelDownloadUITest(unittest.TestCase):
             with patch.object(setup, "open_dialog"):
                 panel.cards[MODEL_GGUF].download.click()
             self.assertEqual(setup.backend, MODEL_GGUF)
-            with patch("vntts.speech_catalog.prepare_configured_speech") as prepare:
+            with patch("vntts.speech.catalog.prepare_configured_speech") as prepare:
                 setup._download(Event())
             self.assertEqual(prepare.call_args.args[:2], ("fish-s2-pro", MODEL_GGUF))
 
@@ -1322,15 +1322,15 @@ class ModelDownloadUITest(unittest.TestCase):
         owner = QDialog()
         self.addCleanup(owner.close)
         with (
-            patch("vntts.speech_catalog.speech_catalog_entries", return_value=entries),
+            patch("vntts.speech.catalog.speech_catalog_entries", return_value=entries),
             patch(
-                "vntts.speech_catalog.configured_speech_ready",
+                "vntts.speech.catalog.configured_speech_ready",
                 side_effect=lambda backend, model: (
                     backend == "fish-s2-pro" and model == MODEL_4BIT_REPO
                 ),
             ) as ready,
             patch(
-                "vntts.speech_catalog.configured_speech_removable", return_value=False
+                "vntts.speech.catalog.configured_speech_removable", return_value=False
             ),
         ):
             self.assertEqual(
@@ -1361,12 +1361,12 @@ class ModelDownloadUITest(unittest.TestCase):
             with patch("vntts.fish_model.fish_assets_size") as size:
                 setup._inspect(FISH_4BIT_CHOICE)
                 size.assert_called_once_with(MODEL_4BIT_REPO)
-            with patch("vntts.speech_catalog.prepare_configured_speech") as prepare:
+            with patch("vntts.speech.catalog.prepare_configured_speech") as prepare:
                 setup._download(Event())
                 self.assertEqual(
                     prepare.call_args.args[:2], ("fish-s2-pro", MODEL_4BIT_REPO)
                 )
-            with patch("vntts.speech_catalog.remove_configured_speech") as remove:
+            with patch("vntts.speech.catalog.remove_configured_speech") as remove:
                 setup._remove(FISH_4BIT_CHOICE, MODEL_4BIT_REPO)
                 remove.assert_called_once_with("fish-s2-pro", MODEL_4BIT_REPO)
 
@@ -1384,17 +1384,17 @@ class ModelDownloadUITest(unittest.TestCase):
         with (
             patch("vntts.runtime_platform.sys", SimpleNamespace(platform="win32")),
             patch("platform.machine", return_value="AMD64"),
-            patch("vntts.speech_catalog.speech_catalog_entries", return_value=entries),
+            patch("vntts.speech.catalog.speech_catalog_entries", return_value=entries),
             patch(
-                "vntts.speech_catalog.configured_speech_ready",
+                "vntts.speech.catalog.configured_speech_ready",
                 side_effect=lambda backend, model: model in installed,
             ),
             patch(
-                "vntts.speech_catalog.configured_speech_removable", return_value=False
+                "vntts.speech.catalog.configured_speech_removable", return_value=False
             ),
             patch("vntts.fish_gguf_installation.fish_gguf_assets_size") as size,
-            patch("vntts.speech_catalog.prepare_configured_speech") as prepare,
-            patch("vntts.speech_catalog.remove_configured_speech") as remove,
+            patch("vntts.speech.catalog.prepare_configured_speech") as prepare,
+            patch("vntts.speech.catalog.remove_configured_speech") as remove,
         ):
             panel = ModelCatalogPanel(setup, owner, settings=AppSettings())
             selected = Mock()
@@ -1438,7 +1438,7 @@ class ModelDownloadUITest(unittest.TestCase):
                 packaged_speech_backend_available,
             ),
             patch("vntts.fish_model.fish_assets_size") as size,
-            patch("vntts.speech_catalog.prepare_configured_speech") as prepare,
+            patch("vntts.speech.catalog.prepare_configured_speech") as prepare,
         ):
             setup.request_ready(
                 "fish-s2-pro", Mock(), model_name=MODEL_4BIT_REPO, configured_model=True
@@ -1478,10 +1478,10 @@ class ModelDownloadUITest(unittest.TestCase):
             FISH_4BIT_CHOICE: ("Fish S2 Pro (4-bit)", MODEL_4BIT_REPO),
         }
         with (
-            patch("vntts.speech_catalog.speech_catalog_entries", return_value=entries),
-            patch("vntts.speech_catalog.configured_speech_ready", return_value=False),
+            patch("vntts.speech.catalog.speech_catalog_entries", return_value=entries),
+            patch("vntts.speech.catalog.configured_speech_ready", return_value=False),
             patch(
-                "vntts.speech_catalog.configured_speech_removable", return_value=False
+                "vntts.speech.catalog.configured_speech_removable", return_value=False
             ),
         ):
             for live, story in (
@@ -1528,7 +1528,7 @@ class ModelDownloadUITest(unittest.TestCase):
         self.addCleanup(owner.close)
         with (
             patch(
-                "vntts.speech_catalog.speech_catalog_entries",
+                "vntts.speech.catalog.speech_catalog_entries",
                 return_value={
                     POCKET_BACKEND: ("Pocket TTS", None),
                     QWEN_BACKEND: ("Qwen3-TTS", None),
@@ -1536,7 +1536,7 @@ class ModelDownloadUITest(unittest.TestCase):
             ),
             patch.object(setup, "is_ready_for_use", return_value=False),
             patch(
-                "vntts.speech_catalog.speech_model_throughput",
+                "vntts.speech.catalog.speech_model_throughput",
                 side_effect=lambda backend, _model: (
                     SpeechModelThroughput(8.5, "Test computer")
                     if backend == POCKET_BACKEND
@@ -1673,7 +1673,7 @@ class ModelDownloadUITest(unittest.TestCase):
             "chatterbox-nano": 2,
         }
         with (
-            patch("vntts.speech_catalog.speech_catalog_entries", return_value=entries),
+            patch("vntts.speech.catalog.speech_catalog_entries", return_value=entries),
             patch.object(
                 setup, "is_ready_for_use", side_effect=lambda key, **_: key in installed
             ),
@@ -1681,10 +1681,10 @@ class ModelDownloadUITest(unittest.TestCase):
                 "vntts.model_download_ui.managed_model_removable", return_value=False
             ),
             patch(
-                "vntts.speech_catalog.configured_speech_removable", return_value=False
+                "vntts.speech.catalog.configured_speech_removable", return_value=False
             ),
             patch(
-                "vntts.speech_catalog.speech_model_throughput",
+                "vntts.speech.catalog.speech_model_throughput",
                 side_effect=lambda key, _: (
                     SpeechModelThroughput(times[key], "Test computer")
                     if key in times
@@ -1692,7 +1692,7 @@ class ModelDownloadUITest(unittest.TestCase):
                 ),
             ),
             patch(
-                "vntts.speech_catalog.speech_model_details",
+                "vntts.speech.catalog.speech_model_details",
                 side_effect=lambda key, _: SpeechModelDetails(
                     "English",
                     "CPU",
@@ -1794,9 +1794,9 @@ class ModelDownloadUITest(unittest.TestCase):
         self.addCleanup(owner.close)
         installed = {QWEN_BACKEND}
         with (
-            patch("vntts.speech_catalog.speech_model_throughput", return_value=None),
+            patch("vntts.speech.catalog.speech_model_throughput", return_value=None),
             patch(
-                "vntts.speech_catalog.speech_catalog_entries",
+                "vntts.speech.catalog.speech_catalog_entries",
                 return_value={
                     POCKET_BACKEND: ("Pocket TTS", None),
                     QWEN_BACKEND: ("Qwen", None),
@@ -1813,7 +1813,7 @@ class ModelDownloadUITest(unittest.TestCase):
                 "vntts.model_download_ui.managed_model_removable", return_value=False
             ),
             patch(
-                "vntts.speech_catalog.configured_speech_removable", return_value=False
+                "vntts.speech.catalog.configured_speech_removable", return_value=False
             ),
         ):
             panel = ModelCatalogPanel(setup, owner, settings=AppSettings())
@@ -1849,7 +1849,7 @@ class ModelDownloadUITest(unittest.TestCase):
         self.addCleanup(owner.close)
         with (
             patch(
-                "vntts.speech_catalog.speech_catalog_entries",
+                "vntts.speech.catalog.speech_catalog_entries",
                 return_value={
                     POCKET_18M_MODEL: ("Pocket TTS 18M", POCKET_18M_MODEL),
                 },
@@ -1879,7 +1879,7 @@ class ModelDownloadUITest(unittest.TestCase):
         self.addCleanup(owner.close)
         with (
             patch(
-                "vntts.speech_catalog.speech_catalog_entries",
+                "vntts.speech.catalog.speech_catalog_entries",
                 return_value={QWEN_BACKEND: ("Qwen", None)},
             ),
             patch.object(setup, "is_ready_for_use", return_value=False) as ready,
@@ -1921,10 +1921,10 @@ class ModelDownloadUITest(unittest.TestCase):
         self.addCleanup(owner.close)
         with (
             patch(
-                "vntts.speech_catalog.speech_catalog_entries",
+                "vntts.speech.catalog.speech_catalog_entries",
                 return_value={MOSS_BACKEND: ("MOSS Local", None)},
             ),
-            patch("vntts.speech_catalog.moss_cpp_requested", return_value=False),
+            patch("vntts.speech.catalog.moss_cpp_requested", return_value=False),
             patch(
                 "vntts.model_download_ui.psutil.virtual_memory",
                 return_value=SimpleNamespace(total=8 * 1024**3),
@@ -1953,7 +1953,7 @@ class ModelDownloadUITest(unittest.TestCase):
         self.addCleanup(owner.close)
         with (
             patch(
-                "vntts.speech_catalog.speech_catalog_entries",
+                "vntts.speech.catalog.speech_catalog_entries",
                 return_value={QWEN_BACKEND: ("Qwen", "pinned-model")},
             ),
             patch.object(setup, "is_ready_for_use", return_value=False),
@@ -1973,12 +1973,12 @@ class ModelDownloadUITest(unittest.TestCase):
         self.addCleanup(owner.close)
         with (
             patch(
-                "vntts.speech_catalog.speech_catalog_entries",
+                "vntts.speech.catalog.speech_catalog_entries",
                 return_value={COQUI_BACKEND: ("XTTS", "configured-xtts")},
             ),
             patch.object(setup, "is_ready_for_use", return_value=False) as ready,
             patch(
-                "vntts.speech_catalog.configured_speech_removable", return_value=False
+                "vntts.speech.catalog.configured_speech_removable", return_value=False
             ) as removable,
         ):
             panel = ModelCatalogPanel(setup, owner)
@@ -2000,7 +2000,7 @@ class ModelDownloadUITest(unittest.TestCase):
         installed = set()
         with (
             patch(
-                "vntts.speech_catalog.speech_catalog_entries",
+                "vntts.speech.catalog.speech_catalog_entries",
                 return_value={POCKET_BACKEND: ("Pocket TTS", None)},
             ),
             patch.object(
@@ -2245,7 +2245,7 @@ class ModelDownloadUITest(unittest.TestCase):
             ),
             patch("vntts.runtime_ownership.owned_generation", return_value=None),
             patch(
-                "vntts.speech_worker.probe_speech_runtime",
+                "vntts.speech.worker.runtime.probe_speech_runtime",
                 side_effect=TTSConfigurationError("Pocket worker import failed"),
             ) as probe,
             patch("vntts.model_download_ui.prepare_pocket_public_assets") as prepare,
@@ -2328,10 +2328,11 @@ class ModelDownloadUITest(unittest.TestCase):
                 return_value=PocketPublicAssetsStatus(True, "Ready"),
             ),
             patch(
-                "vntts.speech_worker.resolve_speech_runtime_paths", return_value=paths
+                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                return_value=paths,
             ),
             patch(
-                "vntts.speech_worker.probe_speech_runtime",
+                "vntts.speech.worker.runtime.probe_speech_runtime",
                 side_effect=TTSConfigurationError("Managed runtime import failed"),
             ),
             # Import the installer before mocking the function it imports.
@@ -2542,7 +2543,7 @@ class ModelDownloadUITest(unittest.TestCase):
                             return_value=SnapshotSize("pin", 4096, 0, 4096, 1, 0),
                         ),
                         patch(
-                            "vntts.speech_catalog.configured_speech_ready",
+                            "vntts.speech.catalog.configured_speech_ready",
                             return_value=False,
                         ),
                         patch(
@@ -2550,7 +2551,7 @@ class ModelDownloadUITest(unittest.TestCase):
                             return_value=True,
                         ),
                         patch(
-                            "vntts.speech_catalog.prepare_configured_speech"
+                            "vntts.speech.catalog.prepare_configured_speech"
                         ) as prepare,
                     ):
                         setup.download_backend("zonos3-mini")
@@ -2615,7 +2616,7 @@ class ModelDownloadUITest(unittest.TestCase):
                 "vntts.model_download_ui.packaged_speech_backend_available",
                 return_value=True,
             ),
-            patch("vntts.speech_catalog.remove_configured_speech") as remove,
+            patch("vntts.speech.catalog.remove_configured_speech") as remove,
         ):
             setup.remove_backend("zonos3-mini")
             setup.open_dialog()

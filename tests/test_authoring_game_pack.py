@@ -69,7 +69,7 @@ from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.source_audio_semantics import (
     SEMANTIC_EVIDENCE_METHOD,
 )
-from vntts.synthesis import (
+from vntts.speech.synthesis import (
     SynthesisChunk,
     SynthesisChunkStream,
     SynthesisCompletion,

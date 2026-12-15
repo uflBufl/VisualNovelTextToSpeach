@@ -38,18 +38,18 @@ from vntts.pregeneration_audition import _mono_pcm
 from vntts.reference_quality import ReferenceQualityReport, analyze_reference
 from vntts.runtime_config import initialize_voice_registry
 from vntts.settings import AppSettings, get_settings_path, load_app_settings
-from vntts.speech_backend import (
+from vntts.speech.backends import (
     get_moss_tts_generation_profile,
     moss_tts_generation_profiles,
 )
-from vntts.support import collect_build_identity, native_speech_context
-from vntts.synthesis import (
+from vntts.speech.synthesis import (
     SynthesisCachePolicy,
     SynthesisCompletion,
     SynthesisRequest,
     SynthesisResult,
     moss_generation_limits,
 )
+from vntts.support import collect_build_identity, native_speech_context
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import (
     CharacterVoice,

@@ -12,15 +12,13 @@ from typing import Protocol, TypeAlias, TypeGuard
 import numpy as np
 from numpy.typing import NDArray
 
-from vntts.speech_backend import (
-    SpeechBackendCapabilities,
-    TTSConfigurationError,
-    TTSSynthesisError,
+from vntts.speech.backends import (
     get_moss_tts_generation_profile,
-    moss_generation_limits,
     normalize_moss_language,
 )
-from vntts.synthesis import (
+from vntts.speech.contracts import SpeechBackendCapabilities
+from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
+from vntts.speech.synthesis import (
     SynthesisCachePolicy,
     SynthesisChunk,
     SynthesisChunkStream,
@@ -30,6 +28,7 @@ from vntts.synthesis import (
     SynthesisRequest,
     SynthesisResult,
     SynthesisTiming,
+    moss_generation_limits,
 )
 from vntts.voices import CharacterVoiceRegistry, resolve_required_voice_reference
 

@@ -41,14 +41,14 @@ import vntts.audio.runtime
 assert_unloaded("vntts.audio.rust.worker", "vntts.audio.output")
 
 import vntts.audio.rust.worker
-assert_unloaded("vntts.audio.output", "vntts.audio.playback", "vntts.synthesis")
+assert_unloaded("vntts.audio.output", "vntts.audio.playback", "vntts.speech.synthesis")
 
 for module in pkgutil.walk_packages(vntts.audio.__path__, "vntts.audio."):
     if not module.name.startswith("vntts.audio.ui."):
         importlib.import_module(module.name)
 assert_unloaded(
     "PySide6", "pynput", "sounddevice", "torch", "vntts.app", "vntts.controller",
-    "vntts.speech_backend", "vntts.services.tts_engine",
+    "vntts.speech.backends", "vntts.speech.engine",
 )
 """
         result = subprocess.run(

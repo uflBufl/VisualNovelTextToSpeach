@@ -20,10 +20,8 @@ from vntts.fish_model import MODEL_4BIT_IDENTITY, MODEL_4BIT_REPO, MODEL_IDENTIT
 from vntts.pregeneration_audition import BackendConfig, VoiceAuditionPreviewService
 from vntts.pregeneration_audition_queue import VoiceAuditionCoordinator
 from vntts.pregeneration_generation import OfflineGenerationWorker
-from vntts.speech_backend import MossTTSVoiceRouterBackend
-from vntts.speech_worker import create_fish_worker_backend, worker_main
-from vntts.support import PerformanceLog
-from vntts.synthesis import (
+from vntts.speech.backends import MossTTSVoiceRouterBackend
+from vntts.speech.synthesis import (
     SynthesisChunk,
     SynthesisChunkStream,
     SynthesisCompletion,
@@ -33,6 +31,9 @@ from vntts.synthesis import (
     SynthesisResult,
     SynthesisTiming,
 )
+from vntts.speech.worker.factories import create_fish_worker_backend
+from vntts.speech.worker.server import worker_main
+from vntts.support import PerformanceLog
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 
@@ -102,7 +103,10 @@ class FishWorkerHandoffTests(unittest.TestCase):
         )
         self.paths = (Path(sys.prefix), Path(sys.executable), self.root)
         self.enterContext(
-            patch("vntts.speech_worker._runtime_paths", return_value=self.paths)
+            patch(
+                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
+                return_value=self.paths,
+            )
         )
         self.process_factory = Mock(side_effect=self.launch)
         self.preview_cancel = Event()
@@ -145,7 +149,7 @@ class FishWorkerHandoffTests(unittest.TestCase):
                 sys.executable,
                 "-u",
                 "-c",
-                "from tests.test_fish_worker_handoff import _serve; raise SystemExit(_serve())",
+                "from tests.speech.worker.test_fish_handoff import _serve; raise SystemExit(_serve())",
             ],
             **kwargs,
         )

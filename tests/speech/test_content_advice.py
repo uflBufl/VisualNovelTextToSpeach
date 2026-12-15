@@ -1,6 +1,6 @@
 import unittest
 
-from vntts.speech_content_advice import (
+from vntts.speech.content_advice import (
     assess_speech_content,
     is_unrelated_speech_transcript,
     normalize_speech_text,

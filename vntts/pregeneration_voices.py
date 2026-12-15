@@ -83,8 +83,8 @@ from vntts.reference_transcripts import (
     ReferenceTranscriber,
     resolve_candidate_transcript,
 )
-from vntts.services.tts_engine import default_tts_profile, get_tts_profile
 from vntts.settings import AppSettings
+from vntts.speech.profiles import default_tts_profile, get_tts_profile
 from vntts.story_voice_references import (
     catalog_reference_exists,
     publish_voice_references,

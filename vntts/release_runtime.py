@@ -65,7 +65,7 @@ CHATTERBOX_MLX_PROBE_MODULES = (
     "scipy",
     "soundfile",
     "vntts.chatterbox_mlx_worker",
-    "vntts.speech_worker_bootstrap",
+    "vntts.speech.worker.bootstrap",
 )
 
 FISH_PROBE_MODULES = (
@@ -499,13 +499,16 @@ def stage_speech_runtime(
     if backend == "chatterbox-nano":
         # The app requires Python 3.14; its MLX worker is a standalone 3.12 module.
         package = _runtime_site(runtime_root, platform_name) / "vntts"
-        package.mkdir(exist_ok=True)
         for name in (
             "__init__.py",
             "chatterbox_mlx_worker.py",
-            "speech_worker_bootstrap.py",
+            "speech/__init__.py",
+            "speech/worker/__init__.py",
+            "speech/worker/bootstrap.py",
         ):
-            copy_regular_file(project_root / "vntts" / name, package / name)
+            target = package / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            copy_regular_file(project_root / "vntts" / name, target)
     else:
         _run_checked(
             run,

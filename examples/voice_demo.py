@@ -1,6 +1,6 @@
 from TTS.api import TTS
 
-from vntts.services.tts_engine import TTSEngine
+from vntts.speech.engine import TTSEngine
 
 tts_models_to_try = [
     "tts_models/multilingual/multi-dataset/xtts_v2",

@@ -30,7 +30,7 @@ from vntts.pregeneration_contract import OfflineGenerationCancelled
 from vntts.pregeneration_setup import PregenerationJobStore, inspect_story_index
 from vntts.pregeneration_voices import VoicePlanStore
 from vntts.settings import AppSettings
-from vntts.speech_worker import FatalSpeechWorkerError
+from vntts.speech.worker.client import FatalSpeechWorkerError
 from vntts.support import PerformanceLog
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import CharacterVoiceRegistry, remember_voice_binding

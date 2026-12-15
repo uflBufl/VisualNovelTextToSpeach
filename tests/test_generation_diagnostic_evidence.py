@@ -11,7 +11,7 @@ from tests.bulk_generation_fixtures import SyntheticRenderer, queue_item, write_
 from vntts import generation_database
 from vntts.authoring import bulk_generation
 from vntts.pregeneration_generation import OfflineGenerationWorker
-from vntts.synthesis import SynthesisChunkStream, SynthesisCompletion
+from vntts.speech.synthesis import SynthesisChunkStream, SynthesisCompletion
 
 
 class DiagnosticRenderer(SyntheticRenderer):

@@ -7,7 +7,7 @@ from TTS.utils.manage import ModelItem
 
 from vntts.coqui_models import COQUI_MODEL_SOURCES
 from vntts.model_assets import ModelAssetManager
-from vntts.services.tts_engine import TTSConfigurationError
+from vntts.speech.errors import TTSConfigurationError
 
 
 class ManagedCoquiTTS(TTS):

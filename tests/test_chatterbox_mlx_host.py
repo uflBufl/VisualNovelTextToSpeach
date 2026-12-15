@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from tests.speech_worker_fixtures import FakeProcess
+from tests.speech.worker.process_fixtures import FakeProcess
 from vntts.chatterbox_mlx_host import MODEL_IDENTITY
 from vntts.pregeneration_voices import (
     _synthesis_controls,
@@ -18,10 +18,16 @@ from vntts.pregeneration_voices import (
 )
 from vntts.runtime_platform import runtime_project_name, runtime_python_version
 from vntts.settings import AppSettings
-from vntts.speech_backend import ChatterboxNanoVoiceRouterBackend
-from vntts.speech_backend_runtime import SpeechCacheKeyFactory
-from vntts.speech_worker import IsolatedSpeechBackend, _read_frame, _worker_bootstrap
-from vntts.synthesis import SynthesisCachePolicy, SynthesisCompletion, SynthesisRequest
+from vntts.speech.backends import ChatterboxNanoVoiceRouterBackend
+from vntts.speech.runtime import SpeechCacheKeyFactory
+from vntts.speech.synthesis import (
+    SynthesisCachePolicy,
+    SynthesisCompletion,
+    SynthesisRequest,
+)
+from vntts.speech.worker.client import IsolatedSpeechBackend
+from vntts.speech.worker.protocol import _read_frame
+from vntts.speech.worker.runtime import _worker_bootstrap
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 
@@ -115,7 +121,7 @@ class ChatterboxMlxHostTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.platform_patch = patch(
-            "vntts.speech_worker.uses_chatterbox_mlx", return_value=True
+            "vntts.runtime_platform.uses_chatterbox_mlx", return_value=True
         )
         self.platform_patch.start()
         self.addCleanup(self.platform_patch.stop)

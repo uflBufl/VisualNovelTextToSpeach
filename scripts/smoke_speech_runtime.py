@@ -70,7 +70,7 @@ def _check_sound_effect_text_encoder(directory: Path) -> None:
 
 def _qwen_without_cuda() -> str:
     from vntts.qwen_backend import _cuda_inference_dtype
-    from vntts.services.tts_engine import TTSConfigurationError
+    from vntts.speech.errors import TTSConfigurationError
 
     try:
         _cuda_inference_dtype()
@@ -118,8 +118,8 @@ def check_runtime(
                 raise
             report["unavailable_metal"] = str(error)
     else:
-        from vntts.services.tts_engine import TTSConfigurationError
-        from vntts.speech_worker import (
+        from vntts.speech.errors import TTSConfigurationError
+        from vntts.speech.worker.runtime import (
             probe_speech_runtime,
             resolve_speech_runtime_paths,
         )
@@ -147,7 +147,7 @@ def check_runtime(
         report["cuda_runtime"] = torch.version.cuda
         if backend == "moss-tts-delay":
             from vntts.moss_delay_backend import MossTTSDelayVoiceRouterBackend
-            from vntts.services.tts_engine import TTSConfigurationError
+            from vntts.speech.errors import TTSConfigurationError
             from vntts.voices import CharacterVoiceRegistry
 
             loader = SimpleNamespace(from_pretrained=_forbid_model_loading)

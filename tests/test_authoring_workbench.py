@@ -1212,7 +1212,7 @@ class AuthoringWorkbenchTest(unittest.TestCase):
             load_generation_state,
             run_bulk_generation,
         )
-        from vntts.synthesis import SynthesisCompletion
+        from vntts.speech.synthesis import SynthesisCompletion
 
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1536,7 +1536,7 @@ class AuthoringWorkbenchTest(unittest.TestCase):
             load_generation_state,
             run_bulk_generation,
         )
-        from vntts.synthesis import SynthesisCompletion
+        from vntts.speech.synthesis import SynthesisCompletion
 
         text = "The first sentence is complete. The second sentence is also complete."
         with TemporaryDirectory() as directory:
@@ -1841,7 +1841,7 @@ class AuthoringWorkbenchTest(unittest.TestCase):
             load_generation_state,
             run_bulk_generation,
         )
-        from vntts.synthesis import SynthesisCompletion
+        from vntts.speech.synthesis import SynthesisCompletion
 
         text = "What happened? You're hurt."
         with TemporaryDirectory() as directory:
@@ -2144,7 +2144,7 @@ class AuthoringWorkbenchTest(unittest.TestCase):
             load_generation_state,
             run_bulk_generation,
         )
-        from vntts.synthesis import SynthesisCompletion
+        from vntts.speech.synthesis import SynthesisCompletion
 
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -2302,7 +2302,7 @@ class AuthoringWorkbenchTest(unittest.TestCase):
             load_generation_state,
             run_bulk_generation,
         )
-        from vntts.synthesis import SynthesisCompletion
+        from vntts.speech.synthesis import SynthesisCompletion
 
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -2397,7 +2397,7 @@ class AuthoringWorkbenchTest(unittest.TestCase):
         from vntts.authoring.bulk_generation import (
             run_bulk_generation,
         )
-        from vntts.synthesis import SynthesisCompletion
+        from vntts.speech.synthesis import SynthesisCompletion
 
         text = "The first sentence is complete. The second sentence is also complete."
         fixture, imported, source = create_carry_source_workspace(root, text=text)
@@ -2621,7 +2621,7 @@ class AuthoringWorkbenchTest(unittest.TestCase):
             load_generation_state,
             run_bulk_generation,
         )
-        from vntts.synthesis import SynthesisCompletion
+        from vntts.speech.synthesis import SynthesisCompletion
 
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -2704,7 +2704,7 @@ class AuthoringWorkbenchTest(unittest.TestCase):
             load_generation_state,
             run_bulk_generation,
         )
-        from vntts.synthesis import SynthesisCompletion
+        from vntts.speech.synthesis import SynthesisCompletion
 
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -4689,7 +4689,7 @@ class AuthoringWorkbenchTest(unittest.TestCase):
         inspect_readiness_mock.assert_not_called()
 
     def test_cancelled_outcome_is_pending_and_ready_to_resume_in_workbench(self):
-        from vntts.synthesis import SynthesisCompletion
+        from vntts.speech.synthesis import SynthesisCompletion
 
         with TemporaryDirectory() as directory:
             root = Path(directory)

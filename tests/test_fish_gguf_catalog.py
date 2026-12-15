@@ -28,7 +28,7 @@ from vntts.release_backends import (
     speech_model_selection,
 )
 from vntts.settings import AppSettings, load_app_settings
-from vntts.speech_catalog import (
+from vntts.speech.catalog import (
     configured_speech_ready,
     configured_speech_removable,
     prepare_configured_speech,
@@ -37,7 +37,7 @@ from vntts.speech_catalog import (
     speech_model_details,
     speech_model_throughput,
 )
-from vntts.speech_presentation import readable_model_name
+from vntts.speech.presentation import readable_model_name
 
 
 class FishGgufCatalogTest(unittest.TestCase):
@@ -174,9 +174,11 @@ class FishGgufCatalogTest(unittest.TestCase):
                     return_value=True,
                 ) as removable,
                 patch("vntts.fish_gguf_installation.remove_fish_gguf") as remove,
-                patch("vntts.speech_catalog.hub_cache") as cache,
+                patch("vntts.speech.catalog.hub_cache") as cache,
                 patch("vntts.runtime_installation.ensure_speech_runtime") as runtime,
-                patch("vntts.speech_worker.resolve_speech_runtime_paths") as resolve,
+                patch(
+                    "vntts.speech.worker.runtime.resolve_speech_runtime_paths"
+                ) as resolve,
             ):
                 self.assertTrue(configured_speech_ready("fish-s2-pro", identity))
                 ready.assert_called_once_with(model)

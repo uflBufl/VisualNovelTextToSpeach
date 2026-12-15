@@ -41,22 +41,20 @@ from vntts.audio.playback import (
 from vntts.bounded_cache import BoundedCache
 from vntts.document_identity import canonical_document_sha256
 from vntts.numeric_values import optional_finite_number
-from vntts.services.tts_engine import (
+from vntts.speaker_announcements import MOSS_ANNOUNCEMENT_INSTRUCTION
+from vntts.speech.contracts import SpeechBackendCapabilities
+from vntts.speech.errors import (
     AudioPlaybackError,
     TTSConfigurationError,
     TTSSynthesisError,
-    get_tts_profile,
 )
-from vntts.speaker_announcements import MOSS_ANNOUNCEMENT_INSTRUCTION
-from vntts.speech_backend_contract import SpeechBackend, SpeechBackendCapabilities
-from vntts.speech_backend_runtime import (
+from vntts.speech.profiles import get_tts_profile, validate_speed, validate_volume
+from vntts.speech.runtime import (
     SpeechCacheKeyFactory,
     activate_backend_runtime,
-    validate_speed,
-    validate_volume,
     voice_artifact_cache_path,
 )
-from vntts.synthesis import (
+from vntts.speech.synthesis import (
     CancellationSignal,
     SynthesisCachePolicy,
     SynthesisChunk,
@@ -79,9 +77,6 @@ from vntts.voices import (
     pocket_tts_preset_voices,
     resolve_required_voice_reference,
 )
-
-__all__ = ["SpeechBackend", "SpeechBackendCapabilities"]
-
 
 PlaybackGuard = Callable[[], bool] | None
 ProgressCallback = Callable[[int, int, str], object]
@@ -622,7 +617,7 @@ class ChatterboxNanoVoiceRouterBackend(SynchronousPcmPlaybackMixin):
                     f"{runtime_site_packages}. Reinstall it with "
                     "`uv sync --project backends/chatterbox-nano`."
                 ) from error
-            from vntts.speech_catalog import cached_chatterbox_model
+            from vntts.speech.catalog import cached_chatterbox_model
 
             prepared = cached_chatterbox_model()
             model_factory = (

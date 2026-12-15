@@ -43,11 +43,11 @@ from vntts.onboarding import OnboardingDiagnostics
 from vntts.path_safety import open_regular_binary
 from vntts.pregeneration_voices import resolve_pregeneration_settings
 from vntts.runtime_preparation import run_runtime_command
-from vntts.services.tts_engine import TTSConfigurationError, TTSSynthesisError
 from vntts.settings import AppSettings
-from vntts.speech_worker import create_moss_worker_backend
+from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
+from vntts.speech.synthesis import SynthesisCompletion, SynthesisRequest
+from vntts.speech.worker.factories import create_moss_worker_backend
 from vntts.support import NativeSpeechLog, RuntimeSupportLog, SupportBundleBuilder
-from vntts.synthesis import SynthesisCompletion, SynthesisRequest
 from vntts.tts_benchmark import main as benchmark_main
 from vntts.voices import CharacterVoiceRegistry
 
@@ -1178,7 +1178,7 @@ class MossCppBackendTest(unittest.TestCase):
             ],
             1.7,
         )
-        from vntts.speech_backend import get_moss_tts_generation_profile
+        from vntts.speech.backends import get_moss_tts_generation_profile
 
         self.assertEqual(
             get_moss_tts_generation_profile("stable")[1]["audio_temperature"], 0.8
@@ -2189,7 +2189,7 @@ class MossCppBackendTest(unittest.TestCase):
         with (
             patch.dict(os.environ, {}, clear=True),
             patch("vntts.moss_cpp_backend.sys.platform", "win32"),
-            patch("vntts.speech_worker.IsolatedSpeechBackend") as mlx,
+            patch("vntts.speech.worker.factories._isolated_backend_constructor") as mlx,
             patch("vntts.moss_cpp_installation.ensure_moss_cpp") as setup,
             self.assertRaisesRegex(TTSConfigurationError, r"C\+\+/GGUF"),
         ):

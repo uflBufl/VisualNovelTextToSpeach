@@ -13,8 +13,8 @@ import numpy as np
 
 from tests.symlink_support import symlink_or_skip
 from vntts.bounded_cache import BoundedCache
-from vntts.speech_backend import SpeechBackendCapabilities
-from vntts.synthesis import (
+from vntts.speech.contracts import SpeechBackendCapabilities
+from vntts.speech.synthesis import (
     SynthesisCachePolicy,
     SynthesisChunk,
     SynthesisChunkStream,

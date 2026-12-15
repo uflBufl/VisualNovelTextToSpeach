@@ -20,7 +20,7 @@ from vntts.authoring.failure_repair import FailureRepairPolicy
 from vntts.authoring.generation_failures import generation_failure_repair_plan
 from vntts.authoring.generation_state import provider_attempts
 from vntts.authoring.workbench import AuthoringWorkbenchError, create_resume_workspace
-from vntts.synthesis import SynthesisCompletion
+from vntts.speech.synthesis import SynthesisCompletion
 
 
 class AuthoringFailureAdmissionTest(unittest.TestCase):

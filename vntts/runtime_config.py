@@ -12,12 +12,9 @@ from vntts.hotkeys import default_hotkey as default_hotkey_for_key
 from vntts.macos_hotkeys import parse_macos_hotkey
 from vntts.numeric_values import optional_milliseconds_seconds
 from vntts.reading.tracking import TrackerProbe, TrackerResolver
-from vntts.services.tts_engine import (
-    TTSEngine,
-    default_tts_profile,
-    get_tts_profile,
-)
 from vntts.settings import AppSettings, valid_numeric_setting
+from vntts.speech.engine import TTSEngine
+from vntts.speech.profiles import default_tts_profile, get_tts_profile
 from vntts.voice_library import VoiceLibrary, VoiceLibraryError
 from vntts.voices import (
     CharacterVoiceRegistry,

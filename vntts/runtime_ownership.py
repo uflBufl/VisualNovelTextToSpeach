@@ -25,7 +25,7 @@ from vntts.runtime_layout import (
     valid_recipe_directory,
 )
 from vntts.runtime_paths import RUNTIME_ENVIRONMENT_VARIABLES
-from vntts.services.tts_engine import TTSConfigurationError
+from vntts.speech.errors import TTSConfigurationError
 
 OWNER_SCHEMA = "vntts.managed-runtime-generation-v1"
 _RUNTIME_RECORD_READ_LIMIT = 64 * 1024

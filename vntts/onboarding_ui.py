@@ -100,8 +100,8 @@ from vntts.settings import (
     capture_target_identity,
     content_path_import_errors,
 )
-from vntts.speech_backend import default_moss_tts_model
-from vntts.speech_presentation import speech_configuration_rows
+from vntts.speech.backends import default_moss_tts_model
+from vntts.speech.presentation import speech_configuration_rows
 from vntts.theme import (
     add_section_heading,
     heading_label,

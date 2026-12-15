@@ -10,7 +10,7 @@ from vntts.audio.playback import (
     announcement_pcm,
     prepare_silent_playback,
 )
-from vntts.synthesis import SynthesisChunk
+from vntts.speech.synthesis import SynthesisChunk
 
 
 class AnnouncementAudioTest(unittest.TestCase):

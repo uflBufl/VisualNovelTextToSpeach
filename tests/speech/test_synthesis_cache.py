@@ -4,13 +4,13 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock
 
 from vntts.audio.cache import PersistentAudioCache
-from vntts.speech_backend import (
+from vntts.speech.backends import (
     ChatterboxNanoVoiceRouterBackend,
     MossTTSVoiceRouterBackend,
     PocketTTSVoiceRouterBackend,
 )
-from vntts.speech_backend_runtime import SpeechCacheKeyFactory
-from vntts.synthesis import SynthesisCachePolicy, SynthesisRequest
+from vntts.speech.runtime import SpeechCacheKeyFactory
+from vntts.speech.synthesis import SynthesisCachePolicy, SynthesisRequest
 from vntts.voices import CharacterVoiceRegistry
 
 

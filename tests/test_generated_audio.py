@@ -58,7 +58,7 @@ from vntts.ocr.result import OCRResult
 from vntts.reading.live import RecognizedDialog
 from vntts.reading.tracking import IncrementalDialogTracker
 from vntts.settings import AppSettings
-from vntts.speech_backend import SpeechBackendCapabilities
+from vntts.speech.contracts import SpeechBackendCapabilities
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import CharacterVoiceRegistry
 

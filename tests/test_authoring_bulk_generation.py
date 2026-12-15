@@ -70,8 +70,7 @@ from vntts.authoring.silence_evidence import (
     load_silence_failure_evidence,
 )
 from vntts.generated_audio import GeneratedAudioLibrary
-from vntts.support import PerformanceLog
-from vntts.synthesis import (
+from vntts.speech.synthesis import (
     SynthesisCachePolicy,
     SynthesisChunk,
     SynthesisChunkStream,
@@ -82,6 +81,7 @@ from vntts.synthesis import (
     SynthesisResult,
     SynthesisTiming,
 )
+from vntts.support import PerformanceLog
 
 
 class CacheAwareSyntheticRenderer:

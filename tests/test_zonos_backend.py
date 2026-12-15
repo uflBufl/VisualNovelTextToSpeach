@@ -11,15 +11,11 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from vntts.speech_worker import (
-    _BACKEND_CLASSES,
-    _REQUIRED_MODULES,
-    IsolatedSpeechBackend,
-    _asset_progress_document,
-    _asset_progress_value,
-    create_zonos_worker_backend,
-)
-from vntts.synthesis import SynthesisCompletion, SynthesisRequest
+from vntts.speech.synthesis import SynthesisCompletion, SynthesisRequest
+from vntts.speech.worker.client import IsolatedSpeechBackend
+from vntts.speech.worker.factories import create_zonos_worker_backend
+from vntts.speech.worker.protocol import _asset_progress_document, _asset_progress_value
+from vntts.speech.worker.registry import _BACKEND_CLASSES, _REQUIRED_MODULES
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 from vntts.zonos_backend import (
     ZONOS_ANNOUNCEMENT_PROFILE,
@@ -85,7 +81,7 @@ class ZonosBackendTests(unittest.TestCase):
         return path
 
     def test_render_startup_requires_settings_prepared_weights(self):
-        from vntts.services.tts_engine import TTSConfigurationError
+        from vntts.speech.errors import TTSConfigurationError
 
         for allow_download in (False, True):
             with (

@@ -61,7 +61,7 @@ from vntts.pregeneration_voices import (
     VoicePlanStore,
 )
 from vntts.settings import AppSettings
-from vntts.synthesis import (
+from vntts.speech.synthesis import (
     SynthesisCompletion,
     SynthesisDiagnostics,
     SynthesisLimits,

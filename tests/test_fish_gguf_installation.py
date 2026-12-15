@@ -14,7 +14,7 @@ from vntts.document_identity import sha256_file
 from vntts.fish_model import MODEL_GGUF_Q8, MODEL_GGUF_Q8_IDENTITY
 from vntts.huggingface_assets import AssetProgress
 from vntts.runtime_preparation import RuntimePreparationCancelled, run_runtime_command
-from vntts.services.tts_engine import TTSConfigurationError
+from vntts.speech.errors import TTSConfigurationError
 
 FILES = {
     "tokenizer.json": b'{"tokenizer":true}',

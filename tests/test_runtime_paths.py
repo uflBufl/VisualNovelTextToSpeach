@@ -27,7 +27,7 @@ from vntts.runtime_paths import (
     find_bundled_speech_runtime,
     get_bundle_root,
 )
-from vntts.synthesis import SynthesisCompletion
+from vntts.speech.synthesis import SynthesisCompletion
 
 
 class RuntimePathsTest(unittest.TestCase):

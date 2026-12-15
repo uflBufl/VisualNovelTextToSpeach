@@ -20,7 +20,7 @@ from vntts.action_icons import set_action_icon
 from vntts.section_button import FlatButton
 
 if TYPE_CHECKING:
-    from vntts.speech_catalog import SpeechModelDetails, SpeechModelThroughput
+    from vntts.speech.catalog import SpeechModelDetails, SpeechModelThroughput
 
 
 def catalog_title(text: str) -> QLabel:

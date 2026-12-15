@@ -104,7 +104,7 @@ def report_failure(
 
 def main() -> int:
     try:
-        from vntts.speech_worker import worker_main
+        from vntts.speech.worker.server import worker_main
     except Exception as error:
         return report_failure(sys.stdout.buffer, error, checking_runtime=True)
     return worker_main()

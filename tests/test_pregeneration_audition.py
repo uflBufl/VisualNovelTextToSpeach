@@ -37,13 +37,13 @@ from vntts.pregeneration_audition import (
 )
 from vntts.pregeneration_setup import PregenerationJobStore, inspect_story_index
 from vntts.pregeneration_voices import VoiceCandidate, VoicePlanStore
-from vntts.services.tts_engine import TTSSynthesisError
 from vntts.settings import AppSettings
-from vntts.support import PerformanceLog
-from vntts.synthesis import (
+from vntts.speech.errors import TTSSynthesisError
+from vntts.speech.synthesis import (
     SynthesisCachePolicy,
     SynthesisCompletion,
 )
+from vntts.support import PerformanceLog
 
 
 class VoiceAuditionPreviewServiceTest(unittest.TestCase):

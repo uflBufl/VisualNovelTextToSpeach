@@ -8,12 +8,11 @@ from unittest.mock import Mock, patch
 
 from tests.symlink_support import symlink_or_skip
 from vntts.bounded_cache import BoundedCache
-from vntts.services.tts_engine import TTSConfigurationError
-from vntts.speech_backend_runtime import (
+from vntts.speech.errors import TTSConfigurationError
+from vntts.speech.profiles import validate_speed, validate_volume
+from vntts.speech.runtime import (
     activate_backend_runtime,
     shutdown_speech_backend,
-    validate_speed,
-    validate_volume,
     voice_artifact_cache_path,
     voice_source_identity,
 )
@@ -55,7 +54,7 @@ class SpeechBackendRuntimeTest(unittest.TestCase):
 
             with (
                 patch.dict(os.environ, {}, clear=True),
-                patch("vntts.speech_backend_runtime.sys.platform", "win32"),
+                patch("vntts.speech.runtime.sys.platform", "win32"),
                 patch(
                     "vntts.runtime_paths.get_bundle_root",
                     return_value=bundle_root,
@@ -98,7 +97,7 @@ class SpeechBackendRuntimeTest(unittest.TestCase):
             (runtime / "Lib/site-packages").mkdir(parents=True)
             with (
                 patch.dict(os.environ, {}, clear=True),
-                patch("vntts.speech_backend_runtime.sys.platform", "win32"),
+                patch("vntts.speech.runtime.sys.platform", "win32"),
                 patch(
                     "vntts.runtime_paths.get_bundle_root",
                     return_value=bundle_root,
@@ -129,7 +128,7 @@ class SpeechBackendRuntimeTest(unittest.TestCase):
                 symlink_or_skip(site, outside, target_is_directory=True)
                 with (
                     patch.dict(os.environ, {}, clear=True),
-                    patch("vntts.speech_backend_runtime.sys.platform", "win32"),
+                    patch("vntts.speech.runtime.sys.platform", "win32"),
                     patch("vntts.runtime_paths.get_bundle_root", return_value=bundle),
                     patch("sys.path", list(sys.path)),
                 ):

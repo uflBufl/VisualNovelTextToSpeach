@@ -24,7 +24,7 @@ from vntts.moss_cpp_installation import MossCppInstallRequired
 from vntts.ocr.corrections import OCRCorrectionStore
 from vntts.reading.content.game_voice import LiveGameVoiceReferences
 from vntts.settings import AppSettings
-from vntts.speech_backend import XTTSVoiceRouterBackend
+from vntts.speech.backends import XTTSVoiceRouterBackend
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry, CharacterVoiceRouter
 
 

@@ -24,14 +24,14 @@ subsequent request prepares a fresh worker. See
 
 ## Render a waveform
 
-Use [`vntts.synthesis`](../vntts/synthesis.py) to produce speech without
+Use [`vntts.speech.synthesis`](../vntts/speech/synthesis.py) to produce speech without
 opening a device. The request binds the text, voice, profile, seed,
 cancellation and cache policy. The stream yields float32 PCM as frames by
 channel. Its final result binds PCM, sample rate, completion, limits, cache
 source and timing.
 
 ```python
-from vntts.synthesis import SynthesisCachePolicy, SynthesisRequest
+from vntts.speech.synthesis import SynthesisCachePolicy, SynthesisRequest
 
 result = backend.render(
     SynthesisRequest(

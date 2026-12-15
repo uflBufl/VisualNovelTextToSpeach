@@ -11,7 +11,7 @@ from typing import TypeGuard
 import numpy as np
 
 from vntts.audio.frames import frame_rms
-from vntts.synthesis import (
+from vntts.speech.synthesis import (
     SynthesisChunkStream,
     SynthesisCompletion,
     SynthesisDiagnostics,

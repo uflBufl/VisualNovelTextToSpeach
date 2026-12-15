@@ -13,7 +13,7 @@ from vntts.reference_transcripts import (
     choose_reference_text,
     resolve_candidate_transcript,
 )
-from vntts.speech_worker import _registry_from_document, _serialize_registry
+from vntts.speech.worker.protocol import _registry_from_document, _serialize_registry
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import (
     CharacterVoice,

@@ -19,9 +19,9 @@ from tests.authoring_fixtures import tree_hashes
 from tests.native_moss_fixtures import FakeNativeBackend as _FakeBackend
 from tests.pregeneration_fixtures import clean_wav_bytes
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
-from vntts.services.tts_engine import TTSConfigurationError
 from vntts.settings import AppSettings
-from vntts.synthesis import SynthesisCachePolicy, SynthesisCompletion
+from vntts.speech.errors import TTSConfigurationError
+from vntts.speech.synthesis import SynthesisCachePolicy, SynthesisCompletion
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 

@@ -79,13 +79,13 @@ from vntts.runtime_config import (
     get_auto_advance_delay_seconds,
     get_tts_configuration,
 )
-from vntts.services.tts_engine import SpeechRuntimeError
 from vntts.settings import AppSettings, preserve_loaded_runtime_settings
 from vntts.speaker_announcements import announcement_label
-from vntts.speech_backend import XTTSVoiceRouterBackend
-from vntts.speech_backend_contract import SpeechBackendCapabilities
-from vntts.speech_worker import clear_voice_memory_caches
-from vntts.synthesis import SynthesisCachePolicy
+from vntts.speech.backends import XTTSVoiceRouterBackend
+from vntts.speech.contracts import SpeechBackendCapabilities
+from vntts.speech.errors import SpeechRuntimeError
+from vntts.speech.runtime import clear_voice_memory_caches
+from vntts.speech.synthesis import SynthesisCachePolicy
 from vntts.voice_library import VoiceLibraryReadSnapshot
 from vntts.voices import (
     CharacterVoice,

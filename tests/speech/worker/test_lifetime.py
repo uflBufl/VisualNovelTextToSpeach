@@ -7,9 +7,8 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 
-from tests.speech_worker_fixtures import FakeProcess
-from vntts.speech_worker import IsolatedSpeechBackend, _result_document
-from vntts.synthesis import (
+from tests.speech.worker.process_fixtures import FakeProcess
+from vntts.speech.synthesis import (
     SynthesisCompletion,
     SynthesisDiagnostics,
     SynthesisLimits,
@@ -17,6 +16,8 @@ from vntts.synthesis import (
     SynthesisResult,
     SynthesisTiming,
 )
+from vntts.speech.worker.client import IsolatedSpeechBackend
+from vntts.speech.worker.protocol import _result_document
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 
@@ -94,7 +95,7 @@ class WorkerPlaybackLifetimeTests(unittest.TestCase):
                 self.assertTrue(received_result.wait(3))
 
         with (
-            patch("vntts.speech_worker._read_frame", side_effect=read),
+            patch("vntts.speech.worker.client._read_frame", side_effect=read),
             patch.object(backend, "_send", side_effect=send),
             ThreadPoolExecutor(max_workers=1) as executor,
         ):

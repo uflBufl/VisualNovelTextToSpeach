@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeAlias, TypedDict
 
-from vntts.synthesis import SynthesisCachePolicy
+from vntts.speech.synthesis import SynthesisCachePolicy
 
 
 @dataclass(frozen=True)

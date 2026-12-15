@@ -46,7 +46,7 @@ from vntts.runtime_preparation import (
     check_runtime_cancelled,
     run_runtime_command,
 )
-from vntts.services.tts_engine import TTSConfigurationError
+from vntts.speech.errors import TTSConfigurationError
 
 PathInput: TypeAlias = str | Path
 RuntimePaths: TypeAlias = tuple[Path, Path, Path]
@@ -160,7 +160,10 @@ def _ensure_speech_runtime(
     progress: ProgressCallback | None = None,
 ) -> RuntimePaths:
     """Return a usable runtime, installing only when no user runtime is present."""
-    from vntts.speech_worker import probe_speech_runtime, resolve_speech_runtime_paths
+    from vntts.speech.worker.runtime import (
+        probe_speech_runtime,
+        resolve_speech_runtime_paths,
+    )
 
     report: ProgressCallback = progress or (lambda _message: None)
     check_runtime_cancelled(cancellation)
@@ -195,7 +198,10 @@ def _install_runtime_generation(
     report: ProgressCallback,
 ) -> RuntimePaths:
     """Install and publish one verified generation under the recipe lock."""
-    from vntts.speech_worker import probe_speech_runtime, resolve_speech_runtime_paths
+    from vntts.speech.worker.runtime import (
+        probe_speech_runtime,
+        resolve_speech_runtime_paths,
+    )
 
     location = runtime_storage_location(recipe)
     try:

@@ -59,7 +59,7 @@ from vntts.path_safety import (
     read_regular_text,
     safe_relative_path,
 )
-from vntts.speech_backend import get_moss_tts_generation_profile
+from vntts.speech.backends import get_moss_tts_generation_profile
 from vntts.voices import voice_manifest_entries_at_path
 
 JsonObject: TypeAlias = dict[str, object]

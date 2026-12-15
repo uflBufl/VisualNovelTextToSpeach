@@ -37,7 +37,7 @@ from vntts.runtime_preparation import (
     check_runtime_cancelled,
 )
 from vntts.settings import AppSettings
-from vntts.speech_worker import resolve_speech_runtime_paths
+from vntts.speech.worker.runtime import resolve_speech_runtime_paths
 from vntts.voices import CharacterVoiceRegistry, VoiceManifestError
 
 

@@ -24,7 +24,7 @@ from vntts.runtime_preparation import (
     check_runtime_cancelled,
     run_runtime_command,
 )
-from vntts.services.tts_engine import TTSConfigurationError
+from vntts.speech.errors import TTSConfigurationError
 
 RELEASE = "v0.3.0-vntts-timing-2"
 ARCHIVE = (

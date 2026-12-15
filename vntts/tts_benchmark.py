@@ -24,11 +24,18 @@ from vntts.cli import cli_error, cli_messages, cli_success
 from vntts.document_identity import sha256_file
 from vntts.json_types import is_utf8_text
 from vntts.path_safety import ensure_separate_output
-from vntts.services.tts_engine import TTSEngine, default_tts_profile, get_tts_profile
-from vntts.speech_backend import XTTSVoiceRouterBackend
-from vntts.speech_backend_contract import RenderableBackend, is_renderable_backend
-from vntts.speech_backend_runtime import shutdown_speech_backend
-from vntts.speech_worker import (
+from vntts.speech.backends import XTTSVoiceRouterBackend
+from vntts.speech.contracts import RenderableBackend, is_renderable_backend
+from vntts.speech.engine import TTSEngine
+from vntts.speech.profiles import default_tts_profile, get_tts_profile
+from vntts.speech.runtime import shutdown_speech_backend
+from vntts.speech.synthesis import (
+    SynthesisCachePolicy,
+    SynthesisCompletion,
+    SynthesisRequest,
+    SynthesisResult,
+)
+from vntts.speech.worker.factories import (
     create_chatterbox_worker_backend,
     create_fish_worker_backend,
     create_moss_delay_worker_backend,
@@ -36,12 +43,6 @@ from vntts.speech_worker import (
     create_pocket_worker_backend,
     create_qwen_worker_backend,
     create_zonos_worker_backend,
-)
-from vntts.synthesis import (
-    SynthesisCachePolicy,
-    SynthesisCompletion,
-    SynthesisRequest,
-    SynthesisResult,
 )
 from vntts.versioned_json import read_versioned_json
 from vntts.voices import (

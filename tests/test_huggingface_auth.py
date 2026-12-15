@@ -15,7 +15,7 @@ from huggingface_hub import constants
 from vntts import huggingface_auth as auth
 from vntts.pocket_model_worker import main
 from vntts.runtime_preparation import RuntimePreparationCancelled
-from vntts.services.tts_engine import TTSConfigurationError
+from vntts.speech.errors import TTSConfigurationError
 
 
 class HuggingFaceAuthTest(unittest.TestCase):

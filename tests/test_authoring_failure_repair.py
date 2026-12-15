@@ -17,7 +17,7 @@ from vntts.authoring.failure_repair import (
     safe_sentence_segments,
     trim_excess_edge_silence,
 )
-from vntts.synthesis import (
+from vntts.speech.synthesis import (
     SynthesisChunk,
     SynthesisChunkStream,
     SynthesisCompletion,

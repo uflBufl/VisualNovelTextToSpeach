@@ -28,9 +28,10 @@ from vntts.pregeneration_audition import (
 )
 from vntts.pregeneration_voices import VoiceGroup, VoicePlan
 from vntts.settings import AppSettings
-from vntts.speech_worker import FatalSpeechWorkerError, FishWorkerHandoff
+from vntts.speech.synthesis import SynthesisChunk
+from vntts.speech.worker.client import FatalSpeechWorkerError
+from vntts.speech.worker.factories import FishWorkerHandoff
 from vntts.support import performance_operation_id, record_background_operation
-from vntts.synthesis import SynthesisChunk
 
 PreviewInput = tuple[VoiceGroup, str, str | None]
 

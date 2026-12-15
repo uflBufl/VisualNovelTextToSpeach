@@ -103,7 +103,7 @@ from vntts.reference_transcripts import (
 from vntts.role_portrait import role_portrait, role_portraits
 from vntts.section_button import FlatButton
 from vntts.settings import AppSettings
-from vntts.speech_presentation import engine_model_label, speech_model_label
+from vntts.speech.presentation import engine_model_label, speech_model_label
 from vntts.theme import section_divider
 from vntts.tts_benchmark import create_backend
 from vntts.ui_text import make_text_copyable

@@ -15,8 +15,7 @@ from vntts.audio.playback import (
     PreparedPlayback,
     replay_audio_capture_context,
 )
-from vntts.services.tts_engine import AudioPlaybackError, TTSConfigurationError
-from vntts.speech_backend import (
+from vntts.speech.backends import (
     ChatterboxNanoVoiceRouterBackend,
     PocketTTSVoiceRouterBackend,
     XTTSVoiceRouterBackend,
@@ -25,7 +24,8 @@ from vntts.speech_backend import (
     configure_cpu_synthesis_threads,
     select_torch_device,
 )
-from vntts.synthesis import (
+from vntts.speech.errors import AudioPlaybackError, TTSConfigurationError
+from vntts.speech.synthesis import (
     SynthesisCachePolicy,
     SynthesisCompletion,
     SynthesisRequest,
@@ -76,9 +76,9 @@ class SpeechBackendStartupAdmissionTest(unittest.TestCase):
                     ):
                         factory = Mock()
                         with (
-                            patch(f"vntts.speech_backend.{activation}") as activate,
+                            patch(f"vntts.speech.backends.{activation}") as activate,
                             patch(
-                                "vntts.speech_backend._load_torch_module"
+                                "vntts.speech.backends._load_torch_module"
                             ) as load_torch,
                             self.assertRaises(TTSConfigurationError),
                         ):
@@ -967,7 +967,7 @@ class PocketTTSBackendTest(unittest.TestCase):
         small_preset = Path(self.temporary_directory.name) / "small-alba.safetensors"
         pocket = SimpleNamespace(TTSModel=Mock(), export_model_state=Mock())
         with (
-            patch("vntts.speech_backend.activate_pocket_tts_runtime"),
+            patch("vntts.speech.backends.activate_pocket_tts_runtime"),
             patch.dict(sys.modules, {"pocket_tts": pocket}),
             patch("vntts.pocket_model.verify_pocket_runtime_version"),
             patch(

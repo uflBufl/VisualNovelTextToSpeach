@@ -36,7 +36,7 @@ from vntts.pocket_model_worker import (
     _progress_bar,
     main,
 )
-from vntts.services.tts_engine import TTSConfigurationError
+from vntts.speech.errors import TTSConfigurationError
 
 
 class PocketModelTests(unittest.TestCase):
@@ -151,7 +151,7 @@ class PocketModelTests(unittest.TestCase):
         self.write_assets(self.root, full)
         with (
             patch("vntts.pocket_model.cache_roots", return_value=(self.root,)),
-            patch("vntts.speech_worker.resolve_speech_runtime_paths"),
+            patch("vntts.speech.worker.runtime.resolve_speech_runtime_paths"),
         ):
             self.assertTrue(pocket_model_ready())
             self.assertFalse(pocket_model_ready(POCKET_18M_MODEL))
@@ -292,7 +292,7 @@ class PocketModelTests(unittest.TestCase):
         self.assertEqual(snapshot.total_files, len(assets))
 
     def test_pocket_runtime_rejects_the_previous_sdk(self):
-        from vntts.services.tts_engine import TTSConfigurationError
+        from vntts.speech.errors import TTSConfigurationError
 
         with patch("vntts.pocket_model.version", return_value="3.0.2"):
             with self.assertRaisesRegex(TTSConfigurationError, r"4\.0\.1 is required"):
@@ -359,7 +359,7 @@ class PocketModelTests(unittest.TestCase):
                     output.truncate(PINNED_ASSET_SIZES[asset])
             with (
                 patch("vntts.pocket_model.cache_roots", return_value=(self.root,)),
-                patch("vntts.speech_worker.resolve_speech_runtime_paths"),
+                patch("vntts.speech.worker.runtime.resolve_speech_runtime_paths"),
                 patch(
                     "huggingface_hub.HfApi.repo_info",
                     side_effect=AssertionError("network"),
@@ -469,7 +469,7 @@ class PocketModelTests(unittest.TestCase):
         self.write_assets(self.root, assets)
         with (
             patch("vntts.pocket_model.cache_roots", return_value=(self.root,)),
-            patch("vntts.speech_worker.resolve_speech_runtime_paths"),
+            patch("vntts.speech.worker.runtime.resolve_speech_runtime_paths"),
             patch(
                 "huggingface_hub.HfApi.repo_info", side_effect=AssertionError("network")
             ),
@@ -623,7 +623,7 @@ class PocketModelTests(unittest.TestCase):
         self.assertEqual(presets["alba"].read_bytes(), b"public")
 
     def test_offline_sdk_load_cannot_fall_back_to_download_after_assets_disappear(self):
-        from vntts.services.tts_engine import TTSConfigurationError
+        from vntts.speech.errors import TTSConfigurationError
 
         load = Mock(return_value=object())
         with (

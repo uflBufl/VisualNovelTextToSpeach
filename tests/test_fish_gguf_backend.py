@@ -25,18 +25,14 @@ from vntts.fish_model import (
     MODEL_GGUF_Q8_IDENTITY,
     MODEL_IDENTITY,
 )
-from vntts.services.tts_engine import (
-    TTSConfigurationError,
-    TTSInputError,
-    TTSSynthesisError,
-)
-from vntts.speech_presentation import speech_runtime_label
-from vntts.speech_worker import (
+from vntts.speech.errors import TTSConfigurationError, TTSInputError, TTSSynthesisError
+from vntts.speech.presentation import speech_runtime_label
+from vntts.speech.synthesis import SynthesisCompletion, SynthesisRequest
+from vntts.speech.worker.factories import (
     FishWorkerHandoff,
     RetainedWorkerRuntime,
     create_fish_worker_backend,
 )
-from vntts.synthesis import SynthesisCompletion, SynthesisRequest
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 _SERVER = r"""

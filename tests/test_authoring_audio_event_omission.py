@@ -41,7 +41,7 @@ from vntts.generated_audio import (
 )
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
-from vntts.speech_backend import SpeechBackendCapabilities
+from vntts.speech.contracts import SpeechBackendCapabilities
 
 
 class AudioEventOmissionTests(unittest.TestCase):

@@ -14,7 +14,7 @@ from vntts.preview_content_advisor import (
     PreviewContentCheckCancelled,
     PreviewContentCheckError,
 )
-from vntts.speech_content_advice import SpeechContentAdvice
+from vntts.speech.content_advice import SpeechContentAdvice
 from vntts.support import PerformanceLog, performance_operation_id
 
 

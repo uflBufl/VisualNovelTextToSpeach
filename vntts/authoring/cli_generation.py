@@ -59,8 +59,8 @@ from vntts.authoring.source_reference_bindings import (
 from vntts.cleanup import temporary_directory
 from vntts.cli import print_json
 from vntts.document_identity import file_sha256
-from vntts.speech_backend_runtime import shutdown_speech_backend
-from vntts.synthesis import SynthesisCancellation
+from vntts.speech.runtime import shutdown_speech_backend
+from vntts.speech.synthesis import SynthesisCancellation
 from vntts.tts_benchmark import create_backend
 from vntts.voices import (
     CharacterVoiceRegistry,

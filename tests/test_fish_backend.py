@@ -11,9 +11,13 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 
 from vntts.fish_backend import FishTTSVoiceRouterBackend
-from vntts.services.tts_engine import TTSConfigurationError
-from vntts.speech_backend import MossTTSVoiceRouterBackend, TTSSynthesisError
-from vntts.synthesis import SynthesisCachePolicy, SynthesisCompletion, SynthesisRequest
+from vntts.speech.backends import MossTTSVoiceRouterBackend
+from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
+from vntts.speech.synthesis import (
+    SynthesisCachePolicy,
+    SynthesisCompletion,
+    SynthesisRequest,
+)
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 

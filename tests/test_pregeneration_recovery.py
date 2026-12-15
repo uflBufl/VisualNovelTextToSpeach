@@ -50,9 +50,9 @@ from vntts.pregeneration_recovery import (
     plan_automatic_recovery,
 )
 from vntts.pregeneration_voices import VoicePlan
-from vntts.services.tts_engine import TTSInputError, TTSSynthesisError
+from vntts.speech.errors import TTSInputError, TTSSynthesisError
+from vntts.speech.synthesis import SynthesisCompletion
 from vntts.support import PerformanceLog
-from vntts.synthesis import SynthesisCompletion
 
 
 def inputs(root):

@@ -14,7 +14,7 @@ from vntts.qwen_backend import (
 )
 from vntts.runtime_paths import RUNTIME_ENVIRONMENT_VARIABLES
 from vntts.runtime_preparation import Cancellation, ProgressCallback
-from vntts.services.tts_engine import TTSConfigurationError
+from vntts.speech.errors import TTSConfigurationError
 
 
 def _runtime_selection(
@@ -31,7 +31,7 @@ def _runtime_selection(
 def resolve_qwen_runtime_paths(
     runtime_directory: str | Path | None = None,
 ) -> tuple[Path, Path, Path]:
-    from vntts.speech_worker import resolve_speech_runtime_paths
+    from vntts.speech.worker.runtime import resolve_speech_runtime_paths
 
     backend, directory = _runtime_selection(runtime_directory)
     return resolve_speech_runtime_paths(backend, directory)

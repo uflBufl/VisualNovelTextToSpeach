@@ -7,8 +7,8 @@ from tempfile import TemporaryDirectory
 import numpy as np
 
 from vntts.moss_delay_backend import MossTTSDelayVoiceRouterBackend
-from vntts.speech_backend import TTSConfigurationError
-from vntts.synthesis import (
+from vntts.speech.errors import TTSConfigurationError
+from vntts.speech.synthesis import (
     SynthesisCachePolicy,
     SynthesisCompletion,
     SynthesisRequest,

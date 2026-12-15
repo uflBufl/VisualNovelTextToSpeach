@@ -21,7 +21,7 @@ for module in pkgutil.walk_packages(vntts.capture.__path__, "vntts.capture."):
 
 for name in (
     "PySide6", "pynput", "vntts.app", "vntts.controller", "vntts.dialog_capture",
-    "vntts.ocr.pipeline", "vntts.ocr.worker", "vntts.audio.playback", "vntts.services.tts_engine",
+    "vntts.ocr.pipeline", "vntts.ocr.worker", "vntts.audio.playback", "vntts.speech.engine",
 ):
     if name in sys.modules:
         raise AssertionError(f"Capture loaded {name} without a desktop caller")

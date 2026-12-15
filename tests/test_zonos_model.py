@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 from vntts.asset_integrity import model_file_identity
 from vntts.huggingface_assets import AssetProgress
 from vntts.runtime_preparation import RuntimePreparationCancelled
-from vntts.services.tts_engine import TTSConfigurationError
+from vntts.speech.errors import TTSConfigurationError
 from vntts.zonos_model import (
     MODEL_REPO,
     MODEL_REVISION,

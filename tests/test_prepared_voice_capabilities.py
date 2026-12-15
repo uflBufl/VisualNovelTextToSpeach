@@ -23,13 +23,12 @@ from vntts.generated_audio import (
     PreparedGeneratedAudio,
 )
 from vntts.reading.tracking import SpeechChunk
-from vntts.services.tts_engine import TTSConfigurationError, TTSSynthesisError
 from vntts.settings import AppSettings
-from vntts.speech_backend import (
-    MOSS_ANNOUNCEMENT_INSTRUCTION,
-    SpeechBackendCapabilities,
-)
-from vntts.speech_worker import IsolatedSpeechBackend, _synthesis_request_from_document
+from vntts.speaker_announcements import MOSS_ANNOUNCEMENT_INSTRUCTION
+from vntts.speech.contracts import SpeechBackendCapabilities
+from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
+from vntts.speech.worker.client import IsolatedSpeechBackend
+from vntts.speech.worker.protocol import _synthesis_request_from_document
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 

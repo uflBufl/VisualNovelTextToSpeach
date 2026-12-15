@@ -322,15 +322,14 @@ from vntts.pregeneration_contract import (
     supports_generation_seed,
 )
 from vntts.reading_diagnostics import record_diagnostic_event
-from vntts.services.tts_engine import TTSError, TTSInputError
 from vntts.speaker_announcements import announcement_cue, announcement_label
-from vntts.speech_content_advice import (
+from vntts.speech.content_advice import (
     is_unrelated_speech_transcript,
     normalize_speech_text,
 )
-from vntts.speech_presentation import speech_runtime_label
-from vntts.support import record_background_operation
-from vntts.synthesis import (
+from vntts.speech.errors import TTSError, TTSInputError
+from vntts.speech.presentation import speech_runtime_label
+from vntts.speech.synthesis import (
     SynthesisCachePolicy,
     SynthesisCancellation,
     SynthesisChunkStream,
@@ -341,9 +340,10 @@ from vntts.synthesis import (
     SynthesisResult,
     SynthesisTiming,
 )
-from vntts.synthesis import (
+from vntts.speech.synthesis import (
     normalize_short_trailing_ellipsis as normalize_short_trailing_ellipsis,
 )
+from vntts.support import record_background_operation
 from vntts.voices import is_unattributed_speaker, synthesis_character_for_line
 
 NO_PROMPT_SHA256 = hashlib.sha256(b"").hexdigest()

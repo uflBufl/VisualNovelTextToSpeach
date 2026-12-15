@@ -13,7 +13,7 @@ from vntts.preview_content_advisor import (
     PreviewContentCheckCancelled,
     PreviewContentCheckError,
 )
-from vntts.speech_content_advice import assess_speech_content
+from vntts.speech.content_advice import assess_speech_content
 
 
 def _successful_child(connection, root, _cancel):

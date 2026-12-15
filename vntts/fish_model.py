@@ -15,7 +15,7 @@ from vntts.huggingface_assets import (
 from vntts.path_safety import copy_regular_file
 from vntts.release_backends import FISH_GGUF_CHOICE, FISH_GGUF_Q8_CHOICE
 from vntts.runtime_platform import is_windows_x64
-from vntts.services.tts_engine import TTSConfigurationError
+from vntts.speech.errors import TTSConfigurationError
 
 MODEL_GGUF = FISH_GGUF_CHOICE
 MODEL_GGUF_Q8 = FISH_GGUF_Q8_CHOICE
@@ -233,7 +233,7 @@ def fish_load_directory(directory: Path) -> Iterator[Path]:
 
 def fish_model_directory(source: str | None = None, *, verify: bool = True) -> Path:
     """Resolve pinned MLX weights or an identical user-supplied local copy."""
-    from vntts.speech_catalog import cached_remote_model
+    from vntts.speech.catalog import cached_remote_model
 
     if fish_gguf_requested(source):
         raise TTSConfigurationError("Fish S2 Pro GGUF requires the audio.cpp runtime.")
@@ -272,7 +272,7 @@ def fish_assets_size(source: str | None = None) -> SnapshotSize:
         return fish_gguf_assets_size(source)
 
     from vntts.pocket_model import asset_path, cache_roots
-    from vntts.speech_catalog import hub_cache
+    from vntts.speech.catalog import hub_cache
 
     four_bit = fish_model_bits(source) == 4
     files = MODEL_4BIT_FILES if four_bit else MODEL_FILES

@@ -19,17 +19,20 @@ from vntts.runtime_platform import (
     runtime_project_name,
     runtime_python_version,
 )
-from vntts.services.tts_engine import TTSConfigurationError
+from vntts.speech.errors import TTSConfigurationError
 
 PathInput: TypeAlias = str | Path
+
+
+def source_root() -> Path:
+    """Root containing the application package and source backend projects."""
+    return Path(__file__).resolve().parents[1]
 
 
 def source_runtime_project(backend: str) -> Path | None:
     if backend not in RUNTIME_ENVIRONMENT_VARIABLES or get_bundle_root() is not None:
         return None
-    project = (
-        Path(__file__).resolve().parents[1] / "backends" / runtime_project_name(backend)
-    )
+    project = source_root() / "backends" / runtime_project_name(backend)
     return (
         project
         if all((project / name).is_file() for name in ("pyproject.toml", "uv.lock"))
@@ -143,12 +146,7 @@ def _verified_runtime(backend: str, location: Path, digest: str | None) -> Path 
 
 
 def default_source_speech_runtime(backend: str) -> Path:
-    source = (
-        Path(__file__).resolve().parents[1]
-        / "backends"
-        / runtime_project_name(backend)
-        / ".venv"
-    )
+    source = source_root() / "backends" / runtime_project_name(backend) / ".venv"
     if source.exists():
         return source
     return find_managed_speech_runtime(backend) or source

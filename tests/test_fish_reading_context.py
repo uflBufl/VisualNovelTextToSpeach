@@ -23,7 +23,7 @@ from vntts.reading.content.discovery import (
 from vntts.reading.sequence.cursor import write_live_sequence_plan
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
-from vntts.speech_backend_contract import SpeechBackendCapabilities
+from vntts.speech.contracts import SpeechBackendCapabilities
 
 
 class FishReadingContextTests(unittest.TestCase):

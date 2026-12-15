@@ -11,8 +11,8 @@ from types import FrameType, TracebackType
 from typing import Self
 
 from vntts.runtime_platform import is_windows_x64
+from vntts.speech.synthesis import CancellationSignal
 from vntts.support import record_generation_stall
-from vntts.synthesis import CancellationSignal
 
 
 class GenerationStallWatchdog:

@@ -90,8 +90,8 @@ from vntts.release_backends import (
     speech_model_selection,
 )
 from vntts.runtime_preparation import check_runtime_cancelled
-from vntts.services.tts_engine import TTSConfigurationError
 from vntts.settings import AppSettings
+from vntts.speech.errors import TTSConfigurationError
 
 QWEN_BACKEND = "qwen-tts"
 POCKET_BACKEND = "pocket-tts"
@@ -369,7 +369,7 @@ class ModelSetup(QObject):
         )
 
     def ready_models(self, settings: AppSettings | None = None) -> dict[str, str]:
-        from vntts.speech_catalog import speech_catalog_entries
+        from vntts.speech.catalog import speech_catalog_entries
 
         return {
             backend: label
@@ -422,7 +422,7 @@ class ModelSetup(QObject):
             return qwen_assets_status(cache_dir=self.cache_dir).ready
         if backend is None:
             return False
-        from vntts.speech_catalog import configured_speech_ready
+        from vntts.speech.catalog import configured_speech_ready
 
         engine, model = _configured_selection(backend, model_name)
         return configured_speech_ready(engine, model)
@@ -999,7 +999,7 @@ class ModelSetup(QObject):
             engine, model = speech_model_selection(backend)
             remove_managed_model(engine, self.cache_dir, model_name=model)
         else:
-            from vntts.speech_catalog import remove_configured_speech
+            from vntts.speech.catalog import remove_configured_speech
 
             engine, model = _configured_selection(backend, model_name)
             remove_configured_speech(engine, model)
@@ -1070,7 +1070,7 @@ class ModelSetup(QObject):
             if backend == MOSS_BACKEND and not moss_cpp_requested(
                 self._legacy_model_names.get(backend)
             ):
-                from vntts.speech_catalog import prepare_configured_speech
+                from vntts.speech.catalog import prepare_configured_speech
 
                 prepare_configured_speech(
                     backend,
@@ -1131,7 +1131,7 @@ class ModelSetup(QObject):
                     )
                 return status.snapshot or SnapshotSize("public", None, None, 0, 1, 1)
             if backend in {"chatterbox-nano", "zonos3-mini", *FISH_CHOICES}:
-                from vntts.speech_catalog import prepare_configured_speech
+                from vntts.speech.catalog import prepare_configured_speech
 
                 engine, model = _configured_selection(
                     backend, self._legacy_model_names.get(backend)
@@ -1646,7 +1646,7 @@ class ModelCatalogPanel(QWidget):
     ) -> None:
         super().__init__(parent)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        from vntts.speech_catalog import (
+        from vntts.speech.catalog import (
             configurable_model,
             speech_catalog_entries,
             speech_model_details,
@@ -1893,7 +1893,7 @@ class ModelCatalogPanel(QWidget):
             self.setup.open_hub_sign_in(self)
 
     def _assignment_controls(self, row_key: CatalogKey) -> QWidget:
-        from vntts.speech_catalog import configurable_model
+        from vntts.speech.catalog import configurable_model
 
         backend, label, model = self._row_models[row_key]
         choice = speech_model_choice(backend, model)
@@ -1918,7 +1918,7 @@ class ModelCatalogPanel(QWidget):
         return controls
 
     def set_selection(self, role: str, choice: str | None, model: str) -> None:
-        from vntts.speech_catalog import configurable_model
+        from vntts.speech.catalog import configurable_model
 
         custom = configurable_model(choice, model) if choice else None
         button = self._choices.get((role, choice, custom)) if choice else None
@@ -2069,7 +2069,7 @@ class ModelCatalogPanel(QWidget):
             self.refresh()
 
     def refresh(self) -> None:
-        from vntts.speech_catalog import configured_speech_removable
+        from vntts.speech.catalog import configured_speech_removable
 
         busy = self._is_busy()
         self._busy = busy

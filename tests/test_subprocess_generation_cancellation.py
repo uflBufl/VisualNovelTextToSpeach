@@ -28,7 +28,7 @@ from vntts.pregeneration_generation import (
     OfflineGenerationCancelled,
     OfflineGenerationWorker,
 )
-from vntts.synthesis import SynthesisCompletion
+from vntts.speech.synthesis import SynthesisCompletion
 
 
 class SubprocessGenerationCancellationTest(unittest.TestCase):

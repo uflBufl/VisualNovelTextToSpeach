@@ -9,7 +9,7 @@ from vntts.audio.playback import (
     prepare_spoken_text,
 )
 from vntts.audio.playback import TypedPlaybackBackend as TypedPlaybackBackend
-from vntts.services.tts_engine import (
+from vntts.speech.errors import (
     AudioPlaybackError,
     TTSConfigurationError,
     TTSSynthesisError,

@@ -15,7 +15,7 @@ from numpy.typing import NDArray
 from vntts.moss_compat import install_moss_quantized_codec_compat
 
 if TYPE_CHECKING:
-    from vntts.speech_backend import _MossGeneratedChunk
+    from vntts.speech.backends import _MossGeneratedChunk
 
 
 def _collect(results: Iterable[_MossGeneratedChunk]) -> NDArray[np.float32]:

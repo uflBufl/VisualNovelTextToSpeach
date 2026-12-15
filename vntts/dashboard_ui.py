@@ -64,7 +64,7 @@ from vntts.release_backends import SPEECH_MODEL_LABELS
 from vntts.role_portrait import SpeakerPortrait, role_portrait
 from vntts.section_button import FlatButton, SectionButton
 from vntts.settings import AppSettings, is_live_sequence_audio_mode
-from vntts.speech_presentation import (
+from vntts.speech.presentation import (
     engine_model_label,
     playback_details,
     playback_status_label,

@@ -24,7 +24,7 @@ class PersistentAudioCacheTest(unittest.TestCase):
             sys.path.insert(0, sys.argv[1])
             sys.modules["soundfile"] = None
             from vntts.audio.cache import PersistentAudioCache
-            from vntts.speech_worker import worker_main
+            from vntts.speech.worker.server import worker_main
             assert worker_main(input_stream=BytesIO(), output_stream=BytesIO()) == 2
             with TemporaryDirectory() as directory:
                 cache = PersistentAudioCache(directory, sample_rate=16000)

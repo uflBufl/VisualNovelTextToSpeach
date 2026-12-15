@@ -3,7 +3,7 @@ from unittest.mock import Mock
 
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.reading.speech import play_typed_text
-from vntts.services.tts_engine import (
+from vntts.speech.errors import (
     AudioPlaybackError,
     TTSConfigurationError,
     TTSSynthesisError,

@@ -16,13 +16,13 @@ from vntts.fish_model import (
     fish_model_directory,
     fish_model_identity,
 )
-from vntts.services.tts_engine import TTSConfigurationError, TTSSynthesisError
-from vntts.speech_backend import (
+from vntts.speech.backends import (
     MossTTSPreparedSpeech,
     MossTTSVoiceRouterBackend,
     _MossVoiceConditioning,
 )
-from vntts.synthesis import (
+from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
+from vntts.speech.synthesis import (
     SynthesisCachePolicy,
     SynthesisCompletion,
     SynthesisDiagnostics,

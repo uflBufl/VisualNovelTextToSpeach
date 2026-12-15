@@ -12,8 +12,7 @@ from unittest.mock import Mock, patch
 
 from vntts.huggingface_assets import SnapshotSize
 from vntts.release_backends import POCKET_18M_MODEL
-from vntts.services.tts_engine import TTSConfigurationError
-from vntts.speech_catalog import (
+from vntts.speech.catalog import (
     CHATTERBOX_REPO,
     DEFAULT_FISH,
     DEFAULT_MOSS,
@@ -26,6 +25,7 @@ from vntts.speech_catalog import (
     speech_model_details,
     speech_model_throughput,
 )
+from vntts.speech.errors import TTSConfigurationError
 
 
 class SpeechCatalogTest(unittest.TestCase):
@@ -36,7 +36,7 @@ class SpeechCatalogTest(unittest.TestCase):
                 "-c",
                 "import sys\n"
                 "sys.modules['pynput'] = sys.modules['soundfile'] = None\n"
-                "import vntts.speech_catalog\n",
+                "import vntts.speech.catalog\n",
             ],
             check=True,
             capture_output=True,
@@ -51,12 +51,12 @@ class SpeechCatalogTest(unittest.TestCase):
         )
         self.enterContext(
             patch(
-                "vntts.speech_catalog.get_local_data_directory", return_value=self.local
+                "vntts.speech.catalog.get_local_data_directory", return_value=self.local
             )
         )
         self.enterContext(
             patch(
-                "vntts.speech_catalog.packaged_speech_backend_available",
+                "vntts.speech.catalog.packaged_speech_backend_available",
                 return_value=True,
             )
         )
@@ -84,7 +84,7 @@ class SpeechCatalogTest(unittest.TestCase):
         settings.speech_backend = settings.offline_speech_backend = "pocket-tts"
         self.assertIsNone(speech_catalog_entries(settings)["pocket-tts"][1])
         with patch(
-            "vntts.speech_catalog.packaged_speech_backend_available",
+            "vntts.speech.catalog.packaged_speech_backend_available",
             side_effect=lambda backend: backend == "pocket-tts",
         ):
             self.assertEqual(
@@ -152,11 +152,13 @@ class SpeechCatalogTest(unittest.TestCase):
             self.assertIsNone(speech_model_throughput("moss-tts", "custom/model"))
 
     def test_zonos_ready_requires_runtime_and_verified_local_files(self):
-        from vntts.speech_catalog import _record_path
+        from vntts.speech.catalog import _record_path
         from vntts.zonos_model import MODEL_REPO
 
         with (
-            patch("vntts.speech_worker.resolve_speech_runtime_paths") as runtime,
+            patch(
+                "vntts.speech.worker.runtime.resolve_speech_runtime_paths"
+            ) as runtime,
             patch(
                 "vntts.zonos_model.zonos_files_match_record", return_value=True
             ) as matches,
@@ -178,7 +180,7 @@ class SpeechCatalogTest(unittest.TestCase):
         with (
             patch("vntts.runtime_installation.ensure_speech_runtime") as runtime,
             patch("vntts.zonos_model.zonos_model_files") as files,
-            patch("vntts.speech_catalog.configured_speech_ready", return_value=True),
+            patch("vntts.speech.catalog.configured_speech_ready", return_value=True),
         ):
             prepare_configured_speech("zonos3-mini", None, cancelled, progress)
             self.assertEqual(runtime.call_args.args, ("zonos3-mini",))
@@ -203,13 +205,13 @@ class SpeechCatalogTest(unittest.TestCase):
                 self.assertIsNone(details.memory)
 
     def test_memory_estimates_are_specific_to_the_runtime(self):
-        with patch("vntts.speech_catalog.sys", SimpleNamespace(platform="darwin")):
+        with patch("vntts.speech.catalog.sys", SimpleNamespace(platform="darwin")):
             memory = speech_model_details("qwen-tts", None).memory
             assert memory is not None
             self.assertEqual(memory.pool, "unified memory")
         with (
-            patch("vntts.speech_catalog.sys", SimpleNamespace(platform="win32")),
-            patch("vntts.speech_catalog.moss_cpp_requested", return_value=True),
+            patch("vntts.speech.catalog.sys", SimpleNamespace(platform="win32")),
+            patch("vntts.speech.catalog.moss_cpp_requested", return_value=True),
         ):
             memory = speech_model_details("qwen-tts", None).memory
             assert memory is not None
@@ -222,9 +224,9 @@ class SpeechCatalogTest(unittest.TestCase):
             "model", {"audio_tokenizer_pretrained_name_or_path": str(codec)}
         )
         with (
-            patch("vntts.speech_catalog.moss_cpp_requested", return_value=False),
-            patch("vntts.speech_worker.resolve_speech_runtime_paths"),
-            patch("vntts.speech_catalog._prepare_remote") as download,
+            patch("vntts.speech.catalog.moss_cpp_requested", return_value=False),
+            patch("vntts.speech.worker.runtime.resolve_speech_runtime_paths"),
+            patch("vntts.speech.catalog._prepare_remote") as download,
         ):
             self.assertTrue(configured_speech_ready("moss-tts", str(model)))
             (codec / "model.safetensors").unlink()
@@ -237,14 +239,14 @@ class SpeechCatalogTest(unittest.TestCase):
             json.dumps({"weight_map": {"weight": "missing.safetensors"}})
         )
         with (
-            patch("vntts.speech_catalog.moss_cpp_requested", return_value=False),
-            patch("vntts.speech_worker.resolve_speech_runtime_paths"),
+            patch("vntts.speech.catalog.moss_cpp_requested", return_value=False),
+            patch("vntts.speech.worker.runtime.resolve_speech_runtime_paths"),
         ):
             self.assertFalse(configured_speech_ready("moss-tts", str(model)))
         with (
-            patch("vntts.speech_catalog.moss_cpp_requested", return_value=False),
+            patch("vntts.speech.catalog.moss_cpp_requested", return_value=False),
             patch(
-                "vntts.speech_worker.resolve_speech_runtime_paths",
+                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                 side_effect=TTSConfigurationError("missing runtime"),
             ),
         ):
@@ -256,12 +258,12 @@ class SpeechCatalogTest(unittest.TestCase):
         )
         cancel, progress = Event(), Mock()
         with (
-            patch("vntts.speech_catalog.moss_cpp_requested", return_value=False),
+            patch("vntts.speech.catalog.moss_cpp_requested", return_value=False),
             patch("vntts.runtime_installation.ensure_speech_runtime"),
             patch(
-                "vntts.speech_catalog._prepare_remote", return_value=model
+                "vntts.speech.catalog._prepare_remote", return_value=model
             ) as download,
-            patch("vntts.speech_catalog.configured_speech_ready", return_value=True),
+            patch("vntts.speech.catalog.configured_speech_ready", return_value=True),
         ):
             prepare_configured_speech("moss-tts", DEFAULT_MOSS, cancel, progress)
             self.assertEqual(
@@ -271,12 +273,12 @@ class SpeechCatalogTest(unittest.TestCase):
 
     def test_chatterbox_install_requires_existing_runtime_before_downloading(self):
         with (
-            patch("vntts.speech_catalog.uses_chatterbox_mlx", return_value=False),
+            patch("vntts.speech.catalog.uses_chatterbox_mlx", return_value=False),
             patch(
-                "vntts.speech_worker.resolve_speech_runtime_paths",
+                "vntts.speech.worker.runtime.resolve_speech_runtime_paths",
                 side_effect=TTSConfigurationError("Install the locked runtime"),
             ),
-            patch("vntts.speech_catalog._prepare_remote") as download,
+            patch("vntts.speech.catalog._prepare_remote") as download,
         ):
             with self.assertRaisesRegex(TTSConfigurationError, "locked runtime"):
                 prepare_configured_speech("chatterbox-nano", None, Event(), Mock())
@@ -285,7 +287,7 @@ class SpeechCatalogTest(unittest.TestCase):
     def test_chatterbox_cached_files_are_complete_pinned_and_found_in_existing_cache(
         self,
     ):
-        from vntts.speech_catalog import PINNED_FILES, PINNED_REVISIONS
+        from vntts.speech.catalog import PINNED_FILES, PINNED_REVISIONS
 
         expected = {
             name: 7
@@ -304,15 +306,15 @@ class SpeechCatalogTest(unittest.TestCase):
         with (
             patch("vntts.pocket_model.cache_roots", return_value=(cache,)),
             patch.dict(
-                "vntts.speech_catalog.PINNED_FILES", {CHATTERBOX_REPO: expected}
+                "vntts.speech.catalog.PINNED_FILES", {CHATTERBOX_REPO: expected}
             ),
             patch(
-                "vntts.speech_catalog.CHATTERBOX_CONDITIONALS_SHA256",
+                "vntts.speech.catalog.CHATTERBOX_CONDITIONALS_SHA256",
                 hashlib.sha256(b"present").hexdigest(),
             ),
-            patch("vntts.speech_worker.resolve_speech_runtime_paths"),
+            patch("vntts.speech.worker.runtime.resolve_speech_runtime_paths"),
             patch(
-                "vntts.speech_catalog.inspect_snapshot",
+                "vntts.speech.catalog.inspect_snapshot",
                 side_effect=AssertionError("No metadata requests"),
             ),
         ):
@@ -325,13 +327,13 @@ class SpeechCatalogTest(unittest.TestCase):
     def test_chatterbox_apple_setup_prepares_runtime_and_reuses_cached_weights(self):
         cancel, progress = Event(), Mock()
         with (
-            patch("vntts.speech_catalog.uses_chatterbox_mlx", return_value=True),
+            patch("vntts.speech.catalog.uses_chatterbox_mlx", return_value=True),
             patch("vntts.runtime_installation.ensure_speech_runtime") as prepare,
             patch(
-                "vntts.speech_catalog.cached_chatterbox_model", return_value=self.local
+                "vntts.speech.catalog.cached_chatterbox_model", return_value=self.local
             ),
-            patch("vntts.speech_catalog._prepare_remote") as download,
-            patch("vntts.speech_catalog.configured_speech_ready", return_value=True),
+            patch("vntts.speech.catalog._prepare_remote") as download,
+            patch("vntts.speech.catalog.configured_speech_ready", return_value=True),
         ):
             prepare_configured_speech("chatterbox-nano", None, cancel, progress)
             self.assertEqual(prepare.call_args.args, ("chatterbox-nano",))
@@ -339,13 +341,13 @@ class SpeechCatalogTest(unittest.TestCase):
             download.assert_not_called()
 
     def test_chatterbox_download_size_and_progress_exclude_unused_vocoder(self):
-        from vntts.speech_catalog import _prepare_remote
+        from vntts.speech.catalog import _prepare_remote
 
         with (
-            patch("vntts.speech_catalog.inspect_snapshot") as inspect,
+            patch("vntts.speech.catalog.inspect_snapshot") as inspect,
             patch("vntts.model_download_worker.download_model_snapshot") as download,
             patch(
-                "vntts.speech_catalog.cached_chatterbox_model", return_value=self.local
+                "vntts.speech.catalog.cached_chatterbox_model", return_value=self.local
             ),
         ):
             self.assertEqual(
@@ -388,7 +390,7 @@ class SpeechCatalogTest(unittest.TestCase):
             self.assertIsNone(speech_model_throughput("chatterbox-nano", None))
 
     def test_fish_checks_metadata_with_the_same_login_as_other_hub_models(self):
-        from vntts.speech_catalog import _prepare_remote
+        from vntts.speech.catalog import _prepare_remote
 
         for source in (DEFAULT_FISH, "example/new-model"):
             with (
@@ -399,14 +401,14 @@ class SpeechCatalogTest(unittest.TestCase):
                 ),
                 patch("huggingface_hub.HfApi") as api,
                 patch(
-                    "vntts.speech_catalog.inspect_snapshot",
+                    "vntts.speech.catalog.inspect_snapshot",
                     return_value=SnapshotSize("a" * 40, 8, 0, 8, 1, 0),
                 ) as inspect,
                 patch(
                     "vntts.model_download_worker.download_model_snapshot"
                 ) as download,
                 patch(
-                    "vntts.speech_catalog.cached_remote_model", return_value=self.local
+                    "vntts.speech.catalog.cached_remote_model", return_value=self.local
                 ),
             ):
                 api.return_value.model_info.return_value.sha = "a" * 40
@@ -454,9 +456,9 @@ class SpeechCatalogTest(unittest.TestCase):
         server = native / "server.exe"
         server.write_bytes(b"server")
         with (
-            patch("vntts.speech_catalog.moss_cpp_requested", return_value=True),
+            patch("vntts.speech.catalog.moss_cpp_requested", return_value=True),
             patch(
-                "vntts.speech_catalog.moss_cpp_paths", return_value=(server, *weights)
+                "vntts.speech.catalog.moss_cpp_paths", return_value=(server, *weights)
             ),
             patch("vntts.moss_cpp_installation.installation_root", return_value=native),
         ):
@@ -471,14 +473,14 @@ class SpeechCatalogTest(unittest.TestCase):
         )
         (codec / "model.safetensors").write_bytes(b"codec")
         with (
-            patch("vntts.speech_catalog.moss_cpp_requested", return_value=False),
-            patch("vntts.speech_worker.resolve_speech_runtime_paths"),
+            patch("vntts.speech.catalog.moss_cpp_requested", return_value=False),
+            patch("vntts.speech.worker.runtime.resolve_speech_runtime_paths"),
         ):
             self.assertTrue(configured_speech_ready("moss-tts", str(model)))
 
     def test_coqui_remove_preserves_voice_cache_and_other_user_files(self):
         from vntts.model_assets import ModelAssetManager
-        from vntts.speech_catalog import DEFAULT_XTTS
+        from vntts.speech.catalog import DEFAULT_XTTS
 
         assets = ModelAssetManager(storage_root=self.local / "models")
         directory = assets.model_path(DEFAULT_XTTS)
@@ -492,7 +494,7 @@ class SpeechCatalogTest(unittest.TestCase):
         voice.write_bytes(b"user voice")
         user_file = directory / "notes.txt"
         user_file.write_text("keep")
-        with patch("vntts.speech_catalog.ModelAssetManager", return_value=assets):
+        with patch("vntts.speech.catalog.ModelAssetManager", return_value=assets):
             self.assertTrue(configured_speech_removable("coqui-xtts"))
             remove_configured_speech("coqui-xtts")
         self.assertTrue(voice.is_file())
@@ -501,7 +503,7 @@ class SpeechCatalogTest(unittest.TestCase):
         self.assertFalse((directory / "model.pth.part").exists())
 
     def test_remote_removal_display_uses_cheap_eligibility(self):
-        from vntts.speech_catalog import PINNED_REVISIONS
+        from vntts.speech.catalog import PINNED_REVISIONS
 
         with (
             patch(
@@ -530,7 +532,7 @@ class SpeechCatalogTest(unittest.TestCase):
         server = native / "server.exe"
         server.write_bytes(b"server")
         with (
-            patch("vntts.speech_catalog.moss_cpp_requested", return_value=True),
+            patch("vntts.speech.catalog.moss_cpp_requested", return_value=True),
             patch("vntts.moss_cpp_installation.installation_root", return_value=native),
         ):
             self.assertFalse(configured_speech_removable("moss-tts", str(weights[0])))
@@ -540,7 +542,7 @@ class SpeechCatalogTest(unittest.TestCase):
         self.assertFalse(any(path.exists() for path in weights))
 
     def test_previous_matching_pinned_snapshot_is_usable_without_app_metadata(self):
-        from vntts.speech_catalog import PINNED_REVISIONS, cached_remote_model
+        from vntts.speech.catalog import PINNED_REVISIONS, cached_remote_model
 
         shared = self.local / "shared-hub"
         snapshot = (
@@ -555,10 +557,10 @@ class SpeechCatalogTest(unittest.TestCase):
         with (
             patch("vntts.pocket_model.cache_roots", return_value=(shared,)),
             patch(
-                "vntts.speech_catalog.inspect_snapshot",
+                "vntts.speech.catalog.inspect_snapshot",
                 side_effect=FileNotFoundError("No old metadata"),
             ),
-            patch("vntts.speech_catalog.PINNED_FILES", expected),
+            patch("vntts.speech.catalog.PINNED_FILES", expected),
             patch("huggingface_hub.HfApi") as api,
         ):
             self.assertEqual(cached_remote_model(CHATTERBOX_REPO), snapshot)
@@ -567,16 +569,16 @@ class SpeechCatalogTest(unittest.TestCase):
             api.assert_not_called()
 
     def test_mlx_install_patterns_include_runtime_required_formats(self):
-        from vntts.speech_catalog import MODEL_PATTERNS
+        from vntts.speech.catalog import MODEL_PATTERNS
 
         for pattern in ("*.py", "*.tiktoken", "*.jsonl", "*.yaml", "*.npz", "*.pth"):
             self.assertIn(pattern, MODEL_PATTERNS)
 
     def test_cached_model_inspection_is_pinned_local_and_never_downloads(self):
-        from vntts.speech_catalog import PINNED_REVISIONS, cached_remote_model
+        from vntts.speech.catalog import PINNED_REVISIONS, cached_remote_model
 
         with patch(
-            "vntts.speech_catalog.inspect_snapshot",
+            "vntts.speech.catalog.inspect_snapshot",
             return_value=SnapshotSize(PINNED_REVISIONS[CHATTERBOX_REPO], 1, 1, 0, 1, 1),
         ) as inspect:
             self.assertIsNotNone(cached_remote_model(CHATTERBOX_REPO))

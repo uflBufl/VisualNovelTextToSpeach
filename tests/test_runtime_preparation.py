@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 from vntts.runtime_ownership import RuntimeUse, read_record
 from vntts.runtime_preparation import RuntimePreparationCancelled, run_runtime_command
-from vntts.services.tts_engine import TTSConfigurationError, TTSSynthesisError
+from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
 
 
 class RuntimePreparationTest(unittest.TestCase):

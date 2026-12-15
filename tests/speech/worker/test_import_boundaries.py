@@ -1,0 +1,63 @@
+"""Verify speech startup outside the desktop test interpreter."""
+
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+from vntts.runtime_platform import RUNTIME_ENVIRONMENT_VARIABLES
+from vntts.speech.worker.registry import _BACKEND_CLASSES, _REQUIRED_MODULES
+
+
+class WorkerImportTest(unittest.TestCase):
+    def test_isolated_backends_have_matching_paths_and_requirements(self):
+        self.assertEqual(_BACKEND_CLASSES.keys(), RUNTIME_ENVIRONMENT_VARIABLES.keys())
+        self.assertEqual(_BACKEND_CLASSES.keys(), _REQUIRED_MODULES.keys())
+
+    def test_settings_and_runtime_lookup_need_only_the_standard_library(self):
+        self.run_probe(
+            """
+from vntts.speech.profiles import validate_speed
+from vntts.speech.worker.runtime import resolve_speech_runtime_paths
+from vntts.speech.errors import TTSConfigurationError
+
+assert validate_speed(1) == 1
+try:
+    resolve_speech_runtime_paths("unknown")
+except TTSConfigurationError:
+    pass
+else:
+    raise AssertionError("Unexpected isolated backend")
+""",
+            "-S",
+        )
+
+    def test_host_and_model_process_do_not_import_each_other(self):
+        for module, excluded in (("factories", "server"), ("server", "client")):
+            with self.subTest(module=module):
+                self.run_probe(
+                    f"""
+import vntts.speech.worker.{module}
+for name in ("vntts.speech.worker.{excluded}", "PySide6", "torch", "mlx"):
+    if name in sys.modules:
+        raise AssertionError(f"Unexpected import of {{name}}")
+"""
+                )
+
+    def run_probe(self, body, *flags):
+        root = Path(__file__).resolve().parents[3]
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                *flags,
+                "-c",
+                "import sys; sys.path.insert(0, sys.argv[1])\n" + body,
+                str(root),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

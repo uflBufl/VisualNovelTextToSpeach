@@ -21,7 +21,7 @@ def pocket_model_readiness(ready: bool) -> Iterator[Mock]:
             "pregeneration_audition",
             "pregeneration_ui",
             "pregeneration_voices",
-            "speech_presentation",
+            "speech.presentation",
         ):
             stack.enter_context(patch(f"vntts.{module}.pocket_model_ready", capability))
         yield capability

@@ -47,7 +47,7 @@ from vntts.pregeneration_failures import (
     load_preparation_failure_audio,
 )
 from vntts.pregeneration_queue import PregenerationInput
-from vntts.synthesis import SynthesisCompletion
+from vntts.speech.synthesis import SynthesisCompletion
 
 
 def _inputs(root, extra=()):

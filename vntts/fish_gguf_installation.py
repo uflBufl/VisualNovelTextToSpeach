@@ -35,7 +35,7 @@ from vntts.runtime_preparation import (
     check_runtime_cancelled,
     run_runtime_command,
 )
-from vntts.services.tts_engine import TTSConfigurationError
+from vntts.speech.errors import TTSConfigurationError
 
 RELEASE = f"https://github.com/0xShug0/audio.cpp/releases/download/v{GGUF_VERSION}/"
 ARCHIVES = {

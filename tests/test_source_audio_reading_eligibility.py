@@ -23,7 +23,7 @@ from vntts.generated_audio import (
 from vntts.ocr.result import OCRResult
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 from vntts.settings import AppSettings
-from vntts.speech_backend_contract import SpeechBackendCapabilities
+from vntts.speech.contracts import SpeechBackendCapabilities
 
 
 def story_line(line_id, text="Huh?", *, chapter=None, speaker="Ada", full=False):

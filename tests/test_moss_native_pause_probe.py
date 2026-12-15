@@ -17,7 +17,7 @@ from tests.pregeneration_fixtures import clean_wav_bytes
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
 from vntts.authoring.speech_quality import SpeechSilenceSpan
 from vntts.settings import AppSettings
-from vntts.synthesis import SynthesisCompletion
+from vntts.speech.synthesis import SynthesisCompletion
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry, VoiceManifestError
 

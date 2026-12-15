@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from vntts.generated_audio import GeneratedAudioFallbackBackend
 from vntts.settings import AppSettings
-from vntts.speech_presentation import (
+from vntts.speech.presentation import (
     compact_runtime_label,
     engine_model_label,
     narrator_voice_label,

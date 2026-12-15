@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from tests.speech_worker_fixtures import FakeProcess
+from tests.speech.worker.process_fixtures import FakeProcess
 from vntts.huggingface_assets import AssetProgress
 from vntts.model_activity import (
     begin_model_activity,
@@ -15,16 +15,16 @@ from vntts.model_activity import (
     model_activities,
 )
 from vntts.qwen_backend import QwenTTSVoiceRouterBackend
-from vntts.speech_backend import TTSConfigurationError, TTSSynthesisError
-from vntts.speech_worker import (
-    IsolatedSpeechBackend,
+from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
+from vntts.speech.worker.bootstrap import write_frame
+from vntts.speech.worker.client import IsolatedSpeechBackend
+from vntts.speech.worker.protocol import (
     _asset_progress_document,
     _asset_progress_value,
     _read_frame,
     _serialize_registry,
-    _write_frame,
-    worker_main,
 )
+from vntts.speech.worker.server import worker_main
 from vntts.voices import CharacterVoiceRegistry
 
 
@@ -90,7 +90,7 @@ class ModelActivityTests(unittest.TestCase):
     def test_worker_emits_typed_transfer_before_health(self):
         registry = CharacterVoiceRegistry()
         incoming, outgoing = BytesIO(), BytesIO()
-        _write_frame(
+        write_frame(
             incoming,
             {
                 "type": "initialize",
@@ -136,14 +136,14 @@ class ModelActivityTests(unittest.TestCase):
                 root = Path(directory).resolve()
                 process = FakeProcess(None)
                 if ending != "legacy":
-                    _write_frame(process.stdout, _asset_progress_document(transfer))
-                    _write_frame(process.stdout, _asset_progress_document(loading))
+                    write_frame(process.stdout, _asset_progress_document(transfer))
+                    write_frame(process.stdout, _asset_progress_document(loading))
                 else:
-                    _write_frame(
+                    write_frame(
                         process.stdout,
                         {"type": "asset_progress", "message": "Legacy model loading"},
                     )
-                _write_frame(
+                write_frame(
                     process.stdout,
                     {"type": "fatal", "error": "broken model"}
                     if ending == "failure"

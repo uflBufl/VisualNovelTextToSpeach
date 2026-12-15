@@ -36,7 +36,7 @@ from vntts.generated_audio import (
     GeneratedAudioLibrary,
     LiveFallbackRoute,
 )
-from vntts.speech_backend import SpeechBackendCapabilities
+from vntts.speech.contracts import SpeechBackendCapabilities
 
 
 class ReviewedRejectionFallbackTests(unittest.TestCase):

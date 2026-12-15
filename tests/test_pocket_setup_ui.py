@@ -26,7 +26,7 @@ from vntts.model_download_ui import (  # noqa: E402
     ModelSetup,
 )
 from vntts.pocket_setup_ui import HubSignInPanel  # noqa: E402
-from vntts.services.tts_engine import TTSConfigurationError  # noqa: E402
+from vntts.speech.errors import TTSConfigurationError  # noqa: E402
 
 
 class PocketCloningPanelTest(unittest.TestCase):

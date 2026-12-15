@@ -184,8 +184,8 @@ def _render(
 
     pcm: object
     if mode == "moss":
-        from vntts.speech_worker import create_moss_delay_worker_backend
-        from vntts.synthesis import SynthesisCachePolicy, SynthesisRequest
+        from vntts.speech.synthesis import SynthesisCachePolicy, SynthesisRequest
+        from vntts.speech.worker.factories import create_moss_delay_worker_backend
         from vntts.voices import CharacterVoiceRegistry
 
         variant = json.loads(
@@ -221,7 +221,7 @@ def _render(
     else:
         import torch
 
-        from vntts.services.tts_engine import TTSEngine
+        from vntts.speech.engine import TTSEngine
 
         if not torch.cuda.is_available():
             raise RuntimeError("XTTS CUDA is unavailable")

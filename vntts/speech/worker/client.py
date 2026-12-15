@@ -1,27 +1,20 @@
-"""Isolated speech-model workers with typed framed PCM streaming."""
+"""Own a speech process and stream its synthesis results to the host."""
 
 from __future__ import annotations
 
 import errno
-import importlib
-import json
 import logging
 import math
-import os
-import platform
 import queue
 import subprocess
 import sys
 import threading
-import traceback
 import uuid
 from collections import deque
-from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeout
-from contextlib import contextmanager, redirect_stdout
 from dataclasses import dataclass, field
-from io import BytesIO
 from itertools import chain
 from pathlib import Path
 from time import monotonic
@@ -30,6 +23,7 @@ from typing import TYPE_CHECKING, Protocol, TypeAlias, TypeGuard, cast
 import numpy as np
 from numpy.typing import NDArray
 
+from vntts import runtime_platform
 from vntts.audio.observer import playback_preparation_context
 from vntts.audio.output import (
     AudioOutput,
@@ -49,66 +43,31 @@ from vntts.audio.playback import (
     outcome_for_prepared,
 )
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
-from vntts.fish_backend import FISH_NARRATOR, FishTTSVoiceRouterBackend
+from vntts.fish_backend import FISH_NARRATOR
 from vntts.fish_batch import FISH_MAX_BATCH_SIZE
-from vntts.fish_context import validate_fish_instruction
 from vntts.fish_model import (
-    fish_gguf_requested,
     fish_model_bits,
     fish_model_identity,
     fish_runtime_source,
 )
 from vntts.huggingface_assets import AssetProgress
-from vntts.json_types import is_json_object
 from vntts.model_activity import ModelActivity, begin_model_activity
-from vntts.moss_delay_backend import MossTTSDelayVoiceRouterBackend
-from vntts.qwen_backend import QWEN_CUDA_MODEL, QWEN_MODEL, QwenTTSVoiceRouterBackend
-from vntts.runtime_paths import (
-    RUNTIME_ENVIRONMENT_VARIABLES,
-    get_bundle_root,
-    is_bundled_path,
-    resolve_speech_runtime_root,
-)
-from vntts.runtime_platform import runtime_project_name, uses_chatterbox_mlx
+from vntts.runtime_paths import get_bundle_root, source_root
 from vntts.runtime_preparation import Cancellation, check_runtime_cancelled
-from vntts.services.tts_engine import (
-    SpeechRuntimeError,
-    TTSInputError,
-    is_fatal_cuda_message,
-)
-from vntts.speaker_announcements import MOSS_ANNOUNCEMENT_INSTRUCTION, announcement_cue
-from vntts.speech_backend import (
-    ChatterboxNanoVoiceRouterBackend,
-    MossTTSVoiceRouterBackend,
-    PocketTTSVoiceRouterBackend,
-    TTSConfigurationError,
-    TTSSynthesisError,
+from vntts.speaker_announcements import announcement_cue
+from vntts.speech.backends import (
     pocket_voice_reference_identifier,
     resolve_pocket_voice_source,
-    validate_speed,
-    validate_volume,
 )
-from vntts.speech_backend_contract import SpeechBackendCapabilities
-from vntts.speech_worker_bootstrap import (
-    FRAME_LENGTH,
-    WritableBinaryStream,
-    cancellable_commands,
-    report_failure,
+from vntts.speech.contracts import SpeechBackendCapabilities
+from vntts.speech.errors import (
+    SpeechRuntimeError,
+    TTSConfigurationError,
+    TTSInputError,
+    TTSSynthesisError,
 )
-from vntts.speech_worker_bootstrap import (
-    write_frame as _write_frame,
-)
-from vntts.speech_worker_messages import (
-    FrameDocument,
-    RegistryDocument,
-    RemotePreparedSpeech,
-    SynthesisDiagnosticsDocument,
-    SynthesisLimitsDocument,
-    SynthesisResultDocument,
-    SynthesisTimingDocument,
-    VoiceDocument,
-)
-from vntts.synthesis import (
+from vntts.speech.profiles import validate_speed, validate_volume
+from vntts.speech.synthesis import (
     SynthesisCachePolicy,
     SynthesisChunk,
     SynthesisChunkStream,
@@ -119,124 +78,52 @@ from vntts.synthesis import (
     SynthesisResult,
     SynthesisTiming,
 )
+from vntts.speech.worker import runtime as worker_runtime
+from vntts.speech.worker.bootstrap import (
+    WritableBinaryStream,
+    write_frame,
+)
+from vntts.speech.worker.messages import (
+    FrameDocument,
+    RemotePreparedSpeech,
+)
+from vntts.speech.worker.protocol import (
+    WorkerFrame,
+    WorkerOptions,
+    _asset_progress_value,
+    _chunk_shape,
+    _read_frame,
+    _ReadableBinaryStream,
+    _required_float,
+    _required_integer,
+    _required_text,
+    _result_document_value,
+    _result_from_document,
+    _serialize_registry,
+    _speech_instruction,
+)
+from vntts.speech.worker.registry import _CAPABILITIES
+from vntts.speech.worker.runtime import _validate_worker_runtime, _worker_bootstrap
 from vntts.voices import (
     ZONOS_AUTO_SPEAKER,
     CharacterVoice,
     CharacterVoiceRegistry,
     normalize_character_name,
-    synthesis_character,
 )
-from vntts.zonos_backend import ZONOS_MODEL_IDENTITY, ZonosTTSVoiceRouterBackend
+from vntts.zonos_backend import ZONOS_MODEL_IDENTITY
 
-if TYPE_CHECKING:
-    from vntts import chatterbox_mlx_host
-    from vntts.fish_gguf_backend import FishGgufVoiceRouterBackend
-    from vntts.moss_cpp_backend import MossCppVoiceRouterBackend
-    from vntts.runtime_ownership import RuntimeUse
-    from vntts.speech_backend_contract import SpeechBackend
-
-
-def _worker_bootstrap(backend: str) -> str:
-    module = (
-        "vntts.chatterbox_mlx_worker"
-        if backend == "chatterbox-nano" and uses_chatterbox_mlx()
-        else "vntts.speech_worker_bootstrap"
-    )
-    return (
-        "import sys;"
-        "source=sys.argv.pop(1);"
-        "source and sys.path.insert(0,source);"
-        f"from {module} import main;"
-        "raise SystemExit(main())"
-    )
-
-
-_COMMON_REQUIRED_MODULES = (
-    "numpy",
-    "scipy",
-    "platformdirs",
-    "vntts_artifacts",
-    "durable_file",
-)
-_REQUIRED_MODULES = {
-    "pocket-tts": _COMMON_REQUIRED_MODULES
-    + ("pocket_tts", "torch", "safetensors", "tokenizers"),
-    "chatterbox-nano": _COMMON_REQUIRED_MODULES
-    + (
-        "chatterbox",
-        "torch",
-        "torchaudio",
-        "transformers",
-        "tokenizers",
-        "safetensors",
-    ),
-    "moss-tts": _COMMON_REQUIRED_MODULES
-    + (
-        "mlx.core",
-        "mlx_audio",
-        "transformers",
-        "tokenizers",
-        "safetensors",
-    ),
-    "qwen-tts": _COMMON_REQUIRED_MODULES
-    + (
-        ("soundfile", "qwen_tts", "torch", "torchaudio")
-        if sys.platform == "win32"
-        else ("mlx.core", "mlx_audio", "transformers", "tokenizers", "safetensors")
-    ),
-    "fish-s2-pro": _COMMON_REQUIRED_MODULES
-    + (
-        "mlx.core",
-        "mlx_audio.tts.models.fish_qwen3_omni",
-        "transformers",
-        "tokenizers",
-        "safetensors",
-    ),
-    "zonos3-mini": _COMMON_REQUIRED_MODULES
-    + (
-        "mlx.core",
-        "torch",
-        "zonos3",
-        "zonos3_mlx",
-        "gguf",
-        "zyphra_textnorm",
-        "soundfile",
-    ),
-    "moss-tts-delay": _COMMON_REQUIRED_MODULES
-    + ("torch", "transformers", "tokenizers", "safetensors"),
-}
-_BACKEND_CLASSES: dict[
-    str, type[SpeechBackend] | type[MossTTSDelayVoiceRouterBackend]
-] = {
-    "pocket-tts": PocketTTSVoiceRouterBackend,
-    "chatterbox-nano": ChatterboxNanoVoiceRouterBackend,
-    "moss-tts": MossTTSVoiceRouterBackend,
-    "qwen-tts": QwenTTSVoiceRouterBackend,
-    "fish-s2-pro": FishTTSVoiceRouterBackend,
-    "zonos3-mini": ZonosTTSVoiceRouterBackend,
-    "moss-tts-delay": MossTTSDelayVoiceRouterBackend,
-}
-_CAPABILITIES = {
-    name: backend.capabilities for name, backend in _BACKEND_CLASSES.items()
-}
-
-WorkerFrame: TypeAlias = tuple[FrameDocument, bytes]
-
-
-WorkerOptions: TypeAlias = dict[str, object]
-RuntimePaths: TypeAlias = tuple[Path, Path, Path]
 ProcessFactory: TypeAlias = Callable[..., object]
 PlaybackGuard: TypeAlias = Callable[[], bool] | None
 WarmupProgress: TypeAlias = Callable[[int, int, str], None]
 StartupProgress: TypeAlias = Callable[[str], None] | None
 
+if TYPE_CHECKING:
+    from vntts import chatterbox_mlx_host
+    from vntts.runtime_ownership import RuntimeUse
+
 
 class FatalSpeechWorkerError(TTSSynthesisError):
     """The worker cannot safely accept another synthesis request."""
-
-
-class _ReadableBinaryStream(Protocol):
-    def read(self, size: int = -1) -> bytes: ...
 
 
 class _LineReadableBinaryStream(Protocol):
@@ -262,272 +149,6 @@ class WorkerProcess(_ProcessControls, Protocol):
 WorkerMessage: TypeAlias = tuple[WorkerProcess, FrameDocument, bytes]
 
 
-class _RetainedBackend(Protocol):
-    @property
-    def process(self) -> _ProcessControls | None: ...
-
-    registry: CharacterVoiceRegistry
-    narrator_reference: str | Path | None
-    startup_cancellation: Cancellation
-    startup_progress: StartupProgress
-
-    def shutdown(self) -> None: ...
-
-    def set_volume(self, volume: object) -> None: ...
-
-
-class _WorkerBackend(Protocol):
-    registry: CharacterVoiceRegistry
-    narrator_reference: str | Path | None
-    sample_rate: int
-
-    def render(self, request: SynthesisRequest) -> SynthesisChunkStream: ...
-
-    def prime(self, voice: str) -> bool: ...
-
-    def set_live_mode_active(self, active: bool) -> bool: ...
-
-
-WorkerBackendFactory: TypeAlias = Callable[..., object]
-
-
-def _is_document(value: object) -> TypeGuard[FrameDocument]:
-    return is_json_object(value)
-
-
-def _required_text(document: Mapping[str, object], field: str) -> str:
-    value = document[field]
-    if not isinstance(value, str):
-        raise TTSConfigurationError(f"Speech worker {field} must be text")
-    return value
-
-
-def _speech_instruction(backend: str, value: object) -> str | None:
-    if backend == "moss-tts" and value == MOSS_ANNOUNCEMENT_INSTRUCTION:
-        return MOSS_ANNOUNCEMENT_INSTRUCTION
-    if value is not None and backend != "fish-s2-pro":
-        raise TTSConfigurationError("Scene instructions require Fish S2 Pro")
-    try:
-        return validate_fish_instruction(value)
-    except ValueError as error:
-        raise TTSConfigurationError(str(error)) from error
-
-
-_ASSET_COUNTS = (
-    "completed_bytes",
-    "total_bytes",
-    "completed_files",
-    "total_files",
-    "reconstructed_bytes",
-    "percent",
-)
-
-
-def _asset_progress_document(event: AssetProgress) -> FrameDocument:
-    return {
-        "type": "asset_transfer",
-        "phase": event.phase,
-        "asset": event.asset,
-        **{name: getattr(event, name) for name in _ASSET_COUNTS},
-        "model_bytes": list(event.model_bytes)
-        if event.model_bytes is not None
-        else None,
-    }
-
-
-def _asset_progress_value(document: Mapping[str, object]) -> AssetProgress:
-    counts: list[int | None] = []
-    for name in _ASSET_COUNTS:
-        value = document.get(name)
-        if value is not None and (type(value) is not int or value < 0):
-            raise TTSConfigurationError(f"Speech worker {name} must be nonnegative")
-        counts.append(value)
-    model_bytes = document.get("model_bytes")
-    if model_bytes is not None and (
-        not isinstance(model_bytes, list)
-        or len(model_bytes) != 2
-        or any(type(value) is not int or value < 0 for value in model_bytes)
-    ):
-        raise TTSConfigurationError("Speech worker model_bytes is malformed")
-    return AssetProgress(
-        phase=_required_text(document, "phase"),
-        asset=_required_text(document, "asset"),
-        completed_bytes=counts[0],
-        total_bytes=counts[1],
-        completed_files=counts[2],
-        total_files=counts[3],
-        reconstructed_bytes=counts[4],
-        percent=counts[5],
-        model_bytes=(model_bytes[0], model_bytes[1])
-        if model_bytes is not None
-        else None,
-    )
-
-
-def _required_integer(document: Mapping[str, object], field: str) -> int:
-    value = document[field]
-    if not isinstance(value, int) or isinstance(value, bool):
-        raise TTSConfigurationError(f"Speech worker {field} must be an integer")
-    return value
-
-
-def _optional_seed(value: object) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
-
-
-def _is_cancellation(value: object) -> TypeGuard[Cancellation]:
-    return value is None or callable(value) or callable(getattr(value, "is_set", None))
-
-
-def _is_startup_progress(value: object) -> TypeGuard[StartupProgress]:
-    return value is None or callable(value)
-
-
-def _required_float(document: Mapping[str, object], field: str) -> float:
-    value = document[field]
-    if not isinstance(value, (int, float)) or isinstance(value, bool):
-        raise TTSConfigurationError(f"Speech worker {field} must be a number")
-    return float(value)
-
-
-def _chunk_shape(document: Mapping[str, object]) -> tuple[int, ...]:
-    value = document["shape"]
-    if not isinstance(value, list) or not all(
-        isinstance(item, int) and not isinstance(item, bool) for item in value
-    ):
-        raise TTSConfigurationError("Speech worker chunk shape is malformed")
-    return tuple(value)
-
-
-def _document_value(value: object, label: str) -> FrameDocument:
-    if not _is_document(value):
-        raise TTSConfigurationError(f"Speech worker {label} is malformed")
-    return value
-
-
-def _voice_document(value: object) -> VoiceDocument:
-    document = _document_value(value, "voice registry")
-    aliases = document.get("aliases", ())
-    references = document.get("references", ())
-    reference_root = document.get("reference_root")
-    if (
-        not isinstance(aliases, list)
-        or not all(isinstance(item, str) for item in aliases)
-        or not isinstance(references, list)
-        or not all(isinstance(item, str) for item in references)
-        or reference_root is not None
-        and not isinstance(reference_root, str)
-    ):
-        raise TTSConfigurationError("Speech worker voice registry is malformed")
-    return {
-        "character": _required_text(document, "character"),
-        "speaker": _required_text(document, "speaker"),
-        "aliases": aliases,
-        "references": references,
-        "reference_root": reference_root,
-        "reference_transcript": (
-            _required_text(document, "reference_transcript")
-            if document.get("reference_transcript") is not None
-            else None
-        ),
-    }
-
-
-def _registry_document(value: object) -> RegistryDocument:
-    document = _document_value(value, "voice registry")
-    voices = document.get("voices", ())
-    assignments = document.get("assignments", {})
-    if not isinstance(voices, list) or not _is_document(assignments):
-        raise TTSConfigurationError("Speech worker voice registry is malformed")
-    return {
-        "voices": [_voice_document(item) for item in voices],
-        "assignments": {
-            character: None if item is None else _voice_document(item)
-            for character, item in assignments.items()
-        },
-    }
-
-
-def _worker_options(value: object) -> WorkerOptions:
-    if value is None:
-        return {}
-    document = _document_value(value, "options")
-    return dict(document)
-
-
-def _result_document_value(value: object) -> SynthesisResultDocument:
-    document = _document_value(value, "render result")
-    limits = _document_value(document.get("limits"), "render result limits")
-    timing = _document_value(document.get("timing"), "render result timing")
-    diagnostics = _document_value(
-        document.get("diagnostics"), "render result diagnostics"
-    )
-    max_tokens = limits.get("max_tokens")
-    max_audio_seconds = limits.get("max_audio_seconds")
-    first_chunk_ms = timing.get("first_chunk_ms")
-    seed = diagnostics.get("seed")
-    if (
-        max_tokens is not None
-        and (not isinstance(max_tokens, int) or isinstance(max_tokens, bool))
-        or max_audio_seconds is not None
-        and not isinstance(max_audio_seconds, float)
-        or first_chunk_ms is not None
-        and not isinstance(first_chunk_ms, float)
-        or not isinstance(timing.get("total_ms"), float)
-        or seed is not None
-        and (not isinstance(seed, int) or isinstance(seed, bool))
-    ):
-        raise TTSConfigurationError("Speech worker render result is malformed")
-    try:
-        sample_rate = _required_integer(document, "sample_rate")
-        completion = _required_text(document, "completion")
-        total_ms = _required_float(timing, "total_ms")
-        backend = _required_text(diagnostics, "backend")
-        cache_source = _required_text(diagnostics, "cache_source")
-        generation_profile = _required_text(diagnostics, "generation_profile")
-        chunk_count = _required_integer(diagnostics, "chunk_count")
-        sample_count = _required_integer(diagnostics, "sample_count")
-    except KeyError as error:
-        raise TTSConfigurationError(
-            "Speech worker render result is malformed"
-        ) from error
-    return {
-        "sample_rate": sample_rate,
-        "completion": completion,
-        "limits": {
-            "max_tokens": max_tokens,
-            "max_audio_seconds": max_audio_seconds,
-        },
-        "timing": {"first_chunk_ms": first_chunk_ms, "total_ms": total_ms},
-        "diagnostics": {
-            "backend": backend,
-            "cache_source": cache_source,
-            "generation_profile": generation_profile,
-            "seed": seed,
-            "chunk_count": chunk_count,
-            "sample_count": sample_count,
-        },
-    }
-
-
-def _backend_factory(value: object) -> WorkerBackendFactory:
-    if not callable(value):
-        raise TTSConfigurationError("Speech worker backend factory is malformed")
-    return value
-
-
-def _is_worker_backend(value: object) -> TypeGuard[_WorkerBackend]:
-    return (
-        hasattr(value, "registry")
-        and hasattr(value, "narrator_reference")
-        and isinstance(sample_rate := getattr(value, "sample_rate", None), int)
-        and not isinstance(sample_rate, bool)
-        and callable(getattr(value, "render", None))
-        and callable(getattr(value, "prime", None))
-        and callable(getattr(value, "set_live_mode_active", None))
-    )
-
-
 def _has_process_controls(value: object) -> TypeGuard[_ProcessControls]:
     return all(
         callable(getattr(value, name, None))
@@ -551,731 +172,6 @@ def _is_worker_process(value: object) -> TypeGuard[WorkerProcess]:
         ):
             return False
     return True
-
-
-def _read_exact(stream: _ReadableBinaryStream, size: int) -> bytes | None:
-    chunks: list[bytes] = []
-    remaining = size
-    while remaining:
-        chunk = stream.read(remaining)
-        if not chunk:
-            return None
-        chunks.append(chunk)
-        remaining -= len(chunk)
-    return b"".join(chunks)
-
-
-def _read_frame(stream: _ReadableBinaryStream) -> WorkerFrame | None:
-    prefix = _read_exact(stream, FRAME_LENGTH.size)
-    if prefix is None:
-        return None
-    header_size = FRAME_LENGTH.unpack(prefix)[0]
-    if not 0 < header_size <= 1_000_000:
-        raise ValueError("Speech worker emitted an invalid frame header")
-    header_bytes = _read_exact(stream, header_size)
-    if header_bytes is None:
-        raise EOFError("Speech worker frame header was truncated")
-    document = json.loads(header_bytes.decode("utf-8"))
-    if not _is_document(document):
-        raise ValueError("Speech worker emitted an invalid frame header")
-    payload_size = document.pop("payload_bytes", 0)
-    if (
-        not isinstance(payload_size, int)
-        or isinstance(payload_size, bool)
-        or not 0 <= payload_size <= 512_000_000
-    ):
-        raise ValueError("Speech worker emitted an invalid payload size")
-    payload = _read_exact(stream, payload_size)
-    if payload is None:
-        raise EOFError("Speech worker frame payload was truncated")
-    return document, payload
-
-
-def _runtime_paths(
-    backend: str, runtime_directory: str | Path | None = None
-) -> RuntimePaths:
-    if backend not in _BACKEND_CLASSES:
-        raise TTSConfigurationError(f"Unsupported isolated backend: {backend!r}")
-    configured = RUNTIME_ENVIRONMENT_VARIABLES[backend]
-    folder = runtime_project_name(backend)
-    configured_root = runtime_directory or os.environ.get(configured, "")
-    root, bundle_root = resolve_speech_runtime_root(backend, configured_root)
-    if sys.platform == "win32":
-        interpreter = next(
-            (
-                candidate
-                for candidate in (root / "python.exe", root / "Scripts/python.exe")
-                if candidate.is_file()
-            ),
-            root / "python.exe",
-        )
-        site_packages_candidates = (root / "Lib/site-packages",)
-    else:
-        interpreter = root / "bin/python"
-        site_packages_candidates = tuple(
-            sorted((root / "lib").glob("python*/site-packages"))
-        )
-    site_packages = next(
-        (candidate for candidate in site_packages_candidates if candidate.is_dir()),
-        None,
-    )
-    if (
-        not interpreter.is_file()
-        or site_packages is None
-        or (
-            folder == "chatterbox-nano-mlx"
-            and site_packages.parent.name != "python3.12"
-        )
-        or sum(candidate.is_dir() for candidate in site_packages_candidates) != 1
-    ):
-        if bundle_root is not None:
-            remediation = "Reinstall the application from a complete release package."
-        else:
-            remediation = (
-                f"Run `uv sync --project backends/{folder}`, then restart the app."
-            )
-        raise TTSConfigurationError(
-            f"{backend} isolated runtime is unavailable at {root}. {remediation}"
-        )
-    if bundle_root is not None and not all(
-        is_bundled_path(path, bundle_root) for path in (interpreter, site_packages)
-    ):
-        raise TTSConfigurationError(
-            f"{backend} bundled runtime path leaves its owning directory"
-        )
-    return root, interpreter, site_packages.resolve()
-
-
-def resolve_speech_runtime_paths(
-    backend: str, runtime_directory: str | Path | None = None
-) -> RuntimePaths:
-    """Resolve one isolated backend runtime without starting its worker."""
-    return _runtime_paths(backend, runtime_directory)
-
-
-def probe_speech_runtime(
-    backend: str,
-    paths: RuntimePaths,
-    *,
-    cancellation: Cancellation = None,
-    runtime_use: RuntimeUse | None = None,
-) -> FrameDocument:
-    """Use the real worker import/provenance gate without loading model weights."""
-    from vntts.runtime_ownership import claim_runtime
-    from vntts.runtime_preparation import run_runtime_command
-
-    root, interpreter, site = paths
-    request = BytesIO()
-    _write_frame(
-        request,
-        {
-            "type": "runtime_probe",
-            "backend": backend,
-            "runtime_site": str(site),
-        },
-    )
-    bundle_root = get_bundle_root()
-    use: RuntimeUse | None = runtime_use or claim_runtime(backend, root)
-    try:
-        # Cache the imports during Models preparation for later playback.
-        # Bundled and externally managed runtimes must stay read-only.
-        bytecode_flags = [] if use is not None and bundle_root is None else ["-B"]
-        output = run_runtime_command(
-            [
-                str(interpreter),
-                "-I",
-                *bytecode_flags,
-                "-u",
-                "-c",
-                _worker_bootstrap(backend),
-                "" if bundle_root else str(Path(__file__).resolve().parents[1]),
-            ],
-            cancellation=cancellation,
-            input_bytes=request.getvalue(),
-            timeout=120,
-            runtime_use=use,
-        )
-    finally:
-        if runtime_use is None and use is not None:
-            use.close()
-    frame = _read_frame(BytesIO(output))
-    health: FrameDocument = frame[0] if frame else {}
-    if health.get("type") != "runtime_health":
-        raise TTSConfigurationError(
-            "Speech runtime verification failed; installation was not accepted."
-        )
-    _validate_worker_runtime(health, backend, paths)
-    return health
-
-
-def _validate_worker_runtime(
-    health: FrameDocument, backend: str, paths: RuntimePaths
-) -> None:
-    if health.get("backend") != backend:
-        raise SpeechRuntimeError(
-            "Speech runtime verification failed: unexpected backend."
-        )
-    root, interpreter, site = paths
-    for key, expected in (
-        ("interpreter", interpreter),
-        ("prefix", root),
-        ("runtime_site", site),
-    ):
-        reported = health.get(key)
-        if (
-            not isinstance(reported, str)
-            or not reported
-            or Path(reported).resolve() != expected.resolve()
-        ):
-            raise SpeechRuntimeError(
-                f"Speech runtime verification failed: unexpected {key}."
-            )
-
-
-def _serialize_voice(voice: CharacterVoice) -> VoiceDocument:
-    return {
-        "character": voice.character,
-        "speaker": voice.speaker,
-        "aliases": list(voice.aliases),
-        "references": [str(value) for value in voice.references],
-        "reference_transcript": voice.reference_transcript,
-        "reference_root": (
-            None if voice.reference_root is None else str(voice.reference_root)
-        ),
-    }
-
-
-def _serialize_registry(
-    registry: CharacterVoiceRegistry,
-    active_characters: tuple[str, ...] = (),
-) -> RegistryDocument:
-    # Live libraries may also contain unverified voices from audio-only engines.
-    # Run recognition in the host, never on every voice when the worker boots.
-    active: set[str] = set()
-    for character in active_characters:
-        key = normalize_character_name(synthesis_character(character))
-        voice = registry.assignments.get(key, registry.voices.get(key))
-        if voice is None:
-            voice = registry.assignments.get(
-                "narrator", registry.voices.get("narrator")
-            )
-        if voice is not None and voice.pending_subtitles is not None:
-            active.add(voice.character)
-
-    def serialize(voice: CharacterVoice) -> VoiceDocument:
-        document = _serialize_voice(voice)
-        if voice.character in active:
-            document["reference_transcript"] = voice.conditioning_transcript
-        return document
-
-    return {
-        "voices": [serialize(voice) for voice in registry.unique_voices()],
-        "assignments": {
-            character: None if voice is None else serialize(voice)
-            for character, voice in registry.assignments.items()
-        },
-    }
-
-
-def _voice_from_document(value: VoiceDocument) -> CharacterVoice:
-    references = tuple(
-        Path(item).expanduser().resolve() for item in value["references"]
-    )
-    reference_root = value["reference_root"]
-    return CharacterVoice(
-        character=value["character"],
-        speaker=value["speaker"],
-        aliases=tuple(value["aliases"]),
-        references=references,
-        reference_transcript=value["reference_transcript"],
-        reference_root=(
-            None
-            if reference_root is None
-            else Path(reference_root).expanduser().resolve()
-        ),
-    )
-
-
-def _registry_from_document(document: RegistryDocument) -> CharacterVoiceRegistry:
-    registry = CharacterVoiceRegistry(
-        [_voice_from_document(value) for value in document["voices"]]
-    )
-    registry.assignments = {
-        character: None if value is None else _voice_from_document(value)
-        for character, value in document["assignments"].items()
-    }
-    return registry
-
-
-def _result_document(result: SynthesisResult) -> SynthesisResultDocument:
-    return {
-        "sample_rate": result.sample_rate,
-        "completion": result.completion.value,
-        "limits": SynthesisLimitsDocument(
-            max_tokens=result.limits.max_tokens,
-            max_audio_seconds=result.limits.max_audio_seconds,
-        ),
-        "timing": SynthesisTimingDocument(
-            first_chunk_ms=result.timing.first_chunk_ms,
-            total_ms=result.timing.total_ms,
-        ),
-        "diagnostics": SynthesisDiagnosticsDocument(
-            backend=result.diagnostics.backend,
-            cache_source=result.diagnostics.cache_source,
-            generation_profile=result.diagnostics.generation_profile,
-            seed=result.diagnostics.seed,
-            chunk_count=result.diagnostics.chunk_count,
-            sample_count=result.diagnostics.sample_count,
-        ),
-    }
-
-
-def _synthesis_request_from_document(
-    document: FrameDocument, backend: str, cancellation: threading.Event | None = None
-) -> SynthesisRequest:
-    return SynthesisRequest(
-        voice=_required_text(document, "voice"),
-        text=_required_text(document, "text"),
-        seed=_optional_seed(document.get("seed")),
-        cancellation=cancellation,
-        generation_profile=_required_text(document, "generation_profile"),
-        cache_policy=SynthesisCachePolicy(_required_text(document, "cache_policy")),
-        instruction=_speech_instruction(backend, document.get("instruction")),
-    )
-
-
-def _result_from_document(
-    document: SynthesisResultDocument, chunks: Sequence[NDArray[np.float32]]
-) -> SynthesisResult:
-    pcm = (
-        np.concatenate(chunks, axis=0) if chunks else np.empty((0, 1), dtype=np.float32)
-    )
-    return SynthesisResult(
-        pcm=pcm,
-        sample_rate=document["sample_rate"],
-        completion=SynthesisCompletion(document["completion"]),
-        limits=SynthesisLimits(**document["limits"]),
-        timing=SynthesisTiming(**document["timing"]),
-        diagnostics=SynthesisDiagnostics(**document["diagnostics"]),
-    )
-
-
-def _module_health(
-    runtime_site: str | Path, names: Sequence[str]
-) -> dict[str, dict[str, str]]:
-    runtime_site = Path(runtime_site).resolve()
-    modules = {}
-    for name in names:
-        module = importlib.import_module(name)
-        module_file = getattr(module, "__file__", None)
-        if not isinstance(module_file, str):
-            raise TTSConfigurationError(
-                f"Isolated runtime loaded {name} without an import origin"
-            )
-        origin = Path(module_file).resolve()
-        try:
-            origin.relative_to(runtime_site)
-        except ValueError as error:
-            raise TTSConfigurationError(
-                f"Isolated runtime loaded {name} from outside its environment: {origin}"
-            ) from error
-        module_version = str(getattr(module, "__version__", "unknown"))
-        if name == "pocket_tts":
-            from vntts.pocket_model import verify_pocket_runtime_version
-
-            module_version = verify_pocket_runtime_version()
-        modules[name] = {"origin": str(origin), "version": module_version}
-    return modules
-
-
-def clear_voice_memory_caches(backend: object) -> None:
-    """Invalidate local voice state without stopping an active speech worker."""
-    for name in ("audio_cache", "voice_states", "prompt_audio_codes", "conditionals"):
-        clear = getattr(getattr(backend, name, None), "clear", None)
-        if callable(clear):
-            clear()
-
-
-def _backend_runtime_metadata(backend: object) -> FrameDocument:
-    device = str(getattr(backend, "device", "unknown"))
-    metadata: FrameDocument = {
-        "device": device,
-        "platform": platform.platform(),
-        "machine": platform.machine(),
-    }
-    mlx_module = getattr(backend, "_mlx", None)
-    if mlx_module is not None:
-        # Inspect the loaded worker's selection, not just GPU availability.
-        try:
-            selected = mlx_module.default_device()
-            if selected.type == mlx_module.cpu:
-                metadata["device"] = "cpu"
-                return metadata
-            if selected.type != mlx_module.gpu:
-                return metadata
-            metadata["device"] = "gpu"
-            if mlx_module.metal.is_available():
-                metadata["device"] = "metal"
-        except AttributeError, OSError, RuntimeError, TypeError, ValueError:
-            return metadata
-        try:
-            info = mlx_module.device_info(selected)
-            name = info.get("device_name") if isinstance(info, dict) else None
-            if isinstance(name, str) and name.strip():
-                metadata["accelerator"] = {"name": name.strip()}
-        except AttributeError, OSError, RuntimeError, TypeError, ValueError:
-            pass
-        return metadata
-    torch_module = getattr(backend, "torch", None)
-    if device != "cuda" or torch_module is None:
-        return metadata
-    accelerator: FrameDocument = {
-        "runtime": str(getattr(getattr(torch_module, "version", None), "cuda", None)),
-    }
-    try:
-        index = int(torch_module.cuda.current_device())
-        properties = torch_module.cuda.get_device_properties(index)
-        accelerator.update(
-            {
-                "device_index": index,
-                "name": str(properties.name),
-                "total_memory_bytes": int(properties.total_memory),
-                "capability": list(torch_module.cuda.get_device_capability(index)),
-            }
-        )
-    except AttributeError, RuntimeError, TypeError, ValueError:
-        accelerator["inspection"] = "unavailable"
-    metadata["accelerator"] = accelerator
-    return metadata
-
-
-@contextmanager
-def _observe_worker_preparation(
-    command: FrameDocument, output: WritableBinaryStream
-) -> Generator[None, None, None]:
-    if command.get("observe_preparation") is not True:
-        yield
-        return
-
-    def report(phase: str) -> None:
-        if phase not in {"preparing-voice", "generating-first-chunk"}:
-            return
-        _write_frame(
-            output,
-            {
-                "type": "preparation-phase",
-                "request_id": command.get("request_id"),
-                "phase": phase,
-            },
-        )
-
-    token = playback_preparation_context.set(report)
-    try:
-        yield
-    finally:
-        playback_preparation_context.reset(token)
-
-
-def _worker_commands(
-    stream: _ReadableBinaryStream, backend: str
-) -> Iterator[tuple[FrameDocument, threading.Event | None]]:
-    def read_command() -> FrameDocument | None:
-        frame = _read_frame(stream)
-        return frame[0] if frame is not None else None
-
-    if backend == "fish-s2-pro":
-        yield from cancellable_commands(read_command)
-    else:
-        while (command := read_command()) is not None:
-            yield command, None
-
-
-def worker_main(
-    *,
-    input_stream: _ReadableBinaryStream | None = None,
-    output_stream: WritableBinaryStream | None = None,
-    backend_classes: Mapping[str, object] | None = None,
-    required_modules: Mapping[str, Sequence[str]] | None = None,
-) -> int:
-    protocol_out = output_stream or sys.stdout.buffer
-    protocol_in = input_stream or sys.stdin.buffer
-    backend_classes = backend_classes or _BACKEND_CLASSES
-    required_modules = required_modules or _REQUIRED_MODULES
-    checking_runtime = False
-    try:
-        initialized = _read_frame(protocol_in)
-        if initialized is None:
-            return 2
-        document, _payload = initialized
-        if document.get("type") not in {"initialize", "runtime_probe"}:
-            raise TTSConfigurationError("Speech worker expected initialization")
-        backend_name = _required_text(document, "backend")
-        runtime_site = Path(_required_text(document, "runtime_site")).resolve()
-        trace_fish = (
-            backend_name == "fish-s2-pro" and document.get("fish_startup_trace") is True
-        )
-
-        def report_stage(stage: str) -> None:
-            _write_frame(protocol_out, {"type": "fish-startup", "stage": stage})
-
-        if trace_fish:
-            report_stage("launch")
-        checking_runtime = True
-        with redirect_stdout(sys.stderr):
-            modules = _module_health(runtime_site, required_modules[backend_name])
-            if trace_fish:
-                report_stage("imports")
-        checking_runtime = False
-        if document["type"] == "runtime_probe":
-            _write_frame(
-                protocol_out,
-                {
-                    "type": "runtime_health",
-                    "backend": backend_name,
-                    "interpreter": str(Path(sys.executable).resolve()),
-                    "prefix": str(Path(sys.prefix).resolve()),
-                    "runtime_site": str(runtime_site),
-                    "modules": modules,
-                },
-            )
-            return 0
-        registry_document = _registry_document(document["registry"])
-        registry = _registry_from_document(registry_document)
-        options = _worker_options(document.get("options"))
-        if trace_fish:
-            options["startup_stage"] = report_stage
-        asset_progress_lock = threading.Lock()
-        for key, value in tuple(options.items()):
-            if key.endswith("_directory") and value is not None:
-                if not isinstance(value, (str, Path)):
-                    raise TTSConfigurationError(
-                        f"Speech worker option {key} must be a path"
-                    )
-                options[key] = Path(value).expanduser().resolve()
-        if (
-            backend_name in {"moss-tts", "qwen-tts", "zonos3-mini", "fish-s2-pro"}
-            and document.get("asset_progress") is True
-        ):
-
-            def report_asset(message: str) -> None:
-                with asset_progress_lock:
-                    _write_frame(
-                        protocol_out, {"type": "asset_progress", "message": message}
-                    )
-
-            options["asset_progress"] = report_asset
-        if (
-            backend_name in {"qwen-tts", "zonos3-mini"}
-            and document.get("model_progress") is True
-        ):
-
-            def report_model(event: AssetProgress) -> None:
-                with asset_progress_lock:
-                    _write_frame(protocol_out, _asset_progress_document(event))
-
-            options["model_progress"] = report_model
-        with redirect_stdout(sys.stderr):
-            candidate = _backend_factory(backend_classes[backend_name])(
-                registry, **options
-            )
-        if not _is_worker_backend(candidate):
-            raise TTSConfigurationError("Speech worker backend is malformed")
-        backend = candidate
-        _write_frame(
-            protocol_out,
-            {
-                "type": "health",
-                "backend": backend_name,
-                "interpreter": str(Path(sys.executable).resolve()),
-                "prefix": str(Path(sys.prefix).resolve()),
-                "runtime_site": str(runtime_site),
-                "sample_rate": backend.sample_rate,
-                "modules": modules,
-                **_backend_runtime_metadata(backend),
-            },
-        )
-        for command, cancelled in _worker_commands(protocol_in, backend_name):
-            command_type = command.get("type")
-            if command_type == "shutdown":
-                return 0
-            request_id = command.get("request_id")
-            try:
-                next_registry = _registry_document(command["registry"])
-                backend.registry = _registry_from_document(next_registry)
-                narrator_reference = command.get("narrator_reference")
-                if narrator_reference is not None and not isinstance(
-                    narrator_reference, (str, Path)
-                ):
-                    raise TTSConfigurationError(
-                        "Speech worker narrator_reference must be text or a path"
-                    )
-                if (
-                    next_registry != registry_document
-                    or narrator_reference != backend.narrator_reference
-                ):
-                    clear_voice_memory_caches(backend)
-                registry_document = next_registry
-                backend.narrator_reference = narrator_reference
-                if command_type in {"render", "synthesis-key"}:
-                    request = _synthesis_request_from_document(
-                        command, backend_name, cancelled
-                    )
-                    if command_type == "synthesis-key":
-                        identity = getattr(backend, "synthesis_key", None)
-                        with redirect_stdout(sys.stderr):
-                            value = identity(request) if callable(identity) else None
-                        _write_frame(
-                            protocol_out,
-                            {
-                                "type": "synthesis-key",
-                                "request_id": request_id,
-                                "value": value,
-                            },
-                        )
-                        continue
-                    with (
-                        redirect_stdout(sys.stderr),
-                        _observe_worker_preparation(command, protocol_out),
-                    ):
-                        source = command.get("pocket_voice_source")
-                        if source is None:
-                            rendered = backend.render(request)
-                        else:
-                            if backend_name != "pocket-tts":
-                                raise TTSConfigurationError(
-                                    "Only Pocket TTS accepts a resolved voice source"
-                                )
-                            source_document = _document_value(
-                                source, "Pocket voice source"
-                            )
-                            voice_key = _required_text(source_document, "voice_key")
-                            reference = _required_text(source_document, "source")
-                            if not voice_key or not reference:
-                                raise TTSConfigurationError(
-                                    "Pocket voice source is empty"
-                                )
-                            render = getattr(backend, "render_with_voice_source")
-                            rendered = render(request, (voice_key, reference))
-                        for chunk in rendered:
-                            pcm = np.asarray(chunk.pcm, dtype=np.float32, order="C")
-                            _write_frame(
-                                protocol_out,
-                                {
-                                    "type": "chunk",
-                                    "request_id": request_id,
-                                    "sample_rate": chunk.sample_rate,
-                                    "index": chunk.index,
-                                    "elapsed_ms": chunk.elapsed_ms,
-                                    "shape": list(pcm.shape),
-                                },
-                                pcm.tobytes(order="C"),
-                            )
-                    _write_frame(
-                        protocol_out,
-                        {
-                            "type": "result",
-                            "request_id": request_id,
-                            "result": _result_document(rendered.result),
-                        },
-                    )
-                elif command_type == "render-batch":
-                    lanes = command.get("requests")
-                    if (
-                        backend_name != "fish-s2-pro"
-                        or not isinstance(lanes, list)
-                        or not 1 <= len(lanes) <= FISH_MAX_BATCH_SIZE
-                    ):
-                        raise TTSConfigurationError(
-                            "Only Fish S2 Pro accepts batches of 1 to "
-                            f"{FISH_MAX_BATCH_SIZE} requests"
-                        )
-                    requests = [
-                        _synthesis_request_from_document(
-                            _document_value(lane, "batch request"), backend_name
-                        )
-                        for lane in lanes
-                    ]
-                    with redirect_stdout(sys.stderr):
-                        results = getattr(backend, "render_batch")(requests)
-                    for lane, result in enumerate(results):
-                        pcm = np.asarray(result.pcm, dtype=np.float32, order="C")
-                        _write_frame(
-                            protocol_out,
-                            {
-                                "type": "batch-lane",
-                                "request_id": request_id,
-                                "lane": lane,
-                                "shape": list(pcm.shape),
-                                "result": _result_document(result),
-                            },
-                            pcm.tobytes(order="C"),
-                        )
-                    _write_frame(
-                        protocol_out, {"type": "result", "request_id": request_id}
-                    )
-                elif (
-                    command_type == "fish-story-cache" and backend_name == "fish-s2-pro"
-                ):
-                    # The preview and story use different disk stores and policies.
-                    # Run this on the model thread after any cancelled preview.
-                    clear_voice_memory_caches(backend)
-                    cast(FishTTSVoiceRouterBackend, backend).configure_audio_cache(
-                        _required_text(command, "directory"),
-                        _required_integer(command, "max_entries")
-                        if command.get("max_entries") is not None
-                        else None,
-                    )
-                    _write_frame(
-                        protocol_out,
-                        {
-                            "type": "fish-story-ready",
-                            "request_id": request_id,
-                            "value": True,
-                        },
-                    )
-                elif command_type == "prime":
-                    with redirect_stdout(sys.stderr):
-                        primed = backend.prime(_required_text(command, "voice"))
-                    _write_frame(
-                        protocol_out,
-                        {"type": "primed", "request_id": request_id, "value": primed},
-                    )
-                elif command_type == "set-live-mode":
-                    active = command["active"]
-                    if not isinstance(active, bool):
-                        raise TTSConfigurationError(
-                            "Speech worker active must be boolean"
-                        )
-                    value = backend.set_live_mode_active(active)
-                    _write_frame(
-                        protocol_out,
-                        {"type": "live-mode", "request_id": request_id, "value": value},
-                    )
-                else:
-                    raise TTSConfigurationError(
-                        f"Unsupported speech worker command: {command_type!r}"
-                    )
-            except Exception as error:
-                fatal = (
-                    isinstance(error, RuntimeError)
-                    and not isinstance(error, TTSInputError)
-                    and is_fatal_cuda_message(str(error))
-                )
-                _write_frame(
-                    protocol_out,
-                    {
-                        "type": "fatal" if fatal else "error",
-                        "request_id": request_id,
-                        "error": str(error).splitlines()[0] if fatal else str(error),
-                        "error_type": type(error).__name__,
-                        "traceback": "".join(traceback.format_exception(error)),
-                    },
-                )
-                if fatal:
-                    return 1
-        return 0
-    except Exception as error:
-        return report_failure(protocol_out, error, checking_runtime=checking_runtime)
 
 
 def _worker_timeout_seconds(value: float, name: str) -> float:
@@ -1425,7 +321,7 @@ class IsolatedSpeechBackend:
         }[backend]
         self._mlx_cache: chatterbox_mlx_host.ChatterboxAudioCache | None = None
         self.capabilities = _CAPABILITIES[backend]
-        if backend == "chatterbox-nano" and uses_chatterbox_mlx():
+        if backend == "chatterbox-nano" and runtime_platform.uses_chatterbox_mlx():
             from vntts import chatterbox_mlx_host
 
             self._mlx_cache = chatterbox_mlx_host.ChatterboxAudioCache(worker_options)
@@ -1484,7 +380,7 @@ class IsolatedSpeechBackend:
         self.deferred_startup = defer_startup
         self._runtime_directory = runtime_directory
         self._runtime_prepared = False
-        self.project_root = Path(__file__).resolve().parents[1]
+        self.project_root = source_root()
         self.bundle_root = get_bundle_root()
         self.worker_source_root = None if self.bundle_root else self.project_root
         self.worker_working_directory = self.bundle_root or self.project_root
@@ -1553,7 +449,9 @@ class IsolatedSpeechBackend:
         else:
             # The playback worker verifies imports itself before loading weights.
             try:
-                paths = resolve_speech_runtime_paths(self.name, directory)
+                paths = worker_runtime.resolve_speech_runtime_paths(
+                    self.name, directory
+                )
             except (OSError, TTSConfigurationError) as error:
                 raise SpeechRuntimeError(str(error)) from error
         self.runtime_root, self.interpreter, self.runtime_site = paths
@@ -1927,7 +825,7 @@ class IsolatedSpeechBackend:
     def _json_worker_options(self) -> WorkerOptions:
         values: WorkerOptions = {}
         if self._mlx_cache is not None:
-            from vntts.speech_catalog import cached_chatterbox_model
+            from vntts.speech.catalog import cached_chatterbox_model
 
             path = cached_chatterbox_model()
             if path is None:
@@ -1997,7 +895,7 @@ class IsolatedSpeechBackend:
                 if self._mlx_cache is not None and document.get("type") == "render":
                     self._mlx_render_request = (process, request_id)
                 self._active_request = (process, request_id)
-            _write_frame(process.stdin, document)
+            write_frame(process.stdin, document)
 
     def _next_frame(
         self, process: WorkerProcess, *, timeout: float = 0.1
@@ -2798,7 +1696,7 @@ class IsolatedSpeechBackend:
             or self.model_name
             != fish_runtime_source(cast(str | None, options.get("model_name")))
             or (self.runtime_root, self.interpreter, self.runtime_site)
-            != resolve_speech_runtime_paths(self.name)
+            != worker_runtime.resolve_speech_runtime_paths(self.name)
         ):
             return False
         # RetainedWorkerRuntime validates the per-call options before invoking
@@ -3149,284 +2047,3 @@ class IsolatedSpeechBackend:
         prepared = np.asarray(audio, dtype=np.float32).copy()
         sanitize_playback_audio(prepared, self.volume)
         return prepared
-
-
-@dataclass
-class FishWorkerHandoff:
-    """Own a detached preview until Stories accepts it or starts a replacement."""
-
-    worker: IsolatedSpeechBackend | FishGgufVoiceRouterBackend | None
-
-    def claim(
-        self,
-        registry: CharacterVoiceRegistry,
-        cache_root: Path,
-        options: Mapping[str, object],
-    ) -> IsolatedSpeechBackend | FishGgufVoiceRouterBackend | None:
-        worker = self.worker
-        if worker is not None and worker.prepare_fish_story(
-            registry, cache_root, options
-        ):
-            self.worker = None
-            return worker
-        self.close()
-        return None
-
-    def close(self) -> None:
-        worker, self.worker = self.worker, None
-        if worker is not None:
-            worker.shutdown()
-
-
-class _RetainedWorkerLease:
-    def __init__(self, backend: _RetainedBackend) -> None:
-        self._backend = backend
-
-    def shutdown(self) -> None:
-        return None
-
-    def __getattr__(self, name: str) -> object:
-        return getattr(self._backend, name)
-
-
-_isolated_backend_constructor: Callable[..., IsolatedSpeechBackend] = (
-    IsolatedSpeechBackend
-)
-
-
-def _retained_isolated_factory(
-    backend: str,
-) -> Callable[..., _RetainedBackend]:
-    def create(registry: CharacterVoiceRegistry, **options: object) -> _RetainedBackend:
-        if backend == "fish-s2-pro":
-            return create_fish_worker_backend(registry, **options)
-        return _isolated_backend_constructor(backend, registry, **options)
-
-    return create
-
-
-class RetainedWorkerRuntime:
-    """Keep one unchanged isolated worker alive across controller restarts."""
-
-    supports_startup_cancellation = True
-    supports_startup_progress = True
-    supports_deferred_startup = True
-
-    def __init__(
-        self,
-        backend: str,
-        *,
-        backend_factory: Callable[..., _RetainedBackend] | None = None,
-    ) -> None:
-        self.backend = backend
-        self.backend_factory: Callable[..., _RetainedBackend] = (
-            backend_factory or _retained_isolated_factory(backend)
-        )
-        self._lock = threading.Lock()
-        self._instance: _RetainedBackend | None = None
-        self._identity: str | None = None
-
-    def __call__(
-        self, registry: CharacterVoiceRegistry, **options: object
-    ) -> _RetainedWorkerLease:
-        validate_volume(options.get("volume", 1.0))
-        narrator_reference = options.get("narrator_reference")
-        if narrator_reference is not None and not isinstance(
-            narrator_reference, (str, Path)
-        ):
-            raise TTSConfigurationError(
-                "Speech worker narrator_reference must be text or a path"
-            )
-        startup_cancellation = options.get("startup_cancellation")
-        if not _is_cancellation(startup_cancellation):
-            raise TTSConfigurationError(
-                "Speech worker startup cancellation must be callable or Event-like"
-            )
-        startup_progress = options.get("startup_progress")
-        if not _is_startup_progress(startup_progress):
-            raise TTSConfigurationError("Speech worker startup progress is invalid")
-        identity = self._configuration_identity(registry, options)
-        with self._lock:
-            instance = self._instance
-            process = None if instance is None else instance.process
-            dead = instance is not None and (
-                (
-                    process is None
-                    and getattr(instance, "deferred_startup", False) is not True
-                    and getattr(instance, "starts_on_demand", False) is not True
-                )
-                or (process is not None and process.poll() is not None)
-                or getattr(instance, "_closed", False) is True
-                or (
-                    getattr(instance, "startup_pending", False) is True
-                    and getattr(instance, "startup_cancelled", False) is True
-                )
-            )
-            if instance is not None and (identity != self._identity or dead):
-                instance.shutdown()
-                instance = None
-            if instance is None:
-                instance = self.backend_factory(registry, **options)
-                self._instance = instance
-                self._identity = identity
-            else:
-                instance.registry = registry
-                if self.backend == "fish-s2-pro" or "narrator_reference" in options:
-                    instance.narrator_reference = narrator_reference
-                instance.startup_cancellation = startup_cancellation
-                instance.startup_progress = startup_progress
-                if "volume" in options:
-                    instance.set_volume(options["volume"])
-        return _RetainedWorkerLease(instance)
-
-    def shutdown(self) -> None:
-        with self._lock:
-            instance, self._instance = self._instance, None
-            self._identity = None
-        if instance is not None:
-            instance.shutdown()
-
-    def _configuration_identity(
-        self, registry: CharacterVoiceRegistry, options: Mapping[str, object]
-    ) -> str:
-        stable_options = {
-            key: _worker_option_identity(value)
-            for key, value in options.items()
-            if key
-            not in {
-                "startup_cancellation",
-                "startup_progress",
-                "volume",
-                "defer_startup",
-            }
-        }
-        if self.backend == "fish-s2-pro":
-            # Each request carries the current voices. Changing a transcript
-            # invalidates voice caches in the worker, not the model weights.
-            stable_options.pop("narrator_reference", None)
-            stable_options["model_name"] = fish_runtime_source(
-                cast(str | None, options.get("model_name"))
-            )
-            return json.dumps(stable_options, sort_keys=True, separators=(",", ":"))
-        model_cache = None
-        if self.backend == "pocket-tts":
-            from vntts.pocket_model import (
-                normalize_pocket_model_name,
-                pocket_model_cache,
-                pocket_public_model_cache,
-            )
-
-            model_name = normalize_pocket_model_name(options.get("model_name"))
-            cloning_cache = pocket_model_cache(model_name)
-            cache = cloning_cache or pocket_public_model_cache(model_name)
-            if cache is not None:
-                model_cache = (str(cache), cloning_cache is not None)
-        return json.dumps(
-            [_serialize_registry(registry), stable_options, model_cache],
-            sort_keys=True,
-            separators=(",", ":"),
-        )
-
-
-def _worker_option_identity(value: object) -> object:
-    if value is None or isinstance(value, (bool, int, float, str)):
-        return value
-    if isinstance(value, Path):
-        return str(value.expanduser().resolve())
-    return {"object_id": id(value)}
-
-
-def create_pocket_worker_backend(
-    registry: CharacterVoiceRegistry, **options: object
-) -> IsolatedSpeechBackend:
-    return _isolated_backend_constructor("pocket-tts", registry, **options)
-
-
-def create_chatterbox_worker_backend(
-    registry: CharacterVoiceRegistry, **options: object
-) -> IsolatedSpeechBackend:
-    return _isolated_backend_constructor("chatterbox-nano", registry, **options)
-
-
-def create_moss_worker_backend(
-    registry: CharacterVoiceRegistry, **options: object
-) -> MossCppVoiceRouterBackend | IsolatedSpeechBackend:
-    from vntts.moss_cpp_backend import MossCppVoiceRouterBackend, moss_cpp_requested
-
-    if moss_cpp_requested(options.get("model_name")):
-        return MossCppVoiceRouterBackend(registry, **options)
-    return _isolated_backend_constructor("moss-tts", registry, **options)
-
-
-def create_qwen_worker_backend(
-    registry: CharacterVoiceRegistry, **options: object
-) -> IsolatedSpeechBackend:
-    options["model_name"] = QWEN_CUDA_MODEL if sys.platform == "win32" else QWEN_MODEL
-    cancellation = options.get("startup_cancellation")
-    if not _is_cancellation(cancellation):
-        raise TTSConfigurationError(
-            "Speech worker startup cancellation must be callable or Event-like"
-        )
-    progress = options.get("startup_progress")
-    if not _is_startup_progress(progress):
-        raise TTSConfigurationError("Speech worker startup progress is invalid")
-    validate_volume(options.get("volume", 1.0))
-    if "runtime_directory" not in options and options.get("defer_startup") is not True:
-        from vntts.qwen_model import ensure_qwen_runtime, resolve_qwen_runtime_paths
-
-        if progress is not None:
-            progress("Preparing Qwen3-TTS runtime...")
-        paths = (
-            ensure_qwen_runtime(cancellation=cancellation, progress=progress)
-            if options.get("allow_download", True)
-            else resolve_qwen_runtime_paths()
-        )
-        options["runtime_directory"] = paths[0]
-    return _isolated_backend_constructor("qwen-tts", registry, **options)
-
-
-def create_zonos_worker_backend(
-    registry: CharacterVoiceRegistry, **options: object
-) -> IsolatedSpeechBackend:
-    return _isolated_backend_constructor("zonos3-mini", registry, **options)
-
-
-def create_fish_worker_backend(
-    registry: CharacterVoiceRegistry, **options: object
-) -> IsolatedSpeechBackend | FishGgufVoiceRouterBackend:
-    model_name = fish_runtime_source(cast(str | None, options.get("model_name")))
-    options["model_name"] = model_name
-    if fish_gguf_requested(model_name):
-        from vntts.fish_gguf_backend import FishGgufVoiceRouterBackend
-
-        return FishGgufVoiceRouterBackend(registry, **options)
-    return _isolated_backend_constructor("fish-s2-pro", registry, **options)
-
-
-def create_moss_delay_worker_backend(
-    registry: CharacterVoiceRegistry, **options: object
-) -> IsolatedSpeechBackend:
-    return _isolated_backend_constructor("moss-tts-delay", registry, **options)
-
-
-for _factory in (
-    create_pocket_worker_backend,
-    create_chatterbox_worker_backend,
-    create_moss_worker_backend,
-    create_qwen_worker_backend,
-    create_fish_worker_backend,
-    create_zonos_worker_backend,
-    create_moss_delay_worker_backend,
-):
-    setattr(_factory, "supports_startup_cancellation", True)
-    setattr(_factory, "supports_startup_progress", True)
-
-for _factory in (
-    create_pocket_worker_backend,
-    create_chatterbox_worker_backend,
-    create_qwen_worker_backend,
-    create_fish_worker_backend,
-    create_zonos_worker_backend,
-    create_moss_delay_worker_backend,
-):
-    setattr(_factory, "supports_deferred_startup", True)

@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 from vntts.action_icons import set_action_icon
 from vntts.model_download_ui import ModelSetup
 from vntts.release_backends import SPEECH_MODEL_LABELS, speech_model_selection
-from vntts.speech_catalog import speech_model_details
+from vntts.speech.catalog import speech_model_details
 
 
 class ReadingModelInstall(QWidget):

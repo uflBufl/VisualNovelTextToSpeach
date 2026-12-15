@@ -8,7 +8,7 @@ from threading import Event
 from unittest.mock import Mock, patch
 
 from vntts.fish_gguf_server import _MAX_ERROR_BYTES, FishServer
-from vntts.services.tts_engine import TTSInputError
+from vntts.speech.errors import TTSInputError
 
 
 def _response(status, data, *, length=None):

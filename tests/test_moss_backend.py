@@ -12,19 +12,19 @@ import numpy as np
 from vntts.audio.control import PlaybackPause, playback_pause_context
 from vntts.audio.playback import PlaybackStatus, replay_audio_capture_context
 from vntts.audio.store import AudioCatalogError
-from vntts.services.tts_engine import TTSConfigurationError, TTSSynthesisError
-from vntts.speech_backend import (
-    MOSS_ANNOUNCEMENT_INSTRUCTION,
+from vntts.speaker_announcements import MOSS_ANNOUNCEMENT_INSTRUCTION
+from vntts.speech.backends import (
     MossTTSVoiceRouterBackend,
     activate_moss_tts_runtime,
-    moss_generation_limits,
     normalize_moss_language,
-    normalize_short_trailing_ellipsis,
 )
-from vntts.synthesis import (
+from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
+from vntts.speech.synthesis import (
     SynthesisCachePolicy,
     SynthesisCompletion,
     SynthesisRequest,
+    moss_generation_limits,
+    normalize_short_trailing_ellipsis,
 )
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
@@ -203,7 +203,7 @@ class MossTTSBackendTest(unittest.TestCase):
                 ),
             }
             with (
-                patch("vntts.speech_backend.activate_moss_tts_runtime"),
+                patch("vntts.speech.backends.activate_moss_tts_runtime"),
                 patch("vntts.moss_compat.install_moss_quantized_codec_compat"),
                 patch.dict(sys.modules, modules),
                 self.assertLogs("vntts.moss_mlx_assets", level="INFO") as logs,
@@ -304,7 +304,7 @@ class MossTTSBackendTest(unittest.TestCase):
                     },
                 ),
                 patch(
-                    "vntts.speech_catalog.cached_remote_model", return_value=Path(root)
+                    "vntts.speech.catalog.cached_remote_model", return_value=Path(root)
                 ),
                 patch("vntts.moss_mlx_assets.download_snapshot") as download,
                 self.assertLogs("vntts.moss_mlx_assets", level="INFO") as logs,
@@ -350,7 +350,7 @@ class MossTTSBackendTest(unittest.TestCase):
                     factory = Mock()
                     with (
                         patch(
-                            "vntts.speech_backend.activate_moss_tts_runtime"
+                            "vntts.speech.backends.activate_moss_tts_runtime"
                         ) as activate,
                         self.assertRaises(TTSConfigurationError),
                     ):
@@ -691,7 +691,7 @@ class MossTTSBackendTest(unittest.TestCase):
         text = "Keep this complete sentence."
         limits = moss_generation_limits(text)
         with patch(
-            "vntts.speech_backend.moss_generation_limits", wraps=moss_generation_limits
+            "vntts.speech.backends.moss_generation_limits", wraps=moss_generation_limits
         ) as count:
             key = backend._persistent_cache_key(
                 "voice", text, Path("reference.wav"), seed=123
@@ -991,7 +991,7 @@ class MossTTSBackendTest(unittest.TestCase):
 
         with (
             patch("vntts.audio.control.monotonic", side_effect=lambda: now[0]),
-            patch("vntts.speech_backend.Thread", return_value=consumer) as thread,
+            patch("vntts.speech.backends.Thread", return_value=consumer) as thread,
         ):
             pause.set_paused(True)
 
@@ -1081,9 +1081,9 @@ class MossTTSBackendTest(unittest.TestCase):
             missing_runtime = Path(temporary_directory) / "missing"
             machine = SimpleNamespace(machine="arm64")
             with (
-                patch("vntts.speech_backend.sys.platform", "darwin"),
+                patch("vntts.speech.backends.sys.platform", "darwin"),
                 patch(
-                    "vntts.speech_backend.os.uname", return_value=machine, create=True
+                    "vntts.speech.backends.os.uname", return_value=machine, create=True
                 ),
                 self.assertRaisesRegex(TTSConfigurationError, "uv sync --project"),
             ):
@@ -1099,7 +1099,7 @@ class MossTTSBackendTest(unittest.TestCase):
 
         with (
             patch(
-                "vntts.speech_backend.activate_moss_tts_runtime",
+                "vntts.speech.backends.activate_moss_tts_runtime",
                 return_value=Path("runtime"),
             ),
             patch("builtins.__import__", side_effect=importing),
@@ -1113,7 +1113,7 @@ class MossTTSBackendTest(unittest.TestCase):
     def test_runtime_reports_unsupported_platform(self):
         unsupported = "win32" if sys.platform != "win32" else "linux"
         with (
-            patch("vntts.speech_backend.sys.platform", unsupported),
+            patch("vntts.speech.backends.sys.platform", unsupported),
             self.assertRaisesRegex(TTSConfigurationError, "Apple Silicon"),
         ):
             activate_moss_tts_runtime()
