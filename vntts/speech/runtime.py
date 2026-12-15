@@ -169,12 +169,17 @@ class SpeechCacheKeyFactory:
         source: object,
         text: str,
         speed: float,
+        source_identity: str | None = None,
         **settings: object,
     ) -> str:
         return self.cache.key(
             backend=self.backend,
             model=self.model,
-            voice=voice_source_identity(voice_key, source),
+            voice=(
+                voice_source_identity(voice_key, source)
+                if source_identity is None
+                else f"{voice_key}:{source_identity}"
+            ),
             text=text,
             settings={
                 "sample_rate": self.sample_rate,
@@ -191,10 +196,13 @@ def voice_artifact_cache_path(
     source: object,
     model_identity: str,
     suffix: str,
+    source_identity: str | None = None,
 ) -> Path:
     """Return a stable cache path for model state derived from one voice source."""
+    if source_identity is None:
+        source_identity = _source_identity(source)
     digest = blake2b(
-        f"{model_identity}:{_source_identity(source)}".encode(),
+        f"{model_identity}:{source_identity}".encode(),
         digest_size=12,
     ).hexdigest()
     safe_key = re.sub(r"[^a-z0-9]+", "-", str(voice_key).casefold()).strip("-")

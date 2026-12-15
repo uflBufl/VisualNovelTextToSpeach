@@ -21,6 +21,7 @@ from vntts.speech.backends import (
     _MossVoiceConditioning,
 )
 from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
+from vntts.speech.runtime import _source_identity
 from vntts.speech.synthesis import SynthesisRequest
 from vntts.voices import ZONOS_AUTO_SPEAKER, CharacterVoiceRegistry, is_narrator
 from vntts.zonos_model import MODEL_REPO, MODEL_REVISION
@@ -382,15 +383,17 @@ class ZonosTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
             raise TTSConfigurationError(
                 f"ZONOS3-Mini voice reference does not exist: {path}"
             )
+        source_identity = _source_identity(path)
         identity = self.persistent_cache_keys.key(
             voice_key="zonos-embedding-v1"
             if path is not None
             else "zonos-auto-speaker-v1",
             source=path,
+            source_identity=source_identity,
             text="",
             speed=1.0,
         )
-        return _MossVoiceConditioning(str(voice_key), path, identity)
+        return _MossVoiceConditioning(str(voice_key), path, source_identity, identity)
 
     def _resolve_conditioning_prompt(
         self, character: str, conditioning: _MossVoiceConditioning
@@ -418,6 +421,7 @@ class ZonosTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
         return self.persistent_cache_keys.key(
             voice_key=conditioning.cache_identity,
             source=conditioning.source,
+            source_identity=conditioning.source_identity,
             text=text,
             speed=self.speed,
             language="en_us",

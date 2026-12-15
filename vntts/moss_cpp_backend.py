@@ -42,6 +42,7 @@ from vntts.path_safety import open_regular_binary
 from vntts.speech.backends import (
     MossTTSPreparedSpeech,
     MossTTSVoiceRouterBackend,
+    _MossVoiceConditioning,
     get_moss_tts_generation_profile,
     moss_tts_generation_profiles,
 )
@@ -1472,13 +1473,14 @@ class MossCppVoiceRouterBackend(MossTTSVoiceRouterBackend):
                 raise TTSSynthesisError("MOSS C++ response exceeds the audio limit")
             return response.status, dict(response.getheaders()), data
 
-    def _resolve_prompt_codes(self, character: str) -> tuple[str, str]:
-        # Keep reference resolution/content checking in the existing voice route.
-        voice_key, source = self._resolve_voice_source(character)
-        return voice_key, str(source)
+    def _resolve_conditioning_prompt(
+        self, character: str, conditioning: _MossVoiceConditioning
+    ) -> tuple[str, str]:
+        assert conditioning.source is not None
+        return conditioning.voice_key, str(conditioning.source)
 
     def prime(self, character: str) -> bool:
-        self._resolve_prompt_codes(character)
+        self._resolve_voice_source(character)
         return False
 
     def _render_chunks(

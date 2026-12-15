@@ -51,6 +51,7 @@ from vntts.speech.errors import (
 from vntts.speech.profiles import get_tts_profile, validate_speed, validate_volume
 from vntts.speech.runtime import (
     SpeechCacheKeyFactory,
+    _source_identity,
     activate_backend_runtime,
     voice_artifact_cache_path,
 )
@@ -291,9 +292,16 @@ class PocketTTSPreparedSpeech:
 class _MossVoiceConditioning:
     voice_key: str
     source: Path | None
-    cache_identity: str
+    source_identity: str
+    conditioning_key: str | None = None
     reference_transcript: str | None = None
     instruction: str | None = None
+
+    @property
+    def cache_identity(self) -> str:
+        # Fish, Qwen and ZONOS include the reference in their conditioning
+        # key. MOSS also needs it for in-memory prompts and generated audio.
+        return self.conditioning_key or f"{self.voice_key}:{self.source_identity}"
 
 
 @dataclass(frozen=True)
@@ -2795,7 +2803,7 @@ class MossTTSVoiceRouterBackend:
 
     def _resolve_conditioning(self, character: str) -> _MossVoiceConditioning:
         voice_key, source = self._resolve_voice_source(character)
-        return _MossVoiceConditioning(voice_key, source, voice_key)
+        return _MossVoiceConditioning(voice_key, source, _source_identity(source))
 
     def _conditioning_for_request(
         self, request: SynthesisRequest
@@ -2810,11 +2818,6 @@ class MossTTSVoiceRouterBackend:
             raise TTSConfigurationError("Scene instructions require Fish S2 Pro")
         return conditioning
 
-    def _resolve_conditioning_prompt(
-        self, character: str, conditioning: _MossVoiceConditioning
-    ) -> tuple[str, object]:
-        return self._resolve_prompt_codes(character)
-
     def _persistent_conditioning_key(
         self,
         conditioning: _MossVoiceConditioning,
@@ -2826,9 +2829,10 @@ class MossTTSVoiceRouterBackend:
     ) -> str:
         assert conditioning.source is not None
         voice_and_text_key = self._persistent_cache_key(
-            conditioning.cache_identity,
+            conditioning.conditioning_key or conditioning.voice_key,
             text,
             conditioning.source,
+            source_identity=conditioning.source_identity,
             seed=seed,
             generation_profile=generation_profile,
             generation_options=generation_options,
@@ -2842,13 +2846,24 @@ class MossTTSVoiceRouterBackend:
             }
         )
 
-    def _resolve_prompt_codes(self, character: str) -> tuple[str, object]:
-        voice_key, source = self._resolve_voice_source(character)
-        cached = self.prompt_audio_codes.get(voice_key)
+    def _resolve_conditioning_prompt(
+        self, character: str, conditioning: _MossVoiceConditioning
+    ) -> tuple[str, object]:
+        voice_key, source = conditioning.voice_key, conditioning.source
+        assert source is not None
+        key = conditioning.cache_identity
+        cached = self.prompt_audio_codes.get(key)
         if cached is not None:
             return voice_key, cached
 
-        cache_path = self._prompt_cache_path(voice_key, source)
+        cache_path = voice_artifact_cache_path(
+            self.prompt_cache_directory,
+            voice_key=voice_key,
+            source=source,
+            source_identity=conditioning.source_identity,
+            model_identity=f"{self.model_name}:{self.sample_rate}",
+            suffix=".safetensors",
+        )
         if cache_path.is_file():
             try:
                 codes = self.prompt_code_loader(cache_path)
@@ -2856,7 +2871,7 @@ class MossTTSVoiceRouterBackend:
             except OSError, RuntimeError, TypeError, ValueError, KeyError:
                 codes = None
             if codes is not None:
-                self.prompt_audio_codes[voice_key] = codes
+                self.prompt_audio_codes[key] = codes
                 return voice_key, codes
 
         try:
@@ -2866,7 +2881,7 @@ class MossTTSVoiceRouterBackend:
             raise TTSConfigurationError(
                 f"MOSS-TTS could not prepare voice {voice_key!r}: {error}"
             ) from error
-        self.prompt_audio_codes[voice_key] = codes
+        self.prompt_audio_codes[key] = codes
         try:
             self.prompt_code_saver(codes, cache_path)
         except OSError, RuntimeError, TypeError, ValueError:
@@ -2887,23 +2902,13 @@ class MossTTSVoiceRouterBackend:
         )
         return str(voice_key), Path(source)
 
-    def _prompt_cache_path(self, voice_key: str, source: Path) -> Path:
-        return Path(
-            voice_artifact_cache_path(
-                self.prompt_cache_directory,
-                voice_key=voice_key,
-                source=source,
-                model_identity=f"{self.model_name}:{self.sample_rate}",
-                suffix=".safetensors",
-            )
-        )
-
     def _persistent_cache_key(
         self,
         voice_key: str,
         text: str,
         source: Path,
         *,
+        source_identity: str | None = None,
         seed: int | None = None,
         generation_profile: str | None = None,
         generation_options: Mapping[str, float] | None = None,
@@ -2916,6 +2921,7 @@ class MossTTSVoiceRouterBackend:
             self.persistent_cache_keys.key(
                 voice_key=voice_key,
                 source=source,
+                source_identity=source_identity,
                 text=text,
                 speed=self.speed,
                 language=self.language,

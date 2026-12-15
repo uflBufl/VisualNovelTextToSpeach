@@ -6,7 +6,7 @@
 
 ## Stories generation performance
 
-- [ ] Bind MOSS in-memory audio and prompt codes to the current reference content. Reuse the resolved source identity for a request without changing persistent cache keys. Verify unchanged copies, same-size replacements with restored mtime, model restart, native MOSS and shared Fish, Qwen and ZONOS routes.
+- [ ] Check Pocket TTS and Chatterbox Nano in-memory audio and conditioning after a voice sample changes at the same path. Pocket keys use the path, Chatterbox uses the speaker label. Reuse one content identity per request where needed. Test a warm worker, restored mtime, copied files, built-in voices and persistent cache reuse.
 - [ ] On Windows, profile repeated SQLite opens during selected generation. Only retain a connection if an in-place restore can be detected even when file size, mtime and the SQLite header are unchanged. Verify with a replaced cancellation record.
 - [ ] Share one manifest and failure-reference binding between registry and queue overrides in workspace carry-forward, config rebase and failed-control carry. `_workspace_generation_provenance` still parses the same manifest twice. Reuse typed entries in `workspace_inspection._load_voice_routing`. Test reference containment, exact queue overrides, legacy rejection and unchanged provenance.
 - [ ] For local model directories, measure duplicate reads in `sha256_control_path` and `_control_directory_files` within one snapshot. Derive the tree digest from a single inventory where safe. Preserve the check across engine startup and verify changes during enumeration, empty trees, Unicode and file replacement.

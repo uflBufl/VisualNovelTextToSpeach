@@ -23,6 +23,7 @@ from vntts.speech.backends import (
 from vntts.speech.contracts import SpeechBackendCapabilities
 from vntts.speech.errors import TTSConfigurationError
 from vntts.speech.profiles import validate_volume
+from vntts.speech.runtime import _source_identity
 from vntts.speech.synthesis import SynthesisRequest, moss_generation_limits
 from vntts.voices import (
     CharacterVoiceRegistry,
@@ -290,11 +291,6 @@ class QwenTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
             if not self._qwen_model.speech_tokenizer.has_encoder:
                 raise TTSConfigurationError("Qwen Base reference encoder is missing")
 
-    def _resolve_prompt_codes(self, character: str) -> tuple[str, object]:
-        return self._resolve_conditioning_prompt(
-            character, self._resolve_conditioning(character)
-        )
-
     def _resolve_conditioning_prompt(
         self, character: str, conditioning: _MossVoiceConditioning
     ) -> tuple[str, object]:
@@ -337,16 +333,26 @@ class QwenTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
         return self._reference_conditioning(voice_key, source, transcript)
 
     def _reference_conditioning(
-        self, voice_key: str, source: Path, transcript: str | None
+        self,
+        voice_key: str,
+        source: Path,
+        transcript: str | None,
+        *,
+        source_identity: str | None = None,
     ) -> _MossVoiceConditioning:
+        if source_identity is None:
+            source_identity = _source_identity(source)
         identity = self.persistent_cache_keys.key(
             voice_key="qwen-conditioning-v2",
             source=source,
+            source_identity=source_identity,
             text="",
             speed=1.0,
             reference_transcript=transcript,
         )
-        return _MossVoiceConditioning(voice_key, source, identity, transcript)
+        return _MossVoiceConditioning(
+            voice_key, source, source_identity, identity, transcript
+        )
 
     def _persistent_cache_key(
         self,
@@ -354,6 +360,7 @@ class QwenTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
         text: str,
         source: Path,
         *,
+        source_identity: str | None = None,
         seed: int | None = None,
         generation_profile: str | None = None,
         generation_options: Mapping[str, float] | None = None,
@@ -363,7 +370,9 @@ class QwenTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
         transcript = reference_transcript_for_source(
             self.registry, source, voice_key=voice_key
         )
-        conditioning = self._reference_conditioning(voice_key, source, transcript)
+        conditioning = self._reference_conditioning(
+            voice_key, source, transcript, source_identity=source_identity
+        )
         return self._persistent_conditioning_key(
             conditioning,
             text,
@@ -386,6 +395,7 @@ class QwenTTSVoiceRouterBackend(MossTTSVoiceRouterBackend):
         return self.persistent_cache_keys.key(
             voice_key=conditioning.cache_identity,
             source=conditioning.source,
+            source_identity=conditioning.source_identity,
             text=text,
             speed=self.speed,
             reference_transcript=transcript,

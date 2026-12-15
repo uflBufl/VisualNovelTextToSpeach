@@ -1,3 +1,4 @@
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -701,6 +702,7 @@ class MossTTSBackendTest(unittest.TestCase):
         backend.persistent_cache_keys.key.assert_called_once_with(
             voice_key="voice",
             source=Path("reference.wav"),
+            source_identity=None,
             text=text,
             speed=1.0,
             language="en",
@@ -936,9 +938,35 @@ class MossTTSBackendTest(unittest.TestCase):
         )
         self.assertEqual(second_model.encoded_references, [])
         self.assertEqual(
-            second_backend.prompt_audio_codes["narrator"],
+            second_backend.prompt_audio_codes[
+                second_backend._resolve_conditioning("Narrator").cache_identity
+            ],
             f"codes:{self.narrator_reference.resolve()}",
         )
+
+    def test_changed_reference_invalidates_both_live_audio_and_prompt_codes(self):
+        backend, model, _output = self.create_backend()
+        path = self.narrator_reference
+        path.write_bytes(b"first")
+        info = path.stat()
+        model.encode_reference_audio = Mock(
+            side_effect=lambda source: Path(source).read_text()
+        )
+        request = SynthesisRequest(voice="Narrator", text="Same line.")
+        key = backend.synthesis_key(request)
+        self.assertEqual(
+            key, backend._persistent_cache_key("narrator", request.text, path)
+        )
+        first = backend.render(request).collect()
+        self.assertEqual(first.diagnostics.cache_source, "fresh-generation")
+        self.assertFalse(backend.prime("Narrator"))
+        path.write_bytes(b"other")
+        os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+        self.assertNotEqual(backend.synthesis_key(request), key)
+        second = backend.prepare(request.voice, request.text)
+        self.assertEqual(second.cache_source, "fresh-generation")
+        self.assertEqual(second.prompt_audio_codes, "other")
+        self.assertEqual(model.encode_reference_audio.call_count, 2)
 
     def test_character_reference_is_encoded_instead_of_narrator(self):
         reference = self.root / "matilda.wav"

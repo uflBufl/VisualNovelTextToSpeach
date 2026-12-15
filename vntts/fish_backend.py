@@ -22,6 +22,7 @@ from vntts.speech.backends import (
     _MossVoiceConditioning,
 )
 from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
+from vntts.speech.runtime import _source_identity
 from vntts.speech.synthesis import (
     SynthesisCachePolicy,
     SynthesisCompletion,
@@ -137,14 +138,18 @@ class FishVoiceRouterBase(MossTTSVoiceRouterBackend):
             transcript = (voice.conditioning_transcript or "").strip() or None
         else:
             transcript = reference_transcript_for_source(self.registry, source)
+        source_identity = _source_identity(source)
         identity = self.persistent_cache_keys.key(
             voice_key=voice_key,
             source=source,
+            source_identity=source_identity,
             text="",
             speed=1.0,
             reference_transcript=transcript,
         )
-        return _MossVoiceConditioning(voice_key, source, identity, transcript)
+        return _MossVoiceConditioning(
+            voice_key, source, source_identity, identity, transcript
+        )
 
     def _prepare_request(self, request: SynthesisRequest) -> MossTTSPreparedSpeech:
         prepared = super()._prepare_request(request)

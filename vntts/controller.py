@@ -3114,7 +3114,6 @@ class AppController:
                 if voice is not None and voice.references
                 else self.settings.tts_speaker_wav
             )
-            voice_router.prompt_audio_codes.pop("narrator", None)
         elif isinstance(voice_router, ChatterboxNanoVoiceRouterBackend):
             voice_router.narrator_reference = (
                 voice.references[0]
