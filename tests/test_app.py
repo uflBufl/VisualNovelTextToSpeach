@@ -9998,8 +9998,8 @@ class TrayApplicationTest(unittest.TestCase):
         tray_application.support_dialog = Mock()
 
         with patch.object(
-            tray_application,
-            "open_diagnostics",
+            tray_application.live_diagnostics,
+            "open",
             side_effect=OSError("capture unavailable"),
         ):
             tray_application.open_support_diagnostics()
@@ -11203,25 +11203,23 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=controller),
         )
         diagnostics_dialog = Mock(refresh_in_flight=True)
-        tray_application.diagnostics_dialog = diagnostics_dialog
+        tray_application.live_diagnostics.dialog = diagnostics_dialog
 
         with (
             patch(
-                "vntts.app.get_macos_permission_status",
+                "vntts.reading.ui.diagnostics.get_macos_permission_status",
                 return_value={"screen_capture": True, "accessibility": True},
             ),
             patch(
-                "vntts.app.QTimer.singleShot",
+                "vntts.reading.ui.diagnostics.QTimer.singleShot",
                 side_effect=lambda _delay, *args: args[-1](),
             ),
         ):
-            tray_application.refresh_diagnostics()
-            self.wait_until(
-                lambda: not tray_application.diagnostics_refresh_runner.active
-            )
+            tray_application.live_diagnostics.refresh()
+            self.wait_until(lambda: not tray_application.live_diagnostics.runner.active)
 
         controller.inspect_current_dialog.assert_called_once_with(
-            notify=False, publish=False
+            notify=False, publish=False, cancel=ANY
         )
         controller.commit_diagnostic_snapshot.assert_called_once_with(fresh)
         diagnostics_dialog.set_snapshot.assert_called_once_with(fresh)
@@ -11242,26 +11240,24 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=controller),
         )
         diagnostics_dialog = Mock()
-        tray_application.diagnostics_dialog = diagnostics_dialog
+        tray_application.live_diagnostics.dialog = diagnostics_dialog
 
         with (
             patch(
-                "vntts.app.get_macos_permission_status",
+                "vntts.reading.ui.diagnostics.get_macos_permission_status",
                 return_value={"screen_capture": True, "accessibility": True},
             ),
             patch(
-                "vntts.app.QTimer.singleShot",
+                "vntts.reading.ui.diagnostics.QTimer.singleShot",
                 side_effect=lambda _delay, *args: args[-1](),
             ),
         ):
-            tray_application.refresh_diagnostics()
-            self.wait_until(
-                lambda: not tray_application.diagnostics_refresh_runner.active
-            )
+            tray_application.live_diagnostics.refresh()
+            self.wait_until(lambda: not tray_application.live_diagnostics.runner.active)
 
         diagnostics_dialog.conceal_for_capture.assert_called_once_with()
         controller.inspect_current_dialog.assert_called_once_with(
-            notify=False, publish=False
+            notify=False, publish=False, cancel=ANY
         )
         tray_application.shutdown()
 
@@ -11276,20 +11272,12 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=controller),
         )
         diagnostics_dialog = Mock(refresh_in_flight=True)
-        tray_application.diagnostics_dialog = diagnostics_dialog
-        tray_application.diagnostics_refresh_runner = LatestTaskRunner(
-            tray_application,
-            thread_pool=pool,
-        )
-        tray_application.diagnostics_refresh_runner.finished.connect(
-            tray_application._diagnostics_refresh_finished
-        )
-        tray_application.diagnostics_refresh_generation = 1
-        tray_application.diagnostics_refresh_runner.start(
+        tray_application.live_diagnostics.dialog = diagnostics_dialog
+        tray_application.live_diagnostics.runner.thread_pool = pool
+        tray_application.live_diagnostics.runner.start(
             lambda: DiagnosticSnapshot(None, text="Stale capture")
         )
-        tray_application.diagnostics_refresh_generation = 2
-        tray_application.diagnostics_refresh_runner.start(
+        tray_application.live_diagnostics.runner.start(
             lambda: DiagnosticSnapshot(None, text="Latest capture")
         )
 
@@ -11302,11 +11290,10 @@ class TrayApplicationTest(unittest.TestCase):
         diagnostics_dialog.set_snapshot.assert_called_once()
 
         diagnostics_dialog.reset_mock()
-        tray_application.diagnostics_refresh_generation = 3
-        tray_application.diagnostics_refresh_runner.start(
+        tray_application.live_diagnostics.runner.start(
             lambda: DiagnosticSnapshot(None, text="Closed capture")
         )
-        tray_application._diagnostics_closed(diagnostics_dialog)
+        tray_application.live_diagnostics._retire()
         pool.tasks.pop(0).run()
         self.application.processEvents()
 
@@ -11323,23 +11310,17 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(),
             controller_factory=Mock(return_value=controller),
         )
-        tray_application.diagnostics_refresh_runner = LatestTaskRunner(
-            tray_application,
-            thread_pool=pool,
-        )
-        tray_application.diagnostics_refresh_runner.finished.connect(
-            tray_application._diagnostics_refresh_finished
-        )
-        tray_application.open_diagnostics()
-        dialog = tray_application.diagnostics_dialog
+        tray_application.live_diagnostics.runner.thread_pool = pool
+        tray_application.live_diagnostics.open()
+        dialog = tray_application.live_diagnostics.dialog
 
         with (
             patch(
-                "vntts.app.get_macos_permission_status",
+                "vntts.reading.ui.diagnostics.get_macos_permission_status",
                 return_value={"screen_capture": True, "accessibility": True},
             ),
             patch(
-                "vntts.app.QTimer.singleShot",
+                "vntts.reading.ui.diagnostics.QTimer.singleShot",
                 side_effect=lambda _delay, *args: args[-1](),
             ),
             patch.object(dialog, "set_snapshot") as set_snapshot,
@@ -11351,11 +11332,12 @@ class TrayApplicationTest(unittest.TestCase):
                 side_effect=lambda *_args, diagnostic_handler, **_kwargs: (
                     diagnostic_handler(DiagnosticSnapshot(None, text="Closed capture"))
                 ),
-            ):
+            ) as inspect:
                 pool.tasks.pop(0).run()
+            inspect.assert_not_called()
             self.application.processEvents()
 
-        self.assertFalse(tray_application.diagnostics_refresh_runner.active)
+        self.assertFalse(tray_application.live_diagnostics.runner.active)
         self.assertEqual(controller.get_latest_diagnostic().text, "Current capture")
         set_snapshot.assert_not_called()
         tray_application.shutdown()
@@ -11375,30 +11357,32 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(),
             controller_factory=Mock(return_value=controller),
         )
-        tray.diagnostics_refresh_runner = LatestTaskRunner(tray, thread_pool=pool)
-        tray.diagnostics_refresh_runner.finished.connect(
-            tray._diagnostics_refresh_finished
-        )
-        tray.open_diagnostics()
-        dialog = tray.diagnostics_dialog
+        tray.live_diagnostics.runner.thread_pool = pool
+        tray.live_diagnostics.open()
+        dialog = tray.live_diagnostics.dialog
         pending = []
         try:
             with (
-                patch("vntts.app.macos_permission_warnings", return_value=[]),
                 patch(
-                    "vntts.app.get_macos_permission_status",
+                    "vntts.reading.ui.diagnostics.macos_permission_warnings",
+                    return_value=[],
+                ),
+                patch(
+                    "vntts.reading.ui.diagnostics.get_macos_permission_status",
                     return_value={"screen_capture": True},
                 ),
                 patch(
-                    "vntts.app.QTimer.singleShot",
+                    "vntts.reading.ui.diagnostics.QTimer.singleShot",
                     side_effect=lambda _delay, *args: pending.append(args[-1]),
                 ),
             ):
                 dialog.request_refresh()
                 pending.pop()()
+                # Finish the first inspection without delivering its queued Qt result.
+                with ThreadPoolExecutor(max_workers=1) as worker:
+                    worker.submit(pool.run_next).result(timeout=3)
                 dialog._refresh_timed_out(dialog.refresh_generation)
                 dialog.request_refresh()
-                pool.tasks.pop().run()
                 self.application.processEvents()
                 controller.commit_diagnostic_snapshot.assert_not_called()
                 self.assertTrue(dialog.refresh_in_flight)
@@ -11427,23 +11411,23 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=controller),
         )
         dialog = Mock(refresh_in_flight=True)
-        tray_application.diagnostics_dialog = dialog
+        tray_application.live_diagnostics.dialog = dialog
         runner = Mock(active=False)
-        tray_application.diagnostics_refresh_runner = runner
+        tray_application.live_diagnostics.runner = runner
         callbacks = []
 
         with (
             patch(
-                "vntts.app.get_macos_permission_status",
+                "vntts.reading.ui.diagnostics.get_macos_permission_status",
                 return_value={"screen_capture": True, "accessibility": True},
             ),
             patch(
-                "vntts.app.QTimer.singleShot",
+                "vntts.reading.ui.diagnostics.QTimer.singleShot",
                 side_effect=lambda _delay, *args: callbacks.append(args[-1]),
             ),
         ):
-            tray_application.refresh_diagnostics()
-            tray_application._diagnostics_closed(dialog)
+            tray_application.live_diagnostics.refresh()
+            tray_application.live_diagnostics._retire()
             callbacks.pop()()
 
         runner.start.assert_not_called()
@@ -11457,17 +11441,17 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(),
             controller_factory=Mock(return_value=controller),
         )
-        tray_application.open_diagnostics()
-        dialog = tray_application.diagnostics_dialog
+        tray_application.live_diagnostics.open()
+        dialog = tray_application.live_diagnostics.dialog
         pending = []
 
         with (
             patch(
-                "vntts.app.get_macos_permission_status",
+                "vntts.reading.ui.diagnostics.get_macos_permission_status",
                 return_value={"screen_capture": True, "accessibility": True},
             ),
             patch(
-                "vntts.app.QTimer.singleShot",
+                "vntts.reading.ui.diagnostics.QTimer.singleShot",
                 side_effect=lambda _delay, *args: pending.append(args[-1]),
             ),
         ):
@@ -11477,7 +11461,7 @@ class TrayApplicationTest(unittest.TestCase):
             pending.pop()()
 
         controller.inspect_current_dialog.assert_not_called()
-        self.assertFalse(tray_application.diagnostics_refresh_runner.active)
+        self.assertFalse(tray_application.live_diagnostics.runner.active)
         tray_application.shutdown()
 
     def test_empty_diagnostics_result_is_reported(self) -> None:
@@ -11487,9 +11471,9 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=Mock()),
         )
         dialog = Mock(refresh_in_flight=True)
-        tray_application.diagnostics_dialog = dialog
+        tray_application.live_diagnostics.dialog = dialog
 
-        tray_application._diagnostics_refresh_finished(None, None)
+        tray_application.live_diagnostics._finished(None, None)
 
         dialog.set_warning.assert_called_once()
         self.assertIn("no result", dialog.set_warning.call_args.args[0])
@@ -11504,13 +11488,14 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=controller),
         )
         dialog = Mock(refresh_in_flight=True)
-        tray_application.diagnostics_dialog = dialog
+        tray_application.live_diagnostics.dialog = dialog
         live = DiagnosticSnapshot(None, text="Older live update")
         manual = DiagnosticSnapshot(None, text="Fresh manual capture")
 
-        tray_application.update_diagnostics_snapshot(live)
+        controller.get_latest_diagnostic.return_value = live
+        tray_application.live_diagnostics.update(live)
         dialog.set_snapshot.assert_not_called()
-        tray_application._diagnostics_refresh_finished(manual, None)
+        tray_application.live_diagnostics._finished(manual, None)
 
         dialog.set_snapshot.assert_called_once_with(manual)
         tray_application.shutdown()
@@ -11527,12 +11512,12 @@ class TrayApplicationTest(unittest.TestCase):
         )
 
         with patch(
-            "vntts.app.macos_permission_warnings",
+            "vntts.reading.ui.diagnostics.macos_permission_warnings",
             return_value=["Screen Recording permission is missing"],
         ):
-            tray_application.open_diagnostics()
+            tray_application.live_diagnostics.open()
 
-        dialog = tray_application.diagnostics_dialog
+        dialog = tray_application.live_diagnostics.dialog
         self.assertEqual(dialog.text.text(), "Earlier captured dialogue")
         self.assertIn("Screen Recording permission", dialog.warning.toPlainText())
         self.assertTrue(dialog.warning.isVisible())
@@ -11546,7 +11531,7 @@ class TrayApplicationTest(unittest.TestCase):
             None, text="Previous capture"
         )
 
-        def inspect(*, notify, publish):
+        def inspect(*, notify, publish, cancel):
             release.wait(10)
             return DiagnosticSnapshot(None, text="Fresh capture")
 
@@ -11556,17 +11541,17 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(),
             controller_factory=Mock(return_value=controller),
         )
-        tray_application.open_diagnostics()
-        dialog = tray_application.diagnostics_dialog
+        tray_application.live_diagnostics.open()
+        dialog = tray_application.live_diagnostics.dialog
 
         try:
             with (
                 patch(
-                    "vntts.app.get_macos_permission_status",
+                    "vntts.reading.ui.diagnostics.get_macos_permission_status",
                     return_value={"screen_capture": True, "accessibility": True},
                 ),
                 patch(
-                    "vntts.app.QTimer.singleShot",
+                    "vntts.reading.ui.diagnostics.QTimer.singleShot",
                     side_effect=lambda _ms, *args: args[-1](),
                 ),
             ):
@@ -11574,7 +11559,7 @@ class TrayApplicationTest(unittest.TestCase):
                 self.wait_until(lambda: controller.inspect_current_dialog.called)
                 self.assertFalse(dialog.isVisible())
 
-                tray_application.open_diagnostics()
+                tray_application.live_diagnostics.open()
                 self.assertTrue(dialog.refresh_in_flight)
                 self.assertFalse(dialog.isVisible())
 
@@ -11595,17 +11580,18 @@ class TrayApplicationTest(unittest.TestCase):
         from vntts.diagnostics_ui import DiagnosticsDialog
 
         diagnostics_dialog = DiagnosticsDialog()
-        tray_application.diagnostics_dialog = diagnostics_dialog
+        tray_application.live_diagnostics.dialog = diagnostics_dialog
         snapshot = DiagnosticSnapshot(None, text="Visible after capture")
+        tray_application.controller.get_latest_diagnostic.return_value = snapshot
         try:
             for warning in (False, True):
                 with self.subTest(warning=warning):
                     diagnostics_dialog.show()
                     diagnostics_dialog.conceal_for_capture()
                     if warning:
-                        tray_application.set_diagnostics_error("Window unavailable")
+                        tray_application.live_diagnostics.warning("Window unavailable")
                     else:
-                        tray_application.update_diagnostics_snapshot(snapshot)
+                        tray_application.live_diagnostics.update(snapshot)
                         self.assertEqual(diagnostics_dialog.text.text(), snapshot.text)
                     self.assertTrue(diagnostics_dialog.isVisible())
                     self.assertFalse(diagnostics_dialog.concealed_for_capture)
@@ -11620,18 +11606,21 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=Mock()),
         )
         diagnostics_dialog = Mock()
-        tray_application.diagnostics_dialog = diagnostics_dialog
+        tray_application.live_diagnostics.dialog = diagnostics_dialog
         remediation = ("settings", "Open Settings")
 
-        with patch("vntts.app.diagnostic_remediation", return_value=remediation):
-            tray_application.set_diagnostics_error("Window unavailable")
+        with patch(
+            "vntts.reading.ui.diagnostics.diagnostic_remediation",
+            return_value=remediation,
+        ):
+            tray_application.live_diagnostics.warning("Window unavailable")
 
         diagnostics_dialog.set_warning.assert_called_once_with(
             "Window unavailable",
             remediation=remediation,
         )
         with patch.object(tray_application, "open_settings") as settings:
-            tray_application._run_diagnostics_remediation("settings")
+            tray_application.live_diagnostics._remediate("settings")
         settings.assert_called_once_with()
         tray_application.shutdown()
 
@@ -13520,8 +13509,8 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(),
             controller_factory=Mock(return_value=controller),
         )
-        tray.open_diagnostics()
-        dialog = tray.diagnostics_dialog
+        tray.live_diagnostics.open()
+        dialog = tray.live_diagnostics.dialog
 
         with (
             patch(
@@ -13550,8 +13539,8 @@ class TrayApplicationTest(unittest.TestCase):
         )
         self.addCleanup(tray.shutdown)
         tray.set_ready(True)
-        tray.open_diagnostics()
-        dialog = tray.diagnostics_dialog
+        tray.live_diagnostics.open()
+        dialog = tray.live_diagnostics.dialog
         pool = ManualThreadPool()
         tray.live_stop_runner.thread_pool = pool
         with (
@@ -13576,10 +13565,10 @@ class TrayApplicationTest(unittest.TestCase):
         self.addCleanup(tray.shutdown)
         controller.is_live_running = True
         controller.get_latest_diagnostic.return_value = None
-        tray.open_diagnostics()
+        tray.live_diagnostics.open()
         pool = ManualThreadPool()
         tray.live_stop_runner.thread_pool = pool
-        button = tray.diagnostics_dialog.calibrate_button
+        button = tray.live_diagnostics.dialog.calibrate_button
         with patch.object(tray.reading_calibration, "_begin") as edit:
             button.click()
             self.assertFalse(button.isEnabled())
@@ -13603,8 +13592,8 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(),
             controller_factory=Mock(return_value=controller),
         )
-        tray.open_diagnostics()
-        dialog = tray.diagnostics_dialog
+        tray.live_diagnostics.open()
+        dialog = tray.live_diagnostics.dialog
 
         dialog.calibrate_button.click()
         self.wait_until(lambda: not tray.live_stop_runner.active)
@@ -13626,8 +13615,8 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(capture_mode="window"),
             controller_factory=Mock(return_value=controller),
         )
-        tray_application.open_diagnostics()
-        dialog = tray_application.diagnostics_dialog
+        tray_application.live_diagnostics.open()
+        dialog = tray_application.live_diagnostics.dialog
         self.assertTrue(dialog.calibrate_button.isVisible())
         self.assertEqual(
             dialog.calibrate_button.accessibleDescription(),

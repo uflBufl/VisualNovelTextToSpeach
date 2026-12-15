@@ -118,13 +118,7 @@ from vntts.data_folder import (
     relocation_crash_log,
 )
 from vntts.data_folder_ui import DataFolderPanel
-from vntts.diagnostics import (
-    DiagnosticSnapshot,
-    diagnostic_error_guidance,
-    diagnostic_remediation,
-    macos_permission_warnings,
-)
-from vntts.diagnostics_ui import DiagnosticsDialog
+from vntts.diagnostics import DiagnosticSnapshot
 from vntts.dialog_capture import format_runtime_error
 from vntts.durable_settings import (
     CaptureAreaEdits,
@@ -142,10 +136,7 @@ from vntts.history_ui import DialogueHistoryDialog
 from vntts.hotkey_ui import HotkeyRecorder, hotkey_display_text, hotkey_recording_errors
 from vntts.hotkeys import validate_hotkey_assignments
 from vntts.inline_notice import NoticeFrame
-from vntts.macos import (
-    configure_macos_launch_at_login,
-    get_macos_permission_status,
-)
+from vntts.macos import configure_macos_launch_at_login
 from vntts.macos_hotkeys import MacOSHotkeys
 from vntts.macos_ui import MacOSPermissionsDialog
 from vntts.model_download_ui import (
@@ -193,6 +184,7 @@ from vntts.reading.stop import ReadingStop, ReadingStopCoordinator, stop_reading
 from vntts.reading.ui.areas import ReadingAreas, ReadingAreasSummary
 from vntts.reading.ui.calibration import ReadingCalibration
 from vntts.reading.ui.controls import ReadingControls
+from vntts.reading.ui.diagnostics import LiveDiagnostics
 from vntts.reading.ui.preparation import (
     PreparationReadingSession,
     ordinary_runtime_settings,
@@ -331,7 +323,6 @@ class AppSignals(QObject):
     support_export_progress = Signal(str)
     diagnostics_changed = Signal(object)
     sequence_status_changed = Signal(object)
-    diagnostics_failed = Signal(str)
     hotkeys_requested = Signal()
     read_requested = Signal()
     live_requested = Signal()
@@ -1804,7 +1795,6 @@ class SettingsDialog(QDialog):
 class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     controller: AppController
     dashboard: ControlDashboard
-    diagnostics_dialog: DiagnosticsDialog | None
     signals: AppSignals
 
     def __init__(
@@ -2020,10 +2010,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._focus_handoff_cancel = Event()
         self.focus_handoff_runner = LatestTaskRunner(self)
         self.focus_handoff_runner.finished.connect(self._finish_focus_handoff)
-        self.diagnostics_refresh_runner = LatestTaskRunner(self)
-        self.diagnostics_refresh_runner.finished.connect(
-            self._diagnostics_refresh_finished
-        )
+        self.live_diagnostics = LiveDiagnostics(self)
         self.moss_runtime_runner = LatestTaskRunner(self)
         self.moss_runtime_runner.finished.connect(self._moss_runtime_finished)
         self.support_export_runner = LatestTaskRunner(self)
@@ -2054,8 +2041,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._shortcut_labels = ("", "")
         self._hotkeys_waiting_for_editor = False
         self._hotkeys_deferred = False
-        self.diagnostics_dialog: DiagnosticsDialog | None = None
-        self.diagnostics_refresh_generation = 0
         self.readiness_dialog: ReadinessDialog | None = None
         self.pregeneration_dialog: OfflineAudioPreparationDialog | None = None
         self.preparation_reading = PreparationReadingSession(
@@ -2234,7 +2219,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
         self.auto_advance_action.toggled.connect(self.toggle_auto_advance)
         self.calibrate_action.triggered.connect(self.reading_calibration.start)
-        self.diagnostics_action.triggered.connect(self.open_diagnostics)
+        self.diagnostics_action.triggered.connect(self.live_diagnostics.open)
         self.readiness_action.triggered.connect(self.open_readiness)
         self.settings_action.triggered.connect(self.open_settings)
         self.profiles_action.triggered.connect(self.open_profiles)
@@ -2267,11 +2252,10 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.signals.live_changed.connect(self.set_live)
         self.signals.speech_paused_changed.connect(self.set_speech_paused)
         self.signals.error_reported.connect(self._show_controller_error)
-        self.signals.diagnostics_changed.connect(self.update_diagnostics_snapshot)
+        self.signals.diagnostics_changed.connect(self.live_diagnostics.update)
         self.signals.sequence_status_changed.connect(
             self.reading_controls.set_sequence_status
         )
-        self.signals.diagnostics_failed.connect(self.set_diagnostics_error)
         self.signals.hotkeys_requested.connect(self.schedule_hotkeys)
         if sys.platform == "darwin":
             self.application.focusChanged.connect(self._hotkey_editor_focus_changed)
@@ -3034,132 +3018,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self._launch_reading_stop(request)
         self.reading_controls.refresh()
 
-    def open_diagnostics(self) -> None:
-        if self.diagnostics_dialog is None:
-            self.diagnostics_dialog = DiagnosticsDialog()
-            self.diagnostics_dialog.refresh_requested.connect(self.refresh_diagnostics)
-            self.diagnostics_dialog.calibration_requested.connect(
-                self.reading_calibration.start
-            )
-            self.diagnostics_dialog.remediation_requested.connect(
-                self._run_diagnostics_remediation
-            )
-            self.diagnostics_dialog.closed.connect(
-                lambda dialog=self.diagnostics_dialog: self._diagnostics_closed(dialog)
-            )
-        self.diagnostics_dialog.set_capture_controls_available(
-            self.calibrate_action.isEnabled()
-        )
-        if self.diagnostics_dialog.refresh_in_flight:
-            return
-        snapshot = self.controller.get_latest_diagnostic()
-        if snapshot is not None:
-            self.diagnostics_dialog.set_snapshot(snapshot)
-        warnings = macos_permission_warnings()
-        self.diagnostics_dialog.set_permission_warnings(
-            warnings,
-            remediation=("macos-permissions", "Open macOS permissions")
-            if warnings
-            else None,
-        )
-        self.diagnostics_dialog.show()
-        self.diagnostics_dialog.raise_()
-        self.diagnostics_dialog.activateWindow()
-
-    def refresh_diagnostics(self) -> None:
-        self._cancel_diagnostics_refresh()
-        permission_status = get_macos_permission_status()
-        if permission_status["screen_capture"] is False:
-            self.signals.diagnostics_failed.emit(
-                "Screen Recording permission is missing. Open System Settings -> "
-                "Privacy & Security -> Screen & System Audio Recording, allow the "
-                "terminal or VNTTS, then quit and reopen it."
-            )
-            return
-
-        screen_mode = self.settings.capture_mode == "screen"
-        if screen_mode and self.diagnostics_dialog is not None:
-            self.diagnostics_dialog.conceal_for_capture()
-
-        generation = self.diagnostics_refresh_generation
-        QTimer.singleShot(
-            200 if screen_mode else 0,
-            self,
-            lambda: self._capture_diagnostic_snapshot(generation),
-        )
-
-    def _capture_diagnostic_snapshot(self, generation: int) -> None:
-        if self.lifecycle.shutting_down or not self._diagnostics_refresh_is_current(
-            generation
-        ):
-            return
-        self.diagnostics_refresh_runner.start(
-            self.controller.inspect_current_dialog,
-            notify=False,
-            publish=False,
-        )
-
-    def _diagnostics_closed(self, dialog: DiagnosticsDialog) -> None:
-        if self.diagnostics_dialog is dialog:
-            self._cancel_diagnostics_refresh()
-
-    def _cancel_diagnostics_refresh(self) -> None:
-        self.diagnostics_refresh_generation += 1
-        if (
-            self.diagnostics_refresh_runner.active
-            and self.controller.is_live_running is not True
-        ):
-            self.controller._close_capture_source()
-        self.diagnostics_refresh_runner.cancel()
-
-    def _diagnostics_refresh_is_current(self, generation: int) -> bool:
-        return bool(
-            generation == self.diagnostics_refresh_generation
-            and self.diagnostics_dialog is not None
-            and self.diagnostics_dialog.refresh_in_flight
-        )
-
-    def _diagnostics_refresh_finished(
-        self, snapshot: DiagnosticSnapshot | None, error: Exception | None
-    ) -> None:
-        if not self._diagnostics_refresh_is_current(
-            self.diagnostics_refresh_generation
-        ):
-            return
-        if error is not None:
-            self.set_diagnostics_error(diagnostic_error_guidance(error))
-        elif snapshot is None:
-            self.set_diagnostics_error("Diagnostic capture returned no result")
-        else:
-            self.update_diagnostics_snapshot(
-                self.controller.commit_diagnostic_snapshot(snapshot), manual=True
-            )
-
-    def update_diagnostics_snapshot(
-        self, snapshot: DiagnosticSnapshot, *, manual: bool = False
-    ) -> None:
-        self.dashboard.set_diagnostic(snapshot)
-        if self.diagnostics_dialog is not None and (
-            manual or not self.diagnostics_dialog.refresh_in_flight
-        ):
-            self.diagnostics_dialog.set_snapshot(snapshot)
-
-    def set_diagnostics_error(self, message: str) -> None:
-        logging.getLogger(__name__).warning("Live diagnostics: %s", message)
-        if self.diagnostics_dialog is not None:
-            self.diagnostics_dialog.set_warning(
-                message,
-                remediation=diagnostic_remediation(message),
-            )
-
-    def _run_diagnostics_remediation(self, remediation: str) -> None:
-        if remediation == "story-area":
-            self.reading_calibration.start()
-        elif remediation == "macos-permissions":
-            self.open_macos_permissions()
-        elif remediation == "settings":
-            self.open_settings()
-
     def run_onboarding(
         self,
         *,
@@ -3526,14 +3384,14 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             after_apply=after_apply,
         )
 
-    def _readiness_settings(self) -> AppSettings:
+    def _loaded_settings(self) -> AppSettings:
         loaded = getattr(self.controller, "settings", None)
         return loaded if isinstance(loaded, AppSettings) else self._runtime_settings()
 
     def open_readiness(self) -> None:
         if self.readiness_dialog is None:
             self.readiness_dialog = ReadinessDialog(
-                self._readiness_settings(),
+                self._loaded_settings(),
                 OnboardingDiagnostics(),
                 self.dashboard,
                 suspended=self.lifecycle.busy,
@@ -3552,7 +3410,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             )
             self.readiness_dialog.refresh_requested.connect(self._refresh_audio_setup)
         else:
-            self.readiness_dialog.update_settings(self._readiness_settings())
+            self.readiness_dialog.update_settings(self._loaded_settings())
         self.readiness_dialog.show()
         self.readiness_dialog.raise_()
         self.readiness_dialog.activateWindow()
@@ -4081,7 +3939,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def open_support_diagnostics(self) -> None:
         try:
-            self.open_diagnostics()
+            opened = self.live_diagnostics.open()
         except Exception as error:
             logging.getLogger(__name__).exception("Unable to open live diagnostics")
             if self.support_dialog is not None:
@@ -4091,7 +3949,11 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return
         if self.support_dialog is not None:
             self.support_dialog.set_launcher_result(
-                "diagnostics", True, "Live diagnostics opened in a separate window."
+                "diagnostics",
+                opened,
+                "Live diagnostics opened in a separate window."
+                if opened
+                else "Wait for screen capture or area editing to finish, then try again.",
             )
 
     def open_support_settings_folder(self) -> None:
@@ -4425,7 +4287,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.voice_editor.cancel_resume()
         self.voice_auditions.cancel_warmup()
         self.live_scope.cancel()
-        self._cancel_diagnostics_refresh()
+        self.live_diagnostics.cancel()
         if self.readiness_dialog is not None:
             self.readiness_dialog.suspend_checks()
         self.compact_controller.reset_session()
@@ -4442,6 +4304,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def _finish_controller_lifecycle(self, generation: int | None) -> bool:
         if generation is None or not self.lifecycle.finish(generation):
             return False
+        self.live_diagnostics.runtime_changed()
         if self._pocket_model_reload_pending:
             QTimer.singleShot(0, self, self._reload_prepared_pocket_model)
         self.preparation_reading.bind()
@@ -4461,7 +4324,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             and not self.lifecycle.busy
             and self.lifecycle.is_current(generation)
         ):
-            self.readiness_dialog.resume_checks(self._readiness_settings())
+            self.readiness_dialog.resume_checks(self._loaded_settings())
 
     def set_ready(self, ready: bool) -> None:
         self.lifecycle.ready = bool(ready)
@@ -4600,6 +4463,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if not self.lifecycle.begin_shutdown():
             return
         self.live_scope.cancel()
+        self.live_diagnostics.shutdown()
         self.reading_setup.shutdown()
         self.speaker_mapping.shutdown()
         self.speech_runtime_timer.stop()
@@ -4630,8 +4494,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         with QSignalBlocker(self.dashboard):
             self.dashboard.close()
         self.compact_controller.close()
-        if self.diagnostics_dialog is not None:
-            self.diagnostics_dialog.close()
         if self.hotkey_listener is not None:
             self.hotkey_listener.stop()
             self.hotkey_listener = None
@@ -4649,7 +4511,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._cancel_focus_handoff()
         self.model_setup.shutdown()
         self.live_stop_runner.cancel()
-        self._cancel_diagnostics_refresh()
         self.reading_startup.runner.cancel()
         self.profile_restart_runner.cancel()
         self.configuration_runner.cancel()

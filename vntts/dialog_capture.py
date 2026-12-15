@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 from hashlib import blake2b
 from pathlib import Path
+from threading import Event
 from time import monotonic
 from typing import Protocol, TypeAlias
 
@@ -175,13 +176,16 @@ def recognize_screenshot_result(
     raw_result_observer: Callable[[OCRResult], None] | None = None,
     *,
     diagnose_missing_sparse_model: bool = False,
+    cancel: Event | None = None,
 ) -> OCRResult:
     try:
         if ocr_backend is not None:
             recognize = ocr_backend.recognize
-        elif diagnose_missing_sparse_model:
+        elif diagnose_missing_sparse_model or cancel is not None:
             recognize = partial(
-                recognize_dialog_image_result, diagnose_missing_sparse_model=True
+                recognize_dialog_image_result,
+                diagnose_missing_sparse_model=diagnose_missing_sparse_model,
+                cancelled=cancel.is_set if cancel is not None else None,
             )
         else:
             recognize = recognize_dialog_image_result
@@ -200,6 +204,8 @@ def recognize_screenshot_result(
                 language=ocr_language,
                 ocr_regions=ocr_regions,
             )
+        if cancel is not None and cancel.is_set():
+            raise OCRPreviewCancelled("OCR preview cancelled")
         return _resolve_ocr_result(
             result, correction_dictionary, result_resolver, raw_result_observer
         )
@@ -670,6 +676,7 @@ def analyze_dialog_snapshot(
     capture_context: Callable[[], AbstractContextManager[None]] | None = None,
     frame_selector: Callable[[CapturedDialogFrame], CapturedDialogFrame] | None = None,
     prefer_dialogue: bool = False,
+    cancel: Event | None = None,
 ) -> tuple[Image.Image, Path | None, OCRResult]:
     canonical: list[Image.Image] = []
     provenance: list[CaptureProvenance] = []
@@ -680,6 +687,7 @@ def analyze_dialog_snapshot(
             save_screenshot=save_screenshot,
             region=region,
             capture_target=capture_target,
+            cancel=cancel,
             canonical_handler=canonical.append if frame_selector is not None else None,
             provenance_handler=provenance.append
             if frame_selector is not None
@@ -687,6 +695,8 @@ def analyze_dialog_snapshot(
         )
         capture_ms = (clock() - capture_started) * 1000
 
+    if cancel is not None and cancel.is_set():
+        raise OCRPreviewCancelled("OCR preview cancelled")
     ocr_started = clock()
     precomputed = None
     dialogue_error = None
@@ -699,6 +709,7 @@ def analyze_dialog_snapshot(
                 ocr_language,
                 ocr_regions=ocr_regions,
                 diagnose_missing_sparse_model=True,
+                cancel=cancel,
             )
         except OCRError as error:
             dialogue_error = error
@@ -728,6 +739,8 @@ def analyze_dialog_snapshot(
             precomputed = selected.recognized_result
         elif selected.layout_kind == "pending":
             precomputed = OCRResult("Narrator", "", 0, "layout-pending", 0)
+    if cancel is not None and cancel.is_set():
+        raise OCRPreviewCancelled("OCR preview cancelled")
     if precomputed is None and dialogue_error is not None:
         raise dialogue_error
     result = (
@@ -741,6 +754,7 @@ def analyze_dialog_snapshot(
             correction_dictionary,
             ocr_regions=ocr_regions,
             result_resolver=result_resolver,
+            cancel=cancel,
         )
     )
     ocr_ms = (clock() - ocr_started) * 1000

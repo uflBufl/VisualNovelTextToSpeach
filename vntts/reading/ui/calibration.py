@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING
 
 from PIL import Image
 from PySide6.QtCore import QObject, Qt, QTimer
-from shiboken6 import isValid
 
 from vntts.async_ui import LatestTaskRunner
 from vntts.calibration import (
@@ -71,6 +70,10 @@ class ReadingCalibration(QObject):
         return self._current is not None or self._returning is not None
 
     @property
+    def concealed_for_capture(self) -> bool:
+        return self._current is not None and self._current.visibility is not None
+
+    @property
     def settings_pending(self) -> bool:
         return self._returning is not None or (
             self._current is not None and self._current.dialog is not None
@@ -82,8 +85,7 @@ class ReadingCalibration(QObject):
 
     def sync_controls(self, available: bool) -> None:
         self.tray.calibrate_action.setEnabled(available)
-        if self.tray.diagnostics_dialog is not None:
-            self.tray.diagnostics_dialog.set_capture_controls_available(available)
+        self.tray.live_diagnostics.set_capture_controls_available(available)
 
     def start(self) -> None:
         tray = self.tray
@@ -98,8 +100,7 @@ class ReadingCalibration(QObject):
             tray.set_status("Live capture is already stopping; please wait")
             return
         if tray.controller.is_live_running is True:
-            if tray.diagnostics_dialog is not None:
-                tray.diagnostics_dialog.set_calibration_pending(True)
+            tray.live_diagnostics.set_calibration_pending(True)
             tray._stop_live_then(
                 self._after_stop,
                 "Stopping reading before editing the areas…",
@@ -110,16 +111,11 @@ class ReadingCalibration(QObject):
         self._begin(None)
 
     def _after_stop(self) -> None:
-        if self.tray.diagnostics_dialog is not None:
-            self.tray.diagnostics_dialog.set_calibration_pending(False)
+        self.tray.live_diagnostics.set_calibration_pending(False)
         self.start()
 
     def _stop_failed(self, error: Exception | None) -> None:
-        dialog = self.tray.diagnostics_dialog
-        if dialog is not None:
-            dialog.set_calibration_pending(False)
-            if error is not None:
-                dialog.set_warning(self.tray._stop_failure_message(error))
+        self.tray.live_diagnostics.set_calibration_pending(False, error)
 
     def edit_settings(self, dialog: SettingsDialog) -> None:
         if self.active or not self.tray.lifecycle.accepting_actions:
@@ -146,12 +142,13 @@ class ReadingCalibration(QObject):
 
     def _begin(self, dialog: SettingsDialog | None) -> None:
         edit = self._current = _Edit(self._binding(dialog), dialog)
-        self.tray._cancel_diagnostics_refresh()
         screen = edit.binding.mode == "screen"
         if screen:
             edit.visibility = CaptureWindowVisibility(
                 self, may_restore=lambda _window: not self.tray.lifecycle.shutting_down
             )
+        else:
+            self.tray.live_diagnostics.cancel()
         self.tray.set_status(
             "Capturing the screen…" if screen else "Capturing the game window…"
         )
@@ -282,7 +279,7 @@ class ReadingCalibration(QObject):
             and readiness is not None
             and readiness.isVisible()
         ):
-            readiness.update_settings(self.tray._readiness_settings())
+            readiness.update_settings(self.tray._loaded_settings())
 
     def _finish(self, edit: _Edit) -> None:
         if edit.visibility is not None:
@@ -290,9 +287,7 @@ class ReadingCalibration(QObject):
         self._current = None
         if edit.dialog is not None:
             self._queue_settings(edit.dialog)
-        diagnostics = self.tray.diagnostics_dialog
-        if diagnostics is not None and isValid(diagnostics) and diagnostics.isVisible():
-            diagnostics.request_refresh()
+        self.tray.live_diagnostics.refresh_if_visible()
 
     def _queue_settings(self, dialog: SettingsDialog) -> None:
         # Keep ownership until exec() resumes, including the turn between
@@ -356,5 +351,8 @@ class ReadingCalibration(QObject):
         if changed:
             tray._sync_active_profile()
             tray._start_configuration_apply(
-                candidate, progress_status=None, success_status=None
+                candidate,
+                progress_status=None,
+                success_status=None,
+                after_apply=tray.live_diagnostics.refresh_if_visible,
             )

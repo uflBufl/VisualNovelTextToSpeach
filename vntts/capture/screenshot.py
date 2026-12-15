@@ -6,6 +6,7 @@ import warnings
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from threading import Event
 from time import monotonic
 from typing import Protocol, TypeAlias
 from uuid import uuid4
@@ -128,6 +129,7 @@ def capture_dialog(
     region: DialogRegion | None = None,
     capture_target: object | None = None,
     keep_open: bool = False,
+    cancel: Event | None = None,
     run_id: str | None = None,
     provenance_handler: Callable[[CaptureProvenance], object] | None = None,
     canonical_handler: Callable[[Image.Image], None] | None = None,
@@ -162,7 +164,7 @@ def capture_dialog(
         if not isinstance(target, DisplayCaptureTarget):
             raise WindowCaptureError("Unsupported native capture source")
         frame = target.capture_native(
-            keep_open=keep_open and capture_target is not None
+            keep_open=keep_open and capture_target is not None, cancel=cancel
         )
         x, y, width, height = frame.content_rect
         canonical = frame.to_image().crop((x, y, x + width, y + height))

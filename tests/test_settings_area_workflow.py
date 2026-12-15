@@ -29,14 +29,13 @@ class WorkflowOwner(ConfigurationApplyMixin, QObject):
         super().__init__()
         self.application = QApplication.instance()
         self.lifecycle = ApplicationLifecycle(Mock())
-        self.diagnostics_dialog = None
+        self.live_diagnostics = Mock(dialog=None)
         self.readiness_dialog = None
         self.controller = Mock(is_live_running=False)
         self.settings = AppSettings()
         self.set_status = Mock()
         self.show_error = Mock()
         self._accept_settings = Mock()
-        self._cancel_diagnostics_refresh = Mock()
         self.live_stop_runner = Mock(active=False)
         self._needs_modal_stop = Mock(return_value=False)
         self._create_settings_dialog = Mock()

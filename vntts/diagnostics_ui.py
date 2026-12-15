@@ -24,6 +24,7 @@ from vntts.ui_text import copy_text_button, make_text_copyable
 
 class DiagnosticsDialog(QDialog):
     refresh_requested = Signal()
+    refresh_cancelled = Signal()
     calibration_requested = Signal()
     remediation_requested = Signal(str)
     closed = Signal()
@@ -348,6 +349,7 @@ class DiagnosticsDialog(QDialog):
     def _refresh_timed_out(self, generation: int) -> None:
         if not self.refresh_in_flight or generation != self.refresh_generation:
             return
+        self.refresh_cancelled.emit()
         self._finish_refresh(
             "Refresh timed out. "
             + (
@@ -366,12 +368,13 @@ class DiagnosticsDialog(QDialog):
         self.refresh_status.setText(message)
         self.restore_after_capture()
 
-    def cancel_refresh(self) -> None:
-        """Cancel a pending acquisition without reopening concealed controls."""
-        self.concealed_for_capture = False
-        if not self.refresh_in_flight:
-            return
-        self._finish_refresh("Refresh cancelled.")
+    def cancel_refresh(self, *, restore: bool = False) -> None:
+        """Screen calibration takes over restoration. Other interruptions may reveal the dialog."""
+        if not restore:
+            self.concealed_for_capture = False
+        if self.refresh_in_flight:
+            self.refresh_cancelled.emit()
+            self._finish_refresh("Refresh cancelled.")
 
     def closeEvent(self, event: QCloseEvent) -> None:
         # Route hidden-window close and Escape through the same completion path.
@@ -432,6 +435,39 @@ class DiagnosticsDialog(QDialog):
             else "Enlarge processed dialogue OCR image"
         )
 
+    def clear_snapshot(self) -> None:
+        """Forget the previous game's text, images and metrics together."""
+        self.last_capture_time = None
+        self._set_recognition_layout(False)
+        self.speaker_note.clear()
+        self.speaker_note.hide()
+        self.text.clear()
+        for label in (
+            self.speaker,
+            self.speaker_confidence,
+            self.dialogue_confidence,
+            self.preprocessing,
+            self.voice,
+            self.capture_latency,
+            self.ocr_latency,
+            self.synthesis_latency,
+            self.playback_latency,
+            self.capture_interval,
+            self.first_audio,
+            self.queue_depth,
+            self.game_focus,
+            self.corrections,
+        ):
+            label.setText("-")
+        self.source_pixmap = self.processed_pixmap = self.speaker_processed_pixmap = (
+            None
+        )
+        self._update_previews()
+        self.set_warning("")
+        self.refresh_status.setText(
+            "No capture yet. Select Refresh now to inspect the current dialogue."
+        )
+
     def set_snapshot(self, snapshot: DiagnosticSnapshot) -> None:
         source_pixmap = (
             pixmap_from_pil(snapshot.image) if snapshot.image is not None else None
@@ -486,12 +522,15 @@ class DiagnosticsDialog(QDialog):
         self.speaker_processed_pixmap = (
             pixmap_from_pil(speaker_image) if speaker_image is not None else None
         )
-        self.enlarge_button.setEnabled(source_pixmap is not None)
+        self._update_previews()
+
+    def _update_previews(self) -> None:
+        self.enlarge_button.setEnabled(self.source_pixmap is not None)
         self.enlarge_processed_button.setEnabled(self.processed_pixmap is not None)
         self.enlarge_speaker_button.setEnabled(
             self.speaker_processed_pixmap is not None
         )
-        if source_pixmap is None:
+        if self.source_pixmap is None:
             self.preview.clear()
             self.preview.setText("No capture image is available for this snapshot.")
         if self.processed_pixmap is None:
@@ -515,6 +554,7 @@ class DiagnosticsDialog(QDialog):
     ) -> None:
         was_refreshing = self.refresh_in_flight
         if was_refreshing:
+            self.refresh_cancelled.emit()
             self._finish_refresh("Refresh failed.")
         if message:
             self.refresh_status.setText(

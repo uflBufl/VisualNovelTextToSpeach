@@ -1996,6 +1996,15 @@ class ControlDashboard(QMainWindow):
                 else "Ready: start reading in the game, or read the current line once."
             )
 
+    def clear_diagnostic(self) -> None:
+        for key in (
+            "Latest diagnostic audio",
+            "Latest diagnostic voice",
+            "OCR confidence",
+            "Latest latency",
+        ):
+            self._report.pop(key, None)
+
     def set_diagnostic(self, snapshot: DiagnosticSnapshot) -> None:
         self._report["Latest diagnostic audio"] = snapshot.audio_source
         self._report["Latest diagnostic voice"] = snapshot.voice

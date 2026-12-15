@@ -1131,9 +1131,11 @@ class AppController:
         return self.diagnostics.latest()
 
     def inspect_current_dialog(
-        self, *, notify: bool = True, publish: bool = True
+        self, *, notify: bool = True, publish: bool = True, cancel: Event | None = None
     ) -> DiagnosticSnapshot:
-        return self.diagnostics.inspect_current_dialog(notify=notify, publish=publish)
+        return self.diagnostics.inspect_current_dialog(
+            notify=notify, publish=publish, cancel=cancel
+        )
 
     def commit_diagnostic_snapshot(
         self, snapshot: DiagnosticSnapshot

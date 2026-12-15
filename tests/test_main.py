@@ -538,7 +538,7 @@ class MainTest(unittest.TestCase):
             self.assertEqual(image.getpixel((0, 0)), (0, 0, 128))
             self.assertEqual(output.parent, screenshot_directory)
             self.assertTrue(output.is_file())
-            capture.assert_called_once_with(keep_open=False)
+            capture.assert_called_once_with(keep_open=False, cancel=None)
 
     def test_capture_crops_selected_native_content_without_desktop_coordinates(self):
         image = Image.new("RGB", (220, 120), "red")
@@ -548,16 +548,18 @@ class MainTest(unittest.TestCase):
         )
         target = WindowCaptureTarget("Selected game", Mock())
         target.last_window = WindowInfo(100, "Selected game", 42)
+        cancel = Event()
         with TemporaryDirectory() as directory:
             with patch.object(target, "capture_native", return_value=frame) as capture:
                 result, _output = capture_dialog(
                     directory,
                     capture_target=target,
+                    cancel=cancel,
                     region=DialogRegion(0.1, 0.6, 0.8, 0.3),
                 )
         self.assertEqual(result.size, (160, 30))
         self.assertEqual(result.getcolors(), [(4800, (0, 0, 128))])
-        capture.assert_called_once_with(keep_open=False)
+        capture.assert_called_once_with(keep_open=False, cancel=cancel)
         target.backend.get_client_geometry.assert_not_called()
 
     def test_capture_without_saving_does_not_create_screenshot_directory(self):

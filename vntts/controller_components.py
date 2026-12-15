@@ -77,7 +77,11 @@ from vntts.runtime_config import (
     get_auto_advance_delay_seconds,
     get_tts_configuration,
 )
-from vntts.settings import AppSettings, preserve_loaded_runtime_settings
+from vntts.settings import (
+    AppSettings,
+    capture_target_identity,
+    preserve_loaded_runtime_settings,
+)
 from vntts.speaker_announcements import announcement_label
 from vntts.speech.backends.coqui.backend import XTTSVoiceRouterBackend
 from vntts.speech.backends.moss.cpp_installation import MossCppInstallRequired
@@ -847,6 +851,7 @@ class RuntimeLifecycleComponent:
 
     def _refresh_runtime_settings(self, settings: AppSettings) -> None:
         controller = self.controller
+        previous_source = controller.diagnostics.capture_identity()
         previous_language = controller.settings.ocr_language
         controller.settings = settings
         if previous_language.casefold() != settings.ocr_language.casefold():
@@ -862,6 +867,9 @@ class RuntimeLifecycleComponent:
         controller.refresh_corrections()
         controller._close_capture_source()
         controller.capture_target = controller._create_capture_target()
+        if previous_source != controller.diagnostics.capture_identity():
+            with controller.diagnostic_lock:
+                controller.last_diagnostic = None
         controller.uncertain_frame_recorder = (
             controller._create_uncertain_frame_recorder()
         )
@@ -2053,12 +2061,26 @@ class DiagnosticsComponent:
         target = self.controller.capture_target
         return None if target is None else target.get_geometry()
 
+    def capture_identity(
+        self,
+    ) -> tuple[str | None, tuple[str, str | None], tuple[int, int, str] | None]:
+        settings = self.controller.settings
+        target = self.controller.capture_target
+        window = (
+            target.selected_window if isinstance(target, WindowCaptureTarget) else None
+        )
+        return (
+            settings.active_profile_id,
+            capture_target_identity(settings.capture_mode, settings.game_window_title),
+            window.identity if window is not None else None,
+        )
+
     def latest(self) -> DiagnosticSnapshot | None:
         with self.controller.diagnostic_lock:
             return self.controller.last_diagnostic
 
     def inspect_current_dialog(
-        self, *, notify: bool = True, publish: bool = True
+        self, *, notify: bool = True, publish: bool = True, cancel: Event | None = None
     ) -> DiagnosticSnapshot:
         controller = self.controller
         registry = (
@@ -2079,7 +2101,8 @@ class DiagnosticsComponent:
             region=controller._capture_region(),
             ocr_regions=controller._capture_ocr_regions(),
             result_resolver=controller._resolve_story_ocr_text,
-            frame_selector=controller._select_text_layout,
+            frame_selector=partial(controller._select_text_layout, cancel_event=cancel),
+            cancel=cancel,
         )
         snapshot = snapshots[-1]
         return (
