@@ -128,7 +128,7 @@ class CiUnitTestRunnerTest(unittest.TestCase):
         self.assertEqual(remaining, (values[0], values[4]))
         self.assertCountEqual((*prep, *catalog, *remaining), values)
 
-    def test_windows_remainder_keeps_modules_together_and_runs_both_after_failure(self):
+    def test_remainder_keeps_modules_together_and_runs_both_after_failure(self):
         grouped = (
             "tests.test_alpha.Alpha.test_a",
             "tests.test_beta.Beta.test_b",
@@ -144,10 +144,12 @@ class CiUnitTestRunnerTest(unittest.TestCase):
         ran = {}
         report = Path(self.enterContext(TemporaryDirectory())) / "report.txt"
 
-        def run(_system, shard, path):
+        def run(system, shard, path):
+            self.assertIn(shard, SHARD_TIMEOUTS[system])
+            self.assertNotIn(shard, ran)
             ran[shard] = json.loads(path.read_text())
             self.assertIn(
-                f"Running Windows unittest shard {shard}:", report.read_text()
+                f"Running {system} unittest shard {shard}:", report.read_text()
             )
             return 1 if shard == "remainder-1" else 0
 
@@ -163,10 +165,19 @@ class CiUnitTestRunnerTest(unittest.TestCase):
             ),
             patch("scripts.run_ci_unittests._run_shard", side_effect=run),
         ):
-            self.assertEqual(_run_sharded_full_discovery("Windows"), 1)
-        self.assertEqual(ran["remainder-1"], list(grouped[:1]))
-        self.assertEqual(ran["remainder"], list(grouped[1:]))
-        self.assertIn("Windows unittest shard remainder exited 0", report.read_text())
+            for system in ("Darwin", "Windows"):
+                with self.subTest(system=system):
+                    ran.clear()
+                    self.assertEqual(_run_sharded_full_discovery(system), 1)
+                    self.assertEqual(ran["remainder-1"], list(grouped[:1]))
+                    self.assertEqual(ran["remainder"], list(grouped[1:]))
+                    self.assertEqual(
+                        [test for shard in ran.values() for test in shard], inventory
+                    )
+                    self.assertIn(
+                        f"{system} unittest shard remainder exited 0",
+                        report.read_text(),
+                    )
 
     def test_selected_pregeneration_runs_only_its_isolated_shard(self):
         test_ids = (

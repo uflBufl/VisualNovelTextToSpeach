@@ -35,6 +35,7 @@ SHARD_TIMEOUTS = {
         "qt-pregeneration": 180,
         # Each catalog packet also renders its mapped neighboring surfaces.
         "qt-catalog": 900,
+        "remainder-1": 900,
         "remainder": 900,
     },
     "Windows": {
@@ -429,7 +430,9 @@ def _run_discovered_shards(
             remainder_ids, "tests.test_ui_catalog"
         )
         early_ids: _TestIds = ()
-        if system == "Windows" and require_all and remainder_ids:
+        if remainder_ids:
+            # Keep module fixtures together even when a local selection reaches
+            # most of the suite. A single module stays in the final shard.
             middle_module = remainder_ids[len(remainder_ids) // 2].rsplit(".", 2)[0]
             boundary = next(
                 i
