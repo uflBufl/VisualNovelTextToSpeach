@@ -2111,7 +2111,7 @@ class AppController:
                 or session.layout_id != "anecdote"
                 or completed is None
                 or completed.generation != reader.active_generation
-                or completed.explicit_replay
+                or completed.dialogue_part is None
             ):
                 return ()
             line_id = session.tracker.canonical_line_id
@@ -2180,7 +2180,7 @@ class AppController:
                 and frame.layout_id != "anecdote"
                 and completed is not None
                 and completed.generation == generation
-                and not completed.explicit_replay
+                and completed.dialogue_part is not None
             )
             if not known_action and not possible_modal:
                 # The next entry stays pending while the game types it. Only
@@ -2352,7 +2352,7 @@ class AppController:
             if session.tracker.silent_event_id == expected[0] or (
                 completed.generation == reader.active_generation
                 and completed.line_id == session.tracker.canonical_line_id
-                and not completed.explicit_replay
+                and completed.dialogue_part is not None
             ):
                 return expected[0]
         return None
@@ -6047,7 +6047,7 @@ class AppController:
             and hints
             and completed is not None
             and completed.generation == generation
-            and not completed.explicit_replay
+            and completed.dialogue_part is not None
         ):
             # Identical headings can precede both text and an illustration.
             # Only suggest a gesture after a stall. Never bind a branch to it.
@@ -6480,15 +6480,20 @@ class AppController:
             if outcome.successful and not reader.wait_until_playable(chunk):
                 outcome = replace(outcome, status=PlaybackStatus.INTERRUPTED)
             result = outcome.successful
-            if (
+            output_interrupted = (
                 outcome.error_type is AudioDeviceChangedError
                 and reader.mark_output_interrupted(chunk)
-            ):
+            )
+            if output_interrupted:
                 self.status_handler(OUTPUT_CHANGED)
             audible = isinstance(
                 outcome.first_audio_ms, (int, float)
             ) and not isinstance(outcome.first_audio_ms, bool)
-            if not result and not chunk.explicit_replay:
+            if (
+                not result
+                and not chunk.explicit_replay
+                and not (chunk.anecdote and output_interrupted)
+            ):
                 reader.block_auto_advance_for_generation(
                     chunk.generation,
                     "Playback was interrupted; retry or wait for a new dialogue",

@@ -105,6 +105,7 @@ class IncrementalDialogTracker:
         self.min_chunk_characters = min_chunk_characters
         self.complete_sentences_only = complete_sentences_only
         self.complete_dialogue_only = complete_dialogue_only
+        self.preserve_full_dialogue = False
         self.early_dialogue_resolver = early_dialogue_resolver
         self.incomplete_dialogue_probe = incomplete_dialogue_probe
         self.clock = clock
@@ -627,7 +628,8 @@ class IncrementalDialogTracker:
         self._clear_pending_dialog()
 
     def _emit(self, stable_text: str, *, flush: bool) -> list[SpeechChunk]:
-        if self.complete_dialogue_only and not flush:
+        whole_dialogue = self.complete_dialogue_only or self.preserve_full_dialogue
+        if whole_dialogue and not flush:
             self.admission_reason = "waiting-boundary"
             return []
         if self.committed_text and self._comparison_key(
@@ -663,9 +665,7 @@ class IncrementalDialogTracker:
             self.admission_reason = "silent"
             return []
 
-        sentences = (
-            [text] if self.complete_dialogue_only else self._split_sentences(text)
-        )
+        sentences = [text] if whole_dialogue else self._split_sentences(text)
         chunks = []
         for sentence in sentences:
             if not any(character.isalnum() for character in sentence):

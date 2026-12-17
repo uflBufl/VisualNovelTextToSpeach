@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from copy import copy
 from dataclasses import dataclass, field
-from weakref import WeakKeyDictionary
+from weakref import WeakKeyDictionary, WeakValueDictionary
 
 from vntts.dialog import ocr_texts_equivalent
 from vntts.reading.tracking import IncrementalDialogTracker
@@ -14,6 +14,7 @@ class _AdvanceLease:
     attempts: int = 0
     blocked: bool = False
     origin_generation: int | None = None
+    played_ordinals: set[int] = field(default_factory=set)
 
     def release(self) -> None:
         self.attempts -= 1
@@ -37,6 +38,7 @@ class ReadingSession:
         self.tracker_factory = tracker_factory
         self.tracker_options = tracker_options
         self.layout_id: str | None = None
+        self.layout_kind: str | None = None
         self.trackers: dict[str, IncrementalDialogTracker] = {}
         self.accepted_line_ids: dict[str, set[str]] = {}
         self.generation = tracker.generation
@@ -45,6 +47,9 @@ class ReadingSession:
         self.advance_states: WeakKeyDictionary[
             IncrementalDialogTracker, _TrackerAdvance
         ] = WeakKeyDictionary()
+        self._anecdote_occurrences: WeakValueDictionary[int, _AdvanceLease] = (
+            WeakValueDictionary()
+        )
 
     def select(self, layout_id: str, layout_kind: str) -> IncrementalDialogTracker:
         self.generation = max(self.generation, self.tracker.generation)
@@ -55,7 +60,11 @@ class ReadingSession:
             restored = False
             self.accepted_line_ids[layout_id] = set(tracker.accepted_line_ids)
         else:
-            self.adjacent_tracker = self.tracker
+            # Anecdote entries use their full text to resolve speech roles.
+            if "anecdote" in (self.layout_kind, layout_kind):
+                self.adjacent_tracker = None
+            else:
+                self.adjacent_tracker = self.tracker
             restored = (
                 layout_kind in ("dialogue", "anecdote") and layout_id in self.trackers
             )
@@ -73,8 +82,10 @@ class ReadingSession:
             if not restored:
                 self.accepted_line_ids[layout_id] = set()
         self.layout_id = layout_id
+        self.layout_kind = layout_kind
         self.tracker = tracker
         self.trackers[layout_id] = tracker
+        tracker.preserve_full_dialogue = layout_kind == "anecdote"
         # Source identity belongs to this layout occurrence, not a global text set.
         tracker.accepted_line_ids = self.accepted_line_ids[layout_id]
         self.restored_generation = tracker.generation if restored else None
@@ -125,6 +136,26 @@ class ReadingSession:
         state.live_generation = generation
         if state.lease.origin_generation is None:
             state.lease.origin_generation = generation
+        if self.layout_kind == "anecdote":
+            # Restoring a tracker assigns a new generation to the same entry.
+            # Playback already queued can still complete under an older one.
+            self._anecdote_occurrences[generation] = state.lease
+
+    def finish_anecdote_part(self, generation: int, ordinal: int | None) -> None:
+        occurrence = self._anecdote_occurrences.get(generation)
+        if occurrence is not None and ordinal is not None:
+            occurrence.played_ordinals.add(ordinal)
+
+    def anecdote_playback_complete(self, generation: int) -> bool:
+        state = self.advance_states.get(self.tracker)
+        return (
+            self.layout_kind == "anecdote"
+            and state is not None
+            and state.generation == self.tracker.generation
+            and state.live_generation == generation
+            and bool(state.lease.played_ordinals)
+            and len(state.lease.played_ordinals) == self.tracker.next_chunk_ordinal - 1
+        )
 
     def block_advance(self, generation: int, *, current: bool = False) -> None:
         if current:

@@ -1337,6 +1337,7 @@ class LiveDialogReader:
         line_id: str | None = None,
         auto_advance_block_reason: str | None = None,
         one_shot: bool = False,
+        anecdote: bool = False,
     ) -> bool:
         with self.state_lock:
             if self.is_shutting_down:
@@ -1352,7 +1353,12 @@ class LiveDialogReader:
         self._schedule(
             [
                 SpeechChunk(
-                    generation, character, text, line_id=line_id, one_shot=one_shot
+                    generation,
+                    character,
+                    text,
+                    line_id=line_id,
+                    one_shot=one_shot,
+                    anecdote=anecdote,
                 )
             ]
         )
@@ -3274,6 +3280,13 @@ class LiveDialogReader:
                     # A short line can finish between two UI refreshes.
                     if completed and self.is_playback_current(chunk):
                         self.last_completed_chunk = chunk
+                        part = chunk.dialogue_part
+                        if (
+                            chunk.anecdote
+                            and part is not None
+                            and self.reading_session is not None
+                        ):
+                            self.reading_session.finish_anecdote_part(*part)
                     self.current_chunk = None
                     self.current_chunk_pipeline_origins = None
             self.finish_audible_playback(chunk)
@@ -3341,9 +3354,10 @@ class LiveDialogReader:
                 return
             offset = self._explicit_generation_offset
             generation = tracker.generation + offset
-            anecdote = self._layout_context[1] == "anecdote"
-            if self.reading_session is not None:
-                self.reading_session.bind_generation(tracker, generation)
+            session = self.reading_session
+            anecdote = session is not None and session.layout_kind == "anecdote"
+            if session is not None:
+                session.bind_generation(tracker, generation)
             self._set_generation(generation)
         self._schedule(
             replace(chunk, generation=chunk.generation + offset, anecdote=anecdote)
@@ -3466,11 +3480,9 @@ class LiveDialogReader:
                 self.reading_session is not None
                 and self.reading_session.tracker.silent_event_id == silent_id
             )
-        chunk = self.last_completed_chunk
         return (
-            chunk is not None
-            and chunk.generation == self.active_generation
-            and not chunk.explicit_replay
+            self.reading_session is not None
+            and self.reading_session.anecdote_playback_complete(self.active_generation)
         )
 
     def _maybe_auto_advance(self) -> None:

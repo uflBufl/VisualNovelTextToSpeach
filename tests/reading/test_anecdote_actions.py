@@ -143,6 +143,11 @@ class AnecdoteActionsTest(unittest.TestCase):
         match = self.controller._silent_anecdote_reply
         self.assertIsNone(match(replace(detected, anecdote="narration")))
         self.assertEqual(match(detected), "reverse1999:hero-story-plot:11")
+        repeated = replace(self.reader.last_completed_chunk, explicit_replay=True)
+        self.reader.last_completed_chunk = repeated
+        self.assertIsNone(match(detected))
+        self.reader.last_completed_chunk = replace(repeated, resumed_part=(1, 1))
+        self.assertEqual(match(detected), "reverse1999:hero-story-plot:11")
         tracker.silent_event_id = match(detected)
         tracker.canonical_line_id = None
         self.reader.active_generation += 1

@@ -247,6 +247,135 @@ class LiveLayoutsTest(unittest.TestCase):
         self.reader._dispatch_auto_advance(self.reader.active_generation)
         self.reader.auto_advance.assert_not_called()
 
+    def test_unindexed_anecdote_preserves_all_sentences_and_remarks(self):
+        prefix = "A complete sentence."
+        text = f"{prefix} *laughs* Another sentence?"
+        self.push(prefix, kind="anecdote", allowed=False)
+        self.push(text, kind="anecdote", allowed=False)
+        self.assertFalse(self.speech.jobs)
+        self.push(text, kind="anecdote", allowed=False)
+        self.speech.run_next().result()
+        self.playback.run_next().result()
+        self.assertEqual(self.played, [text])
+        self.assertTrue(self.reader.last_completed_chunk.anecdote)
+        self.assertFalse(self.speech.jobs)
+
+    def test_one_shot_read_passes_anecdote_context(self):
+        self.assertTrue(
+            self.reader.enqueue("Narrator", "Read once.", one_shot=True, anecdote=True)
+        )
+        self.speech.run_next().result()
+        self.playback.run_next().result()
+        chunk = self.reader.last_completed_chunk
+        self.assertTrue(chunk.one_shot and chunk.anecdote)
+
+    def start_split_anecdote(self):
+        self.reader.require_visible_auto_advance = True
+        self.reader.auto_advance = Mock(return_value=True)
+        timers = ManualTimerScheduler()
+        self.enterContext(patch("vntts.reading.live.Timer", side_effect=timers.create))
+        text = "The first sentence. The second sentence."
+        self.push(text, kind="anecdote", allowed=True, complete=True)
+        # Exercise the advance gate independently of whole-entry admission.
+        self.reader.reading_session.tracker.preserve_full_dialogue = False
+        self.push(text, kind="anecdote", allowed=True, complete=True)
+        self.assertEqual(
+            [chunk.text for chunk in self.reader.accepted_chunks.values()],
+            ["The first sentence.", "The second sentence."],
+        )
+        return text, timers
+
+    def assert_split_anecdote_does_not_advance(self, text, timers):
+        self.assertFalse(timers.pending("_run_auto_advance"))
+        self.reader._run_auto_advance(self.reader.active_generation)
+        self.push(text, kind="anecdote", allowed=True, complete=True)
+        self.reader.auto_advance.assert_not_called()
+
+    def test_failed_first_sentence_blocks_advance_after_later_success(self):
+        text, timers = self.start_split_anecdote()
+        self.reader.play_prepared = Mock(side_effect=[False, True])
+        self.speech.run_next().result()
+        self.speech.run_next().result()
+        self.playback.run_next().result()
+        self.playback.run_next().result()
+        self.assert_split_anecdote_does_not_advance(text, timers)
+
+        successor = "Somewhere else, a new entry begins!"
+        self.stable(successor, kind="anecdote", allowed=True, complete=True)
+        self.reader.play_prepared.side_effect = None
+        self.reader.play_prepared.return_value = True
+        self.speech.run_next().result()
+        self.playback.run_next().result()
+        self.push(successor, kind="anecdote", allowed=True, complete=True)
+        timers.fire_next("_run_auto_advance")
+        self.push(successor, kind="anecdote", allowed=True, complete=True)
+        self.reader.auto_advance.assert_called_once_with()
+
+    def test_failed_last_sentence_blocks_advance_after_earlier_success(self):
+        text, timers = self.start_split_anecdote()
+        self.reader.play_prepared = Mock(side_effect=[True, False, True])
+        self.speech.run_next().result()
+        self.speech.run_next().result()
+        self.playback.run_next().result()
+        self.playback.run_next().result()
+        self.assert_split_anecdote_does_not_advance(text, timers)
+        self.assertTrue(self.reader.repeat_last())
+        self.speech.run_next().result()
+        self.playback.run_next().result()
+        self.assert_split_anecdote_does_not_advance(text, timers)
+
+    def test_missing_prepared_sentence_blocks_advance_after_other_success(self):
+        text, timers = self.start_split_anecdote()
+        self.reader.prepare_chunk = Mock(side_effect=[None, "prepared"])
+        self.speech.run_next().result()
+        self.speech.run_next().result()
+        self.playback.run_next().result()
+        self.assert_split_anecdote_does_not_advance(text, timers)
+
+    def test_restored_anecdote_counts_playback_queued_before_layout_change(self):
+        text, timers = self.start_split_anecdote()
+        original_generation = self.reader.active_generation
+        self.speech.run_next().result()
+        self.speech.run_next().result()
+        self.playback.run_next().result()
+        self.push("Temporary caption", kind="caption")
+        self.push(text, kind="anecdote", allowed=True, complete=True)
+        self.assertGreater(self.reader.active_generation, original_generation)
+        self.assertFalse(timers.pending("_run_auto_advance"))
+
+        self.playback.run_next().result()
+        timers.fire_next("_run_auto_advance")
+        self.push(text, kind="anecdote", allowed=True, complete=True)
+        self.reader.auto_advance.assert_called_once_with()
+
+    def test_output_resume_finishes_the_interrupted_anecdote_part(self):
+        self.reader.require_visible_auto_advance = True
+        self.reader.auto_advance = Mock(return_value=True)
+        timers = ManualTimerScheduler()
+        self.enterContext(patch("vntts.reading.live.Timer", side_effect=timers.create))
+        text = "The complete anecdote entry."
+        self.stable(text, kind="anecdote", allowed=True, complete=True)
+
+        def interrupt(chunk, _prepared):
+            self.assertTrue(self.reader.mark_output_interrupted(chunk))
+            return False
+
+        self.reader.play_prepared = interrupt
+        self.speech.run_next().result()
+        self.playback.run_next().result()
+        self.assertFalse(timers.pending("_run_auto_advance"))
+        self.assertFalse(self.reader.toggle_pause())
+        self.reader.play_prepared = Mock(return_value=True)
+        self.speech.run_next().result()
+        self.playback.run_next().result()
+        # A device change invalidates the old frame. Confirm the same entry
+        # is still visible before allowing the resumed speech to advance it.
+        self.assertFalse(timers.pending("_run_auto_advance"))
+        self.push(text, kind="anecdote", allowed=True, complete=True)
+        timers.fire_next("_run_auto_advance")
+        self.push(text, kind="anecdote", allowed=True, complete=True)
+        self.reader.auto_advance.assert_called_once_with()
+
     def test_complete_unidentified_heading_can_advance_without_repeating(self):
         tracker = IncrementalDialogTracker(
             clock=self.clock, stability_frames=2, idle_flush_seconds=0.1
