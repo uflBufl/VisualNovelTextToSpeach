@@ -9,19 +9,20 @@ from importlib import import_module
 from numbers import Real
 from pathlib import Path
 from threading import Event
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 from vntts.asset_integrity import AssetError, ModelIntegrityError
 from vntts.model_assets import ModelAsset, ModelAssetManager, ModelDownloadCancelled
+from vntts.ocr.anecdote import anecdote_paragraph
 from vntts.ocr.assets import (
     RecognitionFilesUnavailable,
     recognition_assets,
     recognition_repair_hint,
 )
-from vntts.ocr.layout import has_dialogue_pixels
+from vntts.ocr.layout import detect_standalone_ellipsis_frame, has_dialogue_pixels
 from vntts.ocr.regions import DialogRegion
 
 _DETECTOR_FILENAME = "ch_PP-OCRv4_det_mobile.onnx"
@@ -128,6 +129,11 @@ class TextLine:
 class ScreenTextDetection:
     lines: tuple[TextLine, ...]
     dialogue_text_present: bool = False
+    # One ordered entry. In dialogue the first line is the speaker label.
+    anecdote: Literal["dialogue", "narration", "confirmation", "ellipsis"] | None = None
+
+    # The chapter end may overlap a readable line but is never a click target.
+    anecdote_covered: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.lines, tuple) or not all(
@@ -138,6 +144,14 @@ class ScreenTextDetection:
             )
         if type(self.dialogue_text_present) is not bool:
             raise ValueError("Dialogue text presence must be a boolean")
+        if self.anecdote not in (
+            None,
+            "narration",
+            "dialogue",
+            "confirmation",
+            "ellipsis",
+        ):
+            raise ValueError("Invalid anecdote entry type")
 
 
 @dataclass(frozen=True)
@@ -308,6 +322,7 @@ class ScreenTextDetector:
         allowed_region: DialogRegion | None = None,
         covered_region: DialogRegion | None = None,
         dialogue_region: DialogRegion | None = None,
+        detect_anecdotes: bool = True,
     ) -> ScreenTextDetection:
         if image.width <= 0 or image.height <= 0:
             raise ValueError("Screen text detection requires a nonempty image")
@@ -316,6 +331,38 @@ class ScreenTextDetector:
         # The worker already sends RGB. Avoid copying the whole window just to
         # inspect the dialogue strip.
         original = image if image.mode == "RGB" else image.convert("RGB")
+        if detect_anecdotes and allowed_region is not None:
+            # A scrolling sheet crosses the ordinary dialogue strip. Identify
+            # it before that strip can suppress the rest of the paragraph.
+            entry = anecdote_paragraph(original, allowed_region)
+            if entry is not None:
+                # The ordinary dialogue detector expects bright ink. Tiny
+                # dark dots on paper are not reliable input to line OCR.
+                if (
+                    len(entry.lines) == 1
+                    and not entry.confirmation
+                    and not entry.covered
+                ):
+                    box = entry.lines[0]
+                    if box.width < 0.04 and detect_standalone_ellipsis_frame(
+                        ImageOps.invert(box.crop(original).convert("L")),
+                        dialogue_only=True,
+                    ):
+                        return ScreenTextDetection(
+                            (TextLine(box, "...", 100),), anecdote="ellipsis"
+                        )
+                crops = [
+                    np.ascontiguousarray(np.asarray(box.crop(original))[:, :, ::-1])
+                    for box in entry.lines
+                ]
+                lines = self._recognize_lines(entry.lines, crops) if crops else ()
+                if entry.confirmation:
+                    return ScreenTextDetection(lines, anecdote="confirmation")
+                return ScreenTextDetection(
+                    lines if len(lines) == len(entry.lines) else (),
+                    anecdote="dialogue" if entry.has_speaker else "narration",
+                    anecdote_covered=entry.covered,
+                )
         if (
             dialogue_region is not None
             and max(original.size) > _DETECTION_MAX_SIDE
@@ -351,14 +398,23 @@ class ScreenTextDetector:
         if not valid_boxes:
             return ScreenTextDetection(())
         full_pixels = np.ascontiguousarray(np.asarray(original)[:, :, ::-1])
-        recognized = self._recognizer(
-            [self._crop_line(full_pixels, box) for box in valid_boxes]
+        lines = self._recognize_lines(
+            normalized, [self._crop_line(full_pixels, box) for box in valid_boxes]
         )
+        return ScreenTextDetection(
+            tuple(sorted(lines, key=lambda line: (line.box.top, line.box.left)))
+        )
+
+    def _recognize_lines(
+        self, boxes: Sequence[DialogRegion], crops: list[np.ndarray]
+    ) -> tuple[TextLine, ...]:
+        assert self._recognizer is not None
+        recognized = self._recognizer(crops)
         if recognized.txts is None or recognized.scores is None:
             raise ValueError("Screen text recognizer returned no line results")
         lines = []
         for box, text, score in zip(
-            normalized, recognized.txts, recognized.scores, strict=True
+            boxes, recognized.txts, recognized.scores, strict=True
         ):
             if not isinstance(text, str):
                 raise ValueError("Screen text recognizer returned invalid text")
@@ -367,9 +423,7 @@ class ScreenTextDetector:
             line = TextLine(box, text.strip(), float(score) * 100)
             if line.text:
                 lines.append(line)
-        return ScreenTextDetection(
-            tuple(sorted(lines, key=lambda line: (line.box.top, line.box.left)))
-        )
+        return tuple(lines)
 
     def _permitted_boxes(
         self, image: Image.Image, allowed_region: DialogRegion | None

@@ -52,6 +52,7 @@ from vntts.ocr.result import (
 from vntts.ocr.review import UncertainFrameRecorder
 from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.ocr.worker import recognize_dialog_image_result
+from vntts.reading.anecdote_actions import AnecdoteDocument
 from vntts.speech.errors import AudioPlaybackError, TTSError
 from vntts.voices import VoiceManifestError
 
@@ -99,6 +100,9 @@ class CapturedDialogFrame:
     navigation_allowed: bool = True
     recognized_result: OCRResult | None = None
     layout_detection_ms: float = 0.0
+    continue_point: tuple[float, float] | None = None
+    silent_event_id: str | None = None
+    document: AnecdoteDocument | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -291,7 +295,11 @@ def fingerprint_dialog_frame(frame: object) -> bytes:
     """Fingerprint bright dialogue glyphs while ignoring the animated backdrop."""
     if getattr(frame, "layout_kind", "dialogue") != "dialogue":
         result = getattr(frame, "recognized_result", None)
-        text = result.text if isinstance(result, OCRResult) else ""
+        text = (
+            f"{result.character}\0{result.text}"
+            if isinstance(result, OCRResult)
+            else ""
+        )
         return blake2b(text.encode("utf-8"), digest_size=16).digest()
     grayscale = _frame_image(frame).convert("L")
     # Dialogue boxes in supported games are translucent, so hashing the whole
@@ -494,7 +502,12 @@ def _dialog_completion_cue_pixels(frame: object) -> list[tuple[int, int]]:
 
 
 def dialog_completion_cue_visible(frame: object) -> bool:
-    """Detect the game's small downward continue indicator, not dialogue text."""
+    """Use the admitted entry on a sheet and the continue indicator for lower dialogue."""
+    if getattr(frame, "layout_kind", None) == "anecdote":
+        return bool(
+            getattr(frame, "navigation_allowed", False)
+            and getattr(frame, "continue_point", None) is not None
+        )
     return getattr(frame, "navigation_allowed", True) and bool(
         _dialog_completion_cue_pixels(frame)
     )
@@ -733,7 +746,7 @@ def analyze_dialog_snapshot(
         if selected.image is not image or selected.ocr_regions != ocr_regions:
             precomputed = dialogue_error = None
         image, ocr_regions = selected.image, selected.ocr_regions
-        if output is not None and selected.layout_kind == "caption":
+        if output is not None and selected.layout_kind in ("caption", "anecdote"):
             save_capture_png(image, output)
         if selected.recognized_result is not None:
             precomputed = selected.recognized_result

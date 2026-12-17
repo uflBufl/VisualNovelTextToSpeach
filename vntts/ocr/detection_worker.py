@@ -29,6 +29,7 @@ type _DetectionKey = tuple[
     DialogRegion | None,
     DialogRegion | None,
     DialogRegion | None,
+    bool,
     bytes,
 ]
 
@@ -82,10 +83,13 @@ def _worker_main(
                     allowed_region=region,
                     covered_region=covered_region,
                     dialogue_region=dialogue_region,
+                    detect_anecdotes=request["detect_anecdotes"],
                 )
-                result = {
+                result: dict[str, object] = {
                     "ok": True,
                     "dialogue_text_present": detection.dialogue_text_present,
+                    "anecdote": detection.anecdote,
+                    "anecdote_covered": detection.anecdote_covered,
                     "lines": [
                         {
                             "box": line.box.to_json(),
@@ -140,7 +144,12 @@ def _read_detection_result(
         )
         for line in result["lines"]
     )
-    return ScreenTextDetection(lines, result["dialogue_text_present"])
+    return ScreenTextDetection(
+        lines,
+        result["dialogue_text_present"],
+        result.get("anecdote"),
+        result.get("anecdote_covered", False),
+    )
 
 
 class TextDetectionWorker:
@@ -293,6 +302,7 @@ class TextDetectionWorker:
         allowed_region: DialogRegion | None = None,
         covered_region: DialogRegion | None = None,
         dialogue_region: DialogRegion | None = None,
+        detect_anecdotes: bool = True,
     ) -> ScreenTextDetection:
         _validate_image_size(*image.size)
         with self._ready_worker(cancel_event) as check:
@@ -302,6 +312,7 @@ class TextDetectionWorker:
                 allowed_region,
                 covered_region,
                 dialogue_region,
+                detect_anecdotes,
                 sha256(pixels).digest(),
             )
             check()
@@ -364,13 +375,21 @@ class TextDetectionWorker:
         if self._last_detection is not None and self._last_detection[0] == key:
             return self._last_detection[1]
         assert self._directory is not None and self._connection is not None
-        size, allowed_region, covered_region, dialogue_region, _digest = key
+        (
+            size,
+            allowed_region,
+            covered_region,
+            dialogue_region,
+            detect_anecdotes,
+            _digest,
+        ) = key
         root = Path(self._directory.name)
         (root / "image.raw").write_bytes(pixels)
         (root / "request.json").write_text(
             json.dumps(
                 {
                     "size": size,
+                    "detect_anecdotes": detect_anecdotes,
                     "allowed_region": (
                         allowed_region.to_json() if allowed_region is not None else None
                     ),

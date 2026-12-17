@@ -52,6 +52,14 @@ class DialogRegion:
     def crop(self, image: Image.Image) -> Image.Image:
         return image.crop(self._pixel_box(*image.size))
 
+    def enclosing(self, other: "DialogRegion") -> "DialogRegion":
+        if self.contains(other):
+            return self
+        left, top = min(self.left, other.left), min(self.top, other.top)
+        right = max(self.left + self.width, other.left + other.width)
+        bottom = max(self.top + self.height, other.top + other.height)
+        return DialogRegion(left, top, right - left, bottom - top)
+
     def contains(self, other: "DialogRegion") -> bool:
         # Normalized edge sums can differ by roundoff even at the same pixel.
         tolerance = 1e-12
@@ -94,6 +102,8 @@ class DialogRegion:
 
 
 default_dialog_region = DialogRegion(0.0, 0.68, 1.0, 0.32)
+# The full anecdote column extends to 92.5% of the 16:9 canvas.
+anecdote_scene_region = DialogRegion(0.04, 0.10, 0.92, 0.85)
 
 
 @dataclass(frozen=True)

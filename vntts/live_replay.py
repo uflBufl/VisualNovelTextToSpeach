@@ -1738,6 +1738,7 @@ def _load_frame(
         if not isinstance(raw_layout_kind, str) or raw_layout_kind not in {
             "dialogue",
             "caption",
+            "anecdote",
             "pending",
         }:
             raise ValueError("Replay frame has an unsupported layout kind")
@@ -1760,7 +1761,7 @@ def _load_frame(
             if not isinstance(observed_text, str) or not observed_text.strip():
                 raise ValueError("Replay frame observed_text must be non-empty")
             observation = observed_character.strip(), " ".join(observed_text.split())
-        if layout_kind == "caption" and observation is None:
+        if layout_kind in ("caption", "anecdote") and observation is None:
             raise ValueError(
                 "Caption replay frames require the captured OCR observation"
             )
@@ -1799,7 +1800,7 @@ def _load_frame(
             recognized_result=OCRResult(
                 observation[0], observation[1], 0, "replay-declared-caption", 0
             )
-            if layout_kind == "caption" and observation is not None
+            if layout_kind in ("caption", "anecdote") and observation is not None
             else None,
         ),
         relative,

@@ -154,6 +154,22 @@ class TextDetectionWorkerTest(unittest.TestCase):
                 self.assertIs(self.owner.detect(self.image.convert("RGB")), first)
                 send.assert_not_called()
 
+    def test_changing_anecdote_detection_invalidates_the_same_frame(self):
+        with patch.object(worker, "_worker_main", successful_worker):
+            region = DialogRegion(0, 0, 1, 1)
+            first = self.owner.detect(self.image, allowed_region=region)
+            second = self.owner.detect(
+                self.image, allowed_region=region, detect_anecdotes=False
+            )
+            self.assertIsNot(first, second)
+            request = json.loads(
+                (Path(self.owner._directory.name) / "request.json").read_text()
+            )
+            self.assertFalse(request["detect_anecdotes"])
+            self.assertIsNot(
+                self.owner.detect(self.image, allowed_region=region), second
+            )
+
     def test_pixel_dimension_and_region_changes_require_new_detection(self):
         with patch.object(worker, "_worker_main", successful_worker):
             self.owner.detect(self.image)
@@ -288,7 +304,13 @@ class TextDetectionWorkerTest(unittest.TestCase):
             with self.subTest(value=value), TemporaryDirectory() as directory:
                 root = Path(directory)
                 (root / "request.json").write_text(
-                    json.dumps({"size": [1, 1], "allowed_region": value})
+                    json.dumps(
+                        {
+                            "size": [1, 1],
+                            "allowed_region": value,
+                            "detect_anecdotes": True,
+                        }
+                    )
                 )
                 (root / "image.raw").write_bytes(b"\0\0\0")
                 connection = Mock()
@@ -322,6 +344,7 @@ class TextDetectionWorkerTest(unittest.TestCase):
                             "size": [1, 1],
                             "allowed_region": allowed_region.to_json(),
                             "covered_region": value,
+                            "detect_anecdotes": False,
                         }
                     )
                 )
@@ -345,6 +368,7 @@ class TextDetectionWorkerTest(unittest.TestCase):
                             if value is not None
                             else None,
                             "dialogue_region": None,
+                            "detect_anecdotes": False,
                         },
                     )
 
@@ -359,6 +383,7 @@ class TextDetectionWorkerTest(unittest.TestCase):
                             "size": [1, 1],
                             "allowed_region": None,
                             "dialogue_region": value,
+                            "detect_anecdotes": True,
                         }
                     )
                 )
