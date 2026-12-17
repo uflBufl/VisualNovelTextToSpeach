@@ -28,6 +28,11 @@ from vntts_artifacts.voice_manifest import (
     normalize_character_name,
 )
 
+from vntts.anecdote_speech import (
+    ANECDOTE_SPEECH_FIELD,
+    ANECDOTE_SPEECH_VERSION,
+    anecdote_parts_for_line,
+)
 from vntts.audio.wav import pcm16_mono_layout
 from vntts.authoring.audio_events import (
     AUDIO_EVENT_PLAN_FIELD,
@@ -127,6 +132,7 @@ _QUEUE_OWNED_FIELDS = frozenset(
         "source_audio_reason",
         "action",
         "state",
+        ANECDOTE_SPEECH_FIELD,
         AUDIO_EVENT_PLAN_FIELD,
     }
 )
@@ -200,6 +206,14 @@ def plan_generation_queue(
             backend, entry.speaker, paths, model_name=model_name
         ) and all(valid_reference(path) for path in paths)
 
+    def missing_voice(character: str) -> str | None:
+        entry = voice_index.get(normalize_character_name(character))
+        if entry is not None:
+            return None if voice_ready(entry) else entry.character
+        if character == "Narrator" and backend in {"pocket-tts", "zonos3-mini"}:
+            return None
+        return character
+
     delivery_policy = (
         PRESERVE_DELIVERY_POLICY
         if delivery_policy is None
@@ -254,6 +268,9 @@ def plan_generation_queue(
             ) from error
         entry = voice_index.get(normalize_character_name(requested_character))
         voice_character = entry.character if entry is not None else requested_character
+        anecdote_speech = bool(
+            anecdote_parts_for_line(record.line_id, record.speaker, record.text)
+        )
         if action == "generate":
             if audio_event_plan is not None and not (
                 backend == "fish-s2-pro"
@@ -264,16 +281,22 @@ def plan_generation_queue(
                 )
             ):
                 audio_event_composition += 1
-            elif (
-                voice_ready(entry)
-                if entry is not None
-                else backend in {"pocket-tts", "zonos3-mini"}
-                and requested_character == "Narrator"
-            ):
-                ready += 1
             else:
-                missing_reference += 1
-                missing_characters.add(voice_character)
+                required = (
+                    (requested_character, "Narrator")
+                    if anecdote_speech
+                    else (requested_character,)
+                )
+                missing = {
+                    voice
+                    for character in required
+                    if (voice := missing_voice(character))
+                }
+                if missing:
+                    missing_reference += 1
+                    missing_characters.update(missing)
+                else:
+                    ready += 1
         elif action in {"prefer_source_audio", "resolve_audio"}:
             recoverable += 1
         else:
@@ -283,6 +306,7 @@ def plan_generation_queue(
             voice_character,
             action,
             audio_event_plan=audio_event_plan,
+            anecdote_speech=anecdote_speech,
         )
         if record.source_audio_status == "available" and not source_covers_line:
             item["source_audio_completeness"] = (
@@ -571,6 +595,7 @@ def _queue_item(
     action: str,
     *,
     audio_event_plan: dict[str, object] | None = None,
+    anecdote_speech: bool = False,
 ) -> dict[str, object]:
     if AUDIO_EVENT_PLAN_FIELD in record.producer_fields:
         raise GenerationQueueBuildError(
@@ -609,6 +634,8 @@ def _queue_item(
     )
     if audio_event_plan is not None:
         item[AUDIO_EVENT_PLAN_FIELD] = audio_event_plan
+    if anecdote_speech:
+        item[ANECDOTE_SPEECH_FIELD] = ANECDOTE_SPEECH_VERSION
     return item
 
 

@@ -21,6 +21,11 @@ from vntts_artifacts.generated_audio import (
 )
 from vntts_artifacts.story_index import StoryIndexError
 
+from vntts.anecdote_speech import (
+    ANECDOTE_SPEECH_FIELD,
+    ANECDOTE_SPEECH_VERSION,
+    anecdote_parts_for_line,
+)
 from vntts.authoring.audio_events import plan_inline_audio_events
 from vntts.chapter_voice_preload import (
     ChapterDialogue,
@@ -37,9 +42,11 @@ from vntts.generated_audio import (
     GeneratedAudioLibrary,
     GeneratedAudioReference,
     PreparedGeneratedAudio,
+    recorded_voice_identity,
 )
 from vntts.generation_database import require_registered_output
 from vntts.generation_database import state_path as generation_state_path
+from vntts.json_types import has_schema_version
 from vntts.path_safety import (
     contained_path,
     open_regular_text,
@@ -367,7 +374,34 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
         if voice_role and re.fullmatch(r".+__vntts_[0-9a-f]{12}", voice_role):
             voice_role = None
         role = synthesis_character_for_line(line.speaker, voice_role or line.speaker)
-        return self._matches_recording(entry, source, role)
+        if not self._matches_recording(entry, source, role):
+            return False
+        if not anecdote_parts_for_line(entry.line_id, line.speaker, line.text):
+            return True
+        # A legacy single-voice take cannot represent an authorial aside.
+        # Match both identities against the very same recording and manifest.
+        if not isinstance(entry, GeneratedAudioRecord) or (
+            isinstance(self.entry_filter, CurrentVoiceSnapshot)
+            and self.entry_filter.settings.force_live_narrator
+        ):
+            return False
+        composition = entry.document.get(ANECDOTE_SPEECH_FIELD)
+        if not isinstance(composition, dict) or not has_schema_version(
+            composition, ANECDOTE_SPEECH_VERSION
+        ):
+            return False
+        narrator = replace(
+            entry,
+            voice_character="Narrator",
+            document={
+                **entry.document,
+                "voice_character": "Narrator",
+                "vntts.recorded_voice": composition.get("narrator"),
+            },
+        )
+        return recorded_voice_identity(
+            narrator
+        ) is not None and self._matches_recording(narrator, source, "Narrator")
 
     def _matches_recording(
         self, entry: GeneratedAudioEntryLike, source: PreparedAudioSource, role: str
@@ -420,7 +454,11 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
     def find_with_preflight(
         self, line_id: str, text_sha256: str
     ) -> tuple[PreparedGeneratedAudio | None, str]:
-        state = "generated-audio-entry-not-found"
+        state = (
+            "generated-audio-no-compatible-recording"
+            if (line_id, text_sha256) in self.routes
+            else "generated-audio-entry-not-found"
+        )
         for _entry, library in self._candidates(line_id, text_sha256):
             prepared, state = library.find_with_preflight(line_id, text_sha256)
             if prepared is not None:

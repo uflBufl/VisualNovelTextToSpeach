@@ -35,6 +35,10 @@ from tests.bulk_generation_fixtures import (
 from tests.pocket_model_fixtures import pocket_model_readiness
 from tests.story_fixtures import semantic_evidence_document, semantic_evidence_entry
 from tests.symlink_support import symlink_or_skip
+from vntts.anecdote_speech import (
+    ANECDOTE_SPEECH_FIELD,
+    ANECDOTE_SPEECH_VERSION,
+)
 from vntts.authoring.audio_events import audio_event_plan_for_record
 from vntts.authoring.bulk_generation import (
     BulkGenerationError,
@@ -118,8 +122,10 @@ def generate_prepared(prepared, renderer, **options):
         synthesis_character_overrides={
             role: "Narrator" for role in prepared.narrator_fallback_roles
         },
-        missing_voice_policy=MissingVoicePolicy(
-            NARRATOR_ROLES, prepared.narrator_fallback_roles
+        missing_voice_policy=(
+            MissingVoicePolicy(NARRATOR_ROLES, prepared.narrator_fallback_roles)
+            if prepared.narrator_fallback_roles
+            else MissingVoicePolicy()
         ),
         **options,
     )
@@ -1588,6 +1594,120 @@ class PregenerationInputStoreTest(unittest.TestCase):
                 for relative in voice["references"]:
                     probe_pcm16_mono_wav(result.directory / relative)
             self.assertNotIn("not-selected", result.story_index.read_text())
+
+    def test_anecdote_requires_narrator_and_does_not_reuse_legacy_single_voice(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        story = root / "story-index.jsonl"
+        written = '"Yes," she said.'
+        mixed = "reverse1999:hero-story-plot:1"
+        ordinary = "reverse1999:hero-story-plot:2"
+        write_story_index_document(
+            story,
+            {
+                "game": "Reverse: 1999",
+                "language": "en",
+                "collections": [
+                    {
+                        "collection_id": "selected",
+                        "title": "Selected anecdote",
+                        "kind": "character-story",
+                        "order": 1,
+                    }
+                ],
+            },
+            [
+                {
+                    "record_type": "line",
+                    "line_id": line_id,
+                    "chapter": "1",
+                    "sequence": sequence,
+                    "speaker": "Rhiannon",
+                    "text": text,
+                    "kind": "dialogue",
+                    "collection_id": "selected",
+                    "source_audio_status": "absent",
+                }
+                for sequence, (line_id, text) in enumerate(
+                    ((mixed, written), (ordinary, '"Just a quote."')), 1
+                )
+            ],
+        )
+        jobs = PregenerationJobStore(root / "jobs")
+        job = jobs.create_or_resume(inspect_story_index(story), ("selected",))
+        library = VoiceLibrary(root / "library")
+        library.select("Rhiannon", route="voice", source_id="preset:marius")
+        library.select("Narrator", route="voice", source_id="preset:alba")
+        plans = VoicePlanStore(jobs, voice_library=library)
+        plan = plans.create(job, AppSettings())
+        self.assertEqual(tuple(group.character for group in plan.groups), ("Rhiannon",))
+        store = PregenerationInputStore(jobs)
+
+        def recorded_line_ids(prepared):
+            state = load_generation_state(
+                generation_state_path(prepared.output_directory), prepared.queue
+            )
+            return {row["line_id"] for row in state["items"].values()}
+
+        with (
+            patch.object(queue_module, "_anecdote_speech_version", return_value=None),
+            patch(
+                "vntts.authoring.queue_builder.anecdote_parts_for_line", return_value=[]
+            ),
+        ):
+            legacy = store.materialize(job, plan)
+        self.assertIsNone(
+            CharacterVoiceRegistry.from_file(legacy.voice_manifest).resolve("Narrator")
+        )
+        generate_prepared(legacy, PocketRenderer())
+
+        current = store.materialize(job, plan)
+        self.assertNotEqual(current.identity, legacy.identity)
+        self.assertEqual(current.ready_items, 2)
+        current_rows = current.checked_queue().items
+        self.assertEqual(
+            tuple(item.line_id for item in current_rows), (mixed, ordinary)
+        )
+        self.assertEqual(current_rows[0].text, written)
+        self.assertEqual(
+            current_rows[0].document[ANECDOTE_SPEECH_FIELD], ANECDOTE_SPEECH_VERSION
+        )
+        self.assertNotIn(ANECDOTE_SPEECH_FIELD, current_rows[1].document)
+        voices = CharacterVoiceRegistry.from_file(current.voice_manifest)
+        self.assertEqual(voices.resolve("Narrator").speaker, "alba")
+        self.assertEqual(recorded_line_ids(current), {ordinary})
+        store.confirm(current)
+
+        generate_prepared(current, PocketRenderer())
+        same_voices = replace(
+            plan,
+            groups=(replace(plan.groups[0], control_sha256="d" * 64),),
+        )
+        rebound = store.materialize(job, same_voices)
+        self.assertNotEqual(rebound.identity, current.identity)
+        self.assertEqual(recorded_line_ids(rebound), {mixed, ordinary})
+
+        revised_version = ANECDOTE_SPEECH_VERSION + 1
+        with (
+            patch.object(queue_module, "ANECDOTE_SPEECH_VERSION", revised_version),
+            patch(
+                "vntts.authoring.queue_builder.ANECDOTE_SPEECH_VERSION", revised_version
+            ),
+        ):
+            updated_split = store.materialize(job, plan)
+        self.assertNotEqual(updated_split.identity, current.identity)
+        self.assertEqual(recorded_line_ids(updated_split), {ordinary})
+
+        library.select("Narrator", route="voice", source_id="preset:jean")
+        revised = store.materialize(job, plans.create(job, AppSettings()))
+        self.assertNotEqual(revised.identity, current.identity)
+        self.assertFalse(store.was_confirmed(revised))
+        self.assertEqual(
+            CharacterVoiceRegistry.from_file(revised.voice_manifest)
+            .resolve("Narrator")
+            .speaker,
+            "jean",
+        )
+        self.assertEqual(recorded_line_ids(revised), {ordinary})
 
     @pocket_model_readiness(True)
     def test_consecutive_voice_edits_match_clean_preparation_and_undo(self):

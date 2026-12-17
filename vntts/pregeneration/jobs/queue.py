@@ -35,6 +35,12 @@ from vntts_artifacts.voice_manifest import (
     write_voice_manifest,
 )
 
+from vntts.anecdote_speech import (
+    ANECDOTE_LINE_PREFIX,
+    ANECDOTE_SPEECH_FIELD,
+    ANECDOTE_SPEECH_VERSION,
+    anecdote_parts_for_line,
+)
 from vntts.application_directories import resolve_data_reference
 from vntts.audio.store import (
     SharedAudioStore,
@@ -168,6 +174,7 @@ class EffectiveVoiceRoutes(TypedDict):
     narrator_roles: tuple[str, ...]
     line_voice_characters: dict[str, str]
     extra_narrator_sha256: str | None
+    anecdote_speech_version: int | None
 
 
 class _Cancellation(Protocol):
@@ -455,6 +462,8 @@ class _PreparedDialogue:
             == effective["line_voice_characters"]
             and self.effective["routes"].keys() == effective["routes"].keys()
             and self.effective["narrator_roles"] == effective["narrator_roles"]
+            and self.effective["anecdote_speech_version"]
+            == effective["anecdote_speech_version"]
         )
 
 
@@ -568,6 +577,15 @@ class PregenerationInputStore:
     def unconfirmed_voice_groups(
         self, job: PregenerationJob, plan: VoicePlan, *, story_ids: Collection[str]
     ) -> frozenset[str] | None:
+        if any(
+            line_id.startswith(ANECDOTE_LINE_PREFIX)
+            for line_id in job.selected_line_ids
+        ):
+            dialogue, _ = self.job_store._selected_dialogue(job)
+            if _anecdote_speech_version(dialogue) is not None:
+                # The Narrator used within a line can be absent from the cast groups.
+                # Confirm both voices against the exact materialized input.
+                return None
         return unconfirmed_voice_groups(
             self.job_store,
             job,
@@ -602,7 +620,9 @@ class PregenerationInputStore:
         phase_started, cpu_started = perf_counter(), process_time()
         story, selected = dialogue.story, dialogue.selected
         prior = self._previous
-        effective = _effective_voice_routes(plan, registry)
+        effective = _effective_voice_routes(
+            plan, registry, anecdote_speech_version=_anecdote_speech_version(dialogue)
+        )
         references = _InputReferences.for_routes(
             effective, prior.references if prior else None
         )
@@ -694,6 +714,7 @@ class PregenerationInputStore:
             plan,
             fish_context_sha256=context.sha256 if context else None,
             extra_narrator_sha256=effective["extra_narrator_sha256"],
+            anecdote_speech_version=effective["anecdote_speech_version"],
         )
         _record_input_phase("identity", phase_started, cpu_started)
         transcripts = {
@@ -877,6 +898,15 @@ class PregenerationInputStore:
                     **(
                         {"extra_narrator_sha256": effective["extra_narrator_sha256"]}
                         if effective["extra_narrator_sha256"] is not None
+                        else {}
+                    ),
+                    **(
+                        {
+                            "anecdote_speech_version": effective[
+                                "anecdote_speech_version"
+                            ]
+                        }
+                        if effective["anecdote_speech_version"] is not None
                         else {}
                     ),
                     "story_index_sha256": story_digest,
@@ -1946,6 +1976,7 @@ class _RecordingSelection:
                 not isinstance(result, dict)
                 or result.get("status") not in {"generated", "approved"}
                 or result.get("voice_character") != scan.characters[key]
+                or not _anecdote_recording_matches(item, result)
                 or "audio_event_composition" in result
                 or (
                     self.plan is not None
@@ -1987,13 +2018,12 @@ class _RecordingSelection:
                 scan.controls = controls
 
     def matching(self, scan: _RecordingScan) -> set[str]:
-        if scan.voices is None:
+        voices = scan.voices
+        if voices is None:
             return set()
         matching: dict[str, bool] = {}
-        eligible = set()
-        for key, character in scan.characters.items():
-            if key not in self.pending:
-                continue
+
+        def voice_matches(character: str) -> bool:
             if character not in matching:
                 if character not in self.voice_identities:
                     self.voice_identities[character] = _voice_content_identity(
@@ -2002,11 +2032,30 @@ class _RecordingSelection:
                 identity = self.voice_identities[character]
                 matching[character] = (
                     identity is not None
-                    and _voice_content_identity(scan.voices, character) == identity
+                    and _voice_content_identity(voices, character) == identity
                 )
-            if matching[character]:
-                eligible.add(key)
-        return eligible
+            return matching[character]
+
+        return {
+            key
+            for key, character in scan.characters.items()
+            if key in self.pending
+            and voice_matches(character)
+            and (
+                ANECDOTE_SPEECH_FIELD not in self.pending[key].document
+                or voice_matches("Narrator")
+            )
+        }
+
+
+def _anecdote_recording_matches(
+    item: VoiceGenerationQueueItem, result: Mapping[str, object]
+) -> bool:
+    version = item.document.get(ANECDOTE_SPEECH_FIELD)
+    if version is None:
+        return ANECDOTE_SPEECH_FIELD not in result
+    speech = result.get(ANECDOTE_SPEECH_FIELD)
+    return isinstance(speech, dict) and speech.get("schema_version") == version
 
 
 def _publish_reused_recordings(
@@ -2454,6 +2503,7 @@ def _generation_input_identity(
     *,
     fish_context_sha256: str | None = None,
     extra_narrator_sha256: str | None = None,
+    anecdote_speech_version: int | None = None,
 ) -> str:
     return voice_input_identity(
         job,
@@ -2463,12 +2513,26 @@ def _generation_input_identity(
         ),
         fish_context_sha256=fish_context_sha256,
         extra_narrator_sha256=extra_narrator_sha256,
+        anecdote_speech_version=anecdote_speech_version,
     )
+
+
+def _anecdote_speech_version(dialogue: _PreparationDialogue) -> int | None:
+    if any(
+        record.line_id.startswith(ANECDOTE_LINE_PREFIX) for record in dialogue.selected
+    ) and any(
+        anecdote_parts_for_line(record.line_id, record.speaker, record.text)
+        for record in dialogue.to_voice
+    ):
+        return ANECDOTE_SPEECH_VERSION
+    return None
 
 
 def _effective_voice_routes(
     plan: VoicePlan,
     registry: CharacterVoiceRegistry,
+    *,
+    anecdote_speech_version: int | None = None,
 ) -> EffectiveVoiceRoutes:
     selections: list[tuple[VoiceGroup, str, VoiceChoice]] = []
     narrator_roles: dict[str, str] = {}
@@ -2497,21 +2561,19 @@ def _effective_voice_routes(
     # can still need that voice for its setup or to announce speaker names.
     extra_narrator_sha256 = None
     narrator = plan.groups[0].narrator_candidate if plan.groups else None
-    if (
-        "Narrator" not in routes
-        and plan.groups
-        and (
-            (
-                plan.speaker_announcement_mode == "all-speakers"
-                and (
-                    narrator is not None
-                    or plan.synthesis_backend in {"pocket-tts", "zonos3-mini"}
-                )
-            )
-            or (
+    if "Narrator" not in routes and (
+        anecdote_speech_version is not None
+        or (
+            plan.groups
+            and plan.speaker_announcement_mode == "all-speakers"
+            and (
                 narrator is not None
-                and plan.synthesis_backend in {"moss-tts", "fish-s2-pro", "qwen-tts"}
+                or plan.synthesis_backend in {"pocket-tts", "zonos3-mini"}
             )
+        )
+        or (
+            narrator is not None
+            and plan.synthesis_backend in {"moss-tts", "fish-s2-pro", "qwen-tts"}
         )
     ):
         choice = _voice_choice("Narrator", narrator, plan, registry)
@@ -2530,6 +2592,7 @@ def _effective_voice_routes(
         "narrator_roles": tuple(sorted(narrator_roles.values(), key=str.casefold)),
         "line_voice_characters": line_voice_characters,
         "extra_narrator_sha256": extra_narrator_sha256,
+        "anecdote_speech_version": anecdote_speech_version,
     }
 
 
@@ -2732,6 +2795,7 @@ def _generation_queue_routes(
             and (spoken or not isinstance(plan, dict))
             and synthesis_character_for_line(item.speaker, item.voice_character)
             in roles
+            and (ANECDOTE_SPEECH_FIELD not in item.document or "Narrator" in roles)
         ):
             ready_items += 1
     return tuple(sorted(projections)), tuple(sorted(omissions)), ready_items
@@ -2994,6 +3058,12 @@ def _load_existing(
             raise ValueError("narrator fallback roles are invalid")
         if effective is not None and set(roles) != set(effective["narrator_roles"]):
             raise ValueError("narrator fallback roles changed")
+        if (
+            effective is not None
+            and document.get("anecdote_speech_version")
+            != effective["anecdote_speech_version"]
+        ):
+            raise ValueError("anecdote speech version changed")
         if effective is None:
             # Review uses published routes independently of today's voice choices.
             projection_ids = omission_ids = expected_ready = None

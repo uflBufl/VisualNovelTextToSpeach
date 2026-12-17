@@ -23,6 +23,7 @@ from vntts_artifacts.voice_manifest import (
     validate_voice_manifest,
 )
 
+from vntts.anecdote_speech import ANECDOTE_SPEECH_FIELD
 from vntts.authoring.authority import AuthoritySnapshot
 from vntts.authoring.generation_lease import (
     BulkGenerationError,
@@ -490,6 +491,7 @@ def _manifest_entries(
             "seed_applied",
             "audio_event_composition",
             "vntts.recorded_voice",
+            ANECDOTE_SPEECH_FIELD,
         ):
             if field in result:
                 entry[field] = result.get(field)

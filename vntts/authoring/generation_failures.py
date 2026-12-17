@@ -7,13 +7,14 @@ import json
 from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from pathlib import Path
-from typing import TypeAlias, TypedDict
+from typing import NotRequired, TypeAlias, TypedDict
 
 from vntts_artifacts.voice_generation_queue import (
     VoiceGenerationQueue,
     VoiceGenerationQueueItem,
 )
 
+from vntts.anecdote_speech import ANECDOTE_SPEECH_FIELD
 from vntts.authoring.authority import canonical_document_sha256 as _canonical_sha256
 from vntts.authoring.failure_repair import (
     BOUNDED_SEED_RETRY,
@@ -77,6 +78,7 @@ class _FailureReportRecord(TypedDict):
     failure: JsonDocument
     failure_repair: object
     failure_repair_history: list[str]
+    anecdote_speech: NotRequired[bool]
 
 
 class _CohortCount(TypedDict):
@@ -239,7 +241,7 @@ def failure_report_record(
     attempts = _nonnegative_int(
         result.get("attempts", 0), f"State item {item.queue_id!r} attempts"
     )
-    return {
+    record: _FailureReportRecord = {
         "queue_id": item.queue_id,
         "source_result_sha256": source_result_sha256,
         "line_id": item.line_id,
@@ -261,6 +263,9 @@ def failure_report_record(
         "failure_repair": copy.deepcopy(result.get("failure_repair")),
         "failure_repair_history": failure_repair_history(result),
     }
+    if ANECDOTE_SPEECH_FIELD in item.document:
+        record["anecdote_speech"] = True
+    return record
 
 
 def _failure_records(
@@ -501,6 +506,16 @@ def _segmented_failure_repair_action(
 
 def _silence_failure_repair_action(record: _FailureReportRecord) -> tuple[str, str]:
     failure, text = record["failure"], record["text"]
+    if record.get("anecdote_speech"):
+        if edge_silence_only(failure):
+            return (
+                "edge_silence_trim",
+                "only measured boundary silence exceeds the speech gate",
+            )
+        return (
+            "reference_comparison",
+            "voice composition requires listening or reference audit for internal silence",
+        )
     if SENTENCE_BOUNDARY_SEGMENTATION in record.get(
         "failure_repair_history", []
     ) and sentence_repair_matches_failure(failure, text):

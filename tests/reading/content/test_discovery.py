@@ -21,6 +21,7 @@ from tests.story_fixtures import write_synthetic_game_pack
 from tests.symlink_support import symlink_or_skip
 from vntts import generation_database
 from vntts.authoring.bulk_generation import run_bulk_generation
+from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.content_revision import ContentRevision, source_signature
 from vntts.current_voice import CurrentVoiceSnapshot
 from vntts.document_identity import canonical_document_sha256, sha256_file
@@ -1056,6 +1057,66 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
         )
         pack.write_text(json.dumps(binding))
         return pack, line_id, text, text_hash, generated_wav
+
+    def test_mixed_anecdote_requires_both_current_voices_on_the_same_recording(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            voices = VoiceLibrary(root / "library")
+            pack, *_ = self._recorded_pack(root, voices, "pocket-tts", "pocket-tts")
+            source = discover_prepared_audio(game_pack=pack).sources[0]
+            manifest = root / "generated-audio.json"
+            document = json.loads(manifest.read_text())
+            entry = document["entries"][0]
+            text = '"Good morning!" She opened the window.'
+            key = "reverse1999:hero-story-plot:111"
+            digest = text_sha256(text)
+            entry.update(line_id=key, text_sha256=digest)
+            line = ChapterDialogue(key, "chapter", 1, "Ada", text, digest)
+            settings = AppSettings(speech_backend="pocket-tts", narrator_speaker="alba")
+
+            def discover(preferences=settings):
+                manifest.write_text(json.dumps(document))
+                snapshot = PreparedAudioSnapshot(
+                    (
+                        replace(
+                            source,
+                            preloader=ChapterVoicePreloader((line,)),
+                            library=GeneratedAudioLibrary(manifest),
+                        ),
+                    )
+                )
+                return snapshot.library_for(
+                    CurrentVoiceSnapshot.capture(voices, preferences)
+                )
+
+            self.assertEqual(
+                discover().find_with_preflight(key, digest),
+                (None, "generated-audio-no-compatible-recording"),
+            )
+            narrator = {
+                **entry["vntts.recorded_voice"],
+                "voice_character": "Narrator",
+                "source_character": "Narrator",
+                "reference_sha256s": [],
+                "speaker": "alba",
+            }
+            entry["vntts.anecdote_speech"] = {"schema_version": 1, "narrator": narrator}
+            self.assertIsNotNone(discover().find(key, digest))
+            self.assertIsNone(
+                discover(settings.updated(force_live_narrator=True)).reserve(
+                    key, digest
+                )
+            )
+            self.assertIsNone(
+                discover(settings.updated(narrator_speaker="marius")).reserve(
+                    key, digest
+                )
+            )
+            narrator["audio_sha256"] = "0" * 64
+            self.assertFalse(discover().has_entry(key, digest))
+            narrator["audio_sha256"] = entry["audio_sha256"]
+            entry["vntts.recorded_voice"]["reference_sha256s"] = ["0" * 64]
+            self.assertFalse(discover().has_entry(key, digest))
 
     @patch("vntts.speech.runtime.platform.sys", SimpleNamespace(platform="darwin"))
     def test_newest_take_wins_within_selected_model_and_missing_take_falls_back(self):

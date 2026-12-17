@@ -32,6 +32,7 @@ def voice_input_identity(
     fish_context_version: object,
     fish_context_sha256: object,
     extra_narrator_sha256: object = None,
+    anecdote_speech_version: object = None,
 ) -> str:
     return canonical_document_sha256(
         {
@@ -42,6 +43,11 @@ def voice_input_identity(
             **(
                 {"extra_narrator_sha256": extra_narrator_sha256}
                 if extra_narrator_sha256 is not None
+                else {}
+            ),
+            **(
+                {"anecdote_speech_version": anecdote_speech_version}
+                if anecdote_speech_version is not None
                 else {}
             ),
             **(
@@ -134,6 +140,7 @@ def _confirmed_casts(
             fish_context_version=document.get("fish_context_version"),
             fish_context_sha256=document.get("fish_context_sha256"),
             extra_narrator_sha256=document.get("extra_narrator_sha256"),
+            anecdote_speech_version=document.get("anecdote_speech_version"),
         ):
             yield previous, groups
 

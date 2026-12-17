@@ -15,7 +15,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -34,6 +34,11 @@ from vntts_artifacts.voice_manifest import (
     normalize_character_name,
 )
 
+from vntts.anecdote_speech import (
+    ANECDOTE_SPEECH_FIELD,
+    ANECDOTE_SPEECH_VERSION,
+    anecdote_parts_for_line,
+)
 from vntts.audio.pcm import pcm16_to_float32
 from vntts.audio.playback import announcement_pcm
 from vntts.audio.store import SharedAudioStore, SharedAudioStoreError, link_shared_audio
@@ -778,6 +783,7 @@ class _PreparedGenerationItem:
     instruction: str | None
     synthesis_text: str
     synthesis_text_sha256: str
+    anecdote_parts: tuple[tuple[str, str], ...]
     relative: Path
     destination: Path
     previous_take: Path | None
@@ -1089,6 +1095,13 @@ def _validate_failure_repair_item(
     item: VoiceGenerationQueueItem,
     provider: str,
 ) -> None:
+    if ANECDOTE_SPEECH_FIELD in item.document and strategy in {
+        SENTENCE_BOUNDARY_SEGMENTATION,
+        INLINE_PAUSE_MARKER,
+    }:
+        raise BulkGenerationError(
+            f"{strategy} is not supported for voice composition in {queue_id!r}"
+        )
     failure = normalized_failure_record(result, text=item.text)
     previous_repair = result.get("failure_repair")
     if generation_item_status(result) == "cancelled":
@@ -1507,6 +1520,38 @@ def _generation_item_attempts(
     )
 
 
+def _generation_anecdote_parts(
+    run: _GenerationExecutionContext, item: VoiceGenerationQueueItem, voice: str
+) -> tuple[tuple[str, str], ...]:
+    if ANECDOTE_SPEECH_FIELD not in item.document:
+        return ()
+    version = item.document[ANECDOTE_SPEECH_FIELD]
+    parts = anecdote_parts_for_line(item.line_id, item.speaker, item.text)
+    if type(version) is not int or version != ANECDOTE_SPEECH_VERSION or not parts:
+        raise BulkGenerationError(
+            f"Invalid anecdote speech composition for queue item {item.queue_id!r}"
+        )
+    transform = run.text_transform
+    if transform is audio_event_spoken_projection:
+        # A part can contain no cue or consist entirely of cues. The full line
+        # has already been checked by the strict audio-event projection.
+        transform = spoken_text_for_tts
+    transformed = []
+    for role, text in parts:
+        spoken = text if transform is None else transform(text)
+        if not isinstance(spoken, str):
+            raise BulkGenerationError(
+                f"Invalid anecdote speech text for queue item {item.queue_id!r}"
+            )
+        if spoken.strip():
+            transformed.append(("Narrator" if role == "Narrator" else voice, spoken))
+    if not transformed:
+        raise BulkGenerationError(
+            f"Anecdote text transform returned no speech for queue item {item.queue_id!r}"
+        )
+    return tuple(transformed)
+
+
 def _prepare_generation_item(
     run: _GenerationExecutionContext, item: VoiceGenerationQueueItem
 ) -> _PreparedGenerationItem | None:
@@ -1525,6 +1570,7 @@ def _prepare_generation_item(
         source_reference_binding,
     ) = _generation_item_voice(run, item)
     synthesis_text = _generation_item_text(run, item, repair_strategy, repair_document)
+    anecdote_parts = _generation_anecdote_parts(run, item, voice)
     instruction = generation_item_instruction(item, run.provider)
     relative, previous = _generation_take_paths(voice, queue_id, existing)
     if run.workspace_output_identity is not None:
@@ -1559,6 +1605,7 @@ def _prepare_generation_item(
         synthesis_text_sha256=hashlib.sha256(
             synthesis_text.encode("utf-8")
         ).hexdigest(),
+        anecdote_parts=anecdote_parts,
         relative=relative,
         destination=destination,
         previous_take=destination.with_name(previous.name) if previous else None,
@@ -1579,6 +1626,8 @@ def _prepare_generation_item(
 def _next_generation_request(
     run: _GenerationExecutionContext, candidate: VoiceGenerationQueueItem
 ) -> SynthesisRequest | None:
+    if ANECDOTE_SPEECH_FIELD in candidate.document:
+        return None
     existing = run.items.get(candidate.queue_id, {})
     if _skip_existing_generation_item(run, candidate, existing):
         return None
@@ -1613,6 +1662,26 @@ def _archive_replaced_take(
         if plan.previous_take.exists():
             _archive_interrupted_artifact(run.output_directory, plan.previous_take)
         plan.previous_take = None
+
+
+def _anecdote_speech_provenance(
+    run: _GenerationExecutionContext, audio_sha256: str
+) -> JsonDocument:
+    narrator = run.recorded_voices.get("narrator")
+    return {
+        "schema_version": ANECDOTE_SPEECH_VERSION,
+        "narrator": None
+        if narrator is None
+        else {
+            "schema_version": 1,
+            **narrator,
+            "audio_sha256": audio_sha256,
+            "synthesis_provenance_sha256": run.provenance_sha256,
+            "provider": run.provider,
+            "model": run.model,
+            "voice_character": "Narrator",
+        },
+    }
 
 
 def _store_successful_generation_attempt(
@@ -1670,6 +1739,8 @@ def _store_successful_generation_attempt(
             "model": run.model,
             "voice_character": plan.voice,
         }
+    if plan.anecdote_parts:
+        value[ANECDOTE_SPEECH_FIELD] = _anecdote_speech_provenance(run, file_sha256)
     if plan.synthesis_fallback is not None:
         value["synthesis_fallback"] = plan.synthesis_fallback
         value["narrator_character"] = run.narrator_character
@@ -1821,7 +1892,13 @@ def _store_failed_generation_attempt(
             error_type=type(error).__name__,
         )
     failure_audio = _retain_generation_failure_audio(
-        run, plan, rendered, partial, is_cancelled
+        run,
+        plan,
+        None
+        if plan.anecdote_parts and completion is not SynthesisCompletion.COMPLETE
+        else rendered,
+        partial,
+        is_cancelled,
     )
     if (
         run.evidence_directory is not None
@@ -1879,6 +1956,9 @@ def _store_failed_generation_attempt(
         "synthesis_configuration": run.synthesis_configuration,
         "updated_at": _now(),
     }
+    audio_sha256 = failure_audio.get("sha256")
+    if plan.anecdote_parts and isinstance(audio_sha256, str):
+        value[ANECDOTE_SPEECH_FIELD] = _anecdote_speech_provenance(run, audio_sha256)
     if defer_retry and not is_cancelled:
         # No active attempt while the owner publishes other lanes. A restart
         # must still resume this retry before considering terminal recovery.
@@ -2225,6 +2305,8 @@ def _render_generation_attempt(
                         "OpenMOSS prefetched request identity changed"
                     )
                 attempt.rendered = future.result()
+            elif plan.anecdote_parts:
+                attempt.rendered = _render_anecdote(run, plan, attempt.request)
             elif plan.repair_strategy == SENTENCE_BOUNDARY_SEGMENTATION:
                 attempt.rendered = render_sentence_segments(
                     run.render,
@@ -2243,6 +2325,49 @@ def _render_generation_attempt(
                     # The other lanes affect the waveform, so it has no scalar key.
                     final_key = None
     return saved, prefetched_render, final_key
+
+
+def _render_anecdote(
+    run: _GenerationExecutionContext,
+    plan: _PreparedGenerationItem,
+    request: SynthesisRequest,
+) -> SynthesisResult:
+    results: list[SynthesisResult] = []
+    clips: list[NDArray[np.float32]] = []
+    for voice, text in plan.anecdote_parts:
+        if request.cancellation_requested():
+            raise BulkGenerationError("Generation cancelled by user")
+        part = replace(request, voice=voice, text=text)
+        rendered = run.render(part).collect()
+        if rendered.completion is not SynthesisCompletion.COMPLETE:
+            return rendered
+        _validate_render_result(rendered, part, run.provider)
+        if results and rendered.sample_rate != results[0].sample_rate:
+            raise BulkGenerationError("Anecdote voices returned different sample rates")
+        pcm = _generated_mono_pcm(rendered.pcm)
+        if not np.any(np.abs(pcm) >= 0.001):
+            raise BulkGenerationError(
+                "Anecdote voice returned an effectively silent fragment"
+            )
+        results.append(rendered)
+        clips.append(pcm)
+    first = results[0]
+    pcm = np.concatenate(clips)
+    cache_sources = {result.diagnostics.cache_source for result in results}
+    return replace(
+        first,
+        pcm=pcm,
+        limits=SynthesisLimits(None, None),
+        timing=replace(first.timing, total_ms=sum(r.timing.total_ms for r in results)),
+        diagnostics=replace(
+            first.diagnostics,
+            cache_source=first.diagnostics.cache_source
+            if len(cache_sources) == 1
+            else "mixed",
+            chunk_count=sum(r.diagnostics.chunk_count for r in results),
+            sample_count=len(pcm),
+        ),
+    )
 
 
 def _validate_generation_wav(
@@ -2320,7 +2445,12 @@ def _render_and_publish_generation_attempt(
         # Measure that wait before the key lookup can absorb it.
         if fish_batch is not None:
             fish_batch.finish_prefetch()
-        final_key = _final_audio_key(run, attempt.request, plan.repair_document)
+        # The scalar key cannot represent a line composed from multiple voices.
+        final_key = (
+            None
+            if plan.anecdote_parts
+            else _final_audio_key(run, attempt.request, plan.repair_document)
+        )
         saved, prefetched_render, final_key = _render_generation_attempt(
             run, plan, attempt, prefetched_render, final_key, item_index, fish_batch
         )
