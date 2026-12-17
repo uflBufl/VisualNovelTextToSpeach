@@ -724,6 +724,7 @@ class MainTest(unittest.TestCase):
             ocr_regions=None,
             result_resolver=None,
             frame_selector=None,
+            prefer_dialogue=True,
         )
 
     def test_one_shot_routes_from_its_diagnostic_frame_not_previous_live_capture(self):

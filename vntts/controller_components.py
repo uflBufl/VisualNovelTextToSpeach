@@ -109,6 +109,15 @@ from vntts.voices import (
 READING_STOPPED_STATUS = "Reading and speech stopped"
 
 
+def _prefer_dialogue(settings: AppSettings) -> bool:
+    # A full-page entry can also produce a confident but cropped lower line.
+    return not (
+        settings.discover_text_layouts
+        and settings.detect_anecdotes
+        and is_reverse1999_window(settings.capture_mode, settings.game_window_title)
+    )
+
+
 class _LiveToggle(Protocol):
     def toggle(self) -> bool: ...
 
@@ -946,6 +955,7 @@ class RuntimeLifecycleComponent:
             region_provider=controller._capture_region,
             ocr_regions_provider=controller._capture_ocr_regions,
             frame_selector=controller._select_text_layout,
+            prefer_dialogue=_prefer_dialogue(controller.settings),
             result_resolver=controller._resolve_story_ocr_text,
         )
         return True
@@ -2157,14 +2167,7 @@ class DiagnosticsComponent:
                 result_resolver=controller._resolve_story_ocr_text,
                 capture_context=capture_context,
                 frame_selector=frame_selector,
-                prefer_dialogue=not (
-                    controller.settings.discover_text_layouts
-                    and controller.settings.detect_anecdotes
-                    and is_reverse1999_window(
-                        controller.settings.capture_mode,
-                        controller.settings.game_window_title,
-                    )
-                ),
+                prefer_dialogue=_prefer_dialogue(controller.settings),
             )
         if result.text and not result.is_readable(
             controller.settings.ocr_minimum_confidence

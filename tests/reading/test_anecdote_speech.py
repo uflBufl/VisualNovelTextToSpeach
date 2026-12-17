@@ -1,15 +1,72 @@
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+
+from PIL import Image
 
 from vntts.anecdote_speech import anecdote_voice_parts
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.controller import AppController
+from vntts.ocr.detection import ScreenTextDetection, TextLine
+from vntts.ocr.regions import DialogRegion
+from vntts.ocr.result import OCRResult
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
 
 
 class AnecdoteSpeechTest(unittest.TestCase):
+    def test_read_once_prefers_the_full_sheet_and_keeps_unindexed_asides(self):
+        controller = AppController(
+            AppSettings(
+                capture_mode="window",
+                game_window_title="Reverse: 1999",
+                audio_source_policy="live-tts-only",
+            )
+        )
+        controller.capture_executor = Mock()
+        controller.live_reader = Mock(is_running=False)
+        controller.voice_router = Mock()
+        controller.error_handler = Mock()
+        controller._dialog_observed = Mock(return_value=None)
+        controller._resolve_voice_label = Mock(return_value="X")
+        controller._capture_region = Mock(return_value=DialogRegion(0, 0.7, 1, 0.3))
+        controller._capture_ocr_regions = Mock(return_value=None)
+        controller._story_region = Mock(return_value=DialogRegion(0, 0, 1, 1))
+        text = '"All clear." He looks around. "Wait!"'
+        detector = controller.caption_discovery = Mock()
+        detector.detect.return_value = ScreenTextDetection(
+            (
+                TextLine(DialogRegion(0.1, 0.3, 0.1, 0.1), "X", 99),
+                TextLine(DialogRegion(0.1, 0.5, 0.8, 0.1), text, 99),
+            ),
+            anecdote="dialogue",
+        )
+        image = Image.new("RGB", (800, 600))
+
+        def capture(*args, canonical_handler, **kwargs):
+            canonical_handler(image)
+            return image.crop((0, 420, 800, 600)), None
+
+        controller.runtime_lifecycle._configure_dialog_read(Path("captures"))
+        self.assertTrue(controller.schedule_dialog_read())
+        job = controller.capture_executor.submit.call_args
+        read, *args = job.args
+        with (
+            patch("vntts.dialog_capture.capture_dialog", side_effect=capture),
+            patch(
+                "vntts.dialog_capture.recognize_screenshot_result",
+                return_value=OCRResult("X", "Wait!", 99, "lower", 1),
+            ) as lower,
+        ):
+            read(*args, **job.kwargs)
+        controller.error_handler.assert_not_called()
+        lower.assert_not_called()
+        call = controller.live_reader.enqueue.call_args
+        self.assertEqual(call.args, ("X", text))
+        self.assertTrue(call.kwargs["one_shot"])
+        self.assertTrue(call.kwargs["anecdote"])
+
     def test_role_changes_keep_apostrophes_and_embedded_single_quotes(self):
         self.assertEqual(
             anecdote_voice_parts("X", '''"It's the 'Storm'." He pauses. "Ready?"'''),

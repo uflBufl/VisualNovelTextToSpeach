@@ -472,8 +472,8 @@ class LiveSequenceStatus:
 class _ScheduledDialogRead:
     def __init__(
         self,
-        submit: Callable[[Callable[[str, str], object]], _DialogReadFuture],
-        deliver: Callable[[str, str], object],
+        submit: Callable[[Callable[[str, str, bool], object]], _DialogReadFuture],
+        deliver: Callable[[str, str, bool], object],
         live_reader: _LiveReaderState | None,
         shutdown_requested: Event | None = None,
     ) -> None:
@@ -537,14 +537,14 @@ class _ScheduledDialogRead:
             self._generation += 1
             generation = self._generation
 
-            def guarded_deliver(character: str, text: str) -> object:
+            def guarded_deliver(character: str, text: str, anecdote: bool) -> object:
                 with self._lock:
                     if generation != self._generation or (
                         self._shutdown_requested is not None
                         and self._shutdown_requested.is_set()
                     ):
                         return False
-                    return self._deliver(character, text)
+                    return self._deliver(character, text, anecdote)
 
             self._active_read = self._submit(guarded_deliver)
             return True
@@ -571,9 +571,12 @@ def create_dialog_read_scheduler(
     ocr_regions_provider: Callable[[], OCRRegions | None] | None = None,
     result_resolver: Callable[[OCRResult], OCRResult] | None = None,
     frame_selector: Callable[[CapturedDialogFrame], CapturedDialogFrame] | None = None,
+    prefer_dialogue: bool = True,
 ) -> _ScheduledDialogRead:
-    def deliver(character: str, text: str) -> object:
+    def deliver(character: str, text: str, anecdote: bool) -> object:
         if speech_handler is not None:
+            if anecdote:
+                return speech_handler(character, text, anecdote=True)
             return speech_handler(character, text)
         speak = getattr(voice_router, "speak")
         speak_dialog(
@@ -582,14 +585,29 @@ def create_dialog_read_scheduler(
         )
         return None
 
-    def submit(guarded_deliver: Callable[[str, str], object]) -> _DialogReadFuture:
+    def submit(
+        guarded_deliver: Callable[[str, str, bool], object],
+    ) -> _DialogReadFuture:
+        # Scope the selected layout to this capture, even if a cancelled job
+        # finishes after another read has been requested.
+        anecdote = False
+
+        def select(frame: CapturedDialogFrame) -> CapturedDialogFrame:
+            nonlocal anecdote
+            assert frame_selector is not None
+            selected = frame_selector(frame)
+            anecdote = selected.layout_kind == "anecdote"
+            return selected
+
         return executor.submit(
             read_dialog_safely,
             voice_router,
             screenshot_directory,
             error_handler=error_handler,
             capture_target=capture_target,
-            speech_handler=guarded_deliver,
+            speech_handler=lambda character, text: guarded_deliver(
+                character, text, anecdote
+            ),
             minimum_confidence=minimum_confidence,
             uncertain_frame_recorder=uncertain_frame_recorder,
             diagnostic_handler=diagnostic_handler,
@@ -603,7 +621,8 @@ def create_dialog_read_scheduler(
             if ocr_regions_provider is not None
             else None,
             result_resolver=result_resolver,
-            frame_selector=frame_selector,
+            frame_selector=select if frame_selector is not None else None,
+            prefer_dialogue=prefer_dialogue,
         )
 
     return _ScheduledDialogRead(submit, deliver, live_reader, shutdown_requested)
@@ -5564,7 +5583,9 @@ class AppController:
             exc_info=error,
         )
 
-    def _enqueue_dialog(self, character: str, text: str) -> bool:
+    def _enqueue_dialog(
+        self, character: str, text: str, *, anecdote: bool = False
+    ) -> bool:
         if self.shutdown_requested.is_set():
             return False
         reader = self.live_reader
@@ -5647,8 +5668,11 @@ class AppController:
                 routed_text,
                 line_id=line.line_id if line else None,
                 one_shot=True,
+                anecdote=anecdote,
             )
-        return reader.enqueue(routed_character, routed_text, one_shot=True)
+        return reader.enqueue(
+            routed_character, routed_text, one_shot=True, anecdote=anecdote
+        )
 
     def _current_canonical_occurrence_owned_locked(self) -> bool:
         cursor = self.story_cursor

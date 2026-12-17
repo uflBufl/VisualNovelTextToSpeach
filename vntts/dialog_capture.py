@@ -816,6 +816,7 @@ def read_dialog(
     ocr_regions: OCRRegions | None = None,
     result_resolver: Callable[[OCRResult], OCRResult] | None = None,
     frame_selector: Callable[[CapturedDialogFrame], CapturedDialogFrame] | None = None,
+    prefer_dialogue: bool = True,
 ) -> None:
     image, _output, result = analyze_dialog_snapshot(
         screenshot_directory,
@@ -830,7 +831,7 @@ def read_dialog(
         ocr_regions=ocr_regions,
         result_resolver=result_resolver,
         frame_selector=frame_selector,
-        prefer_dialogue=True,
+        prefer_dialogue=prefer_dialogue,
     )
     if result.text and not result.is_readable(minimum_confidence):
         error = OCRUncertainError(result, minimum_confidence)
@@ -876,6 +877,7 @@ def read_dialog_safely(
     ocr_regions: OCRRegions | None = None,
     result_resolver: Callable[[OCRResult], OCRResult] | None = None,
     frame_selector: Callable[[CapturedDialogFrame], CapturedDialogFrame] | None = None,
+    prefer_dialogue: bool = True,
 ) -> None:
     try:
         read_dialog(
@@ -893,6 +895,7 @@ def read_dialog_safely(
             ocr_regions,
             result_resolver,
             frame_selector,
+            prefer_dialogue,
         )
     except Exception as error:
         (error_handler or report_runtime_error)(error)
