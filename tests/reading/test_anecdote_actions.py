@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 from PIL import Image
 
 from tests.reading.test_live import QueuedExecutor
+from tests.test_dialog_capture import glyph_frame
 from vntts.audio.control import pcm_admission_context, playback_pause_context
 from vntts.capture.targets import WindowCaptureTarget
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
@@ -14,6 +15,7 @@ from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame, DialogFrameEquivalence
 from vntts.ocr.detection import ScreenTextDetection, TextLine
 from vntts.ocr.regions import DialogRegion
+from vntts.ocr.result import OCRResult
 from vntts.reading.advance_click import ClickContinueResult
 from vntts.reading.anecdote_actions import (
     AnecdoteDocument,
@@ -302,6 +304,50 @@ class AnecdoteActionsTest(unittest.TestCase):
         self.playback.run_next().result()
         self.announce.assert_not_called()
         self.assertIs(self.controller._hold_anecdote_action(self.frame), self.frame)
+
+    def test_leaving_a_choice_for_normal_dialogue_releases_the_layout(self):
+        dialogue = glyph_frame("The train has arrived.", cue=True)
+        for completed in (None, self.reader.last_completed_chunk):
+            with self.subTest(completed=completed):
+                self.reader.last_completed_chunk = completed
+                self.assertIs(self.controller._hold_anecdote_action(dialogue), dialogue)
+        self.ambiguous_heading()
+        self.controller.anecdote_script.hints = {"second": "Tap the map."}
+        self.assertIs(self.controller._hold_anecdote_action(dialogue), dialogue)
+        self.assertFalse(self.playback.jobs)
+
+    def test_only_confirmed_story_captions_can_release_a_choice(self):
+        text = "A new scene begins at the station."
+        self.controller.chapter_voice_preloader = ChapterVoicePreloader(
+            [
+                ChapterDialogue("story:1", "story", 1, "Narrator", text, "digest"),
+                ChapterDialogue(
+                    "reverse1999:hero-story-plot:12",
+                    "other",
+                    1,
+                    "Narrator",
+                    "The door opens.",
+                    "digest",
+                ),
+            ]
+        )
+        for candidate in ("Pick up the key.", "The door opens.", text):
+            with self.subTest(candidate=candidate):
+                frame = replace(
+                    self.frame,
+                    layout_id="caption",
+                    layout_kind="caption",
+                    navigation_allowed=False,
+                    recognized_result=OCRResult(
+                        "Narrator", candidate, 99, "caption-ppocr", 1
+                    ),
+                )
+                selected = self.controller._hold_anecdote_action(frame)
+                self.assertEqual(
+                    selected.layout_kind, "caption" if candidate == text else "pending"
+                )
+                self.assertFalse(selected.navigation_allowed)
+        self.assertIsNone(self.controller.chapter_voice_preloader.current_match)
 
     def test_normal_typing_only_prompts_for_unknown_action_after_timeout(self):
         self.controller.anecdote_script.hints = {}

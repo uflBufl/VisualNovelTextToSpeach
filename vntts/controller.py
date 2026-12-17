@@ -76,6 +76,7 @@ from vntts.dialog_capture import (
     DialogLayoutSession,
     OCRUncertainError,
     capture_live_frame,
+    dialog_completion_cue_visible,
     dialog_glyphs_visible,
     fingerprint_dialog_frame,
     read_dialog_safely,
@@ -2214,11 +2215,34 @@ class AppController:
             and not self._possible_anecdote_action(completed)
         ):
             return frame
+        if self._ordinary_story_resumed(frame):
+            return frame
         if waiting:
             self._anecdote_notice(reader, generation, "interaction")
         if frame.layout_id == "anecdote":
             return frame
         return self._pending_anecdote_frame(frame)
+
+    def _ordinary_story_resumed(self, frame: CapturedDialogFrame) -> bool:
+        # A player can leave a choice without completing it. A blank frame,
+        # elapsed time or readable button text alone cannot establish that.
+        if frame.layout_kind == "dialogue" and dialog_completion_cue_visible(frame):
+            return True
+        result = frame.recognized_result
+        if (
+            frame.layout_kind not in ("dialogue", "caption")
+            or result is None
+            or not result.is_readable(self.settings.ocr_minimum_confidence)
+        ):
+            return False
+        with self.story_cursor_lock:
+            preloader = self.chapter_voice_preloader.matching_snapshot()
+        line, _ = preloader.resolve_indexed_complete(
+            result.character, result.text, update_context=False
+        )
+        return bool(
+            line and line.line_id and not line.line_id.startswith(ANECDOTE_LINE_PREFIX)
+        )
 
     @staticmethod
     def _pending_anecdote_frame(frame: CapturedDialogFrame) -> CapturedDialogFrame:
