@@ -357,6 +357,29 @@ class AnecdoteTest(unittest.TestCase):
         draw.rectangle((367, 507, 368, 508), fill="black")
         self.assertEqual(self.detect(image, "....").anecdote, "narration")
 
+    def test_scrolled_pause_retains_only_adjacent_isolated_dot_rows(self):
+        image = sheet()
+        draw = ImageDraw.Draw(image)
+        for y in (425, 480, 507):
+            for x in (352, 357, 362):
+                draw.rectangle((x, y, x + 1, y + 1), fill="black")
+        for scale in (1, 2):
+            scaled = image.resize((1000 * scale, 750 * scale))
+            detected = self.detect(scaled)
+            self.assertEqual(detected.anecdote, "ellipsis")
+            first, last = detected.lines
+            self.assertLess(first.box.top, last.box.top)
+            frame = self.frame(scaled)
+            self.assertFalse(select_caption(frame, detected, 60).navigation_allowed)
+            selected = select_caption(frame, detected, 60, silent_event_id="second")
+            self.assertEqual(
+                selected.continue_point[1], last.box.top + last.box.height / 2
+            )
+            area = DialogRegion(0, 0.65, 1, 0.35)
+            self.assertEqual(self.detect(scaled, area=area).lines, (last,))
+        draw.rectangle((425, 480, 440, 481), fill="black")
+        self.assertEqual(len(self.detect(image).lines), 1)
+
     def test_ordinary_bright_scene_does_not_override_lower_dialogue(self):
         image = dialogue("#d78b64")
         image.paste("white", (0, 180, 325, 600))

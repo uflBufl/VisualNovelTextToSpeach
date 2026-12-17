@@ -2392,7 +2392,7 @@ class AppController:
         if detection.anecdote == "confirmation" and len(detection.lines) == 1:
             events = script.confirmation_after
             key = " ".join(detection.lines[0].text.split())
-        elif detection.anecdote == "ellipsis" and len(detection.lines) == 1:
+        elif detection.anecdote == "ellipsis" and detection.lines:
             events = script.ellipsis_after
             key = symbol_text_key(detection.lines[0].text)
         elif detection.anecdote == "dialogue" and len(detection.lines) == 2:
@@ -2412,6 +2412,13 @@ class AppController:
             expected = self._shared_heading_pause(script, completed)
         if expected is None or expected[1] != key:
             return None
+        predecessor = None
+        if detection.anecdote == "ellipsis":
+            for line in detection.lines[1:]:
+                predecessor = expected[0]
+                expected = events.get(predecessor)
+                if expected is None or expected[1] != symbol_text_key(line.text):
+                    return None
         with reader.state_lock:
             session = reader.reading_session
             if (
@@ -2420,7 +2427,15 @@ class AppController:
                 or reader.last_completed_chunk is not completed
             ):
                 return None
-            if session.tracker.silent_event_id == expected[0] or (
+            # A second pause needs both rows on screen and the first pause
+            # already tracked. A repeated or partially cropped frame cannot
+            # start the chain over or skip an unobserved event.
+            current = session.tracker.silent_event_id
+            if current == expected[0]:
+                return current
+            if current != predecessor:
+                return None
+            if predecessor is not None or (
                 completed.generation == reader.active_generation
                 and completed.line_id == session.tracker.canonical_line_id
                 and completed.dialogue_part is not None

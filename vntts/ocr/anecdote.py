@@ -3,8 +3,9 @@
 from dataclasses import dataclass
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
+from vntts.ocr.layout import detect_standalone_ellipsis_frame
 from vntts.ocr.regions import DialogRegion
 
 
@@ -14,6 +15,7 @@ class AnecdoteParagraph:
     has_speaker: bool = False
     confirmation: bool = False
     covered: bool = False
+    ellipsis: bool = False
 
 
 def _confirmation_box(
@@ -226,4 +228,31 @@ def anecdote_paragraph(
         if badge or banner:
             break
         previous = start
+    if visible and not speaker and len(lines) == 1 and lines[0].width < 0.04:
+        # The newest pause can occupy exactly the same pixels after a scroll.
+        # Keep adjacent standalone dot rows as evidence of distinct entries.
+        def dots(box: DialogRegion) -> bool:
+            return detect_standalone_ellipsis_frame(
+                ImageOps.invert(box.crop(image).convert("L")), dialogue_only=True
+            )
+
+        if dots(lines[0]):
+            last_start = spans[-1][0]
+            pad = round(width * 0.002)
+            for start, end in reversed(spans[:-1]):
+                if not 0.024 * width <= last_start - start <= 0.032 * width:
+                    break
+                if ink[start:end, round(lines[0].width * image.width) :].any():
+                    break
+                row = DialogRegion(
+                    lines[0].left,
+                    (y + start - pad) / image.height,
+                    lines[0].width,
+                    (end - start + 2 * pad) / image.height,
+                )
+                if not allowed.contains(row) or not dots(row):
+                    break
+                lines.append(row)
+                last_start = start
+            return AnecdoteParagraph(tuple(reversed(lines)), ellipsis=True)
     return AnecdoteParagraph(tuple(reversed(lines)), speaker, covered=not visible)

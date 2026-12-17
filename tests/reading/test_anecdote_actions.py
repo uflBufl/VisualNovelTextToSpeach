@@ -142,7 +142,10 @@ class AnecdoteActionsTest(unittest.TestCase):
         )
         dots = TextLine(DialogRegion(0.35, 0.6, 0.02, 0.01), "...", 100)
         detected = ScreenTextDetection((dots,), anecdote="ellipsis")
+        earlier = replace(dots, box=replace(dots.box, top=0.56))
+        pair = replace(detected, lines=(earlier, dots))
         match = self.controller._silent_anecdote_reply
+        self.assertIsNone(match(pair))
         self.assertIsNone(match(replace(detected, anecdote="narration")))
         self.assertEqual(match(detected), "reverse1999:hero-story-plot:11")
         repeated = replace(self.reader.last_completed_chunk, explicit_replay=True)
@@ -154,6 +157,15 @@ class AnecdoteActionsTest(unittest.TestCase):
         tracker.canonical_line_id = None
         self.reader.active_generation += 1
         self.assertEqual(match(detected), tracker.silent_event_id)
+        self.assertIsNone(
+            match(replace(pair, lines=(earlier, replace(dots, text=".."))))
+        )
+        self.assertEqual(match(pair), "reverse1999:hero-story-plot:12")
+        tracker.silent_event_id = match(pair)
+        self.reader.active_generation += 1
+        self.assertEqual(match(pair), tracker.silent_event_id)
+        self.assertIsNone(match(detected))
+        self.assertIsNone(match(replace(pair, lines=(earlier, earlier, dots))))
 
     def test_pause_can_disambiguate_headings_only_against_clear_word_starts(self):
         self.ambiguous_heading()

@@ -12,7 +12,7 @@ from threading import Event
 from typing import Any, Literal
 
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image
 
 from vntts.asset_integrity import AssetError, ModelIntegrityError
 from vntts.model_assets import ModelAsset, ModelAssetManager, ModelDownloadCancelled
@@ -22,7 +22,7 @@ from vntts.ocr.assets import (
     recognition_assets,
     recognition_repair_hint,
 )
-from vntts.ocr.layout import detect_standalone_ellipsis_frame, has_dialogue_pixels
+from vntts.ocr.layout import has_dialogue_pixels
 from vntts.ocr.regions import DialogRegion
 
 _DETECTOR_FILENAME = "ch_PP-OCRv4_det_mobile.onnx"
@@ -336,21 +336,11 @@ class ScreenTextDetector:
             # it before that strip can suppress the rest of the paragraph.
             entry = anecdote_paragraph(original, allowed_region)
             if entry is not None:
-                # The ordinary dialogue detector expects bright ink. Tiny
-                # dark dots on paper are not reliable input to line OCR.
-                if (
-                    len(entry.lines) == 1
-                    and not entry.confirmation
-                    and not entry.covered
-                ):
-                    box = entry.lines[0]
-                    if box.width < 0.04 and detect_standalone_ellipsis_frame(
-                        ImageOps.invert(box.crop(original).convert("L")),
-                        dialogue_only=True,
-                    ):
-                        return ScreenTextDetection(
-                            (TextLine(box, "...", 100),), anecdote="ellipsis"
-                        )
+                if entry.ellipsis:
+                    return ScreenTextDetection(
+                        tuple(TextLine(box, "...", 100) for box in entry.lines),
+                        anecdote="ellipsis",
+                    )
                 crops = [
                     np.ascontiguousarray(np.asarray(box.crop(original))[:, :, ::-1])
                     for box in entry.lines
