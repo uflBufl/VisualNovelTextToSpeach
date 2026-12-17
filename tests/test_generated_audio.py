@@ -30,7 +30,12 @@ from vntts.audio.control import (
     PcmAdmissionRejected,
     pcm_admission_context,
 )
-from vntts.audio.playback import PreparedPlayback, SilentPlayback, outcome_for_prepared
+from vntts.audio.playback import (
+    PreparedPlayback,
+    SilentPlayback,
+    outcome_for_prepared,
+    prepare_voice_sequence,
+)
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame
@@ -3263,6 +3268,33 @@ class GeneratedAudioTest(unittest.TestCase):
                     else PlaybackStatus.INTERRUPTED,
                 )
                 self.assertEqual(live.play_prepared.call_count, int(action == "allow"))
+
+    def test_stop_between_live_voices_interrupts_only_the_current_route(self):
+        live = self.create_live_backend()
+        backend = GeneratedAudioFallbackBackend(
+            live, None, self.create_resolver(), audio_output=FakeAudioOutput()
+        )
+        character = live.prepare_playback.return_value
+        narrator = replace(character, payload="aside")
+        live.prepare_playback.return_value = prepare_voice_sequence(
+            (character, narrator, character)
+        )
+        route = backend.prepare_route("Ada", "Hello.")
+        played = []
+
+        def finish_part(part, *, playback_guard):
+            played.append(part)
+            self.assertTrue(playback_guard())
+            if len(played) == 1:
+                self.assertTrue(backend.stop())
+                self.assertFalse(playback_guard())
+            return outcome_for_prepared(part, PlaybackStatus.COMPLETED, 5.0)
+
+        live.play_prepared.side_effect = finish_part
+        self.assertIs(backend.play_route(route).status, PlaybackStatus.INTERRUPTED)
+        self.assertEqual(played, [character])
+        self.assertIs(backend.play_route(route).status, PlaybackStatus.COMPLETED)
+        self.assertEqual(played, [character, character, narrator, character])
 
     def test_stop_during_waiting_generated_guard_cannot_write_the_first_block(self):
         output = ExplicitStreamAudioOutput()

@@ -2131,12 +2131,18 @@ class AudioRoutePlaybackOwner:
                 if self.router.live_backend is None:
                     raise LiveSpeechRequired(route.trace)
                 live = self.router.live_backend
+
+                def still_playing() -> bool:
+                    # A backend resets its own stop flag when a new part starts.
+                    # Keep the route's stop request in force across all parts.
+                    return not playback_cancelled(
+                        self.progress_wait_stop, playback_guard
+                    )
+
                 outcome = play_voice_sequence(
                     route.prepared,
-                    lambda part: live.play_prepared(
-                        part, playback_guard=playback_guard
-                    ),
-                    playback_guard,
+                    lambda part: live.play_prepared(part, playback_guard=still_playing),
+                    still_playing,
                 )
         except Exception as error:
             return _route_outcome(
