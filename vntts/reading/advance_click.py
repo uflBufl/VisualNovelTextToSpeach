@@ -60,9 +60,12 @@ def click_continue(
     except Exception:
         _LOG.debug("Continue click backend unavailable", exc_info=True)
         return ClickContinueResult(False, "click-backend-unavailable")
+    native_backend: MacOSWindowBackend | Win32WindowBackend
     if sys.platform == "darwin" and isinstance(backend, MacOSWindowBackend):
+        native_backend = backend
         mechanism = "macos_screencapturekit"
     elif sys.platform == "win32" and isinstance(backend, Win32WindowBackend):
+        native_backend = backend
         mechanism = "windows_graphics_capture"
     else:
         return ClickContinueResult(False, "click-backend-unsupported")
@@ -81,7 +84,7 @@ def click_continue(
 
     macos = mechanism == "macos_screencapturekit"
     try:
-        current = backend.get_window(window.handle)
+        current = native_backend.get_window(window.handle)
     except Exception as error:
         _LOG.debug("Continue click window lookup failed", exc_info=True)
         return ClickContinueResult(
@@ -102,16 +105,14 @@ def click_continue(
         return ClickContinueResult(False, "click-process-identity-unverified")
 
     try:
-        if isinstance(backend, MacOSWindowBackend):
-            return _click_macos(backend, current, geometry, point)
-        if isinstance(backend, Win32WindowBackend) and _click_windows(
-            backend, current, geometry, point, content_size
-        ):
-            return ClickContinueResult(True, "dispatched")
+        if isinstance(native_backend, Win32WindowBackend):
+            return _click_windows(
+                native_backend, current, geometry, point, content_size
+            )
+        return _click_macos(native_backend, current, geometry, point)
     except Exception:
         _LOG.debug("Continue click failed", exc_info=True)
         return ClickContinueResult(False, "click-native-error")
-    return ClickContinueResult(False, "click-blocked")
 
 
 def _click_macos(
@@ -365,7 +366,7 @@ def _click_windows(
     geometry: WindowGeometry,
     point: tuple[float, float],
     content_size: tuple[int, int] | None,
-) -> bool:
+) -> ClickContinueResult:
     handle = window.handle
     dwm = getattr(ctypes, "WinDLL")("dwmapi", use_last_error=True)
     get_bounds = dwm.DwmGetWindowAttribute
@@ -384,35 +385,69 @@ def _click_windows(
         )
         != 0
     ):
-        return False
+        return ClickContinueResult(False, "click-window-bounds-query-failed")
     if geometry != WindowGeometry(
         surface.left,
         surface.top,
         surface.right - surface.left,
         surface.bottom - surface.top,
     ):
-        return False
+        return ClickContinueResult(False, "click-window-geometry-changed")
 
     client = backend.get_client_geometry(handle)
     if content_size is not None and (client.width, client.height) != content_size:
-        return False
+        return ClickContinueResult(False, "click-client-size-changed")
     x, y = int(point[0] * client.width), int(point[1] * client.height)
     if x > 0x7FFF or y > 0x7FFF:
-        return False
+        return ClickContinueResult(False, "click-point-outside-client-range")
     hit_test = getattr(backend.user32, "WindowFromPoint")
     hit_test.argtypes = (wintypes.POINT,)
     hit_test.restype = wintypes.HWND
     post = getattr(backend.user32, "PostMessageW")
     post.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
     post.restype = wintypes.BOOL
+    key_state = getattr(backend.user32, "GetAsyncKeyState")
+    key_state.argtypes = (ctypes.c_int,)
+    key_state.restype = ctypes.c_short
+    system_metric = getattr(backend.user32, "GetSystemMetrics")
+    system_metric.argtypes = (ctypes.c_int,)
+    system_metric.restype = ctypes.c_int
 
     location = wintypes.POINT(client.left + x, client.top + y)
-    if backend.get_foreground_handle() != handle or hit_test(location) != handle:
-        return False
+    if backend.get_foreground_handle() != handle:
+        return ClickContinueResult(False, "click-window-unfocused")
+    if hit_test(location) != handle:
+        return ClickContinueResult(False, "click-window-occluded")
+    sm_swapbutton = 23
+    vk_lbutton, vk_rbutton = 0x01, 0x02
+    physical_button = vk_rbutton if system_metric(sm_swapbutton) else vk_lbutton
+    if key_state(physical_button) & 0x8000:
+        return ClickContinueResult(False, "click-button-held", retryable=True)
     # Target the HWND directly and preserve the user's physical pointer position.
     coordinates = (y << 16) | x
     wm_lbuttondown, wm_lbuttonup = 0x0201, 0x0202
     mk_lbutton = 0x0001
-    if not post(handle, wm_lbuttondown, mk_lbutton, coordinates):
-        return False
-    return bool(post(handle, wm_lbuttonup, 0, coordinates))
+    try:
+        if not post(handle, wm_lbuttondown, mk_lbutton, coordinates):
+            return ClickContinueResult(False, "click-mouse-down-rejected")
+    except Exception:
+        _LOG.debug("Continue click Windows button press failed", exc_info=True)
+        return ClickContinueResult(False, "click-mouse-down-uncertain")
+
+    try:
+        if key_state(physical_button) & 0x8000:
+            return ClickContinueResult(False, "click-mouse-up-button-held")
+        if post(handle, wm_lbuttonup, 0, coordinates):
+            return ClickContinueResult(True, "dispatched")
+        # A rejected post did not queue the release. Retry only that message in
+        # the same queue so it cannot overtake the already queued press.
+        current = backend.get_window(handle)
+        if current is None or current.identity != window.identity:
+            return ClickContinueResult(False, "click-mouse-up-window-changed")
+        if key_state(physical_button) & 0x8000:
+            return ClickContinueResult(False, "click-mouse-up-button-held")
+        if post(handle, wm_lbuttonup, 0, coordinates):
+            return ClickContinueResult(True, "click-mouse-up-recovered")
+    except Exception:
+        _LOG.debug("Continue click Windows button release failed", exc_info=True)
+    return ClickContinueResult(False, "click-mouse-up-uncertain")

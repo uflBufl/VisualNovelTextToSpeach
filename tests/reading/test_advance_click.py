@@ -147,6 +147,8 @@ class AdvanceClickTest(unittest.TestCase):
         backend.user32 = Mock()
         backend.user32.WindowFromPoint.return_value = self.window.handle
         backend.user32.PostMessageW.return_value = 1
+        backend.user32.GetAsyncKeyState.return_value = 0
+        backend.user32.GetSystemMetrics.return_value = 0
 
         def surface(_handle, _attribute, output, _size):
             result = ctypes.cast(output, ctypes.POINTER(wintypes.RECT)).contents
@@ -511,6 +513,8 @@ class AdvanceClickTest(unittest.TestCase):
 
     def test_windows_posts_client_coordinates_to_selected_hwnd(self):
         target, user32 = self._use_windows()
+        # The low bit records a past press rather than the current button state.
+        user32.GetAsyncKeyState.return_value = 1
 
         self.assertTrue(
             click_continue(
@@ -526,17 +530,121 @@ class AdvanceClickTest(unittest.TestCase):
             [call(51, 0x0201, 1, coordinates), call(51, 0x0202, 0, coordinates)],
         )
 
+    def test_windows_retries_only_a_rejected_release(self):
+        target, user32 = self._use_windows()
+        coordinates = (420 << 16) | 390
+        for recovered in (True, False):
+            with self.subTest(recovered=recovered):
+                user32.PostMessageW.reset_mock()
+                user32.PostMessageW.side_effect = [1, 0, int(recovered)]
+
+                self.assertEqual(
+                    click_continue(target, self.provenance, (0.5, 0.75)),
+                    ClickContinueResult(
+                        recovered,
+                        "click-mouse-up-recovered"
+                        if recovered
+                        else "click-mouse-up-uncertain",
+                    ),
+                )
+                self.assertEqual(
+                    user32.PostMessageW.call_args_list,
+                    [
+                        call(51, 0x0201, 1, coordinates),
+                        call(51, 0x0202, 0, coordinates),
+                        call(51, 0x0202, 0, coordinates),
+                    ],
+                )
+
+    def test_windows_does_not_repeat_an_uncertain_release(self):
+        target, user32 = self._use_windows()
+        user32.PostMessageW.side_effect = [1, OSError("uncertain release")]
+
+        self.assertEqual(
+            click_continue(target, self.provenance, (0.5, 0.75)),
+            ClickContinueResult(False, "click-mouse-up-uncertain"),
+        )
+        self.assertEqual(
+            [message.args[1] for message in user32.PostMessageW.call_args_list],
+            [0x0201, 0x0202],
+        )
+
+    def test_windows_does_not_release_after_rejected_press(self):
+        target, user32 = self._use_windows()
+        user32.PostMessageW.return_value = 0
+
+        self.assertEqual(
+            click_continue(target, self.provenance, (0.5, 0.75)),
+            ClickContinueResult(False, "click-mouse-down-rejected"),
+        )
+        user32.PostMessageW.assert_called_once_with(51, 0x0201, 1, (420 << 16) | 390)
+
+    def test_windows_does_not_interfere_with_a_held_button(self):
+        target, user32 = self._use_windows()
+        # With swapped mouse buttons, the physical right button is primary.
+        user32.GetSystemMetrics.return_value = 1
+        for state, result, messages in (
+            ([-32768], ClickContinueResult(False, "click-button-held", True), []),
+            (
+                [0, -32768],
+                ClickContinueResult(False, "click-mouse-up-button-held"),
+                [0x0201],
+            ),
+            (
+                [0, 0, -32768],
+                ClickContinueResult(False, "click-mouse-up-button-held"),
+                [0x0201, 0x0202],
+            ),
+        ):
+            with self.subTest(state=state):
+                user32.PostMessageW.reset_mock()
+                user32.GetAsyncKeyState.reset_mock()
+                user32.GetAsyncKeyState.side_effect = state
+                user32.PostMessageW.side_effect = [1, 0]
+
+                self.assertEqual(
+                    click_continue(target, self.provenance, (0.5, 0.75)), result
+                )
+                self.assertEqual(
+                    user32.GetAsyncKeyState.call_args_list, [call(0x02)] * len(state)
+                )
+                self.assertEqual(
+                    [message.args[1] for message in user32.PostMessageW.call_args_list],
+                    messages,
+                )
+
+    def test_windows_does_not_retry_release_to_reassigned_window(self):
+        target, user32 = self._use_windows()
+        target.backend.get_window.side_effect = [
+            self.window,
+            replace(self.window, process_id=999),
+        ]
+        user32.PostMessageW.side_effect = [1, 0]
+
+        self.assertEqual(
+            click_continue(target, self.provenance, (0.5, 0.75)),
+            ClickContinueResult(False, "click-mouse-up-window-changed"),
+        )
+        self.assertEqual(
+            [message.args[1] for message in user32.PostMessageW.call_args_list],
+            [0x0201, 0x0202],
+        )
+
     def test_windows_refuses_content_resize_or_a_different_hit_window(self):
         target, user32 = self._use_windows()
-        self.assertFalse(
+        self.assertEqual(
             click_continue(
                 target, self.provenance, (0.5, 0.75), content_size=(800, 600)
-            )
+            ),
+            ClickContinueResult(False, "click-client-size-changed"),
         )
         user32.WindowFromPoint.assert_not_called()
 
         user32.WindowFromPoint.return_value = 52
-        self.assertFalse(click_continue(target, self.provenance, (0.5, 0.75)))
+        self.assertEqual(
+            click_continue(target, self.provenance, (0.5, 0.75)),
+            ClickContinueResult(False, "click-window-occluded"),
+        )
 
         user32.PostMessageW.assert_not_called()
 

@@ -44,6 +44,7 @@ from vntts.json_types import decode_json, has_schema_version
 from vntts.numeric_values import optional_finite_number
 from vntts.path_safety import open_regular_binary
 from vntts.support_timeline_acquisition import (
+    CONTINUATION_GATE_REASONS,
     INPUT_DIAGNOSTIC_FIELDS,
     PREROUTE_DIAGNOSTIC_REASONS,
     TimelineAcquisition,
@@ -479,6 +480,10 @@ def _sanitize_timeline_details(stage: str, details: SupportDetails) -> SupportDo
         for key in generation_timeline_detail_fields
         if key in details and details[key] is not None
     } | sanitize_input_diagnostics({"dispatch_id": details.get("dispatch_id")})
+    if stage == "auto-advance-withheld":
+        reason = details.get("reason")
+        if not isinstance(reason, str) or reason not in CONTINUATION_GATE_REASONS:
+            sanitized.pop("reason", None)
     for key in CAPTURE_GEOMETRY_FIELDS.intersection(details):
         geometry = sanitize_capture_geometry(key, details[key])
         if geometry is not None:

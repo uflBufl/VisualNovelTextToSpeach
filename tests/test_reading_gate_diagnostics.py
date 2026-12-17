@@ -254,6 +254,40 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
         self.assertEqual(event["frame_version"], 26)
         self.assertEqual(event["processed_frame_version"], 24)
 
+    def test_partial_click_reason_survives_refusal_and_timeline_sanitizing(self):
+        reason = "click-mouse-up-uncertain"
+        log = GenerationTimelineLog()
+        reader = self.reader(
+            auto_advance=Mock(return_value=AutoAdvanceAttempt(False, reason)),
+            frame_equivalent=Mock(return_value=True),
+            pipeline_event_handler=log.record,
+        )
+        reader.routed_frame, reader.latest_frame = object(), object()
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "reading.jsonl"
+            log.start_acquisition(path)
+            with patch("vntts.reading.live.Timer"):
+                reader._run_auto_advance(3)
+                process_advance_ocr(reader)
+                process_advance_ocr(reader)
+            log.record("auto-advance-withheld", 3, 30.0, reason="click-PRIVATE-reason")
+            log.stop_acquisition()
+
+            reader.auto_advance.assert_called_once()
+            raw = path.read_text()
+            self.assertNotIn("PRIVATE", raw)
+            journal_reasons = [
+                json.loads(line).get("reason") for line in raw.splitlines()
+            ]
+            self.assertIn(reason, journal_reasons)
+            in_memory_reasons = [
+                event.get("reason")
+                for timeline in log.snapshot()
+                for event in timeline["events"]
+            ]
+            self.assertIn(reason, in_memory_reasons)
+            self.assertNotIn("click-PRIVATE-reason", in_memory_reasons)
+
     def test_journal_retains_known_reasons_and_hashes_owner_without_private_text(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "reading.jsonl"

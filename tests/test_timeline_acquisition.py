@@ -233,6 +233,51 @@ class TimelineAcquisitionTest(unittest.TestCase):
         self.assertEqual(events[1]["dispatch_id"], dispatch_id)
         self.assertEqual(set(events[2]), {"kind", "acquisition_id", "stage"})
 
+    def test_anecdote_click_outcomes_are_allowlisted_and_typed(self):
+        outcomes = (
+            ("click-button-held-after-hover", False, True),
+            ("click-mouse-up-uncertain", False, False),
+            ("click-mouse-up-recovered", True, False),
+        )
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "click.jsonl"
+            log = GenerationTimelineLog()
+            log.start_acquisition(path)
+            expected = []
+            for reason, dispatched, retryable in outcomes:
+                details = {
+                    "input_method": "anecdote-click",
+                    "reason": reason,
+                    "dispatched": dispatched,
+                    "retryable_before_dispatch": retryable,
+                }
+                expected.append(details)
+                log.record("key-input", 1, 1.0, **details)
+            unsafe = {
+                "input_method": "PRIVATE-method",
+                "reason": "click-PRIVATE-reason",
+                "dispatched": 1,
+                "retryable_before_dispatch": "false",
+            }
+            log.record("key-input", 1, 1.0, **unsafe)
+            log.acquisition.record({"stage": "key-input", **unsafe})
+            log.stop_acquisition()
+
+            in_memory = log.snapshot()[0]["events"]
+            journal = [
+                entry for entry in read_journal(path) if entry["kind"] == "event"
+            ]
+            for events in (in_memory, journal):
+                for event, details in zip(
+                    events[: len(expected)], expected, strict=True
+                ):
+                    for field, value in details.items():
+                        self.assertEqual(event[field], value)
+                        self.assertIs(type(event[field]), type(value))
+                for event in events[len(expected) :]:
+                    self.assertTrue(unsafe.keys().isdisjoint(event))
+            self.assertNotIn("PRIVATE", path.read_text())
+
     def test_opt_out_and_early_evidence_survives_memory_eviction(self):
         log = GenerationTimelineLog(maximum_entries=1)
         self.assertNotIn("acquisition", log.report())

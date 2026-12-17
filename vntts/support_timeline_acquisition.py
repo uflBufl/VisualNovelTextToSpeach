@@ -15,6 +15,68 @@ from uuid import UUID, uuid4
 from vntts.capture.provenance import CAPTURE_GEOMETRY_FIELDS, sanitize_capture_geometry
 from vntts.cleanup import attempt_cleanup
 
+ANECDOTE_CLICK_REASONS = frozenset(
+    {
+        "dispatched",
+        "click-accessibility-denied",
+        "click-backend-unavailable",
+        "click-backend-unsupported",
+        "click-blocked",
+        "click-button-held",
+        "click-button-held-after-hover",
+        "click-capture-bounds-invalid",
+        "click-capture-bounds-missing",
+        "click-capture-coordinate-space-mismatch",
+        "click-capture-failed",
+        "click-capture-mechanism-mismatch",
+        "click-capture-scope-mismatch",
+        "click-capture-window-mismatch",
+        "click-client-size-changed",
+        "click-display-query-failed",
+        "click-event-creation-failed",
+        "click-focus-query-failed",
+        "click-focus-query-failed-after-hover",
+        "click-focus-unavailable",
+        "click-focus-unavailable-after-hover",
+        "click-game-window-mismatch",
+        "click-hit-window-identity-changed",
+        "click-hit-window-identity-changed-after-hover",
+        "click-hover-failed",
+        "click-incomplete-frame",
+        "click-mouse-down-rejected",
+        "click-mouse-down-uncertain",
+        "click-mouse-up-button-held",
+        "click-mouse-up-recovered",
+        "click-mouse-up-uncertain",
+        "click-mouse-up-window-changed",
+        "click-native-error",
+        "click-platform-unsupported",
+        "click-point-invalid",
+        "click-point-off-display",
+        "click-point-outside-client-range",
+        "click-point-outside-window",
+        "click-point-outside-window-after-hover",
+        "click-process-identity-unverified",
+        "click-window-bounds-query-failed",
+        "click-window-geometry-changed",
+        "click-window-geometry-changed-after-hover",
+        "click-window-identity-changed",
+        "click-window-list-query-failed",
+        "click-window-list-query-failed-after-hover",
+        "click-window-list-unavailable",
+        "click-window-list-unavailable-after-hover",
+        "click-window-minimized",
+        "click-window-missing",
+        "click-window-not-onscreen",
+        "click-window-not-onscreen-after-hover",
+        "click-window-occluded",
+        "click-window-occluded-after-hover",
+        "click-window-query-failed",
+        "click-window-unfocused",
+        "click-window-unfocused-after-hover",
+        "click-window-unselected",
+    }
+)
 INPUT_DIAGNOSTIC_TIMINGS = frozenset(
     f"{phase}_{edge}_monotonic"
     for phase in ("press", "release", "batch")
@@ -43,11 +105,21 @@ INPUT_DIAGNOSTIC_INTS = frozenset(
         )
     }
 )
-INPUT_DIAGNOSTIC_BOOLS = frozenset({"success", "before_focused", "after_focused"})
+INPUT_DIAGNOSTIC_BOOLS = frozenset(
+    {
+        "success",
+        "before_focused",
+        "after_focused",
+        "dispatched",
+        "retryable_before_dispatch",
+    }
+)
 INPUT_DIAGNOSTIC_ENUMS = {
     "input_origin": {"automatic", "user-diagnostic"},
+    "input_method": {"anecdote-click"},
     "mechanism": {"quartz", "sendinput", "pynput", "custom"},
     "input_key": {"space", "enter", "right", "down"},
+    "reason": ANECDOTE_CLICK_REASONS,
 }
 INPUT_DIAGNOSTIC_FIELDS = (
     INPUT_DIAGNOSTIC_TIMINGS
@@ -178,7 +250,7 @@ PREROUTE_DIAGNOSTIC_REASONS = frozenset(
         "visual-only",
     }
 )
-CONTINUATION_GATE_REASONS = PREROUTE_DIAGNOSTIC_REASONS | frozenset(
+CONTINUATION_GATE_REASONS = frozenset(
     {
         "armed",
         "cancelled",
@@ -205,6 +277,7 @@ CONTINUATION_GATE_REASONS = PREROUTE_DIAGNOSTIC_REASONS | frozenset(
         "game-focus-lost-before-dispatch",
         "canonical-full-text-not-confirmed",
         "reading-control-barrier",
+        "layout-navigation-disabled",
         "callback-blocked",
         "cursor-not-auto-advance-eligible",
         "event-route-not-terminal",
@@ -238,7 +311,7 @@ CONTINUATION_GATE_REASONS = PREROUTE_DIAGNOSTIC_REASONS | frozenset(
         "observation-successor",
         "observation-successor-chain",
     }
-)
+) | (PREROUTE_DIAGNOSTIC_REASONS | ANECDOTE_CLICK_REASONS)
 _NUMERIC_FIELDS = (
     frozenset(
         """
