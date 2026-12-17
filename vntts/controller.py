@@ -2125,14 +2125,11 @@ class AppController:
         ):
             return ()
         with reader.state_lock:
-            session, completed = reader.reading_session, reader.last_completed_chunk
-            if (
-                session is None
-                or session.layout_id != "anecdote"
-                or completed is None
-                or completed.generation != reader.active_generation
-                or completed.dialogue_part is None
-            ):
+            session = reader.reading_session
+            if session is None:
+                return ()
+            completed = session.completed_anecdote(reader.active_generation)
+            if completed is None:
                 return ()
             line_id = session.tracker.canonical_line_id
         if line_id:
@@ -2194,13 +2191,9 @@ class AppController:
                 and previous in self.anecdote_script.hints
             )
             generation = reader.active_generation
-            completed = reader.last_completed_chunk
+            completed = session.completed_anecdote(generation)
             possible_modal = (
-                not previous
-                and frame.layout_id != "anecdote"
-                and completed is not None
-                and completed.generation == generation
-                and completed.dialogue_part is not None
+                not previous and frame.layout_id != "anecdote" and completed is not None
             )
             if not known_action and not possible_modal:
                 # The next entry stays pending while the game types it. Only
@@ -2215,7 +2208,6 @@ class AppController:
                     return frame
             waiting = (
                 completed is not None
-                and completed.generation == generation
                 and not reader.paused
                 and not reader.current_chunk
                 and not reader.speech_futures
@@ -2404,7 +2396,11 @@ class AppController:
         else:
             return None
         with reader.state_lock:
-            completed = reader.last_completed_chunk
+            session = reader.reading_session
+            if session is None:
+                return None
+            generation = reader.active_generation
+            completed = session.completed_anecdote(generation, include_silent=True)
         if completed is None:
             return None
         expected = events.get(completed.line_id or "")
@@ -2420,11 +2416,11 @@ class AppController:
                 if expected is None or expected[1] != symbol_text_key(line.text):
                     return None
         with reader.state_lock:
-            session = reader.reading_session
             if (
-                session is None
-                or session.layout_id != "anecdote"
-                or reader.last_completed_chunk is not completed
+                reader.reading_session is not session
+                or reader.active_generation != generation
+                or session.completed_anecdote(generation, include_silent=True)
+                is not completed
             ):
                 return None
             # A second pause needs both rows on screen and the first pause
@@ -2435,10 +2431,9 @@ class AppController:
                 return current
             if current != predecessor:
                 return None
-            if predecessor is not None or (
-                completed.generation == reader.active_generation
-                and completed.line_id == session.tracker.canonical_line_id
-                and completed.dialogue_part is not None
+            if (
+                predecessor is not None
+                or completed.line_id == session.tracker.canonical_line_id
             ):
                 return expected[0]
         return None
@@ -6129,7 +6124,7 @@ class AppController:
             ):
                 return False
             line_id = session.tracker.canonical_line_id
-            completed = reader.last_completed_chunk
+            completed = session.completed_anecdote(generation)
         hints = self.anecdote_script.hints if self.anecdote_script else {}
         hint = hints.get(line_id or "")
         if (
@@ -6137,8 +6132,6 @@ class AppController:
             and not line_id
             and hints
             and completed is not None
-            and completed.generation == generation
-            and completed.dialogue_part is not None
         ):
             # Identical headings can precede both text and an illustration.
             # Only suggest a gesture after a stall. Never bind a branch to it.

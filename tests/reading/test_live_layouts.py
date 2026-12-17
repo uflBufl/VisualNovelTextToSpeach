@@ -6,7 +6,9 @@ from unittest.mock import Mock, patch
 
 from tests.reading.test_live import FakeClock, ManualTimerScheduler, QueuedExecutor
 from vntts.controller import AppController
-from vntts.reading.anecdote_actions import AnecdoteScript
+from vntts.ocr.detection import ScreenTextDetection, TextLine
+from vntts.ocr.regions import DialogRegion
+from vntts.reading.anecdote_actions import AnecdoteDocument, AnecdoteScript
 from vntts.reading.live import AutoAdvanceAttempt, LiveDialogReader, RecognizedDialog
 from vntts.reading.tracking import IncrementalDialogTracker
 from vntts.settings import AppSettings
@@ -269,6 +271,51 @@ class LiveLayoutsTest(unittest.TestCase):
         chunk = self.reader.last_completed_chunk
         self.assertTrue(chunk.one_shot and chunk.anecdote)
 
+    def test_completed_entry_survives_repeat_and_temporary_caption(self):
+        controller = AppController(AppSettings())
+        controller.live_reader = self.reader
+        letter = AnecdoteDocument("letter", "Letter", "Dear Ada.")
+        controller.anecdote_script = AnecdoteScript(
+            ellipsis_after={"line": ("pause", "...")},
+            documents_after={"line": (letter,)},
+        )
+        self.reader.recognize_frame = lambda frame: RecognizedDialog(
+            "Narrator",
+            frame.text,
+            "line" if frame.layout_id == "anecdote" else "caption",
+        )
+        dots = ScreenTextDetection(
+            (TextLine(DialogRegion(0.35, 0.6, 0.02, 0.01), "...", 100),),
+            anecdote="ellipsis",
+        )
+
+        def verify_entry():
+            self.assertEqual(controller._silent_anecdote_reply(dots), "pause")
+            self.assertEqual(controller._pending_anecdote_documents(), (letter,))
+
+        text = "He waits."
+        self.push(text, kind="anecdote", allowed=True, complete=True)
+        self.speech.run_next().result()
+        self.playback.run_next().result()
+        verify_entry()
+        original = self.reader.active_generation
+        self.assertTrue(self.reader.repeat_last())
+        self.speech.run_next().result()
+        self.playback.run_next().result()
+        self.assertTrue(self.reader.last_completed_chunk.explicit_replay)
+        verify_entry()
+        self.push("Temporary caption", kind="caption")
+        self.speech.run_next().result()
+        self.playback.run_next().result()
+        self.assertIsNone(controller._silent_anecdote_reply(dots))
+        self.push(text, kind="anecdote", allowed=True, complete=True)
+        self.assertGreater(self.reader.active_generation, original)
+        verify_entry()
+        self.assertEqual(self.played, [text, text, "Temporary caption"])
+        self.reader.clear_queue()
+        self.assertIsNone(controller._silent_anecdote_reply(dots))
+        self.assertEqual(controller._pending_anecdote_documents(), ())
+
     def start_split_anecdote(self):
         self.reader.require_visible_auto_advance = True
         self.reader.auto_advance = Mock(return_value=True)
@@ -323,6 +370,11 @@ class LiveLayoutsTest(unittest.TestCase):
         self.speech.run_next().result()
         self.playback.run_next().result()
         self.assert_split_anecdote_does_not_advance(text, timers)
+        self.assertIsNone(
+            self.reader.reading_session.completed_anecdote(
+                self.reader.active_generation
+            )
+        )
 
     def test_missing_prepared_sentence_blocks_advance_after_other_success(self):
         text, timers = self.start_split_anecdote()

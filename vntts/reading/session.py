@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from weakref import WeakKeyDictionary, WeakValueDictionary
 
 from vntts.dialog import ocr_texts_equivalent
-from vntts.reading.tracking import IncrementalDialogTracker
+from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 
 
 @dataclass
@@ -15,6 +15,7 @@ class _AdvanceLease:
     blocked: bool = False
     origin_generation: int | None = None
     played_ordinals: set[int] = field(default_factory=set)
+    completed_part: SpeechChunk | None = None
 
     def release(self) -> None:
         self.attempts -= 1
@@ -125,8 +126,12 @@ class ReadingSession:
     def _advance_state(self, tracker: IncrementalDialogTracker) -> _TrackerAdvance:
         state = self.advance_states.get(tracker)
         if state is None or state.generation != tracker.generation:
-            state = _TrackerAdvance(tracker.generation)
-            self.advance_states[tracker] = state
+            previous = state
+            state = self.advance_states[tracker] = _TrackerAdvance(tracker.generation)
+            if previous is not None and tracker.silent_event_id is not None:
+                # Silent entries advance independently but still need the
+                # spoken predecessor to verify their place in the script.
+                state.lease.completed_part = previous.lease.completed_part
         return state
 
     def bind_generation(
@@ -141,21 +146,38 @@ class ReadingSession:
             # Playback already queued can still complete under an older one.
             self._anecdote_occurrences[generation] = state.lease
 
-    def finish_anecdote_part(self, generation: int, ordinal: int | None) -> None:
+    def clear_anecdote_playback(self) -> None:
+        for state in self.advance_states.values():
+            state.lease.completed_part = None
+            state.lease.played_ordinals.clear()
+        self._anecdote_occurrences.clear()
+
+    def finish_anecdote_part(self, chunk: SpeechChunk) -> None:
+        # A manual replay only updates the UI. Output recovery retains the
+        # original generation and ordinal even after a temporary layout.
+        part = chunk.dialogue_part
+        if part is None:
+            return
+        generation, ordinal = part
         occurrence = self._anecdote_occurrences.get(generation)
         if occurrence is not None and ordinal is not None:
             occurrence.played_ordinals.add(ordinal)
+            occurrence.completed_part = chunk
 
-    def anecdote_playback_complete(self, generation: int) -> bool:
+    def completed_anecdote(
+        self, generation: int, *, include_silent: bool = False
+    ) -> SpeechChunk | None:
         state = self.advance_states.get(self.tracker)
-        return (
+        if (
             self.layout_kind == "anecdote"
             and state is not None
             and state.generation == self.tracker.generation
             and state.live_generation == generation
-            and bool(state.lease.played_ordinals)
+            and (include_silent or self.tracker.silent_event_id is None)
             and len(state.lease.played_ordinals) == self.tracker.next_chunk_ordinal - 1
-        )
+        ):
+            return state.lease.completed_part
+        return None
 
     def block_advance(self, generation: int, *, current: bool = False) -> None:
         if current:

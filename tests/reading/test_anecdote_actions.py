@@ -25,7 +25,8 @@ from vntts.reading.anecdote_actions import (
 )
 from vntts.reading.anecdote_documents import visible_document
 from vntts.reading.live import LiveDialogReader
-from vntts.reading.tracking import SpeechChunk
+from vntts.reading.session import ReadingSession
+from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 from vntts.settings import AppSettings
 
 
@@ -96,9 +97,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         tracker = self.reader.reading_session.tracker
         tracker.canonical_line_id = previous
         tracker.silent_event_id = None
-        self.reader.last_completed_chunk = SpeechChunk(
-            1, "Narrator", "Spring.", line_id=previous
-        )
+        self.finish_entry(SpeechChunk(1, "Narrator", "Spring.", line_id=previous))
         row = TextLine(DialogRegion(0.45, 0.6, 0.32, 0.05), label, 99)
         frame = replace(self.frame, canonical_image=self.frame.image)
 
@@ -137,9 +136,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         tracker = self.reader.reading_session.tracker
         tracker.canonical_line_id = previous
         tracker.silent_event_id = None
-        self.reader.last_completed_chunk = SpeechChunk(
-            1, "Narrator", "Wait.", line_id=previous
-        )
+        self.finish_entry(SpeechChunk(1, "Narrator", "Wait.", line_id=previous))
         dots = TextLine(DialogRegion(0.35, 0.6, 0.02, 0.01), "...", 100)
         detected = ScreenTextDetection((dots,), anecdote="ellipsis")
         earlier = replace(dots, box=replace(dots.box, top=0.56))
@@ -149,20 +146,19 @@ class AnecdoteActionsTest(unittest.TestCase):
         self.assertIsNone(match(replace(detected, anecdote="narration")))
         self.assertEqual(match(detected), "reverse1999:hero-story-plot:11")
         repeated = replace(self.reader.last_completed_chunk, explicit_replay=True)
-        self.reader.last_completed_chunk = repeated
+        self.finish_entry(repeated)
         self.assertIsNone(match(detected))
-        self.reader.last_completed_chunk = replace(repeated, resumed_part=(1, 1))
+        self.finish_entry(replace(repeated, resumed_part=(1, 1)))
         self.assertEqual(match(detected), "reverse1999:hero-story-plot:11")
-        tracker.silent_event_id = match(detected)
-        tracker.canonical_line_id = None
-        self.reader.active_generation += 1
+        tracker.observe_silent(match(detected))
+        self.reader._schedule_tracked_chunks(tracker, [])
         self.assertEqual(match(detected), tracker.silent_event_id)
         self.assertIsNone(
             match(replace(pair, lines=(earlier, replace(dots, text=".."))))
         )
         self.assertEqual(match(pair), "reverse1999:hero-story-plot:12")
-        tracker.silent_event_id = match(pair)
-        self.reader.active_generation += 1
+        tracker.observe_silent(match(pair))
+        self.reader._schedule_tracked_chunks(tracker, [])
         self.assertEqual(match(pair), tracker.silent_event_id)
         self.assertIsNone(match(detected))
         self.assertIsNone(match(replace(pair, lines=(earlier, earlier, dots))))
@@ -249,9 +245,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         tracker = self.reader.reading_session.tracker
         tracker.silent_event_id = None
         tracker.canonical_line_id = previous
-        self.reader.last_completed_chunk = SpeechChunk(
-            1, "Narrator", "Intro.", line_id=previous
-        )
+        self.finish_entry(SpeechChunk(1, "Narrator", "Intro.", line_id=previous))
         name = TextLine(DialogRegion(0.35, 0.4, 0.1, 0.03), "Ada", 98)
         reply = TextLine(DialogRegion(0.35, 0.45, 0.05, 0.03), '"...!"', 98)
         detected = ScreenTextDetection((name, reply), anecdote="dialogue")
@@ -305,18 +299,27 @@ class AnecdoteActionsTest(unittest.TestCase):
             play_prepared=Mock(),
             report_error=Mock(),
         )
-        self.reader.reading_session = SimpleNamespace(
-            layout_id="anecdote",
-            tracker=SimpleNamespace(canonical_line_id="line"),
-            block_advance=Mock(),
+        tracker = IncrementalDialogTracker()
+        tracker.generation = 1
+        tracker.canonical_line_id = "line"
+        self.reader.reading_session = ReadingSession(
+            tracker, IncrementalDialogTracker, {}
         )
+        self.reader.reading_session.select("anecdote", "anecdote")
         self.reader.active_generation = 1
-        self.reader.last_completed_chunk = SpeechChunk(
-            1, "Ada", "Look here.", line_id="line"
-        )
+        self.finish_entry(SpeechChunk(1, "Ada", "Look here.", line_id="line"))
         self.controller.anecdote_script = AnecdoteScript()
         self.controller.anecdote_script.hints = {"line": "Tap the map."}
         self.frame = CapturedDialogFrame(Image.new("RGB", (200, 80)), 0)
+
+    def finish_entry(self, chunk):
+        session = self.reader.reading_session
+        session.clear_anecdote_playback()
+        self.reader.last_completed_chunk = chunk
+        if chunk is not None:
+            session.tracker.next_chunk_ordinal = 2
+            session.bind_generation(session.tracker, chunk.generation)
+            session.finish_anecdote_part(replace(chunk, ordinal=1, anecdote=True))
 
     def test_muted_action_waits_with_text_only_until_next_entry(self):
         self.controller.settings = self.controller.settings.updated(
@@ -364,7 +367,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         dialogue = glyph_frame("The train has arrived.", cue=True)
         for completed in (None, self.reader.last_completed_chunk):
             with self.subTest(completed=completed):
-                self.reader.last_completed_chunk = completed
+                self.finish_entry(completed)
                 self.assertIs(self.controller._hold_anecdote_action(dialogue), dialogue)
         self.ambiguous_heading()
         self.controller.anecdote_script.hints = {"second": "Tap the map."}
@@ -435,7 +438,7 @@ class AnecdoteActionsTest(unittest.TestCase):
 
     def ambiguous_heading(self):
         self.reader.reading_session.tracker.canonical_line_id = None
-        self.reader.last_completed_chunk = SpeechChunk(1, "Narrator", "At home.")
+        self.finish_entry(SpeechChunk(1, "Narrator", "At home."))
         self.controller.chapter_voice_preloader = ChapterVoicePreloader(
             ChapterDialogue(key, key, 1, "Narrator", "At home.", "digest")
             for key in ("first", "second")

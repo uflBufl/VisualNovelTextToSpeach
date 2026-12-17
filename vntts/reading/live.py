@@ -1457,6 +1457,8 @@ class LiveDialogReader:
         self, cleanup: ExitStack, *, reason: str = "clear-queue"
     ) -> bool:
         self.last_completed_chunk = None
+        if self.reading_session is not None:
+            self.reading_session.clear_anecdote_playback()
         self._confirmed_advance_origin_generation = None
         self.output_interrupted_chunk = None
         chunk = self.current_chunk or next(iter(self.speech_futures.values()), None)
@@ -3280,13 +3282,8 @@ class LiveDialogReader:
                     # A short line can finish between two UI refreshes.
                     if completed and self.is_playback_current(chunk):
                         self.last_completed_chunk = chunk
-                        part = chunk.dialogue_part
-                        if (
-                            chunk.anecdote
-                            and part is not None
-                            and self.reading_session is not None
-                        ):
-                            self.reading_session.finish_anecdote_part(*part)
+                        if chunk.anecdote and self.reading_session is not None:
+                            self.reading_session.finish_anecdote_part(chunk)
                     self.current_chunk = None
                     self.current_chunk_pipeline_origins = None
             self.finish_audible_playback(chunk)
@@ -3482,7 +3479,8 @@ class LiveDialogReader:
             )
         return (
             self.reading_session is not None
-            and self.reading_session.anecdote_playback_complete(self.active_generation)
+            and self.reading_session.completed_anecdote(self.active_generation)
+            is not None
         )
 
     def _maybe_auto_advance(self) -> None:
