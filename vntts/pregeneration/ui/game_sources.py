@@ -41,7 +41,7 @@ from vntts.source_audio_progress import SourceAudioProgress
 class GameSourceController(QObject):
     activityChanged = Signal(bool)
     loadingChanged = Signal(bool)
-    sourceSelected = Signal()
+    sourceSelected = Signal(object)
     catalogInvalidated = Signal()
     jobRefreshed = Signal(object, object)
     importProgress = Signal(object)
@@ -341,7 +341,7 @@ class GameSourceController(QObject):
     ) -> None:
         if not refresh and content is self._panel.content:
             return
-        self.sourceSelected.emit()
+        self.sourceSelected.emit(content)
         restoring_selection = (
             content is not None and not self._selection.drafts.has_draft(content)
         )

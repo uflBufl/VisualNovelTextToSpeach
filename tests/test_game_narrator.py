@@ -63,7 +63,8 @@ from vntts.runtime_config import initialize_voice_registry
 from vntts.settings import AppSettings
 from vntts.speech.backends.fish.model import MODEL_IDENTITY, MODEL_REPO
 from vntts.voice_library import VoiceLibrary
-from vntts.voices import CharacterVoiceRegistry
+from vntts.voice_roles import CharacterEntry, VoiceMode
+from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 
 class GameNarratorTest(unittest.TestCase):
@@ -908,6 +909,117 @@ class GameNarratorTest(unittest.TestCase):
         dialog.reject()
         self.drain()
         self.assertEqual(self.library.bindings(), before)
+
+    def test_current_voice_uses_live_reference_only_for_the_open_game_role(self):
+        source = self.manifest.parent / "references" / "rhiannon.wav"
+        voice = CharacterVoice("X", "x", reference=source)
+        settings = self.settings.with_live_model("pocket-tts").updated(
+            voice_manifest=None
+        )
+        entries = (
+            CharacterEntry("X", (), 0, "", game_voice=True),
+            CharacterEntry("Regulus", (), 0, "", game_voice=True),
+            CharacterEntry("Intern", (), 0, "Uses narrator", VoiceMode.NO_VOICE),
+        )
+        with (
+            pocket_model_readiness(True),
+            patch(
+                "vntts.game_narrator_ui.find_default_voice_manifest", return_value=None
+            ),
+            patch("vntts.game_narrator_ui.find_game_decoder", return_value=self.root),
+            patch(
+                "vntts.game_narrator_ui.LiveGameVoiceReferences.resolve",
+                return_value=voice,
+            ) as resolve,
+        ):
+            dialog = self.editor(settings=settings, defer_voice_context=True)
+            dialog.set_voice_context(character="X", characters=entries)
+            self.drain()
+            panel = dialog.voice_panel
+            self.assertEqual(panel.current_voice_label.text(), "X")
+            self.assertEqual(
+                panel._current_voice[2].reference_sha256s, (sha256_file(source),)
+            )
+            self.assertTrue(panel.current_recording.text().startswith("Automatic"))
+            self.assertEqual(dialog.role.count(), 4)
+            dialog.select_role("Intern")
+            self.drain()
+            resolve.assert_called_once_with("X", cancellation=dialog.cancellation)
+            self.assertEqual(self.library.bindings(), ())
+
+    def test_game_only_role_opens_own_recordings_and_saves_a_manual_choice(self):
+        role = "Rhiannon"
+        source_id = "character:rhiannon"
+        session = SimpleNamespace(
+            identity="d" * 64,
+            references=(
+                SimpleNamespace(
+                    source_id=source_id,
+                    character=role,
+                    source_bank="story.bnk",
+                    line_ids=("line:1",),
+                    transcript="A line from the game.",
+                    collection_title="Story dialogue",
+                    duration_seconds=6.0,
+                ),
+            ),
+        )
+        self.importer.narrator_characters.return_value = (role,)
+        self.importer.open_game_voice_references.return_value = session
+        self.importer.prepare_game_voice_reference.return_value = self.manifest
+        with patch(
+            "vntts.game_narrator_ui.find_default_voice_manifest", return_value=None
+        ):
+            dialog = self.editor(
+                settings=self.settings.updated(voice_manifest=None),
+                defer_voice_context=True,
+            )
+            dialog.set_voice_context(character=role)
+            self.drain()
+
+        self.importer.narrator_characters.assert_called_once_with(
+            dialog.cancellation, None, cached_only=True
+        )
+        self.importer.open_game_voice_references.assert_called_once()
+        self.assertEqual(
+            self.importer.open_game_voice_references.call_args.args[0], role
+        )
+        self.importer.prepare_game_voice_reference.assert_not_called()
+        self.assertEqual(dialog._mode, "own")
+        self.assertEqual(dialog.voice_panel.current_selection[2], source_id)
+        self.assertIsNone(dialog.settings_value.voice_manifest)
+        self.assertIsNone(self.library.binding(role))
+
+        self.save(dialog)
+        binding = self.library.binding(role)
+        self.assertEqual(binding.provenance["method"], "manual")
+        self.assertEqual(
+            binding.source_sha256,
+            sha256_file(self.manifest.parent / "references" / "rhiannon.wav"),
+        )
+
+    def test_role_without_recordings_can_choose_donor_or_narrator(self):
+        self.importer.narrator_characters.return_value = ("Everecho",)
+        dialog = self.editor(defer_voice_context=True)
+        dialog.set_voice_context(roles=("Shopkeeper", "Tailor"), character="Shopkeeper")
+        self.drain()
+
+        self.assertEqual(dialog.voice_panel.current_selection[2], "automatic")
+        self.assertFalse(dialog.voice_panel.a_use.isEnabled())
+        self.assertEqual(self.library.bindings(), ())
+        dialog.select_role("Tailor")
+        self.drain()
+        dialog._populate_voice_menu()
+        self.assertIn("Everecho", self.voice_item(dialog, "character:everecho").text())
+        self.importer.narrator_characters.assert_called_once_with(
+            dialog.cancellation, None, cached_only=True
+        )
+        self.importer.open_game_voice_references.assert_not_called()
+
+        self.select(dialog, "narrator", role="Tailor")
+        self.assertIsNone(self.library.binding("Tailor"))
+        self.save(dialog)
+        self.assertEqual(self.library.binding("Tailor").route, "narrator")
 
     def test_character_search_preserves_saved_role_and_discloses_sources(self):
         dialog = self.editor()

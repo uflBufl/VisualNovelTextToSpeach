@@ -58,7 +58,11 @@ from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
 from vntts.audio.ui.player import QtPcmPlayer
 from vntts.document_identity import sha256_file
-from vntts.game_audio_decoder import DecoderSetupRequired, confirm_decoder_setup
+from vntts.game_audio_decoder import (
+    DecoderSetupRequired,
+    confirm_decoder_setup,
+    find_game_decoder,
+)
 from vntts.game_content_importer import GameContentImportError, Reverse1999GameImporter
 from vntts.game_narrator import (
     bind_voice_library_selection,
@@ -95,6 +99,7 @@ from vntts.pregeneration.ui.audition import (
     VoiceAuditionPanel,
     VoiceAuditionUIError,
 )
+from vntts.reading.content.game_voice import LiveGameVoiceReferences
 from vntts.reference_transcripts import (
     TRANSCRIPT_BACKENDS,
     resolve_candidate_transcript,
@@ -108,7 +113,12 @@ from vntts.theme import section_divider
 from vntts.tts_benchmark import create_backend
 from vntts.ui_text import make_text_copyable
 from vntts.voice_library import VoiceBinding, VoiceBindingRollback, VoiceLibrary
-from vntts.voice_roles import available_roles, character_names
+from vntts.voice_roles import (
+    CharacterEntry,
+    VoiceMode,
+    available_roles,
+    character_names,
+)
 from vntts.voices import (
     CharacterVoice,
     CharacterVoiceRegistry,
@@ -453,6 +463,8 @@ class GameNarratorDialog(QDialog):
         self._voice_binding_rollback: VoiceBindingRollback | None = None
         self.binder = binder
         self.importer = importer or Reverse1999GameImporter()
+        self._live_voices = LiveGameVoiceReferences(self.importer)
+        self._game_roles: frozenset[str] = frozenset()
         self.runner = LatestTaskRunner(self, thread_pool=thread_pool)
         self.runner.finished.connect(self._finished)
         self.runner.activeChanged.connect(self._activity_changed)
@@ -1027,6 +1039,7 @@ class GameNarratorDialog(QDialog):
         character: str | None = None,
         *,
         roles: Sequence[str] | None = None,
+        characters: Sequence[CharacterEntry] = (),
         story_titles: Sequence[str] = (),
     ) -> None:
         """Hydrate role metadata atomically before selecting its source."""
@@ -1037,6 +1050,9 @@ class GameNarratorDialog(QDialog):
         self._recording_drafts.clear()
         self._panel_draft_context = None
         self._voice_context = plan
+        self._game_roles = frozenset(
+            entry.name for entry in characters if entry.game_voice
+        )
         self._role_groups.clear()
         if plan is not None:
             for group in plan.groups:
@@ -1072,6 +1088,7 @@ class GameNarratorDialog(QDialog):
         selected = character or self.selected_role or "Narrator"
         if roles is None:
             available = available_roles(self._catalog_registry, bindings)
+            available.update(entry.name for entry in characters)
             if plan:
                 available.update(
                     group.routing_role or group.character for group in plan.groups
@@ -1316,6 +1333,22 @@ class GameNarratorDialog(QDialog):
                     COMPARISON_PREVIEW_TEXT,
                 )
                 label = f"Automatic: {voice_source_label(voice.source_character or voice.character)}"
+            elif (
+                role in self._game_roles
+                and settings.speech_backend == "pocket-tts"
+                and pocket_model.pocket_model_ready(settings.effective_tts_model)
+            ):
+                # Resolve just the open role. Browsing must not install a decoder.
+                if find_game_decoder() is None:
+                    raise ValueError(
+                        "A game audio decoder is required to preview this voice."
+                    )
+                voice = self._live_voices.resolve(role, cancellation=self.cancellation)
+                if voice is not None:
+                    plan = self._recording_plan(settings, voice)
+                    label = f"Automatic: {role}"
+                else:
+                    selected = "default"
             else:
                 selected = "default"
         if selected == "default":
@@ -1434,6 +1467,13 @@ class GameNarratorDialog(QDialog):
             self.voice_panel.set_current_voice(
                 plan,
                 label,
+                recording_label=(
+                    "Narrator"
+                    if len(authorities) > 1
+                    else VoiceMode.MANUAL
+                    if binding and binding.provenance.get("method") == "manual"
+                    else VoiceMode.AUTOMATIC
+                ),
                 original_reference_sha256s=(
                     voice_binding_original_references(binding)
                     if binding is not None
@@ -1612,7 +1652,6 @@ class GameNarratorDialog(QDialog):
             )
             if (
                 initial
-                and self._installation_root is not None
                 and self._game_donor_names is None
                 and not self._suppress_auto_discovery
                 and not self._has_binding
@@ -1762,6 +1801,14 @@ class GameNarratorDialog(QDialog):
             voice = CharacterVoice("Narrator", path.stem, reference=path)
         if voice is None or not voice.references:
             raise ValueError(f"Choose an available {role} voice before previewing it")
+        return self._recording_plan(settings, voice, binding)
+
+    def _recording_plan(
+        self,
+        settings: AppSettings,
+        voice: CharacterVoice,
+        binding: VoiceBinding | None = None,
+    ) -> VoicePlan:
         # Concurrent current/candidate loads must never rewrite audio being read.
         folder = Path(mkdtemp(prefix="reference-", dir=self._narrator_directory.name))
         names = []

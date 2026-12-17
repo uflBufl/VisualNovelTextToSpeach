@@ -279,7 +279,27 @@ class Reverse1999GameImporterTest(unittest.TestCase):
             importer = Reverse1999GameImporter(output_root=Path(directory))
             with patch.object(importer, "import_installed") as install:
                 self.assertEqual(importer.narrator_characters(cached_only=True), ())
+                self.assertEqual(importer.cached_character_voices(), ((), set()))
                 install.assert_not_called()
+
+    def test_browser_distinguishes_installed_lines_from_character_bank_names(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        output = root / "reverse1999"
+        story = write_story_index(output)
+        (output / "narrator-index.jsonl").write_bytes(story.read_bytes())
+        (output / "narrator-banks.json").write_text('["Rhiannon"]')
+        (output / "english-bank-index.json").write_text('{"version": 6, "banks": []}')
+        importer = Reverse1999GameImporter(output_root=root)
+        with (
+            patch.object(importer, "_bank_index_is_stale", return_value=False),
+            patch.object(importer, "import_installed") as install,
+            patch.object(importer, "prepare_voice_roles") as prepare,
+        ):
+            names, automatic = importer.cached_character_voices()
+        self.assertEqual(names, ("Centurion", "Rhiannon"))
+        self.assertEqual(automatic, {"centurion"})
+        install.assert_not_called()
+        prepare.assert_not_called()
 
     def test_narrator_list_reopening_reuses_admitted_source_checksums(self):
         with TemporaryDirectory() as directory:

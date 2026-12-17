@@ -737,6 +737,7 @@ class VoiceAuditionPanel(QGroupBox):
         plan: VoicePlan | None,
         label: str,
         *,
+        recording_label: str = "Current",
         playback_guard: Callable[[], None] | None = None,
         original_reference_sha256s: tuple[str, ...] | None = None,
         original_reference_source_id: str | None = None,
@@ -749,6 +750,7 @@ class VoiceAuditionPanel(QGroupBox):
         self._cancel_preview_request()
         self._stop_player()
         self._current_voice = None
+        self._current_recording_label = recording_label
         self._current_original_reference_sha256s = original_reference_sha256s
         self._current_original_reference_source_id = original_reference_source_id
         self._current_previews.clear()
@@ -1723,7 +1725,7 @@ class VoiceAuditionPanel(QGroupBox):
             label.clear()
             label.hide()
             return
-        text = f"Ref {row + 1}" if row is not None else "Saved"
+        text = f"Ref {row + 1}" if row is not None else self._current_recording_label
         duration = candidate.reference_duration_seconds
         if duration is None and row is not None:
             duration = self._candidate_entries[row][0].reference_duration_seconds

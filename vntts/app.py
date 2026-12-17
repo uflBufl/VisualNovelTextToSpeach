@@ -3265,6 +3265,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self._prepare_failure_playback, dialog
         )
         dialog.offlinePreferencesChanged.connect(self._save_offline_preferences)
+        dialog.sources.sourceSelected.connect(
+            self.dashboard.character_browser.set_game_content
+        )
         dialog.preparedNarratorRequested.connect(
             partial(self._restore_prepared_narration, dialog)
         )
@@ -3706,6 +3709,11 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._voices_landing_session = None
         if settings.speech_backend != "pocket-tts":
             session.cancel_warmup()
+        characters = (
+            ()
+            if for_preparation or recovery
+            else self.dashboard.character_browser.entries
+        )
         dialog = GameNarratorDialog(
             settings,
             self.dashboard,
@@ -3713,6 +3721,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             use_offline_engine=for_preparation,
             model_setup=self.model_setup,
             defer_voice_context=character is not None
+            or bool(characters)
             or (for_preparation and self.pregeneration_dialog is not None),
         )
         if for_preparation and self.pregeneration_dialog is not None:
@@ -3738,6 +3747,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 dialog.set_voice_context(plan, character=character)
             else:
                 dialog.set_voice_context(character=character)
+        elif characters:
+            dialog.set_voice_context(character=character, characters=characters)
         elif character is not None:
             dialog.set_voice_context(character=character)
         if recovery and character is not None:

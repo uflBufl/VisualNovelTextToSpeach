@@ -1397,6 +1397,18 @@ class Reverse1999GameImporter:
             "selection_origin"
         ) == source_snapshot.metadata.get("selection_origin")
 
+    def cached_character_voices(self) -> tuple[tuple[str, ...], set[str]]:
+        """Return known game names and normalized roles with installed speech."""
+        names = self.narrator_characters(cached_only=True)
+        if not names:
+            return (), set()
+        # A character bank alone can contain only effects or combat clips.
+        index = self.output_root / "reverse1999" / "narrator-index.jsonl"
+        try:
+            return names, _cached_playable_voice_roles(index)
+        except StoryIndexError as error:
+            raise GameContentImportError(str(error)) from error
+
     def narrator_characters(
         self,
         cancel_event: Cancellation | None = None,

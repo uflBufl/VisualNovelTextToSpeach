@@ -1,10 +1,13 @@
 """Browse available voice roles without starting a preview or changing a voice."""
 
+from __future__ import annotations
+
 import logging
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import cast
+from enum import StrEnum
+from typing import TYPE_CHECKING, cast
 
 from PySide6.QtCore import (
     QEvent,
@@ -43,6 +46,7 @@ from PySide6.QtWidgets import (
 
 from vntts.action_icons import action_icon
 from vntts.async_ui import LatestTaskRunner
+from vntts.game_content_importer import GameContentImportError, Reverse1999GameImporter
 from vntts.role_portrait import role_icon, role_portraits
 from vntts.voice_library import VoiceBinding
 from vntts.voices import (
@@ -56,6 +60,9 @@ from vntts.voices import (
     voice_source_label,
 )
 
+if TYPE_CHECKING:
+    from vntts.pregeneration.jobs.setup import GameContent
+
 
 def available_roles(
     registry: CharacterVoiceRegistry, bindings: Iterable[VoiceBinding]
@@ -65,7 +72,9 @@ def available_roles(
         *(
             voice.character
             for voice in registry.unique_voices()
-            if not voice.character.startswith(("Game narrator ", "Game voice "))
+            if not voice.character.startswith(
+                ("Game narrator ", "Game voice ", "Game reference ")
+            )
             and not is_voice_library_reference_character(voice.character)
             and voice_source_label(voice.character) == voice.character
         ),
@@ -84,27 +93,38 @@ def character_names(roles: Iterable[str]) -> list[str]:
     return sorted(names.values(), key=str.casefold)
 
 
+class VoiceMode(StrEnum):
+    AUTOMATIC = "Automatic"
+    MANUAL = "Manual"
+    NO_VOICE = "No voice"
+
+
 @dataclass(frozen=True)
 class CharacterEntry:
     name: str
     aliases: tuple[str, ...]
     recordings: int
     status: str
-    saved: bool = False
+    mode: VoiceMode = VoiceMode.AUTOMATIC
+    game_voice: bool = False
 
     @property
     def voice_details(self) -> str:
-        if self.saved:
-            return f"{self.status} · Saved"
-        if self.recordings and self.status == "Automatic":
+        if self.status:
+            return f"{self.mode} · {self.status}"
+        if self.game_voice:
+            return f"{self.mode} · Game voice"
+        if self.recordings:
             unit = "recording" if self.recordings == 1 else "recordings"
-            return f"{self.status} · {self.recordings} {unit}"
-        return self.status
+            return f"{self.mode} · {self.recordings} {unit}"
+        return self.mode
 
 
-def load_characters(manifest: str | None) -> tuple[list[CharacterEntry], str]:
+def load_characters(
+    manifest: str | None, content: GameContent | None = None
+) -> tuple[list[CharacterEntry], str]:
     path = manifest or find_default_voice_manifest()
-    warning = ""
+    warnings = []
     try:
         registry = (
             CharacterVoiceRegistry.from_file(path) if path else CharacterVoiceRegistry()
@@ -112,8 +132,21 @@ def load_characters(manifest: str | None) -> tuple[list[CharacterEntry], str]:
     except OSError, ValueError:
         logging.getLogger(__name__).exception("Unable to load imported voice catalog")
         registry = CharacterVoiceRegistry()
-        warning = "Could not load imported voices. Check Voice libraries."
+        warnings.append("Could not load imported voices. Check Voice libraries.")
     bindings = application_voice_library().bindings()
+    roles = available_roles(registry, bindings)
+    game_voices: set[str] = set()
+    if content is not None:
+        for selection in content.selections:
+            roles.update(selection.playback_speakers)
+            roles.update(selection.speakers)
+        if "reverse1999" in (content.provider_id, content.game_id):
+            try:
+                names, game_voices = Reverse1999GameImporter().cached_character_voices()
+                roles.update(names)
+            except GameContentImportError, OSError, ValueError:
+                logging.getLogger(__name__).exception("Unable to load game voices")
+                warnings.append("Could not load game voices. Refresh Stories to retry.")
     choices = {
         normalize_character_name(binding.role): binding
         for binding in bindings
@@ -123,28 +156,39 @@ def load_characters(manifest: str | None) -> tuple[list[CharacterEntry], str]:
         voice.donor_id for voice in registry.unique_voices() if voice.references
     )
     entries = []
-    for name in character_names(available_roles(registry, bindings)):
+    for name in character_names(roles):
         identity = normalize_character_name(name)
         match = registry.voices.get(identity)
         binding = choices.get(identity)
-        saved = bool(binding and binding.provenance.get("method") == "manual")
+        recordings = counts[match.donor_id if match else f"character:{identity}"]
+        if binding and binding.provenance.get("method") == "manual":
+            mode = VoiceMode.MANUAL
+        elif binding:
+            mode = (
+                VoiceMode.AUTOMATIC if binding.route == "voice" else VoiceMode.NO_VOICE
+            )
+        elif match or recordings or identity in game_voices:
+            mode = VoiceMode.AUTOMATIC
+        else:
+            mode = VoiceMode.NO_VOICE
         label = voice_binding_label(binding)
-        if binding and binding.route == "narrator":
+        if mode == VoiceMode.NO_VOICE or (binding and binding.route == "narrator"):
             status = "Uses narrator"
         elif label:
             status = f"Uses {label}"
         else:
-            status = "Automatic"
+            status = ""
         entries.append(
             CharacterEntry(
                 name,
                 match.aliases if match else (),
-                counts[match.donor_id if match else f"character:{identity}"],
+                recordings,
                 status,
-                saved,
+                mode,
+                game_voice=identity in game_voices and not match,
             )
         )
-    return entries, warning
+    return entries, " ".join(warnings)
 
 
 class _CharacterDelegate(QStyledItemDelegate):
@@ -231,6 +275,8 @@ class CharacterBrowser(QWidget):
     def __init__(self, libraries: QPushButton) -> None:
         super().__init__()
         self._manifest: str | None = None
+        self._content: GameContent | None = None
+        self.entries: tuple[CharacterEntry, ...] = ()
         self.runner = LatestTaskRunner(self)
         self.runner.finished.connect(self._loaded)
         layout = QVBoxLayout(self)
@@ -258,12 +304,18 @@ class CharacterBrowser(QWidget):
         filters_layout = QHBoxLayout(self.filters)
         filters_layout.setContentsMargins(0, 0, 0, 0)
         self.all_characters = QPushButton("All")
-        self.saved_choices = QPushButton("Saved choices")
-        self.saved_choices.setToolTip(
-            "Show voices you assigned manually, including narrator choices"
+        self.mode_buttons = {mode: QPushButton(mode.value) for mode in VoiceMode}
+        self.mode_buttons[VoiceMode.AUTOMATIC].setToolTip(
+            "The app selects a voice from available recordings."
+        )
+        self.mode_buttons[VoiceMode.MANUAL].setToolTip(
+            "You chose a voice for this character, including explicit narrator choices."
+        )
+        self.mode_buttons[VoiceMode.NO_VOICE].setToolTip(
+            "No character voice is available. The narrator reads these lines."
         )
         self.filter_group = QButtonGroup(self)
-        for button in (self.all_characters, self.saved_choices):
+        for button in (self.all_characters, *self.mode_buttons.values()):
             button.setCheckable(True)
             self.filter_group.addButton(button)
             filters_layout.addWidget(button)
@@ -297,9 +349,17 @@ class CharacterBrowser(QWidget):
             self._manifest = manifest
             self.all_characters.setChecked(True)
             self.search.clear()
+            self.entries = ()
             self.characters.clear()
             if self.isVisible():
                 self._refresh()
+
+    def set_game_content(self, content: GameContent | None) -> None:
+        self._content = content
+        self.entries = ()
+        self.characters.clear()
+        if self.isVisible():
+            self._refresh()
 
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
@@ -313,7 +373,7 @@ class CharacterBrowser(QWidget):
         if not self.characters.count():
             self.warning.hide()
             self._message("Loading characters…")
-        self.runner.start(load_characters, self._manifest)
+        self.runner.start(load_characters, self._manifest, self._content)
 
     def _message(self, text: str) -> None:
         self.empty.setText(text)
@@ -327,6 +387,7 @@ class CharacterBrowser(QWidget):
         current = self.characters.currentItem()
         previous = current.data(Qt.ItemDataRole.UserRole).name if current else None
         self.characters.clear()
+        self.entries = ()
         if error:
             self.warning.hide()
             self._message(
@@ -334,6 +395,7 @@ class CharacterBrowser(QWidget):
             )
             return
         entries, warning = cast(tuple[list[CharacterEntry], str], result)
+        self.entries = tuple(entries)
         self.warning.setText(warning)
         self.warning.setVisible(bool(warning))
         for entry in entries:
@@ -349,8 +411,9 @@ class CharacterBrowser(QWidget):
             self.characters.addItem(item)
             if entry.name == previous:
                 self.characters.setCurrentItem(item)
-        saved = sum(entry.saved for entry in entries)
-        self.saved_choices.setText(f"Saved ({saved})")
+        counts = Counter(entry.mode for entry in entries)
+        for mode, button in self.mode_buttons.items():
+            button.setText(f"{mode} ({counts[mode]})")
         self._filter()
 
     def _refresh_portraits(self) -> None:
@@ -360,13 +423,20 @@ class CharacterBrowser(QWidget):
 
     def _filter(self) -> None:
         query = self.search.text().strip().casefold()
+        mode = next(
+            (mode for mode, button in self.mode_buttons.items() if button.isChecked()),
+            None,
+        )
         matches = []
         for index in range(self.characters.count()):
             item = self.characters.item(index)
             entry = item.data(Qt.ItemDataRole.UserRole)
-            match = (not self.saved_choices.isChecked() or entry.saved) and any(
-                query in name.casefold()
-                for name in (entry.name, *entry.aliases, entry.status)
+            match = (mode is None or entry.mode == mode) and (
+                not query
+                or any(
+                    query in name.casefold()
+                    for name in (entry.name, *entry.aliases, entry.voice_details)
+                )
             )
             item.setHidden(not match)
             if match:
@@ -374,17 +444,19 @@ class CharacterBrowser(QWidget):
         self.count.setText(str(len(matches)))
         if not self.characters.count():
             self._message(
-                "No saved character voices"
+                "No characters available"
                 if self.warning.text()
-                else "No characters yet. Add a voice library or choose voices while preparing a story."
+                else "No characters yet. Import a game in Stories or add a voice library."
             )
         elif not matches:
             self._message(
-                "No matching saved choices"
-                if query and self.saved_choices.isChecked()
-                else "No saved choices yet. Open a character and save a voice to find it here."
-                if self.saved_choices.isChecked()
-                else "No matching characters"
+                "No matching characters"
+                if query
+                else "No manual choices yet. Open a character to choose a voice."
+                if mode == VoiceMode.MANUAL
+                else "All characters have a voice."
+                if mode == VoiceMode.NO_VOICE
+                else "No automatic voices available."
             )
         else:
             self._message("")
