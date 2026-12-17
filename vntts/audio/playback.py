@@ -1,6 +1,6 @@
 """Typed preparation and playback results shared by live speech backends."""
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from enum import Enum
@@ -49,6 +49,85 @@ class PreparedPlayback:
     generation_completed: bool = True
     voice_label: str | None = None
     speaker_announcement: bool = False
+
+
+@dataclass(frozen=True)
+class PreparedVoiceSequence:
+    parts: tuple[PreparedPlayback, ...]
+
+
+def prepare_voice_sequence(parts: tuple[PreparedPlayback, ...]) -> PreparedPlayback:
+    """Keep the backend's prepared payload and cache identity for each voice."""
+    if not parts:
+        raise ValueError("A voice sequence needs at least one prepared part")
+    if len(parts) == 1:
+        return parts[0]
+    parts = tuple(
+        part
+        for prepared in parts
+        for part in (
+            prepared.payload.parts
+            if isinstance(prepared.payload, PreparedVoiceSequence)
+            else (prepared,)
+        )
+    )
+    return PreparedPlayback(
+        PreparedVoiceSequence(parts),
+        synthesis_ms=_sum_measurements(part.synthesis_ms for part in parts),
+        first_audio_ms=next(
+            (part.first_audio_ms for part in parts if _has_voice(part)), None
+        ),
+        cache_source=_common_value(
+            (part.cache_source for part in parts if _has_voice(part)), mixed="mixed"
+        ),
+        audio_source=_common_value(
+            (part.audio_source for part in parts if _has_voice(part)), mixed="mixed"
+        )
+        or "silence",
+        generation_completed=all(part.generation_completed for part in parts),
+        voice_label=_common_value(
+            part.voice_label for part in parts if _has_voice(part)
+        ),
+    )
+
+
+def materialize_voice_sequence(
+    prepared: PreparedPlayback,
+    materialize: Callable[[PreparedPlayback], PreparedPlayback | None],
+) -> PreparedPlayback | None:
+    sequence = prepared.payload
+    if not isinstance(sequence, PreparedVoiceSequence):
+        return materialize(prepared)
+    parts = []
+    for part in sequence.parts:
+        materialized = materialize(part)
+        if materialized is None:
+            return None
+        parts.append(materialized)
+    return prepare_voice_sequence(tuple(parts))
+
+
+def _has_voice(prepared: PreparedPlayback) -> bool:
+    return not isinstance(prepared.payload, SilentPlayback)
+
+
+def _sum_measurements[Number: (int, float)](
+    values: Iterable[Number | None],
+) -> Number | None:
+    total = None
+    for value in values:
+        if value is not None:
+            total = value if total is None else total + value
+    return total
+
+
+def _common_value[Value](
+    values: Iterable[Value | None], *, mixed: Value | None = None
+) -> Value | None:
+    present = {value for value in values if value is not None}
+    if len(present) > 1:
+        return mixed
+    return next(iter(present), None)
 
 
 def _announcement_activity(
@@ -223,6 +302,114 @@ class PlaybackOutcome:
             PlaybackStatus.COMPLETED,
             PlaybackStatus.PASSTHROUGH_UNOBSERVED,
         }
+
+
+def play_voice_sequence(
+    prepared: PreparedPlayback,
+    play_part: Callable[[PreparedPlayback], PlaybackOutcome],
+    playback_guard: Callable[[], bool] | None,
+) -> PlaybackOutcome:
+    """Play each part through its backend and report one dialogue outcome."""
+    sequence = prepared.payload
+    if not isinstance(sequence, PreparedVoiceSequence):
+        return play_part(prepared)
+
+    outcomes: list[PlaybackOutcome] = []
+    voiced_outcomes: list[PlaybackOutcome] = []
+    terminal = PlaybackOutcome(PlaybackStatus.COMPLETED, None)
+    for part in sequence.parts:
+        if playback_guard is not None and not playback_guard():
+            terminal = PlaybackOutcome(PlaybackStatus.INTERRUPTED, None)
+            break
+        terminal = play_part(part)
+        outcomes.append(terminal)
+        if _has_voice(part):
+            voiced_outcomes.append(terminal)
+        if not terminal.successful:
+            break
+    else:
+        if playback_guard is not None and not playback_guard():
+            terminal = PlaybackOutcome(PlaybackStatus.INTERRUPTED, None)
+        elif any(
+            outcome.status is PlaybackStatus.PASSTHROUGH_UNOBSERVED
+            for outcome in outcomes
+        ):
+            terminal = replace(terminal, status=PlaybackStatus.PASSTHROUGH_UNOBSERVED)
+
+    first_audio_ms = first_audio_at = None
+    onset_provenance = "unobserved"
+    for index, outcome in enumerate(outcomes):
+        if outcome.first_audio_ms is not None or outcome.first_audio_at is not None:
+            first_audio_ms = outcome.first_audio_ms
+            if first_audio_ms is not None:
+                first_audio_ms += (
+                    _sum_measurements(part.playback_ms for part in outcomes[:index])
+                    or 0
+                )
+            first_audio_at = outcome.first_audio_at
+            onset_provenance = outcome.onset_provenance
+            break
+
+    return replace(
+        terminal,
+        playback_ms=_sum_measurements(part.playback_ms for part in outcomes),
+        underflowed=any(part.underflowed for part in outcomes),
+        generation_limited=any(part.generation_limited for part in outcomes),
+        first_audio_ms=first_audio_ms,
+        synthesis_ms=_sum_measurements(part.synthesis_ms for part in outcomes),
+        cache_source=_common_value(
+            (part.cache_source for part in voiced_outcomes), mixed="mixed"
+        ),
+        audio_source=_common_value(
+            (part.audio_source for part in voiced_outcomes), mixed="mixed"
+        )
+        or prepared.audio_source,
+        source_sample_rate=_common_value(part.source_sample_rate for part in outcomes),
+        playback_sample_rate=_common_value(
+            part.playback_sample_rate for part in outcomes
+        ),
+        sample_count=_sum_measurements(part.sample_count for part in outcomes),
+        expected_playback_ms=_sum_measurements(
+            part.expected_playback_ms for part in outcomes
+        ),
+        first_audio_at=first_audio_at,
+        onset_provenance=onset_provenance,
+        replay_audio=(
+            _voice_sequence_replay(voiced_outcomes)
+            if terminal.status is PlaybackStatus.COMPLETED
+            else None
+        ),
+    )
+
+
+def _voice_sequence_replay(outcomes: list[PlaybackOutcome]) -> ReplayAudio | None:
+    clips: list[ReplayAudio] = []
+    for outcome in outcomes:
+        clip = outcome.replay_audio
+        if (
+            clip is None
+            or not clip.complete
+            or not len(clip.pcm)
+            or outcome.generation_limited
+        ):
+            return None
+        clips.append(clip)
+    if not clips:
+        return None
+    if sum(clip.pcm.nbytes for clip in clips) > MAX_REPLAY_AUDIO_BYTES:
+        return None
+    if len(clips) == 1:
+        return clips[0]
+    sample_rate = clips[0].sample_rate
+    pcm_parts = [
+        clip.pcm.reshape(-1, 1) if clip.pcm.ndim == 1 else clip.pcm for clip in clips
+    ]
+    channels = pcm_parts[0].shape[1]
+    if any(clip.sample_rate != sample_rate for clip in clips) or any(
+        pcm.shape[1] != channels for pcm in pcm_parts
+    ):
+        return None
+    return ReplayAudio(np.concatenate(pcm_parts, axis=0), sample_rate)
 
 
 @runtime_checkable

@@ -47,6 +47,11 @@ playback_pause_context: ContextVar[PlaybackPause | None] = ContextVar(
     "playback_pause_context", default=None
 )
 
+# Optional lifetime check for audio that can expire even after the last write.
+stream_guard_context: ContextVar[Callable[[], bool] | None] = ContextVar(
+    "stream_guard_context", default=None
+)
+
 
 class PcmAdmissionRejected(RuntimeError):
     """The playback owner was replaced before its first PCM admission."""

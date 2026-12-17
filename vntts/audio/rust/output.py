@@ -15,7 +15,11 @@ from weakref import WeakSet
 
 import numpy as np
 
-from vntts.audio.control import AudioDeviceChangedError, playback_pause_context
+from vntts.audio.control import (
+    AudioDeviceChangedError,
+    playback_pause_context,
+    stream_guard_context,
+)
 from vntts.audio.lifecycle import record_audio_lifecycle
 from vntts.audio.observer import playback_started_context
 from vntts.audio.rust.worker import RustAudioWorker, _validate_failure_kind
@@ -331,6 +335,7 @@ class RustOutputStream:
         self.clip_id: int | None = None
         self.started = self.opened = self.first_callback = self.closed = False
         self.pause = playback_pause_context.get()
+        self.guard = stream_guard_context.get()
         self.pause_watcher: Thread | None = None
         self.finished = Event()
         self.aborted = Event()
@@ -490,6 +495,10 @@ class RustOutputStream:
                     raise AudioDeviceChangedError(
                         "System audio device changed during stream admission or drain"
                     ) from None
+                # The synthesizer can finish while the native queue still has
+                # seconds of audio. Stop only this stream and consume its reply.
+                if self.opened and self.guard is not None and not self.guard():
+                    self.abort()
                 continue
             if event["event"] == kind:
                 return event

@@ -45,6 +45,7 @@ from vntts.audio.playback import (
     ReplayAudio,
     SilentPlayback,
     outcome_for_prepared,
+    play_voice_sequence,
     prepare_silent_playback,
     prepare_spoken_text,
     replay_audio_capture_context,
@@ -2129,9 +2130,13 @@ class AudioRoutePlaybackOwner:
             else:
                 if self.router.live_backend is None:
                     raise LiveSpeechRequired(route.trace)
-                outcome = self.router.live_backend.play_prepared(
+                live = self.router.live_backend
+                outcome = play_voice_sequence(
                     route.prepared,
-                    playback_guard=playback_guard,
+                    lambda part: live.play_prepared(
+                        part, playback_guard=playback_guard
+                    ),
+                    playback_guard,
                 )
         except Exception as error:
             return _route_outcome(

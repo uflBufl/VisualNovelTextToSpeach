@@ -16,6 +16,7 @@ from vntts.audio.control import (
     AudioStreamStoppedError,
     PlaybackPause,
     playback_pause_context,
+    stream_guard_context,
 )
 from vntts.audio.observer import observe_playback_start
 from vntts.audio.rust.output import RustAudioFormatError, RustAudioModule
@@ -127,6 +128,8 @@ for line in sys.stdin.buffer:
             emit(event="first_callback", id=clip_id, frames_written=1)
         else:
             emit(event="ended", id=clip_id)
+            if mode == "wait-for-stop":
+                continue
             if mode == "drain":
                 while not pathlib.Path(drain_name).exists():
                     time.sleep(.005)
@@ -306,6 +309,20 @@ class RustOutputProtocolTest(unittest.TestCase):
         self.assertEqual(failures, [])
         self.assertTrue(stream.finished.is_set())
         self.assertEqual(stream.summary["outcome"], "complete")
+
+    def test_expired_stream_stops_buffered_audio_during_drain(self):
+        pcm = np.ones((10, 2), dtype=np.float32)
+        module = self.module(pcm, "wait-for-stop")
+        current = threading.Event()
+        current.set()
+        with stream_guard_context.set(current.is_set):
+            stream = self.stream(module)
+        with self.assertRaisesRegex(RuntimeError, "failed to drain"):
+            with stream:
+                stream.write(pcm)
+                current.clear()
+        self.assertEqual(stream.summary["outcome"], "interrupted")
+        self.assertEqual([c["op"] for c in self.commands()][-2:], ["end", "stop"])
 
     def test_abort_interrupts_an_upload_blocked_in_the_pipe(self):
         pcm = np.zeros((48000, 2), dtype=np.float32)
