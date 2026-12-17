@@ -133,8 +133,8 @@ def load_characters(
         logging.getLogger(__name__).exception("Unable to load imported voice catalog")
         registry = CharacterVoiceRegistry()
         warnings.append("Could not load imported voices. Check Voice libraries.")
-    bindings = application_voice_library().bindings()
-    roles = available_roles(registry, bindings)
+    library = application_voice_library().read_snapshot()
+    roles = available_roles(registry, library.bindings())
     game_voices: set[str] = set()
     if content is not None:
         for selection in content.selections:
@@ -147,19 +147,15 @@ def load_characters(
             except GameContentImportError, OSError, ValueError:
                 logging.getLogger(__name__).exception("Unable to load game voices")
                 warnings.append("Could not load game voices. Refresh Stories to retry.")
-    choices = {
-        normalize_character_name(binding.role): binding
-        for binding in bindings
-        if binding.variant_key is None
-    }
     counts = Counter(
         voice.donor_id for voice in registry.unique_voices() if voice.references
     )
     entries = []
     for name in character_names(roles):
         identity = normalize_character_name(name)
-        match = registry.voices.get(identity)
-        binding = choices.get(identity)
+        canonical = normalize_character_name(library.canonical_role(name))
+        match = registry.voices.get(canonical) or registry.voices.get(identity)
+        binding = library.binding(name)
         recordings = counts[match.donor_id if match else f"character:{identity}"]
         if binding and binding.provenance.get("method") == "manual":
             mode = VoiceMode.MANUAL

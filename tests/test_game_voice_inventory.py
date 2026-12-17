@@ -164,7 +164,9 @@ class GameVoiceReferenceSessionTest(unittest.TestCase):
             patch("vntts.game_voice_inventory.decode_reference_data") as decode,
             patch.object(importer, "_bank_index_is_stale", return_value=False),
             patch.object(
-                importer, "_cached_narrator_characters", return_value=("Rhiannon",)
+                importer,
+                "_cached_narrator_character_voices",
+                return_value=(("Rhiannon",), frozenset()),
             ),
         ):
             importer.narrator_characters()

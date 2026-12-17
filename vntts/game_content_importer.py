@@ -7,6 +7,7 @@ import importlib.metadata
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -129,6 +130,7 @@ PopenFactory: TypeAlias = Callable[..., subprocess.Popen[str]]
 _CandidateRevisions: TypeAlias = tuple[
     SourceSignature, SourceSignature | None, SourceSignature
 ]
+_NARRATOR_TRANSCRIPT_WORD = re.compile(r"[a-z]+(?:['’][a-z]+)?")
 # The extractor owns the disk cache. Remember successful calls while the same
 # process, command line and published game indexes are in use.
 _prepared_candidates = BoundedCache[
@@ -1398,16 +1400,9 @@ class Reverse1999GameImporter:
         ) == source_snapshot.metadata.get("selection_origin")
 
     def cached_character_voices(self) -> tuple[tuple[str, ...], set[str]]:
-        """Return known game names and normalized roles with installed speech."""
-        names = self.narrator_characters(cached_only=True)
-        if not names:
-            return (), set()
-        # A character bank alone can contain only effects or combat clips.
-        index = self.output_root / "reverse1999" / "narrator-index.jsonl"
-        try:
-            return names, _cached_playable_voice_roles(index)
-        except StoryIndexError as error:
-            raise GameContentImportError(str(error)) from error
+        """Return known names and roles with an installed live reference candidate."""
+        names, automatic = self._narrator_character_voices(cached_only=True)
+        return names, set(automatic)
 
     def narrator_characters(
         self,
@@ -1417,6 +1412,18 @@ class Reverse1999GameImporter:
         cached_only: bool = False,
     ) -> tuple[str, ...]:
         """List character voices, optionally without starting a game import."""
+        names, _automatic = self._narrator_character_voices(
+            cancel_event, installation_root, cached_only=cached_only
+        )
+        return names
+
+    def _narrator_character_voices(
+        self,
+        cancel_event: Cancellation | None = None,
+        installation_root: PathInput | None = None,
+        *,
+        cached_only: bool,
+    ) -> tuple[tuple[str, ...], frozenset[str]]:
         story_index = self.output_root / "reverse1999" / "narrator-index.jsonl"
         bank_index = story_index.parent / "english-bank-index.json"
         narrator_banks = story_index.parent / "narrator-banks.json"
@@ -1438,9 +1445,9 @@ class Reverse1999GameImporter:
             or self._bank_index_is_stale(bank_index)
         ):
             if cached_only:
-                return ()
+                return (), frozenset()
             self.import_installed(cancel_event, installation_root)
-        else:
+        elif not cached_only:
             self._index_reference_durations(story_index.parent, cancel_event)
         try:
             sources = (story_index, narrator_banks)
@@ -1449,7 +1456,9 @@ class Reverse1999GameImporter:
                 self._narrator_source_sha256(path, signature)
                 for path, signature in zip(sources, signatures, strict=True)
             )
-            result = self._cached_narrator_characters(*sources, *checksums)
+            names, automatic = self._cached_narrator_character_voices(
+                *sources, *checksums
+            )
             if tuple(source_signature(path) for path in sources) != signatures:
                 raise GameContentImportError(
                     "Narrator sources changed while being read"
@@ -1458,10 +1467,10 @@ class Reverse1999GameImporter:
             raise GameContentImportError(str(error)) from error
         self._record(
             "narrator-result",
-            characters=len(result),
-            outcome="complete" if result else "empty",
+            characters=len(names),
+            outcome="complete" if names else "empty",
         )
-        return result
+        return names, automatic
 
     _cached_narrator_source_sha256 = staticmethod(
         lru_cache(maxsize=8)(index_checksums.verified_index_sha256)
@@ -1479,27 +1488,35 @@ class Reverse1999GameImporter:
 
     @staticmethod
     @lru_cache(maxsize=4)
-    def _cached_narrator_characters(
+    def _cached_narrator_character_voices(
         story_index: Path,
         narrator_banks: Path,
         index_sha256: str,
         banks_sha256: str,
-    ) -> tuple[str, ...]:
+    ) -> tuple[tuple[str, ...], frozenset[str]]:
         cache = story_index.parent / "narrator-characters.json"
         try:
             saved = decode_json(read_regular_text(cache, encoding="utf-8"))
             if not isinstance(saved, dict):
                 raise ValueError("Narrator character cache must be an object")
             names = saved["characters"]
+            automatic = saved["automatic_roles"]
             if (
                 type(saved["version"]) is int
-                and saved["version"] == 2
+                and saved["version"] == 3
                 and saved["story_index_sha256"] == index_sha256
                 and saved["narrator_banks_sha256"] == banks_sha256
                 and isinstance(names, list)
                 and all(isinstance(name, str) and name.strip() for name in names)
+                and isinstance(automatic, list)
+                and all(
+                    isinstance(role, str)
+                    and role
+                    and normalize_character_name(role) == role
+                    for role in automatic
+                )
             ):
-                return tuple(names)
+                return tuple(names), frozenset(automatic)
         except OSError, ValueError, KeyError, TypeError:
             pass
         signatures = (source_signature(story_index), source_signature(narrator_banks))
@@ -1518,9 +1535,12 @@ class Reverse1999GameImporter:
             for name in banks
             if not is_narrator(name)
         }
-        for character in Reverse1999GameImporter._narrator_index_characters(
-            story_index, index_sha256
-        ):
+        names, automatic = Reverse1999GameImporter._narrator_index_character_voices(
+            story_index,
+            index_sha256,
+            {normalize_character_name(name) for name in banks},
+        )
+        for character in names:
             characters.setdefault(normalize_character_name(character), character)
         if (
             source_signature(story_index),
@@ -1532,16 +1552,23 @@ class Reverse1999GameImporter:
             atomic_write_json(
                 cache,
                 {
-                    "version": 2,
+                    "version": 3,
                     "story_index_sha256": index_sha256,
                     "narrator_banks_sha256": banks_sha256,
                     "characters": result,
+                    "automatic_roles": sorted(automatic),
                 },
             )
-        return result
+        return result, automatic
 
     @staticmethod
-    def _narrator_index_characters(path: Path, expected_sha256: str) -> tuple[str, ...]:
+    def _narrator_index_character_voices(
+        path: Path, expected_sha256: str, bank_roles: set[str]
+    ) -> tuple[tuple[str, ...], frozenset[str]]:
+        from r1999extractor.story_voice_candidates import (
+            is_playable_main_voice_reference,
+        )
+
         # Reuse the pinned contract's validators without building authoring records.
         from vntts_artifacts.story_index import (
             _canonical_text,
@@ -1556,6 +1583,9 @@ class Reverse1999GameImporter:
         digest = hashlib.sha256()
         characters: dict[str, str] = {}
         line_ids = set()
+        playable_roles = bank_roles.copy()
+        invalid_roles: set[str] = set()
+        groups: dict[tuple[str, bool, str, int], str | None] = {}
         try:
             with open_regular_binary(path) as stream:
                 raw = next(stream)
@@ -1581,14 +1611,39 @@ class Reverse1999GameImporter:
                         record.get("voice_character"), "voice_character"
                     )
                     status = _strict_source_audio_status(record)
-                    if status == "available":
-                        character = synthesis_character_for_line(
-                            speaker, voice or speaker
+                    if status != "available":
+                        continue
+                    character = synthesis_character_for_line(speaker, voice or speaker)
+                    if not is_narrator(character):
+                        characters.setdefault(
+                            normalize_character_name(character), character
                         )
-                        if not is_narrator(character):
-                            characters.setdefault(
-                                normalize_character_name(character), character
-                            )
+                    role = normalize_character_name(voice or "")
+                    if not role or record.get("source_audio_status") != "available":
+                        continue
+                    reference = _narrator_reference_fields(record)
+                    if reference is None:
+                        invalid_roles.add(role)
+                        continue
+                    bank, media_ids, transcript, checksum = reference
+                    playable = line_id.startswith("playable-voice:")
+                    if playable:
+                        playable_roles.add(role)
+                        if not is_playable_main_voice_reference(line_id, bank):
+                            continue
+                    if len(media_ids) != 1:
+                        continue
+                    group = role, playable, bank, media_ids[0]
+                    if group in groups:
+                        if groups[group] != checksum:
+                            groups[group] = None
+                    else:
+                        words = _NARRATOR_TRANSCRIPT_WORD.findall(transcript.casefold())
+                        groups[group] = (
+                            checksum
+                            if len(words) >= 6 and len(set(words)) >= 4
+                            else None
+                        )
                 if metadata["line_count"] != len(line_ids):
                     raise ValueError("Narrator-index line count mismatch")
         except (
@@ -1603,7 +1658,16 @@ class Reverse1999GameImporter:
             ) from error
         if digest.hexdigest() != expected_sha256:
             raise GameContentImportError("Narrator index changed while being read")
-        return tuple(characters.values())
+        # Match the extractor's single-role list_narrator_references in one pass.
+        # Known playable roles cannot use story audio when playable speech is absent.
+        automatic = frozenset(
+            role
+            for (role, playable, _bank, _media), checksum in groups.items()
+            if checksum is not None
+            and role not in invalid_roles
+            and (playable or role not in playable_roles)
+        )
+        return tuple(characters.values()), automatic
 
     @staticmethod
     @lru_cache(maxsize=1)
@@ -2317,6 +2381,35 @@ def _candidate_roles(
             key=str.casefold,
         )
     )
+
+
+def _narrator_reference_fields(
+    record: dict[str, object],
+) -> tuple[str, list[int], str, str] | None:
+    bank = record.get("source_bank")
+    media_ids = record.get("source_media_ids")
+    text = record.get("text")
+    checksum = record.get("text_sha256")
+    if (
+        not isinstance(bank, str)
+        or not (bank := bank.strip())
+        or not isinstance(media_ids, list)
+        or not media_ids
+        or any(type(media_id) is not int or media_id < 0 for media_id in media_ids)
+        or not isinstance(text, str)
+        or not (text := text.strip())
+        or not isinstance(checksum, str)
+        or hashlib.sha256(text.encode("utf-8")).hexdigest() != checksum.strip()
+        or not all(
+            isinstance(value, str) and value.strip()
+            for value in (
+                record.get("source_audio_id") or record.get("source_voice_id"),
+                record.get("source_event"),
+            )
+        )
+    ):
+        return None
+    return bank, media_ids, text, checksum.strip()
 
 
 def _playable_voice_roles(document: StoryIndexDocument) -> set[str]:

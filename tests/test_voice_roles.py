@@ -1,5 +1,6 @@
 import os
 import unittest
+import wave
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QApplication, QPushButton
 
-from vntts.voice_library import VoiceBinding, VoiceLibrary
+from vntts.voice_library import VoiceLibrary
 from vntts.voice_roles import (
     CharacterBrowser,
     CharacterEntry,
@@ -124,10 +125,21 @@ class CharacterBrowserTest(unittest.TestCase):
 
 
 class CharacterLoadingTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.library = VoiceLibrary(self.root)
+        self.enterContext(
+            patch(
+                "vntts.voice_roles.application_voice_library", return_value=self.library
+            )
+        )
+        self.enterContext(
+            patch("vntts.voice_roles.find_default_voice_manifest", return_value=None)
+        )
+
     def test_game_inventory_includes_unprepared_characters_and_reset_is_reversible(
         self,
     ):
-        library = VoiceLibrary(Path(self.enterContext(TemporaryDirectory())))
         content = SimpleNamespace(
             provider_id="reverse1999",
             game_id=None,
@@ -138,12 +150,6 @@ class CharacterLoadingTest(unittest.TestCase):
                 ),
                 SimpleNamespace(playback_speakers=("Guard",), speakers=()),
             ),
-        )
-        self.enterContext(
-            patch("vntts.voice_roles.application_voice_library", return_value=library)
-        )
-        self.enterContext(
-            patch("vntts.voice_roles.find_default_voice_manifest", return_value=None)
         )
         importer = self.enterContext(patch("vntts.voice_roles.Reverse1999GameImporter"))
         importer.return_value.cached_character_voices.return_value = (
@@ -166,14 +172,16 @@ class CharacterLoadingTest(unittest.TestCase):
                 "Innkeeper": VoiceMode.NO_VOICE,
             },
         )
-        self.assertEqual(library.bindings(), ())
-        library.select("X", route="voice", source_id="character:x", method="manual")
-        library.select("Innkeeper", route="narrator", method="manual")
+        self.assertEqual(self.library.bindings(), ())
+        self.library.select(
+            "X", route="voice", source_id="character:x", method="manual"
+        )
+        self.library.select("Innkeeper", route="narrator", method="manual")
         self.assertEqual(
             modes(), {**automatic, "X": VoiceMode.MANUAL, "Innkeeper": VoiceMode.MANUAL}
         )
-        library.clear("X")
-        library.clear("Innkeeper")
+        self.library.clear("X")
+        self.library.clear("Innkeeper")
         self.assertEqual(modes(), automatic)
 
     def test_imported_roles_aliases_and_fallback_survive_game_catalog_error(self):
@@ -190,12 +198,10 @@ class CharacterLoadingTest(unittest.TestCase):
         )
         with (
             patch("vntts.voice_roles.Reverse1999GameImporter") as importer,
-            patch("vntts.voice_roles.application_voice_library") as library,
             patch.object(CharacterVoiceRegistry, "from_file", return_value=registry),
             self.assertLogs("vntts.voice_roles", level="ERROR"),
         ):
             importer.return_value.cached_character_voices.side_effect = OSError
-            library.return_value.bindings.return_value = ()
             entries, warning = load_characters("voices.json", content)
         self.assertIn("game voices", warning)
         self.assertEqual(
@@ -205,27 +211,14 @@ class CharacterLoadingTest(unittest.TestCase):
         self.assertEqual(entries[0].aliases, ("Bobby",))
 
     def test_manual_choices_include_narrator_and_identify_replacement(self):
-        bindings = (
-            VoiceBinding("Alice", None, "narrator", (), None, {"method": "manual"}),
-            VoiceBinding(
-                "Bob",
-                None,
-                "voice",
-                (),
-                "character:alice",
-                {"method": "manual", "evidence": {"source_character": "Alice"}},
-            ),
-            VoiceBinding(
-                "Carol", None, "voice", (), "character:carol", {"method": "automatic"}
-            ),
+        self.library.select("Alice", route="narrator", method="manual")
+        self.library.select(
+            "Bob", route="voice", source_id="character:alice", method="manual"
         )
-        library = Mock()
-        library.bindings.return_value = bindings
-        with (
-            patch("vntts.voice_roles.find_default_voice_manifest", return_value=None),
-            patch("vntts.voice_roles.application_voice_library", return_value=library),
-        ):
-            entries, warning = load_characters(None)
+        self.library.select(
+            "Carol", route="voice", source_id="character:carol", method="automatic"
+        )
+        entries, warning = load_characters(None)
         self.assertEqual(warning, "")
         self.assertEqual(
             [(entry.name, entry.status, entry.mode) for entry in entries],
@@ -235,16 +228,51 @@ class CharacterLoadingTest(unittest.TestCase):
                 ("Carol", "Uses Carol", VoiceMode.AUTOMATIC),
             ],
         )
-        library.bindings.assert_called_once_with()
+
+    def test_story_alias_uses_the_canonical_manual_recording_and_narrator_choice(self):
+        content = SimpleNamespace(
+            provider_id="reverse1999",
+            game_id=None,
+            selections=(
+                SimpleNamespace(playback_speakers=("The Traveler",), speakers=()),
+            ),
+        )
+        importer = self.enterContext(patch("vntts.voice_roles.Reverse1999GameImporter"))
+        importer.return_value.cached_character_voices.return_value = (("Alice",), set())
+        self.library.link_person("Alice", "The Traveler")
+
+        def traveler():
+            entries, warning = load_characters(None, content)
+            self.assertFalse(warning)
+            return next(entry for entry in entries if entry.name == "The Traveler")
+
+        self.assertEqual(traveler().mode, VoiceMode.NO_VOICE)
+        reference = self.root / "guest.wav"
+        with wave.open(str(reference), "wb") as audio:
+            audio.setparams((1, 2, 24_000, 0, "NONE", "not compressed"))
+            audio.writeframes(b"\0\0" * 24_000)
+        recording = self.library.discover("Alice", reference, method="manual")
+        self.library.select(
+            "Alice",
+            route="voice",
+            source_sha256=recording.sha256,
+            method="manual",
+            evidence={"source_character": "Guest actor"},
+        )
+        entry = traveler()
+        self.assertEqual(entry.mode, VoiceMode.MANUAL)
+        self.assertEqual(entry.status, "Uses Guest actor")
+        self.library.select("Alice", route="narrator", method="manual")
+        entry = traveler()
+        self.assertEqual(entry.mode, VoiceMode.MANUAL)
+        self.assertEqual(entry.status, "Uses narrator")
+        self.library.clear("Alice")
+        self.assertEqual(traveler().mode, VoiceMode.NO_VOICE)
 
     def test_catalog_failure_keeps_saved_choices_available(self):
-        library = Mock()
-        library.bindings.return_value = (
-            VoiceBinding("Alice", None, "narrator", (), None, {"method": "manual"}),
-        )
+        self.library.select("Alice", route="narrator", method="manual")
         with (
             patch.object(CharacterVoiceRegistry, "from_file", side_effect=OSError),
-            patch("vntts.voice_roles.application_voice_library", return_value=library),
             self.assertLogs("vntts.voice_roles", level="ERROR"),
         ):
             entries, warning = load_characters("missing.json")

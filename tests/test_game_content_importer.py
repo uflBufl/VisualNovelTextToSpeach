@@ -15,8 +15,10 @@ from threading import Event, Timer
 from unittest.mock import ANY, Mock, call, patch
 
 from r1999extractor import STORY_TEXT_POLICY
+from r1999extractor.narrator_references import list_narrator_references
 from r1999extractor.reverse1999_index import index_version
 from r1999extractor.source_audio_policy import SOURCE_AUDIO_COMPLETENESS_POLICY
+from r1999extractor.story_voice_candidates import StoryVoiceCandidateError
 from vntts_artifacts import load_story_index_document, write_story_index_document
 from vntts_artifacts.atomic_io import atomic_write_json
 from vntts_artifacts.file_integrity import sha256_file
@@ -282,23 +284,75 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                 self.assertEqual(importer.cached_character_voices(), ((), set()))
                 install.assert_not_called()
 
-    def test_browser_distinguishes_installed_lines_from_character_bank_names(self):
+    def test_browser_uses_the_live_spoken_reference_selection_across_roles(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         output = root / "reverse1999"
-        story = write_story_index(output)
-        (output / "narrator-index.jsonl").write_bytes(story.read_bytes())
-        (output / "narrator-banks.json").write_text('["Rhiannon"]')
+        index = output / "narrator-index.jsonl"
+        spoken = "I can still hear the bells beyond the river."
+        rows = []
+
+        def line(role, text=spoken, *, playable=False, bank="story.bnk", media=None):
+            sequence = len(rows) + 1
+            rows.append(
+                {
+                    "record_type": "line",
+                    "line_id": f"{'playable-voice' if playable else 'story'}:{sequence}",
+                    "chapter": "1",
+                    "sequence": sequence,
+                    "speaker": role,
+                    "voice_character": role,
+                    "text": text,
+                    "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
+                    "source_audio_status": "available",
+                    "source_audio_id": str(sequence),
+                    "source_event": f"voice_{sequence}",
+                    "source_bank": bank,
+                    "source_media_ids": media or [sequence],
+                }
+            )
+
+        line("Everyone", "Let's go!")
+        line("Investigator II", "No no no no no no.")
+        line("Centurion", playable=True, bank="mianvoc_hero123.bnk")
+        line("Rhiannon")
+        line("Combat only")
+        line("Combat only", playable=True, bank="combat.bnk")
+        line("Split media", media=[100, 101])
+        line("Conflicting transcript", media=[102])
+        line(
+            "Conflicting transcript",
+            "A second line shares this recording.",
+            media=[102],
+        )
+        line("Guest", media=[103])
+        line("Guest", media=[103])
+        write_story_index_document(
+            index, {"game": "Reverse: 1999", "language": "en"}, rows
+        )
+        (output / "narrator-banks.json").write_text('["Rhiannon", "Bank only"]')
         (output / "english-bank-index.json").write_text('{"version": 6, "banks": []}')
         importer = Reverse1999GameImporter(output_root=root)
         with (
             patch.object(importer, "_bank_index_is_stale", return_value=False),
             patch.object(importer, "import_installed") as install,
+            patch.object(importer, "_index_reference_durations") as durations,
             patch.object(importer, "prepare_voice_roles") as prepare,
         ):
             names, automatic = importer.cached_character_voices()
-        self.assertEqual(names, ("Centurion", "Rhiannon"))
-        self.assertEqual(automatic, {"centurion"})
+        self.assertEqual(set(names), {row["speaker"] for row in rows} | {"Bank only"})
+        self.assertEqual(automatic, {"centurion", "guest"})
+        for role in names:
+            with self.subTest(role=role):
+                if role in {"Centurion", "Guest"}:
+                    self.assertTrue(list_narrator_references(index, role))
+                else:
+                    with self.assertRaisesRegex(
+                        StoryVoiceCandidateError,
+                        "No suitable installed spoken references",
+                    ):
+                        list_narrator_references(index, role)
         install.assert_not_called()
+        durations.assert_not_called()
         prepare.assert_not_called()
 
     def test_narrator_list_reopening_reuses_admitted_source_checksums(self):
@@ -447,7 +501,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                 importer = Reverse1999GameImporter(output_root=root)
                 expected = importer.narrator_characters()
                 Reverse1999GameImporter._cached_narrator_source_sha256.cache_clear()
-                Reverse1999GameImporter._cached_narrator_characters.cache_clear()
+                Reverse1999GameImporter._cached_narrator_character_voices.cache_clear()
                 with (
                     patch.object(
                         hashlib,
@@ -456,7 +510,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                     ),
                     patch.object(
                         Reverse1999GameImporter,
-                        "_narrator_index_characters",
+                        "_narrator_index_character_voices",
                         side_effect=AssertionError("reparse"),
                     ),
                 ):
@@ -542,10 +596,10 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                 "\n".join(json.dumps(row) for row in (metadata, *rows)) + "\n"
             )
             self.assertEqual(
-                Reverse1999GameImporter._cached_narrator_characters(
+                Reverse1999GameImporter._cached_narrator_character_voices(
                     story, banks, sha256_file(story), sha256_file(banks)
                 ),
-                ("Rhiannon",),
+                (("Rhiannon",), frozenset()),
             )
             for edit in (
                 {"speaker": 42},
@@ -560,7 +614,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                         + "\n"
                     )
                     with self.assertRaises(GameContentImportError):
-                        Reverse1999GameImporter._cached_narrator_characters(
+                        Reverse1999GameImporter._cached_narrator_character_voices(
                             story, banks, sha256_file(story), sha256_file(banks)
                         )
 
@@ -572,15 +626,19 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                 banks.write_text(json.dumps(document), encoding="utf-8")
                 arguments = (story, banks, sha256_file(story), sha256_file(banks))
                 if isinstance(document, (dict, list)) and document != [42]:
-                    self.assertIn(
-                        "Rhiannon",
-                        Reverse1999GameImporter._cached_narrator_characters(*arguments),
+                    names, _automatic = (
+                        Reverse1999GameImporter._cached_narrator_character_voices(
+                            *arguments
+                        )
                     )
+                    self.assertIn("Rhiannon", names)
                 else:
                     with self.assertRaisesRegex(
                         GameContentImportError, "Narrator banks"
                     ):
-                        Reverse1999GameImporter._cached_narrator_characters(*arguments)
+                        Reverse1999GameImporter._cached_narrator_character_voices(
+                            *arguments
+                        )
                     self.assertFalse(
                         (story.parent / "narrator-characters.json").exists()
                     )
@@ -761,7 +819,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                 patch.object(importer_module, "read_regular_bytes", replaced_read),
                 self.assertRaisesRegex(GameContentImportError, "banks changed while"),
             ):
-                Reverse1999GameImporter._cached_narrator_characters(
+                Reverse1999GameImporter._cached_narrator_character_voices(
                     story, banks, story_checksum, banks_checksum
                 )
             self.assertEqual(captures, [banks])
@@ -769,7 +827,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
             self.assertFalse((root / "narrator-characters.json").exists())
 
     def test_optional_voice_caches_require_integer_versions(self):
-        for version in (1, 2, True, 1.0, 2.0):
+        for version in (1, 2, 3, True, 1.0, 2.0, 3.0):
             with self.subTest(version=version), TemporaryDirectory() as directory:
                 root = Path(directory)
                 story = write_story_index(root)
@@ -794,16 +852,19 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                         "story_index_sha256": checksum,
                         "narrator_banks_sha256": sha256_file(banks),
                         "characters": ["Cached"],
+                        "automatic_roles": ["cached"],
                     },
                 )
-                names = Reverse1999GameImporter._cached_narrator_characters(
-                    story, banks, checksum, sha256_file(banks)
+                names, automatic = (
+                    Reverse1999GameImporter._cached_narrator_character_voices(
+                        story, banks, checksum, sha256_file(banks)
+                    )
                 )
                 self.assertEqual(
-                    names,
-                    ("Cached",)
-                    if type(version) is int and version == 2
-                    else ("Centurion", "Rhiannon"),
+                    (names, automatic),
+                    (("Cached",), {"cached"})
+                    if type(version) is int and version == 3
+                    else (("Centurion", "Rhiannon"), set()),
                 )
 
     def test_narrator_cache_rejects_changed_inputs_before_publication(self):
@@ -830,7 +891,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                 with self.assertRaisesRegex(
                     (GameContentImportError, ValueError), "changed"
                 ):
-                    Reverse1999GameImporter._cached_narrator_characters(
+                    Reverse1999GameImporter._cached_narrator_character_voices(
                         story, banks, index_sha256, banks_sha256
                     )
                 self.assertFalse((root / "narrator-characters.json").exists())
