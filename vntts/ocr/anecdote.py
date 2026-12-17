@@ -204,6 +204,24 @@ def anecdote_paragraph(
         # A clipped name or continuation must not turn into a different line.
         if not allowed.contains(box):
             return AnecdoteParagraph()
+        if banner:
+            # The location is light text centered on a wide dark strip.
+            # Recognizing all the empty space can merge words as the strip
+            # moves by a pixel. Exclude the paper and the antialiased edges.
+            inset = max(1, height // 10)
+            lo, hi = int(columns[0]) + inset, int(columns[-1]) + 1 - inset
+            core = green[start + inset : end - inset, lo:hi]
+            glyphs = np.flatnonzero((core > 155).any(axis=0))
+            if not glyphs.size:
+                return AnecdoteParagraph()
+            left = max(lo, lo + int(glyphs[0]) - height // 2)
+            right = min(hi, lo + int(glyphs[-1]) + 1 + height // 2)
+            box = DialogRegion(
+                (x + left) / image.width,
+                box.top,
+                (right - left) / image.width,
+                box.height,
+            )
         lines.append(box)
         if badge or banner:
             break

@@ -255,6 +255,20 @@ class AnecdoteTest(unittest.TestCase):
                 self.assertEqual(detected.anecdote, "narration")
                 self.assertEqual(len(detected.lines), 1)
 
+    def test_location_ocr_excludes_empty_strip_without_loosening_calibration(self):
+        image = sheet()
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((355, 190, 918, 210), fill="black")
+        draw.text((550, 192), "A mountain path", fill="white", font_size=15)
+        for size in ((1000, 750), (2102, 1576)):
+            scaled = image.resize(size)
+            (row,) = anecdote_paragraph(scaled, self.whole).lines
+            self.assertGreater(row.left, 0.5)
+            self.assertLess(row.left, 0.55)
+            self.assertGreater(row.left + row.width, 0.66)
+            self.assertLess(row.left + row.width, 0.72)
+            self.assertFalse(anecdote_paragraph(scaled, row).lines)
+
     def test_moving_highlight_on_date_card_keeps_the_same_entry(self):
         image = dialogue("#d78b64")
         image.paste("#303030", (352, 217, 922, 240))
