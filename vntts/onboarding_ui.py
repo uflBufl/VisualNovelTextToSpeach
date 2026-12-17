@@ -87,8 +87,8 @@ from vntts.onboarding import (
     is_diagnostic_results,
 )
 from vntts.reading.auto_advance_policy import (
+    AUTO_ADVANCE_LABEL,
     auto_advance_control_state,
-    auto_advance_label,
     auto_advance_next_step,
 )
 from vntts.reading.ui.areas import ReadingAreas, ReadingAreasSummary
@@ -99,6 +99,7 @@ from vntts.settings import (
     AppSettings,
     capture_target_identity,
     content_path_import_errors,
+    is_reverse1999_window,
 )
 from vntts.speech.backends.moss.profiles import default_moss_tts_model
 from vntts.speech.presentation import speech_configuration_rows
@@ -239,7 +240,7 @@ class ConfigurationPage(QWizardPage):
             "pregenerated audio and story-aware reading."
         )
         self.game_pack_help.setWordWrap(True)
-        self.auto_advance = QCheckBox(auto_advance_label(settings.auto_advance_key))
+        self.auto_advance = QCheckBox(AUTO_ADVANCE_LABEL)
         self.auto_advance.setChecked(settings.auto_advance_enabled)
         self.auto_advance_reason = QLabel()
         self.auto_advance_reason.setWordWrap(True)
@@ -779,6 +780,8 @@ class ConfigurationPage(QWizardPage):
             self.capture_mode.currentData(),
             self.original_settings.live_sequence_mode,
             self.auto_advance.isChecked(),
+            key=self.original_settings.auto_advance_key,
+            detect_anecdotes=self.original_settings.detect_anecdotes,
         )
         self.auto_advance.setEnabled(allowed)
         guidance = reason if not allowed else ""
@@ -1594,8 +1597,15 @@ class CalibrationPage(QWizardPage):
 
     def _refresh_areas(self) -> None:
         dialogue, scene = self.flow.capture_regions()
+        settings = self.flow.draft_settings
         self.summary.update_areas(
-            dialogue, scene, self.flow.draft_settings.discover_text_layouts
+            dialogue,
+            scene,
+            settings.discover_text_layouts,
+            anecdotes=settings.detect_anecdotes
+            and is_reverse1999_window(
+                settings.capture_mode, settings.game_window_title
+            ),
         )
         self.status_notice.show_message(
             "Adjust the scene area to include the dialogue box."
@@ -1720,8 +1730,10 @@ class CalibrationPage(QWizardPage):
                 background=background,
                 capture_region=self.capture_region,
                 story_region=self.story_region,
-                discover_text_layouts=(
-                    self.story_region is not None and settings.discover_text_layouts
+                discover_text_layouts=settings.discover_text_layouts,
+                anecdotes=settings.detect_anecdotes
+                and is_reverse1999_window(
+                    settings.capture_mode, settings.game_window_title
                 ),
                 language=settings.ocr_language,
                 minimum_confidence=settings.ocr_minimum_confidence,

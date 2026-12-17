@@ -1,5 +1,15 @@
 # TODO
 
+## Anecdote playback
+
+- [ ] Verify on macOS that a transparent full-screen system layer over the foreground game permits a confirmed Accessibility hit, and an actual overlapping window still blocks the click.
+- [ ] Run Nebelmonat and After the Month of Janus through the dashboard using saved settings. Compare completed speech to the active route, check input diagnostics and manual interaction boundaries, and stop Reading on the final screen.
+- [ ] On the next live macOS `click-point-off-display` failure, confirm that the reader retries once on a fresh frame and resumes without manual advancement.
+- [ ] Verify the letter in 315401 during live macOS capture with Start reading. Check scrolling, early dismissal and return to Eagle without an extra click.
+- [ ] Replay 302006070, 302006071 and the opening heading of chapter 7 on macOS. If input is refused, inspect the new key-input reason and verify that a temporary pre-click failure recovers on a fresh frame.
+- [ ] Verify the flowerpot and final call confirmations in game with the calibrated scene region. Check that the selected result advances once and that the ending stays open.
+- [ ] Capture consecutive narration ellipses in 305106 or 308407. Only authorize the second silent event if a change of entry can be distinguished from the same paused frame.
+
 ## Windows native crash diagnostics
 
 - [ ] Verify the Windows portable bundle self-test imports `vntts._windows_crash`. On the next real SIGABRT, check that `fatal-crashes.json` contains the UTC time, native caller offsets and Python frames in the same entry.

@@ -1,3 +1,4 @@
+import logging
 from collections import deque
 from collections.abc import Callable, Iterable
 from concurrent.futures import Future
@@ -16,6 +17,7 @@ from vntts.audio.control import (
     PlaybackPause,
     pcm_admission_context,
     playback_pause_context,
+    stream_guard_context,
 )
 from vntts.audio.lifecycle import audio_lifecycle_context
 from vntts.audio.observer import observe_playback_start
@@ -24,6 +26,7 @@ from vntts.dialog import ocr_texts_equivalent
 from vntts.dialog_capture import OCRUncertainError
 from vntts.numeric_values import optional_finite_number
 from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.reading.anecdote_actions import AnecdoteDocument
 from vntts.reading.session import ReadingSession
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 from vntts.reading_diagnostics import retain_visual_wait_frames
@@ -190,6 +193,7 @@ class AutoAdvanceAttempt:
     dispatch_id: str | None = None
     retry: Callable[[], object] | None = field(default=None, compare=False, repr=False)
     requires_cursor_confirmation: bool = False
+    retryable_before_dispatch: bool = False
 
     def __bool__(self) -> bool:
         return self.dispatched
@@ -599,6 +603,7 @@ class LiveDialogReader:
         self._requires_cursor_confirmation = False
         self._confirmed_advance_origin_generation: int | None = None
         self.failed_auto_advance_generation: int | None = None
+        self._click_recheck_generation: int | None = None
         self.auto_advance_attempts = 0
         self.auto_advance_blocked_generation: int | None = None
         self.auto_advance_block_reason: str | None = None
@@ -646,6 +651,11 @@ class LiveDialogReader:
         self.last_completed_chunk: SpeechChunk | None = None
         self._playback_audio: tuple[str, str, str] = ("", "", "")
         self.reading_notice: tuple[str, int, int, str] | None = None
+        self._notice_future: Future[None] | None = None
+        self._notice_interrupted = False
+        self._open_document: tuple[str, int, int, AnecdoteDocument] | None = None
+        self._document_observation_missing = False
+        self._document_playback_attempted = False
         self.output_interrupted_chunk: SpeechChunk | None = None
         self.output_interrupted_generation: int | None = None
         self.cancelled_chunk_ids: set[str] = set()
@@ -709,11 +719,19 @@ class LiveDialogReader:
 
     def _layout_navigation_allowed_locked(self) -> bool:
         latest, routed = self.latest_frame, self.routed_frame
+        kind = getattr(latest, "layout_kind", "dialogue")
+        if kind == "anecdote" and (
+            getattr(latest, "continue_point", None) is None
+            or getattr(routed, "continue_point", None) is None
+            or getattr(latest, "silent_event_id", None)
+            != getattr(routed, "silent_event_id", None)
+        ):
+            return False
         return bool(
             getattr(latest, "navigation_allowed", True)
             and getattr(routed, "navigation_allowed", True)
-            and getattr(latest, "layout_kind", "dialogue") == "dialogue"
-            and getattr(routed, "layout_kind", "dialogue") == "dialogue"
+            and kind in ("dialogue", "anecdote")
+            and getattr(routed, "layout_kind", "dialogue") == kind
             and getattr(latest, "layout_id", "dialogue")
             == getattr(routed, "layout_id", "dialogue")
         )
@@ -727,7 +745,7 @@ class LiveDialogReader:
             kind = getattr(self.latest_frame, "layout_kind", "dialogue")
             if kind == "pending":
                 return None
-            if kind == "caption":
+            if kind in ("caption", "anecdote"):
                 return "layout-caption"
         return self.ocr_purpose()
 
@@ -778,7 +796,7 @@ class LiveDialogReader:
             return self.capture_future is not None and not self.capture_future.done()
 
     def runtime_control_snapshot(self) -> dict[str, bool | str]:
-        """Return the lock-consistent playback facts used by all UI transports."""
+        """Return the lock-consistent reading state used by all UI transports."""
         with self.state_lock:
             active_futures = any(not future.done() for future in self.speech_futures)
             queued = bool(
@@ -798,23 +816,38 @@ class LiveDialogReader:
                 chunk = self.last_completed_chunk
             playback_id, source, voice = self._playback_audio
             has_audio = chunk is not None and chunk.playback_id == playback_id
+            document = self.open_document
+            reading_document = (
+                document is not None
+                and self._notice_future is not None
+                and not self._notice_interrupted
+                and not self.paused
+            )
+            if document is not None:
+                speaker, text = "Narrator", document.text
+                has_audio = False
+            elif audible is not None:
+                _, speaker, text = audible
+            elif chunk is not None:
+                speaker, text = chunk.character, chunk.text
+            else:
+                speaker, text = "", ""
             return {
                 "paused": self.paused,
-                "speaking": audible is not None,
-                "speaking_character": (
-                    audible[1] if audible else chunk.character if chunk else ""
-                ),
-                "speaking_text": audible[2] if audible else chunk.text if chunk else "",
+                "speaking": audible is not None or reading_document,
+                "document_title": document.title if document else "",
+                "speaking_character": speaker,
+                "speaking_text": text,
                 "audio_source": source if has_audio else "",
                 "playback_voice": voice if has_audio else "",
+                "anecdote_active": (
+                    not self.stop_event.is_set()
+                    and getattr(self.latest_frame, "layout_id", None) == "anecdote"
+                ),
                 "reading_notice": (
                     self.reading_notice[3]
                     if self.reading_notice is not None
-                    and self.reading_notice[:3]
-                    == (self.run_id, self.queue_epoch, self.active_generation)
-                    and not self.stop_event.is_set()
-                    and not self.emergency_stopped
-                    and not self.is_shutting_down
+                    and self._notice_current_locked(self.reading_notice[:3])
                     else ""
                 ),
                 "queued": queued,
@@ -852,21 +885,179 @@ class LiveDialogReader:
             if self.current_chunk is chunk and self.is_playback_current(chunk):
                 self._playback_audio = (chunk.playback_id, source, voice)
 
-    def set_reading_notice(self, generation: int, message: str) -> None:
+    def _notice_current_locked(self, scope: tuple[str, int, int]) -> bool:
+        return (
+            scope == (self.run_id, self.queue_epoch, self.active_generation)
+            and self.active_generation != self.suppressed_generation
+            and not self.stop_event.is_set()
+            and not self.emergency_stopped
+            and not self.is_shutting_down
+        )
+
+    def set_reading_notice(
+        self,
+        generation: int,
+        message: str,
+        *,
+        announce: Callable[[Callable[[], bool]], object] | None = None,
+    ) -> None:
         with self.state_lock:
+            scope = (self.run_id, self.queue_epoch, generation)
+            if not self._notice_current_locked(scope):
+                return
+            if self._open_document is not None and self._open_document[:3] == scope:
+                return
+            previous = self.reading_notice
+            self.reading_notice = (*scope, message)
+            # Dispatch, modal detection and confirmation timeouts can all
+            # describe the same interaction. Only the first one gets audio.
             if (
-                generation == self.active_generation
-                and generation != self.suppressed_generation
-                and not self.stop_event.is_set()
-                and not self.emergency_stopped
-                and not self.is_shutting_down
+                announce is None
+                or (previous is not None and previous[:3] == scope)
+                or self.paused
+                or self._notice_future is not None
+                or self.speech_futures
+                or self.deferred_chunks
             ):
-                self.reading_notice = (
-                    self.run_id,
-                    self.queue_epoch,
-                    generation,
-                    message,
+                return
+            self._queue_notice_locked(self.reading_notice, announce)
+
+    def show_document(
+        self, document: AnecdoteDocument, read: Callable[[Callable[[], bool]], object]
+    ) -> None:
+        """Read a manually opened document once, without consuming a story entry."""
+        with self.state_lock:
+            scope = (self.run_id, self.queue_epoch, self.active_generation)
+            identity = (*scope, document)
+            if not self._notice_current_locked(scope):
+                return
+            if self._open_document == identity:
+                self._document_observation_missing = False
+                if self._document_playback_attempted or self._notice_future is not None:
+                    return
+            if (
+                self.paused
+                or self.current_chunk
+                or self.speech_futures
+                or self.deferred_chunks
+            ):
+                return
+            if self._notice_future is not None:
+                # The player opened it while the optional hint was speaking.
+                # Wait for the shared output device and confirm on a fresh frame.
+                self._notice_interrupted = True
+                return
+            self._open_document = identity
+            self._document_observation_missing = False
+            self._document_playback_attempted = False
+            self.reading_notice = (
+                *scope,
+                f"{document.title} is open. Close it in the game to continue.",
+            )
+            self._queue_notice_locked(self.reading_notice, read)
+
+    @property
+    def open_document(self) -> AnecdoteDocument | None:
+        with self.state_lock:
+            document = self._open_document
+            if document is not None and self._notice_current_locked(document[:3]):
+                return document[3]
+        return None
+
+    def hold_document(self) -> bool:
+        """Tolerate one inconclusive frame without treating it as dismissal."""
+        with self.state_lock:
+            if self.open_document is None or self._document_observation_missing:
+                return False
+            self._document_observation_missing = True
+            return True
+
+    def dismiss_document(self) -> None:
+        with self.state_lock:
+            document = self._open_document
+            if document is None:
+                return
+            self._open_document = None
+            if not self._notice_current_locked(document[:3]):
+                return
+            self.reading_notice = (*document[:3], "")
+            self._notice_interrupted = True
+            playing = self._notice_future is not None
+        if playing:
+            self._interrupt_speech()
+
+    def _queue_notice_locked(
+        self,
+        notice: tuple[str, int, int, str],
+        announce: Callable[[Callable[[], bool]], object],
+    ) -> None:
+        self._notice_interrupted = False
+        try:
+            future = self.playback_executor.submit(self._play_notice, notice, announce)
+        except RuntimeError:
+            logging.getLogger(__name__).warning(
+                "Could not queue reading notice", exc_info=True
+            )
+            return
+        self._notice_future = future
+        future.add_done_callback(self._notice_finished)
+
+    def _play_notice(
+        self,
+        notice: tuple[str, int, int, str],
+        announce: Callable[[Callable[[], bool]], object],
+    ) -> None:
+        with self.state_lock:
+            is_document = (
+                self._open_document is not None
+                and self._open_document[:3] == notice[:3]
+            )
+
+        def current() -> bool:
+            with self.state_lock:
+                return (
+                    not self._notice_interrupted
+                    and (not self.paused or is_document)
+                    and self.reading_notice == notice
+                    and self._notice_current_locked(notice[:3])
                 )
+
+        # Share the audio device with dialogue, but never claim a dialogue
+        # chunk, record it in History, or trigger advancement on completion.
+        if not current() or not self._is_focused():
+            return
+        admission = PcmAdmission(current)
+        token = pcm_admission_context.set(admission)
+        guard_token = stream_guard_context.set(current)
+        pause_token = playback_pause_context.set(
+            self.playback_pause if is_document else None
+        )
+        try:
+            announce(current)
+        except PcmAdmissionRejected:
+            pass
+        except Exception:
+            if current():
+                logging.getLogger(__name__).warning(
+                    "Could not speak reading notice", exc_info=True
+                )
+        finally:
+            playback_pause_context.reset(pause_token)
+            stream_guard_context.reset(guard_token)
+            pcm_admission_context.reset(token)
+            if is_document:
+                with self.state_lock:
+                    if self.reading_notice == notice and (
+                        admission.admitted or current()
+                    ):
+                        # A focus interruption before PCM leaves the same open
+                        # document eligible when fresh capture resumes.
+                        self._document_playback_attempted = True
+
+    def _notice_finished(self, future: Future[None]) -> None:
+        with self.state_lock:
+            self._notice_future = None
+        self._schedule_deferred_if_possible()
 
     def start(self, *, paused: bool = False) -> bool:
         if not self.start_lock.acquire(blocking=False):
@@ -913,6 +1104,7 @@ class LiveDialogReader:
             self._last_input_dispatch = None
             self.pending_auto_advance_generation = None
             self.failed_auto_advance_generation = None
+            self._click_recheck_generation = None
             self.auto_advance_attempts = 0
             self.auto_advance_blocked_generation = None
             self.auto_advance_block_reason = None
@@ -1112,6 +1304,10 @@ class LiveDialogReader:
                 self.paused = not self.paused
                 self.playback_pause.set_paused(self.paused)
                 if self.paused:
+                    if self._open_document is None or not self._notice_current_locked(
+                        self._open_document[:3]
+                    ):
+                        self._notice_interrupted = True
                     self.frame_route_epoch += 1
                     self._cancel_auto_advance_locked()
                 else:
@@ -1243,6 +1439,7 @@ class LiveDialogReader:
                 resumed_part=resumed_part,
                 prepared_audio=chunk.prepared_audio,
                 one_shot=chunk.one_shot,
+                anecdote=chunk.anecdote,
             )
 
     def clear_queue(self, *, reason: str = "clear-queue") -> bool:
@@ -1296,7 +1493,8 @@ class LiveDialogReader:
         self.pause_condition.notify_all()
         # Cancellation cannot stop running synthesis. Interrupt it after
         # attempting every queued future, outside the reader lock.
-        if has_current_speech or futures:
+        had_notice = self._notice_future is not None
+        if has_current_speech or futures or had_notice:
             cleanup.enter_context(
                 cleanup_on_exit(
                     self._interrupt_speech, description="Speech interruption"
@@ -1321,6 +1519,7 @@ class LiveDialogReader:
         )
         return (
             has_current_speech
+            or had_notice
             or bool(futures)
             or had_paused_chunks
             or had_deferred_chunk
@@ -1660,6 +1859,8 @@ class LiveDialogReader:
         while True:
             with self.state_lock:
                 speech_futures = tuple(self.speech_futures)
+                if self._notice_future is not None:
+                    speech_futures += (self._notice_future,)
             if not speech_futures:
                 return
             for future in speech_futures:
@@ -1739,6 +1940,7 @@ class LiveDialogReader:
     def _notify_capture_state(self, focused: bool, interval: float) -> None:
         if not focused:
             with self.state_lock:
+                self._notice_interrupted = True
                 self._advance_retry = None
                 self.frame_route_epoch += 1
         try:
@@ -1958,7 +2160,11 @@ class LiveDialogReader:
                 retry = self._advance_retry
                 retry_observed = False
                 previous_tracker = tracker
-                if getattr(frame, "layout_kind", None) in ("dialogue", "caption"):
+                if getattr(frame, "layout_kind", None) in (
+                    "dialogue",
+                    "caption",
+                    "anecdote",
+                ):
                     if session is None:
                         session = ReadingSession(
                             tracker, self.tracker_factory, self.tracker_options
@@ -2082,8 +2288,13 @@ class LiveDialogReader:
                         "tracking-empty", tracker.observe, character or "Narrator", ""
                     )
                     self._update_dialog_ready(tracker, self.active_generation)
-                routed_observation = self._ocr_callback(
-                    "routing-observation", self._report_observation, character, text
+                silent_id = getattr(frame, "silent_event_id", None)
+                routed_observation = (
+                    SilentDialogRoute(silent_id)
+                    if silent_id
+                    else self._ocr_callback(
+                        "routing-observation", self._report_observation, character, text
+                    )
                 )
                 if routed_observation is None:
                     admission.observe(
@@ -2629,6 +2840,7 @@ class LiveDialogReader:
                 self.unheard_candidate = None
                 self._confirmed_advance_origin_generation = None
                 self.failed_auto_advance_generation = None
+                self._click_recheck_generation = None
                 self.auto_advance_focus_wait_generation = None
                 self.auto_advance_visual_wait_generation = None
                 waiting_for_cursor = (
@@ -3129,11 +3341,13 @@ class LiveDialogReader:
                 return
             offset = self._explicit_generation_offset
             generation = tracker.generation + offset
+            anecdote = self._layout_context[1] == "anecdote"
             if self.reading_session is not None:
                 self.reading_session.bind_generation(tracker, generation)
             self._set_generation(generation)
         self._schedule(
-            replace(chunk, generation=chunk.generation + offset) for chunk in chunks
+            replace(chunk, generation=chunk.generation + offset, anecdote=anecdote)
+            for chunk in chunks
         )
         self._update_dialog_ready(tracker, generation)
 
@@ -3243,12 +3457,29 @@ class LiveDialogReader:
             **details,
         )
 
+    def _anecdote_playback_ready_locked(self) -> bool:
+        if getattr(self.latest_frame, "layout_kind", None) != "anecdote":
+            return True
+        silent_id = getattr(self.latest_frame, "silent_event_id", None)
+        if silent_id is not None:
+            return (
+                self.reading_session is not None
+                and self.reading_session.tracker.silent_event_id == silent_id
+            )
+        chunk = self.last_completed_chunk
+        return (
+            chunk is not None
+            and chunk.generation == self.active_generation
+            and not chunk.explicit_replay
+        )
+
     def _maybe_auto_advance(self) -> None:
         with self.state_lock:
             generation = self.active_generation
             if (
                 self.auto_advance is None
                 or not self._layout_navigation_allowed_locked()
+                or not self._anecdote_playback_ready_locked()
                 or self.dialog_ready_generation != generation
                 or self.pending_auto_advance_generation is not None
                 or self.failed_auto_advance_generation == generation
@@ -3311,6 +3542,7 @@ class LiveDialogReader:
                 )
                 or self.auto_advance is None
                 or not self._layout_navigation_allowed_locked()
+                or not self._anecdote_playback_ready_locked()
                 or self.dialog_ready_generation != generation
                 or self.pending_auto_advance_generation is not None
                 or self._advance_requested_generation is not None
@@ -3344,6 +3576,7 @@ class LiveDialogReader:
             self.auto_advance is None
             or generation != self.active_generation
             or not self._layout_navigation_allowed_locked()
+            or not self._anecdote_playback_ready_locked()
             or self.failed_auto_advance_generation == generation
             or self.auto_advance_blocked_generation == generation
             or self.suppressed_generation == generation
@@ -3603,6 +3836,29 @@ class LiveDialogReader:
                     generation, refusal_reason or "callback-blocked"
                 )
                 return
+            if (
+                isinstance(response, AutoAdvanceAttempt)
+                and response.retryable_before_dispatch
+            ):
+                # The native guard stopped before mouse-down. Re-enter normal
+                # capture and OCR once, never replay the old coordinates.
+                with self.state_lock:
+                    recheck = (
+                        self.require_visible_auto_advance
+                        and self._advance_input_origin == "automatic"
+                        and generation == self.active_generation
+                        and self._click_recheck_generation != generation
+                        and getattr(self.latest_frame, "layout_kind", None)
+                        == "anecdote"
+                    )
+                    if recheck:
+                        self._click_recheck_generation = generation
+                        release_advance()
+                        self._cancel_auto_advance_locked()
+                if recheck:
+                    self._report_auto_advance_gate(generation, response.reason)
+                    self._maybe_auto_advance()
+                    return
             self._handle_auto_advance_refusal(
                 generation, refusal_reason, release_advance=release_advance
             )
@@ -3629,6 +3885,7 @@ class LiveDialogReader:
                     attempt == 1
                     and dialog is not None
                     and self._advance_input_origin == "automatic"
+                    and getattr(self.latest_frame, "layout_kind", None) != "anecdote"
                     and retry_callback is not None
                 ):
                     self._advance_retry = _AdvanceRetry(
@@ -4188,7 +4445,8 @@ class LiveDialogReader:
             while (
                 self.deferred_chunks
                 and not self.paused
-                and len(self.speech_futures) < self.max_speech_jobs
+                and len(self.speech_futures) + (self._notice_future is not None)
+                < self.max_speech_jobs
             ):
                 chunk = self.deferred_chunks.popleft()
                 if (

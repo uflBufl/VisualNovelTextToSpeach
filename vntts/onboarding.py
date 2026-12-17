@@ -29,7 +29,7 @@ from vntts.release_backends import (
     SPEECH_MODEL_LABELS,
     packaged_speech_backend_available,
 )
-from vntts.settings import AppSettings
+from vntts.settings import AppSettings, is_reverse1999_window
 from vntts.speech.backends.coqui.models import COQUI_MODEL_SOURCES
 from vntts.speech.runtime.paths import resolve_speech_runtime_paths
 from vntts.speech.runtime.preparation import (
@@ -164,6 +164,14 @@ class OnboardingDiagnostics:
                 "Set the scene area to read text outside the dialogue box. "
                 "Until then, reading uses only the dialogue box.",
                 "story-area",
+            )
+        if settings.detect_anecdotes and is_reverse1999_window(
+            settings.capture_mode, settings.game_window_title
+        ):
+            return DiagnosticResult(
+                "Scene area",
+                "ok",
+                "Reading detects dialogue, scene text and anecdote pages automatically.",
             )
         return DiagnosticResult(
             "Scene area",

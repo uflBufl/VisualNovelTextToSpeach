@@ -2531,6 +2531,8 @@ class LiveDialogReaderTest(unittest.TestCase):
                 "speaking_text": "Hello.",
                 "audio_source": "Live TTS (pocket-tts)",
                 "playback_voice": "Alba",
+                "anecdote_active": False,
+                "document_title": "",
                 "reading_notice": "",
                 "queued": True,
                 "output_interrupted": False,

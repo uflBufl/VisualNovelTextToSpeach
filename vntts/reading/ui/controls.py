@@ -100,6 +100,8 @@ class ReadingControls(QObject):
             speaking_text=str(snapshot.get("speaking_text") or ""),
             audio_source=str(snapshot.get("audio_source") or ""),
             playback_voice=str(snapshot.get("playback_voice") or ""),
+            anecdote_active=snapshot.get("anecdote_active") is True,
+            document_title=str(snapshot.get("document_title") or ""),
             reading_notice=str(snapshot.get("reading_notice") or ""),
             loading_voice=tray.lifecycle.loading_voice,
             finding_current_line=tray.live_scope.pending,

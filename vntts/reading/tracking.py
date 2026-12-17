@@ -63,6 +63,7 @@ class SpeechChunk:
     first_observed_at: float | None = field(default=None, compare=False)
     resumed_part: tuple[int, int | None] | None = field(default=None, compare=False)
     one_shot: bool = field(default=False, compare=False)
+    anecdote: bool = field(default=False, compare=False)
 
     @property
     def dialogue_part(self) -> tuple[int, int | None] | None:
@@ -387,17 +388,20 @@ class IncrementalDialogTracker:
             return self.observe(character, text)
         if (
             character == self.character
-            and not self.transition_expected
             and self.latest_text
             and (
                 text == self.committed_text
-                or self.canonical_line_id is None
+                or not self.transition_expected
+                and self.canonical_line_id is None
                 and text.startswith(self.committed_text or self.latest_text)
             )
         ):
             self._clear_pending_dialog()
             self.conflicting_observation = False
             self.observation_missing = False
+            if self.latest_text != text:
+                self.last_stable_change_at = now
+            self.history.append(text)
             self.latest_text = text
             self.stable_text = text
         else:

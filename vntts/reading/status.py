@@ -30,6 +30,7 @@ READING_STATE_MESSAGES = frozenset(
         OUTPUT_CHANGED,
         "Live reading started",
         "Live reading stopping",
+        "Waiting for the next anecdote entry.",
         "Speech paused",
         "Speech resumed",
         "Reading is ready. Select Start reading.",
@@ -60,6 +61,8 @@ class RuntimeControlState:
     playback_voice: str = ""
     loading_voice: bool = False
     finding_current_line: bool = False
+    anecdote_active: bool = False
+    document_title: str = ""
     reading_notice: str = ""
     read_shortcut: str = ""
     live_shortcut: str = ""
@@ -178,6 +181,7 @@ class RuntimeControlState:
 
 
 class CompactTitle(StrEnum):
+    WAITING_FOR_PLAYER = "Waiting for you"
     STOPPING = "Stopping"
     LOADING = "Loading voice"
     NO_OUTPUT = "No audio output"
@@ -272,7 +276,9 @@ def reading_status(
             CompactTitle.STARTING,
         )
     if state.speaking:
-        if state.audio_source == "Speaker announcement":
+        if state.document_title:
+            title = "Reading document"
+        elif state.audio_source == "Speaker announcement":
             title = "Announcing speaker"
         elif not state.speaking_character:
             title = "Reading current line"
@@ -283,6 +289,8 @@ def reading_status(
         return ReadingStatus(title, CompactTitle.SPEAKING, speaking=True)
     if state.queued:
         return ReadingStatus("Preparing speech", CompactTitle.PREPARING)
+    if state.live and state.anecdote_active and state.reading_notice:
+        return ReadingStatus("Waiting for you", CompactTitle.WAITING_FOR_PLAYER)
     if state.live:
         return ReadingStatus(
             "Waiting for text",

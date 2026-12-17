@@ -34,6 +34,15 @@ class StoryAreaPreviewTest(unittest.TestCase):
             self.image, self.story, self.dialogue, self.cancel, **kwargs
         )
 
+    def test_preview_uses_draft_anecdote_preference_without_changing_live_settings(
+        self,
+    ):
+        self.worker.detect.return_value = ScreenTextDetection((self.line(),))
+        self.assertEqual(self.preview(detect_anecdotes=False).profile, "caption-ppocr")
+        self.assertFalse(self.worker.detect.call_args.kwargs["detect_anecdotes"])
+        self.preview()
+        self.assertTrue(self.worker.detect.call_args.kwargs["detect_anecdotes"])
+
     def test_returns_selected_production_crop_without_touching_live_state(self):
         first = self.line()
         second = self.line("Second caption line", top=0.36)
@@ -57,6 +66,7 @@ class StoryAreaPreviewTest(unittest.TestCase):
             allowed_region=self.story,
             covered_region=self.dialogue,
             dialogue_region=self.dialogue,
+            detect_anecdotes=True,
             cancel_event=self.cancel,
         )
         self.assertEqual(asdict(self.controller.settings), settings)

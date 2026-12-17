@@ -689,6 +689,30 @@ class SettingsTest(unittest.TestCase):
     def test_narrator_fallback_is_generated_first_by_default(self):
         self.assertFalse(AppSettings().force_live_narrator)
 
+    def test_anecdote_detection_defaults_on_and_persists_without_changing_scene_text(
+        self,
+    ):
+        settings = AppSettings.from_mapping({"discover_text_layouts": True})
+        self.assertTrue(settings.detect_anecdotes)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            for enabled in (False, True):
+                settings.updated(detect_anecdotes=enabled).save(path)
+                settings = load_app_settings(path, environment={})
+                self.assertEqual(settings.detect_anecdotes, enabled)
+                self.assertTrue(settings.discover_text_layouts)
+                self.assertFalse(settings.speak_anecdote_hints)
+
+    def test_spoken_anecdote_hints_are_opt_in_and_persist(self):
+        settings = AppSettings.from_mapping({})
+        self.assertFalse(settings.speak_anecdote_hints)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            for enabled in (True, False):
+                settings.updated(speak_anecdote_hints=enabled).save(path)
+                settings = load_app_settings(path, environment={})
+                self.assertEqual(settings.speak_anecdote_hints, enabled)
+
     def test_narrator_fallback_roles_are_announced_by_default(self):
         self.assertFalse(AppSettings().announce_speaker_changes)
         self.assertEqual(

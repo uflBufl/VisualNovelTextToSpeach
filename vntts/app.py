@@ -173,9 +173,9 @@ from vntts.profiles_ui import GameProfilesDialog
 from vntts.qt_dialogs import confirm_export_destination
 from vntts.readiness_ui import ReadinessDialog
 from vntts.reading.auto_advance_policy import (
+    AUTO_ADVANCE_LABEL,
     auto_advance_control_state,
     auto_advance_key_labels,
-    auto_advance_label,
     auto_advance_next_step,
 )
 from vntts.reading.live import ScreenObservation
@@ -221,6 +221,7 @@ from vntts.settings import (
     get_local_data_directory,
     get_settings_path,
     is_live_sequence_audio_mode,
+    is_reverse1999_window,
     load_app_settings,
     theme_modes,
     user_preferences,
@@ -531,6 +532,15 @@ class SettingsDialog(QDialog):
         self.ocr_language = OcrLanguagePicker(settings.ocr_language)
         self.area_summary = ReadingAreasSummary()
         self.area_summary.edit_button.clicked.connect(self._request_area)
+        self.detect_anecdotes = QCheckBox(
+            "Automatically detect Reverse: 1999 anecdotes"
+        )
+        self.detect_anecdotes.setChecked(settings.detect_anecdotes)
+        self.detect_anecdotes.setToolTip(
+            "Enable scene text in Edit reading areas to read scrolling anecdote pages. "
+            "Turning this off keeps regular dialogue and scene text available."
+        )
+        self.detect_anecdotes.setAccessibleDescription(self.detect_anecdotes.toolTip())
         self.tts_language = QLineEdit(settings.tts_language or "")
         default_voice_manifest = (
             None if settings.voice_manifest else find_default_voice_manifest()
@@ -599,8 +609,17 @@ class SettingsDialog(QDialog):
         self.speech_rate_notice = QLabel()
         self.speech_rate_notice.setWordWrap(True)
         self.speech_rate.valueChanged.connect(self.update_speech_rate_controls)
-        self.auto_advance = QCheckBox(auto_advance_label(settings.auto_advance_key))
+        self.auto_advance = QCheckBox(AUTO_ADVANCE_LABEL)
         self.auto_advance.setChecked(settings.auto_advance_enabled)
+        self.speak_anecdote_hints = QCheckBox("Speak anecdote choices and action hints")
+        self.speak_anecdote_hints.setChecked(settings.speak_anecdote_hints)
+        self.speak_anecdote_hints.setToolTip(
+            "In Reverse: 1999, the narrator reads choices and action hints aloud. "
+            "You still make choices and interact with objects in the game."
+        )
+        self.speak_anecdote_hints.setAccessibleDescription(
+            self.speak_anecdote_hints.toolTip()
+        )
         self.auto_advance_reason = QLabel()
         self.auto_advance_reason.setWordWrap(True)
         self.auto_advance_reason.setAccessibleName("Auto advance availability")
@@ -754,6 +773,7 @@ class SettingsDialog(QDialog):
         capture_form.addRow(self.game_window_help)
         add_section_heading(capture_form, "Reading areas", divider=True)
         capture_form.addRow(self.area_summary)
+        capture_form.addRow(self.detect_anecdotes)
         add_section_heading(capture_form, "Text recognition", divider=True)
         capture_form.addRow("OCR language", self.ocr_language)
         self.ocr_options = SectionButton("OCR options")
@@ -887,6 +907,7 @@ class SettingsDialog(QDialog):
         )
         playback_form.addRow(self.speech_rate_notice)
         playback_form.addRow("Speaker announcements", self.speaker_announcement_mode)
+        playback_form.addRow(self.speak_anecdote_hints)
         add_section_heading(playback_form, "Auto advance", divider=True)
         playback_form.addRow(self.auto_advance)
         playback_form.addRow(self.auto_advance_reason)
@@ -1030,6 +1051,7 @@ class SettingsDialog(QDialog):
         self.game_pack.textChanged.connect(self._game_pack_path_changed)
         self.capture_mode.currentIndexChanged.connect(self.update_capture_controls)
         self.game_window.selection_changed.connect(self.update_capture_controls)
+        self.detect_anecdotes.toggled.connect(self.update_capture_controls)
         self.speech_backend.opening.connect(self._refresh_ready_models)
         self.offline_speech_backend.opening.connect(self._refresh_ready_models)
         self.model_setup.models_changed.connect(self._refresh_ready_models)
@@ -1505,9 +1527,8 @@ class SettingsDialog(QDialog):
             self.capture_mode.currentData(),
             self.live_sequence_mode.currentData(),
             self.auto_advance.isChecked(),
-        )
-        self.auto_advance.setText(
-            auto_advance_label(self.auto_advance_key.currentData())
+            key=self.auto_advance_key.currentData(),
+            detect_anecdotes=self.detect_anecdotes.isChecked(),
         )
         self.auto_advance.setEnabled(allowed)
         guidance = tooltip if not allowed else ""
@@ -1545,7 +1566,13 @@ class SettingsDialog(QDialog):
         )
         self.refresh_windows_button.setEnabled(window_capture)
         self._update_area_availability()
-        self.area_summary.update_areas(*self.capture_areas(), self.scene_enabled())
+        self.area_summary.update_areas(
+            *self.capture_areas(),
+            self.scene_enabled(),
+            anecdotes=self.detect_anecdotes.isChecked()
+            and is_reverse1999_window(*self.area_target()),
+        )
+        self.speak_anecdote_hints.setEnabled(self.detect_anecdotes.isChecked())
         self.update_auto_advance_controls()
 
     def _offline_backend_changed(self) -> None:
@@ -1686,6 +1713,7 @@ class SettingsDialog(QDialog):
                 "ocr_minimum_confidence": self.ocr_minimum_confidence.value(),
                 "ocr_language": self.ocr_language.code(),
                 "discover_text_layouts": self.scene_enabled(),
+                "detect_anecdotes": self.detect_anecdotes.isChecked(),
                 "speech_backend": live,
                 "live_model_selected": self._live_model_selected,
                 "offline_speech_backend": offline,
@@ -1715,6 +1743,7 @@ class SettingsDialog(QDialog):
                 "output_volume_percent": self.output_volume.value(),
                 "speech_rate_percent": self.speech_rate.value(),
                 "auto_advance_enabled": self.auto_advance.isChecked(),
+                "speak_anecdote_hints": self.speak_anecdote_hints.isChecked(),
                 "speaker_announcement_mode": self.speaker_announcement_mode.currentData(),
                 "announce_speaker_changes": (
                     self.speaker_announcement_mode.currentData() == "all-speakers"
@@ -2609,6 +2638,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             settings.capture_mode,
             settings.live_sequence_mode,
             settings.auto_advance_enabled,
+            detect_anecdotes=settings.detect_anecdotes,
         )
         self.auto_advance_action.blockSignals(True)
         self.auto_advance_action.setChecked(settings.auto_advance_enabled)

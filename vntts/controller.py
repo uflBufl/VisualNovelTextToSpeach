@@ -17,15 +17,20 @@ from uuid import uuid4
 
 from PIL import Image
 
+from vntts.anecdote_speech import ANECDOTE_LINE_PREFIX, anecdote_voice_parts
 from vntts.audio.control import AudioDeviceChangedError, PcmAdmissionRejected
 from vntts.audio.lifecycle import audio_lifecycle_context
 from vntts.audio.observer import observe_playback_start
 from vntts.audio.playback import (
     PreparedPlayback,
+    PreparedVoiceSequence,
     ReplayAudio,
     SilentPlayback,
+    materialize_voice_sequence,
     outcome_for_prepared,
+    play_voice_sequence,
     prepare_spoken_text,
+    prepare_voice_sequence,
     replay_audio_capture_context,
     spoken_text_for_backend,
 )
@@ -64,7 +69,7 @@ from vntts.controller_components import (
 from vntts.controller_components import speak_live_chunk as speak_live_chunk
 from vntts.current_voice import CurrentVoiceSnapshot
 from vntts.diagnostics import DiagnosticSnapshot, resolve_voice_label
-from vntts.dialog import is_symbol_only_text, speak_dialog
+from vntts.dialog import is_symbol_only_text, speak_dialog, symbol_text_key
 from vntts.dialog_capture import (
     CapturedDialogFrame,
     DialogFrameEquivalence,
@@ -125,6 +130,13 @@ from vntts.ocr.worker import (
 )
 from vntts.pregeneration.jobs.setup import PregenerationJobStore
 from vntts.profiles import GameProfileStore, resolve_story_region
+from vntts.reading.advance_click import ClickContinueResult, click_continue
+from vntts.reading.anecdote_actions import (
+    AnecdoteDocument,
+    AnecdoteScript,
+    load_anecdote_script,
+)
+from vntts.reading.anecdote_documents import visible_document
 from vntts.reading.auto_advance import DialogueAdvancer
 from vntts.reading.auto_advance_policy import (
     auto_advance_allowed,
@@ -193,6 +205,7 @@ from vntts.runtime_config import (
 from vntts.settings import (
     AppSettings,
     is_live_sequence_audio_mode,
+    is_reverse1999_window,
 )
 from vntts.speaker_announcements import announcement_cue, announcement_label
 from vntts.speech.backends.coqui.engine import TTSEngine
@@ -241,6 +254,7 @@ class _ChunkCancellation:
 _chunk_cancellation: ContextVar[_ChunkCancellation | None] = ContextVar(
     "chunk_cancellation", default=None
 )
+_anecdote_speech: ContextVar[bool] = ContextVar("anecdote_speech", default=False)
 
 
 class _DialogReadFuture(Protocol):
@@ -616,7 +630,9 @@ def _materialize_live_audio(
         return prepared
     if materialize is None:
         return None
-    return materialize(prepared, cancellation=cancellation)
+    return materialize_voice_sequence(
+        prepared, lambda part: materialize(part, cancellation=cancellation)
+    )
 
 
 SpeakerAnnouncementRoute = LiveTTSRoute | GeneratedAudioRoute
@@ -825,6 +841,7 @@ class AppController:
         self.live_dialog_layout = DialogLayoutSession()
         self.caption_discovery_lock = RLock()
         self.caption_discovery: TextDetectionWorker | None = None
+        self.anecdote_script: AnecdoteScript | None = None
         self.caption_discovery_unavailable = False
         self.uncertain_frame_recorder = self._create_uncertain_frame_recorder()
         self._initialize_runtime_state()
@@ -1443,6 +1460,24 @@ class AppController:
     def _prepare_live_dialogue(
         self, backend: SpeechBackend, character: str, text: str, line_id: str | None
     ) -> PreparedPlayback:
+        # Whole-line audio selection has already run. Keep one playback
+        # and history entry while preparing each live voice independently.
+        if _anecdote_speech.get() or (line_id or "").startswith(ANECDOTE_LINE_PREFIX):
+            parts = anecdote_voice_parts(character, text)
+            if parts:
+                return prepare_voice_sequence(
+                    tuple(
+                        self._prepare_voice_part(
+                            backend, role, part, line_id if role == character else None
+                        )
+                        for role, part in parts
+                    )
+                )
+        return self._prepare_voice_part(backend, character, text, line_id)
+
+    def _prepare_voice_part(
+        self, backend: SpeechBackend, character: str, text: str, line_id: str | None
+    ) -> PreparedPlayback:
         snapshot = self.prepared_audio_snapshot
         if (
             backend.name == "pocket-tts"
@@ -1901,10 +1936,12 @@ class AppController:
                 self.caption_discovery.close()
                 self.caption_discovery = None
             self.caption_discovery_unavailable = False
+            self.anecdote_script = None
 
     def retry_story_detection(self) -> None:
         with self.caption_discovery_lock:
             self.caption_discovery_unavailable = False
+            self.anecdote_script = None
 
     def _prepare_caption_discovery(self, cancellation: Event) -> TextDetectionWorker:
         with self.caption_discovery_lock:
@@ -1926,6 +1963,7 @@ class AppController:
         cancel_event: Event,
         *,
         minimum_confidence: float | None = None,
+        detect_anecdotes: bool | None = None,
     ) -> OCRResult:
         """Test a frozen image without changing saved permission or reading state."""
         if not story_region.contains(dialogue_region):
@@ -1959,6 +1997,11 @@ class AppController:
             allowed_region=story_region,
             covered_region=dialogue_region,
             dialogue_region=frame.dialogue_text_region,
+            detect_anecdotes=(
+                self.settings.detect_anecdotes
+                if detect_anecdotes is None
+                else detect_anecdotes
+            ),
             cancel_event=cancel_event,
         )
         with self.caption_discovery_lock:
@@ -1973,6 +2016,8 @@ class AppController:
             cancel_event,
         )
         if selected.recognized_result is not None:
+            if selected.layout_kind == "anecdote":
+                return replace(selected.recognized_result, profile="anecdote-ppocr")
             return selected.recognized_result
         return OCRResult(
             "Narrator",
@@ -2039,7 +2084,151 @@ class AppController:
             layout_session=self.live_dialog_layout,
             layout_context=self.settings.active_profile_id,
         )
-        return self._select_text_layout(frame, cancel_event=cancellation)
+        if not self.settings.detect_anecdotes:
+            return self._select_text_layout(frame, cancel_event=cancellation)
+        documents = self._pending_anecdote_documents()
+        selected = self._select_text_layout(
+            frame, cancel_event=cancellation, documents=documents
+        )
+        if isinstance(selected, CapturedDialogFrame):
+            if selected.layout_id == "anecdote" and self.anecdote_script is None:
+                self.anecdote_script = load_anecdote_script()
+            return self._hold_anecdote_action(selected)
+        return selected
+
+    def _pending_anecdote_documents(self) -> tuple[AnecdoteDocument, ...]:
+        reader, script = self.live_reader, self.anecdote_script
+        if (
+            not isinstance(reader, LiveDialogReader)
+            or not script
+            or not script.documents_after
+        ):
+            return ()
+        with reader.state_lock:
+            session, completed = reader.reading_session, reader.last_completed_chunk
+            if (
+                session is None
+                or session.layout_id != "anecdote"
+                or completed is None
+                or completed.generation != reader.active_generation
+                or completed.explicit_replay
+            ):
+                return ()
+            line_id = session.tracker.canonical_line_id
+        if line_id:
+            return script.documents_after.get(line_id, ())
+        # A heading shared by several chapters can still lead to an unambiguous
+        # document. Only the title and body on screen can confirm which one.
+        with self.story_cursor_lock:
+            matching = self.chapter_voice_preloader.matching_snapshot()
+        return tuple(
+            dict.fromkeys(
+                doc
+                for row in matching.equivalent_speech_candidates(
+                    completed.character, completed.text
+                )
+                if row.line_id is not None
+                for doc in script.documents_after.get(row.line_id, ())
+            )
+        )
+
+    def _read_document(
+        self, document: AnecdoteDocument, current: Callable[[], bool]
+    ) -> None:
+        for paragraph in document.text.splitlines():
+            if not current():
+                return
+            if paragraph.strip() and not self._speak_with_live_backend(
+                "Narrator", paragraph.strip(), current
+            ):
+                return
+
+    def _hold_anecdote_action(self, frame: CapturedDialogFrame) -> CapturedDialogFrame:
+        # A modal choice or illustration can cover the entire sheet. While
+        # waiting for it, never route its controls as lower dialogue.
+        reader = self.live_reader
+        if not isinstance(reader, LiveDialogReader):
+            return frame
+        if frame.document is not None:
+            reader.show_document(
+                frame.document,
+                partial(self._read_document, frame.document),
+            )
+            return frame
+        if (
+            frame.layout_kind != "anecdote"
+            and frame.layout_id != "anecdote"
+            and reader.hold_document()
+        ):
+            return self._pending_anecdote_frame(frame)
+        reader.dismiss_document()
+        if frame.layout_kind == "anecdote":
+            return frame
+        with reader.state_lock:
+            session = reader.reading_session
+            if session is None or session.layout_id != "anecdote":
+                return frame
+            previous = session.tracker.canonical_line_id
+            known_action = (
+                self.anecdote_script is not None
+                and previous in self.anecdote_script.hints
+            )
+            generation = reader.active_generation
+            completed = reader.last_completed_chunk
+            possible_modal = (
+                not previous
+                and frame.layout_id != "anecdote"
+                and completed is not None
+                and completed.generation == generation
+                and not completed.explicit_replay
+            )
+            if not known_action and not possible_modal:
+                # The next entry stays pending while the game types it. Only
+                # suggest an unknown action after the full transition timeout.
+                sent = reader.pipeline_metrics.last_auto_advance_dispatched_at
+                if (
+                    frame.layout_id != "anecdote"
+                    or reader.pending_auto_advance_generation != generation
+                    or sent is None
+                    or monotonic() - sent < reader.auto_advance_terminal_timeout_seconds
+                ):
+                    return frame
+            waiting = (
+                completed is not None
+                and completed.generation == generation
+                and not reader.paused
+                and not reader.current_chunk
+                and not reader.speech_futures
+                and not reader.deferred_chunks
+                and (
+                    reader.reading_notice is None
+                    or reader.reading_notice[:3]
+                    != (reader.run_id, reader.queue_epoch, generation)
+                )
+            )
+        # A repeated heading can lack a canonical ID. A possible action
+        # can suppress modal OCR but cannot authorize a click or pick a line.
+        if (
+            possible_modal
+            and not known_action
+            and not self._possible_anecdote_action(completed)
+        ):
+            return frame
+        if waiting:
+            self._anecdote_notice(reader, generation, "interaction")
+        if frame.layout_id == "anecdote":
+            return frame
+        return self._pending_anecdote_frame(frame)
+
+    @staticmethod
+    def _pending_anecdote_frame(frame: CapturedDialogFrame) -> CapturedDialogFrame:
+        return replace(
+            frame,
+            layout_id="anecdote",
+            layout_kind="pending",
+            navigation_allowed=False,
+            recognized_result=None,
+        )
 
     def _select_text_layout(
         self,
@@ -2048,6 +2237,7 @@ class AppController:
         cancel_event: Event | None = None,
         story_region: DialogRegion | None = None,
         require_model: bool = False,
+        documents: tuple[AnecdoteDocument, ...] = (),
     ) -> CapturedDialogFrame:
         cancellation = (
             cancel_event if cancel_event is not None else self.shutdown_requested
@@ -2092,10 +2282,30 @@ class AppController:
         detection = discovery.detect(
             frame.canonical_image,
             allowed_region=story_region,
-            covered_region=frame.capture_region,
-            dialogue_region=frame.dialogue_text_region,
+            covered_region=None if documents else frame.capture_region,
+            dialogue_region=None if documents else frame.dialogue_text_region,
+            detect_anecdotes=self.settings.detect_anecdotes,
             cancel_event=cancellation,
         )
+        if documents and not detection.anecdote:
+            reader = self.live_reader
+            document = visible_document(
+                documents,
+                detection.lines,
+                self.settings.ocr_minimum_confidence,
+                current=reader.open_document
+                if isinstance(reader, LiveDialogReader)
+                else None,
+            )
+            if document is not None:
+                return replace(
+                    frame,
+                    layout_kind="pending",
+                    layout_id="anecdote",
+                    document=document,
+                    navigation_allowed=False,
+                    layout_detection_ms=(monotonic() - started) * 1000,
+                )
         return replace(
             self._select_story_caption(
                 frame,
@@ -2105,6 +2315,47 @@ class AppController:
             ),
             layout_detection_ms=(monotonic() - started) * 1000,
         )
+
+    def _silent_anecdote_reply(self, detection: ScreenTextDetection) -> str | None:
+        # The speech index omits punctuation-only replies. A prefix like
+        # "..." is not proof of completion without the preceding plot entry.
+        reader = self.live_reader
+        script = self.anecdote_script
+        if (
+            script is None
+            or not isinstance(reader, LiveDialogReader)
+            or self.settings.live_sequence_mode != "off"
+        ):
+            return None
+        if detection.anecdote == "confirmation" and len(detection.lines) == 1:
+            events = script.confirmation_after
+            key = " ".join(detection.lines[0].text.split())
+        elif detection.anecdote == "ellipsis" and len(detection.lines) == 1:
+            events = script.ellipsis_after
+            key = symbol_text_key(detection.lines[0].text)
+        elif detection.anecdote == "dialogue" and len(detection.lines) == 2:
+            text = detection.lines[-1].text
+            if not is_symbol_only_text(text):
+                return None
+            events = script.silent_after
+            key = symbol_text_key(text)
+        else:
+            return None
+        with reader.state_lock:
+            session = reader.reading_session
+            completed = reader.last_completed_chunk
+            if session is None or session.layout_id != "anecdote" or completed is None:
+                return None
+            expected = events.get(completed.line_id or "")
+            if expected is None or expected[1] != key:
+                return None
+            if session.tracker.silent_event_id == expected[0] or (
+                completed.generation == reader.active_generation
+                and completed.line_id == session.tracker.canonical_line_id
+                and not completed.explicit_replay
+            ):
+                return expected[0]
+        return None
 
     def _select_story_caption(
         self,
@@ -2117,25 +2368,31 @@ class AppController:
             raise OCRPreviewCancelled("Story caption selection cancelled")
         if detection.dialogue_text_present:
             return frame
+        silent_id = self._silent_anecdote_reply(detection)
+        if silent_id is not None or detection.anecdote in ("confirmation", "ellipsis"):
+            return select_caption(
+                frame, detection, minimum_confidence, silent_event_id=silent_id
+            )
         with self.story_cursor_lock:
             owner = self._story_matching_owner_locked()
             preloader = self._story_matching_snapshot_locked()
             corrections = self.correction_dictionary
         fully_observed_line_id = self._fully_observed_line_id()
 
-        def match(text: str) -> StoryObservationMatch:
+        def match(speaker: str, text: str) -> StoryObservationMatch:
             if cancellation.is_set() or self.shutdown_requested.is_set():
                 raise StoryMatchingCancelled
+            speaker, _ = corrections.correct_text(speaker)
             corrected, _ = corrections.correct_text(text)
             matched = preloader.resolve_observation_among(
-                "",
+                speaker,
                 corrected,
                 update_context=False,
                 recover_crop_noise=True,
                 fully_observed_line_id=fully_observed_line_id,
             )
             if not matched.complete and preloader.equivalent_speech_candidates(
-                "Narrator", corrected
+                speaker or "Narrator", corrected
             ):
                 return StoryObservationMatch(
                     None, "expected-equivalent-speech", complete=True
@@ -2277,6 +2534,9 @@ class AppController:
             outcome = "success"
             error_type: str | None = None
             try:
+                if isinstance(frame, CapturedDialogFrame) and frame.silent_event_id:
+                    resolution = _StoryOCRResolution(result, "expected-silent-event")
+                    return result
                 resolution = self._resolve_story_ocr_result(
                     result,
                     lease=lease,
@@ -5687,6 +5947,47 @@ class AppController:
                     "key-input", generation, occurred_at, **details
                 )
 
+        if isinstance(reader, LiveDialogReader):
+            frame = reader.latest_frame
+            if (
+                isinstance(frame, CapturedDialogFrame)
+                and frame.layout_kind == "anecdote"
+            ):
+                target = self.capture_target
+                if not self.settings.detect_anecdotes or not isinstance(
+                    target, WindowCaptureTarget
+                ):
+                    return AutoAdvanceAttempt(False, "layout-navigation-disabled")
+                window = target.selected_window or target.last_window
+                if window is None or not is_reverse1999_window("window", window.title):
+                    click = ClickContinueResult(False, "click-game-window-mismatch")
+                elif (
+                    frame.provenance is None
+                    or frame.canonical_image is None
+                    or frame.continue_point is None
+                ):
+                    click = ClickContinueResult(False, "click-incomplete-frame")
+                else:
+                    click = click_continue(
+                        target,
+                        frame.provenance,
+                        frame.continue_point,
+                        content_size=frame.canonical_image.size,
+                    )
+                report(
+                    {
+                        "input_method": "anecdote-click",
+                        "dispatched": click.dispatched,
+                        "reason": click.reason,
+                        "retryable_before_dispatch": click.retryable,
+                    }
+                )
+                return AutoAdvanceAttempt(
+                    click.dispatched,
+                    click.reason,
+                    dispatch_id,
+                    retryable_before_dispatch=click.retryable,
+                )
         advanced = DialogueAdvancer(
             self.settings.auto_advance_key,
             diagnostic_handler=report,
@@ -5711,6 +6012,77 @@ class AppController:
         self.sequence_prefix_confirmation_event_id = None
         self._load_live_sequence_plan()
 
+    def _possible_anecdote_action(self, completed: SpeechChunk | None) -> str | None:
+        if completed is None or self.anecdote_script is None:
+            return None
+        hints = self.anecdote_script.hints
+        with self.story_cursor_lock:
+            preloader = self.chapter_voice_preloader.matching_snapshot()
+        candidates = preloader.equivalent_speech_candidates(
+            completed.character, completed.text
+        )
+        actions = {hints[row.line_id] for row in candidates if row.line_id in hints}
+        return f"Possible action. {actions.pop()}" if len(actions) == 1 else None
+
+    def _anecdote_notice(
+        self, reader: LiveDialogReader, generation: int, state: str
+    ) -> bool:
+        if not self.settings.detect_anecdotes:
+            return False
+        with reader.state_lock:
+            session = reader.reading_session
+            if (
+                session is None
+                or session.layout_id != "anecdote"
+                or generation != reader.active_generation
+            ):
+                return False
+            line_id = session.tracker.canonical_line_id
+            completed = reader.last_completed_chunk
+        hints = self.anecdote_script.hints if self.anecdote_script else {}
+        hint = hints.get(line_id or "")
+        if (
+            state in ("interaction", "failed", "successor-unavailable")
+            and not line_id
+            and hints
+            and completed is not None
+            and completed.generation == generation
+            and not completed.explicit_replay
+        ):
+            # Identical headings can precede both text and an illustration.
+            # Only suggest a gesture after a stall. Never bind a branch to it.
+            hint = self._possible_anecdote_action(completed)
+        if state in ("dispatched", "dialogue-hidden", "waiting") and not hint:
+            self.status_handler("Waiting for the next anecdote entry.")
+            return True
+        if state == "blocked":
+            message = "Could not click the current entry safely. Continue manually in the game."
+        elif state in (
+            "dispatched",
+            "dialogue-hidden",
+            "waiting",
+            "failed",
+            "successor-unavailable",
+            "interaction",
+        ):
+            message = (
+                hint
+                or "Check for a choice or highlighted object, or continue manually in the game."
+            )
+        else:
+            return False
+        notice = message + " Reading resumes with the next entry."
+        reader.set_reading_notice(
+            generation,
+            notice,
+            announce=(
+                partial(self._speak_with_live_backend, "Narrator", message)
+                if self.settings.speak_anecdote_hints
+                else None
+            ),
+        )
+        return True
+
     def _auto_advance_state_changed(
         self,
         state: str,
@@ -5728,6 +6100,8 @@ class AppController:
             )
         reader = self.live_reader
         if isinstance(reader, LiveDialogReader):
+            if self._anecdote_notice(reader, _generation, state):
+                return
             key = auto_advance_key_labels[self.settings.auto_advance_key]
             notices = {
                 "failed": (
@@ -5912,6 +6286,7 @@ class AppController:
                 )
             )
         cancellation_token = _chunk_cancellation.set(cancellation)
+        anecdote_token = _anecdote_speech.set(chunk.anecdote)
         try:
             prepare_route = getattr(self.speech_backend, "prepare_route", None)
             prepare_playback = getattr(self.speech_backend, "prepare_playback", None)
@@ -5993,6 +6368,7 @@ class AppController:
                 else prepared
             )
         finally:
+            _anecdote_speech.reset(anecdote_token)
             _chunk_cancellation.reset(cancellation_token)
             self._refresh_diagnostic_metrics(
                 _diagnostic_route_metrics(prepared),
@@ -6330,9 +6706,10 @@ class AppController:
                         0.0,
                     )
                 else:
-                    outcome = play_prepared(
+                    outcome = play_voice_sequence(
                         audio,
-                        playback_guard=playback_guard,
+                        lambda part: play_prepared(part, playback_guard=playback_guard),
+                        playback_guard,
                     )
         except PcmAdmissionRejected:
             return PlaybackOutcome(PlaybackStatus.INTERRUPTED, None)
@@ -6545,6 +6922,11 @@ class AppController:
         prepared = route.prepared if isinstance(route, LiveTTSRoute) else route
         if not isinstance(prepared, PreparedPlayback):
             return False
+        if isinstance(prepared.payload, PreparedVoiceSequence):
+            return any(
+                AppController._has_resolved_dialogue_voice(part)
+                for part in prepared.payload.parts
+            )
         reference = getattr(prepared.payload, "voice_reference_id", None)
         return isinstance(reference, str) and not reference.startswith(
             "voice:narrator:"

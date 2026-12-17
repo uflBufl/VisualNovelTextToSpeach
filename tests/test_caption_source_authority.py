@@ -58,6 +58,34 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
                 self.frame, cancel_event=self.cancel
             )
 
+    def test_live_capture_keeps_captions_and_dialogue_when_anecdotes_are_off(self):
+        self.controller.settings = self.controller.settings.updated(
+            detect_anecdotes=False
+        )
+        self.worker.detect.side_effect = [
+            ScreenTextDetection((self.line(self.caption.text),)),
+            ScreenTextDetection((), dialogue_text_present=True),
+        ]
+        with (
+            patch("vntts.controller.capture_live_frame", return_value=self.frame),
+            patch.object(self.controller, "_capture_region", return_value=self.region),
+            patch.object(self.controller, "_capture_ocr_regions", return_value=None),
+            patch.object(self.controller, "_story_region", return_value=self.story),
+            patch.object(self.controller, "_pending_anecdote_documents") as documents,
+            patch.object(self.controller, "_hold_anecdote_action") as hold,
+        ):
+            caption = self.controller._capture_live_frame()
+            dialogue = self.controller._capture_live_frame()
+        self.assertEqual(caption.layout_kind, "caption")
+        self.assertEqual(caption.recognized_result.text, self.caption.text)
+        self.assertEqual(dialogue.layout_kind, "dialogue")
+        self.assertIs(dialogue.image, self.frame.image)
+        self.assertTrue(dialogue.navigation_allowed)
+        for request in self.worker.detect.call_args_list:
+            self.assertFalse(request.kwargs["detect_anecdotes"])
+        documents.assert_not_called()
+        hold.assert_not_called()
+
     def test_unrelated_artwork_keeps_dialogue_even_when_noisy_or_ambiguous(self):
         for lines in (
             (self.line("Ears"),),
@@ -204,6 +232,7 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
             allowed_region=self.story,
             covered_region=self.region,
             dialogue_region=self.frame.dialogue_text_region,
+            detect_anecdotes=True,
             cancel_event=self.cancel,
         )
         with patch.object(self.controller, "_refresh_prepared_audio"):

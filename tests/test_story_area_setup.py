@@ -27,6 +27,7 @@ from vntts.profiles import (  # noqa: E402
     GameProfile,
     GameProfileStore,
     profiles_schema_version,
+    resolve_story_region,
 )
 from vntts.readiness_ui import ReadinessDialog  # noqa: E402
 from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
@@ -96,6 +97,71 @@ class StoryAreaSetupTest(unittest.TestCase):
         )
         overlay.show()
         return overlay
+
+    def test_only_a_bound_enabled_reverse_window_repairs_a_clipped_scene(self):
+        settings = self.settings.updated(game_window_title="Reverse: 1999")
+        store = self.host.profile_store
+        save_dialog_region(self.dialogue, self.region_file)
+        self.assertIsNone(resolve_story_region(settings, store))
+        clipped = DialogRegion(0.06, 0.20, 0.84, 0.6)
+        save_story_region(
+            clipped,
+            self.region_file,
+            capture_mode="window",
+            game_window_title="Reverse: 1999",
+        )
+        original = self.region_file.read_bytes()
+        repaired = resolve_story_region(settings, store)
+        self.assertTrue(repaired.contains(self.dialogue))
+        self.assertTrue(repaired.contains(DialogRegion(0.35, 0.15, 0.575, 0.70)))
+        self.assertEqual(
+            resolve_story_region(settings.updated(detect_anecdotes=False), store),
+            clipped.enclosing(self.dialogue),
+        )
+        self.assertIsNone(
+            resolve_story_region(settings.updated(discover_text_layouts=False), store)
+        )
+        self.assertIsNone(resolve_story_region(self.settings, store))
+        self.assertIsNone(
+            resolve_story_region(settings.updated(capture_mode="screen"), store)
+        )
+        self.assertEqual(self.region_file.read_bytes(), original)
+        save_story_region(
+            self.story,
+            self.region_file,
+            capture_mode="window",
+            game_window_title="Reverse: 1999",
+        )
+        self.assertEqual(resolve_story_region(settings, store), self.story)
+
+    def test_reverse_setup_suggests_anecdote_area_and_previews_the_newest_entry(self):
+        wizard = self.wizard(
+            self.settings.updated(game_window_title="Reverse: 1999"),
+            story_recognizer=Mock(
+                return_value=OCRResult("Ada", "See you.", 94, "anecdote-ppocr", 1)
+            ),
+        )
+        page = wizard.calibration_page
+        page._capture_binding = wizard.capture_binding()
+        with patch(
+            "vntts.onboarding_ui.show_calibration_overlay",
+            side_effect=self._show_editor,
+        ):
+            page._capture_finished((None, Image.new("RGB", (640, 480))), None)
+        overlay = page.overlay
+        self.assertTrue(overlay.scene_toggle.isChecked())
+        self.assertIn("anecdotes", overlay.scene_toggle.text())
+        self.assertTrue(overlay.canvas.areas.scene.contains(self.dialogue))
+        self.ocr_pool.run_next()
+        self.application.processEvents()
+        overlay.check_scene_button.click()
+        self.ocr_pool.run_next()
+        self.application.processEvents()
+        self.assertIn("Anecdote · Ada", overlay.result_text.toPlainText())
+        self.assertIn("See you.", overlay.result_text.toPlainText())
+        overlay.scene_toggle.click()
+        overlay.save_button.click()
+        self.assertFalse(wizard.draft_settings.discover_text_layouts)
 
     def test_dialogue_only_tries_the_line_without_changing_permissions(self):
         wizard = self.wizard()

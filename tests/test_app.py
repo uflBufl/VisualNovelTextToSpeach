@@ -6968,6 +6968,56 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertEqual(dialog.audio_source_policy.currentIndex(), 1)
         self.assertEqual(dialog.settings_scroll.horizontalScrollBar().maximum(), 0)
 
+    def test_capture_can_disable_anecdotes_without_resetting_scene_or_hint_preferences(
+        self,
+    ):
+        settings = AppSettings(
+            capture_mode="window",
+            game_window_title="Reverse: 1999",
+            speak_anecdote_hints=True,
+        )
+        dialog = SettingsDialog(
+            settings,
+            dialogue_region=DialogRegion(0, 0.7, 1, 0.3),
+            story_region=DialogRegion(0, 0, 1, 1),
+        )
+        self.addCleanup(delete_dialog, dialog)
+        dialog.navigation.select("Capture and OCR")
+        self.assertTrue(dialog.detect_anecdotes.isVisibleTo(dialog))
+        self.assertTrue(dialog.detect_anecdotes.isChecked())
+        self.assertIn("anecdote", dialog.area_summary.hint.text())
+        dialog.detect_anecdotes.click()
+        saved = dialog.settings()
+        self.assertFalse(saved.detect_anecdotes)
+        self.assertTrue(saved.discover_text_layouts)
+        self.assertTrue(saved.speak_anecdote_hints)
+        self.assertFalse(dialog.speak_anecdote_hints.isEnabled())
+        self.assertNotIn("anecdote", dialog.area_summary.hint.text())
+        self.assertNotIn("anecdote", dialog.auto_advance.toolTip())
+        reopened = SettingsDialog(saved)
+        self.addCleanup(delete_dialog, reopened)
+        self.assertFalse(reopened.detect_anecdotes.isChecked())
+        reopened.detect_anecdotes.click()
+        self.assertTrue(reopened.speak_anecdote_hints.isEnabled())
+        self.assertTrue(reopened.speak_anecdote_hints.isChecked())
+        self.assertTrue(reopened.settings().detect_anecdotes)
+
+    def test_settings_playback_saves_anecdote_hints_independently(self):
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                dialog = SettingsDialog(AppSettings(speak_anecdote_hints=enabled))
+                self.addCleanup(delete_dialog, dialog)
+                dialog.navigation.select("Playback and automation")
+                self.assertTrue(dialog.speak_anecdote_hints.isVisibleTo(dialog))
+                self.assertEqual(dialog.speak_anecdote_hints.isChecked(), enabled)
+                dialog.speak_anecdote_hints.click()
+                saved = dialog.settings()
+                self.assertEqual(saved.speak_anecdote_hints, not enabled)
+                self.assertEqual(
+                    saved.auto_advance_enabled,
+                    dialog.original_settings.auto_advance_enabled,
+                )
+
     def test_settings_playback_keeps_volume_and_hidden_advance_delay(self):
         dialog = SettingsDialog(
             AppSettings(
@@ -8022,7 +8072,7 @@ class TrayApplicationTest(unittest.TestCase):
         )
 
         self.assertTrue(dialog.auto_advance.isChecked())
-        self.assertEqual(dialog.auto_advance.text(), "Press Enter after speech")
+        self.assertEqual(dialog.auto_advance.text(), "Auto advance after speech")
         self.assertEqual(dialog.auto_advance_key.currentData(), "enter")
         self.assertEqual(dialog.auto_advance_delay.value(), 600)
         dialog.auto_advance_key.setCurrentIndex(
@@ -8030,10 +8080,13 @@ class TrayApplicationTest(unittest.TestCase):
         )
         dialog.auto_advance_delay.setValue(250)
 
-        self.assertEqual(dialog.auto_advance.text(), "Press Right arrow after speech")
+        self.assertEqual(dialog.auto_advance.text(), "Auto advance after speech")
         settings = dialog.settings()
         self.assertEqual(settings.auto_advance_key, "right")
         self.assertEqual(settings.auto_advance_delay_ms, 250)
+        dialog.auto_advance.setChecked(False)
+        self.assertIn("presses Right arrow", dialog.auto_advance.toolTip())
+        self.assertIn("clicks the current text once", dialog.auto_advance.toolTip())
         delete_dialog(dialog)
 
     def test_settings_expose_default_fallback_role_announcements(self):
@@ -13043,6 +13096,7 @@ class TrayApplicationTest(unittest.TestCase):
                 language=tray_application.settings.ocr_language,
                 minimum_confidence=tray_application.settings.ocr_minimum_confidence,
                 discover_text_layouts=tray_application.settings.discover_text_layouts,
+                anecdotes=True,
                 story_recognizer=ANY,
             )
         tray_application.shutdown()
@@ -13653,6 +13707,7 @@ class TrayApplicationTest(unittest.TestCase):
                 language=tray_application.settings.ocr_language,
                 minimum_confidence=tray_application.settings.ocr_minimum_confidence,
                 discover_text_layouts=tray_application.settings.discover_text_layouts,
+                anecdotes=False,
                 story_recognizer=ANY,
             )
 
@@ -14488,6 +14543,60 @@ class TrayApplicationTest(unittest.TestCase):
         ):
             controller._auto_advance_state_changed("dispatched", 3, 1)
             self.assertIn("in-game decision", tray.dashboard.status.text())
+
+    def test_reading_shows_anecdote_mode_alongside_continuation_notice(self):
+        tray = TrayApplication(
+            self.application,
+            AppSettings(),
+            controller_factory=lambda settings, **options: AppController(
+                settings, tts_factory=Mock(), **options
+            ),
+        )
+        reader = LiveDialogReader(
+            capture_executor=Mock(),
+            ocr_executor=Mock(),
+            speech_executor=Mock(),
+            playback_executor=Mock(),
+            capture_frame=Mock(),
+            recognize_frame=Mock(),
+            prepare_chunk=Mock(),
+            play_prepared=Mock(),
+            report_error=Mock(),
+        )
+        tray.controller.live_reader = reader
+        tray.set_ready(True)
+        self.assertTrue(tray.dashboard.anecdote_mode.isHidden())
+
+        for kind in ("anecdote", "pending"):
+            with self.subTest(kind=kind):
+                reader.latest_frame = SimpleNamespace(
+                    layout_id="anecdote", layout_kind=kind
+                )
+                notice = "Select a route. Reading resumes with the next entry."
+                reader.set_reading_notice(reader.active_generation, notice)
+                tray._refresh_speech_runtime()
+                self.assertFalse(tray.dashboard.anecdote_mode.isHidden())
+                self.assertEqual(tray.dashboard.anecdote_mode.text(), "Anecdote")
+                self.assertEqual(tray.dashboard.reading_notice.text(), notice)
+                self.assertFalse(tray.dashboard.reading_notice.isHidden())
+                self.assertEqual(
+                    tray.dashboard.auto_advance_check.text(),
+                    "Auto advance by clicking text",
+                )
+
+        reader.latest_frame = SimpleNamespace(layout_id="dialogue")
+        tray._refresh_speech_runtime()
+        self.assertTrue(tray.dashboard.anecdote_mode.isHidden())
+        self.assertEqual(
+            tray.dashboard.auto_advance_check.text(), "Auto advance after speech"
+        )
+
+        reader.latest_frame = SimpleNamespace(layout_id="anecdote")
+        reader.request_emergency_stop()
+        tray._refresh_speech_runtime()
+        self.assertTrue(tray.dashboard.anecdote_mode.isHidden())
+        self.assertTrue(tray.dashboard.reading_notice.isHidden())
+        tray.controller.live_reader = None
 
     def test_compact_actionable_notice_uses_typed_generation_bound_state(self):
         tray = TrayApplication(
@@ -15732,7 +15841,9 @@ class TrayApplicationTest(unittest.TestCase):
         save.assert_not_called()
         story = DialogRegion(0, 0.1, 1, 0.9)
         cancelled = Event()
-        wizard.draft_settings = wizard.draft_settings.updated(ocr_minimum_confidence=75)
+        wizard.draft_settings = wizard.draft_settings.updated(
+            ocr_minimum_confidence=75, detect_anecdotes=False
+        )
         wizard.calibration_page.story_recognizer(image, story, region, cancelled)
         tray_application.controller.preview_story_area.assert_called_once_with(
             image,
@@ -15740,6 +15851,7 @@ class TrayApplicationTest(unittest.TestCase):
             region,
             cancelled,
             minimum_confidence=75,
+            detect_anecdotes=False,
         )
         self.assertEqual(
             wizard.calibration_page.capture_region,

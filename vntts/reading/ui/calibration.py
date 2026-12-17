@@ -21,6 +21,7 @@ from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
 from vntts.capture.window import WindowGeometry
 from vntts.ocr.regions import CaptureRegionNeedsCalibration
 from vntts.reading.ui.areas import ReadingAreas
+from vntts.settings import is_reverse1999_window
 
 if TYPE_CHECKING:
     from vntts.app import SettingsDialog, TrayApplication
@@ -220,6 +221,7 @@ class ReadingCalibration(QObject):
         if dialog is not None:
             dialogue, scene = dialog.capture_areas()
             enabled = dialog.scene_enabled()
+            detect_anecdotes = dialog.detect_anecdotes.isChecked()
             language = dialog.ocr_language.code()
             minimum = dialog.ocr_minimum_confidence.value()
         else:
@@ -229,6 +231,7 @@ class ReadingCalibration(QObject):
             except CaptureRegionNeedsCalibration:
                 dialogue, scene = None, None
             enabled = self.tray.settings.discover_text_layouts
+            detect_anecdotes = self.tray.settings.detect_anecdotes
             language = self.tray.settings.ocr_language
             minimum = self.tray.settings.ocr_minimum_confidence
         overlay = edit.overlay = show_calibration_overlay(
@@ -238,8 +241,12 @@ class ReadingCalibration(QObject):
             capture_region=dialogue,
             story_region=scene,
             discover_text_layouts=enabled,
+            anecdotes=detect_anecdotes
+            and is_reverse1999_window(edit.binding.mode, edit.binding.title),
             story_recognizer=partial(
-                self.tray.controller.preview_story_area, minimum_confidence=minimum
+                self.tray.controller.preview_story_area,
+                minimum_confidence=minimum,
+                detect_anecdotes=detect_anecdotes,
             ),
             draft=dialog is not None,
             language=language,

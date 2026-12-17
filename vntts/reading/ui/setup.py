@@ -170,6 +170,7 @@ class ReadingSetupController(QObject):
                     dialogue,
                     cancelled,
                     minimum_confidence=wizard.draft_settings.ocr_minimum_confidence,
+                    detect_anecdotes=wizard.draft_settings.detect_anecdotes,
                 )
             ),
         )

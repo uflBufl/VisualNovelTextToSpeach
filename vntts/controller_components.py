@@ -80,6 +80,7 @@ from vntts.runtime_config import (
 from vntts.settings import (
     AppSettings,
     capture_target_identity,
+    is_reverse1999_window,
     preserve_loaded_runtime_settings,
 )
 from vntts.speaker_announcements import announcement_label
@@ -2156,7 +2157,14 @@ class DiagnosticsComponent:
                 result_resolver=controller._resolve_story_ocr_text,
                 capture_context=capture_context,
                 frame_selector=frame_selector,
-                prefer_dialogue=True,
+                prefer_dialogue=not (
+                    controller.settings.discover_text_layouts
+                    and controller.settings.detect_anecdotes
+                    and is_reverse1999_window(
+                        controller.settings.capture_mode,
+                        controller.settings.game_window_title,
+                    )
+                ),
             )
         if result.text and not result.is_readable(
             controller.settings.ocr_minimum_confidence

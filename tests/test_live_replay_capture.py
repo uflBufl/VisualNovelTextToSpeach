@@ -129,7 +129,9 @@ class LiveReplayCaptureTest(unittest.TestCase):
                 patch.object(
                     live_replay_capture,
                     "load_app_settings",
-                    return_value=AppSettings(discover_text_layouts=True),
+                    return_value=AppSettings(
+                        discover_text_layouts=True, detect_anecdotes=False
+                    ),
                 ),
                 patch.object(live_replay_capture.GameProfileStore, "load") as profiles,
                 patch.object(
@@ -167,6 +169,7 @@ class LiveReplayCaptureTest(unittest.TestCase):
                 allowed_region=allowed,
                 covered_region=covered,
                 dialogue_region=covered,
+                detect_anecdotes=False,
             )
             self.assertEqual(worker.detect.call_args_list, [expected, expected])
             worker.close.assert_called_once()

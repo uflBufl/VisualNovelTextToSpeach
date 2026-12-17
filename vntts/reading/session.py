@@ -56,7 +56,9 @@ class ReadingSession:
             self.accepted_line_ids[layout_id] = set(tracker.accepted_line_ids)
         else:
             self.adjacent_tracker = self.tracker
-            restored = layout_kind == "dialogue" and layout_id in self.trackers
+            restored = (
+                layout_kind in ("dialogue", "anecdote") and layout_id in self.trackers
+            )
             tracker = (
                 self.trackers[layout_id]
                 if restored

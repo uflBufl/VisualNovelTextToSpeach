@@ -53,8 +53,8 @@ from vntts.capture.ui.picker import GameWindowPicker
 from vntts.capture.window import WindowCaptureError, WindowInfo
 from vntts.inline_notice import InlineNotice
 from vntts.reading.auto_advance_policy import (
+    AUTO_ADVANCE_LABEL,
     auto_advance_control_state,
-    auto_advance_label,
     auto_advance_next_step,
 )
 from vntts.reading.status import (
@@ -341,7 +341,10 @@ class ControlDashboard(QMainWindow):
         # Qt treats a line exactly on the viewport boundary as partially visible.
         minimum = 1 if field is self.dialogue and self._separate_history else lines
         field.setMinimumHeight(line_height * minimum + margins + 1)
-        field.setMaximumHeight(line_height * lines + margins + 1)
+        if field is self.dialogue and self._runtime.document_title:
+            field.setMaximumHeight(self.maximumHeight())
+        else:
+            field.setMaximumHeight(line_height * lines + margins + 1)
 
     def _set_speaking(self, active: bool) -> None:
         if active == (not self.speaking_icon.isHidden()):
@@ -398,7 +401,7 @@ class ControlDashboard(QMainWindow):
             "Switch to the selected game only for Start reading from VNTTS. "
             "Does not affect shortcuts or resume."
         )
-        self.auto_advance_check = QCheckBox()
+        self.auto_advance_check = QCheckBox(AUTO_ADVANCE_LABEL)
         self.auto_advance_check.setSizePolicy(
             QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
         )
@@ -690,6 +693,12 @@ class ControlDashboard(QMainWindow):
         # Keep the action beside the status, even on a full-width display.
         status.addStrut(self.show_game_button.sizeHint().height())
         status.addWidget(self.speaking_icon)
+        self.anecdote_mode = QLabel("Anecdote")
+        self.anecdote_mode.setStyleSheet(
+            "padding: 2px 6px; border: 1px solid palette(mid); border-radius: 4px;"
+        )
+        self.anecdote_mode.hide()
+        status.addWidget(self.anecdote_mode)
         status.addWidget(self.reading_state, 1)
         status.addWidget(self.show_game_button)
         self._reading_progress = QHBoxLayout()
@@ -1056,8 +1065,10 @@ class ControlDashboard(QMainWindow):
             parts.append(
                 f"Story: {self.story_title.text()}\nPosition: {self.sequence_position.text()}"
             )
-        if self._dialogue_text:
-            parts.append(f"Dialogue: {self.speaker.text()}\n{self._dialogue_text}")
+        if self.dialogue.toPlainText():
+            parts.append(
+                f"Dialogue: {self.speaker.text()}\n{self.dialogue.toPlainText()}"
+            )
         if self.audio_source.text():
             parts.append(
                 f"Voice: {self.voice.text()}\nAudio: {self.audio_source.text()}"
@@ -1274,8 +1285,9 @@ class ControlDashboard(QMainWindow):
             settings.capture_mode,
             settings.live_sequence_mode,
             settings.auto_advance_enabled,
+            key=settings.auto_advance_key,
+            detect_anecdotes=settings.detect_anecdotes,
         )
-        self.auto_advance_check.setText(auto_advance_label(settings.auto_advance_key))
         was_blocked = self.auto_advance_check.blockSignals(True)
         self.auto_advance_check.setChecked(settings.auto_advance_enabled)
         self.auto_advance_check.blockSignals(was_blocked)
@@ -1555,8 +1567,6 @@ class ControlDashboard(QMainWindow):
             self._clear_line_audio()
         self._dialogue_speaker = speaker
         self._dialogue_text = text
-        self.speaker.setText(speaker or "Narrator")
-        self.speaker_portrait.set_speaker(self.speaker.text())
         self._update_dialogue_title()
         self._update_first_reading()
 
@@ -1652,9 +1662,12 @@ class ControlDashboard(QMainWindow):
             not self._first_reading_visible
             and show_line
             and not self._dialogue_text
+            and not self._runtime.document_title
             and bool(placeholder)
         )
-        self.dialogue_card.setVisible(show_line and bool(self._dialogue_text))
+        self.dialogue_card.setVisible(
+            show_line and bool(self._dialogue_text or self._runtime.document_title)
+        )
 
     def _clear_line_audio(self) -> None:
         self.dialogue_info_button.setChecked(False)
@@ -1762,13 +1775,22 @@ class ControlDashboard(QMainWindow):
         )
 
     def _update_dialogue_title(self) -> None:
-        if self.dialogue.toPlainText() != self._dialogue_text:
-            self.dialogue.setPlainText(self._dialogue_text)
+        document = self._runtime.document_title
+        speaker = "Narrator" if document else self._dialogue_speaker or "Narrator"
+        if self.speaker.text() != speaker:
+            self.speaker.setText(speaker)
+            self.speaker_portrait.set_speaker(speaker)
+        text = self._runtime.speaking_text if document else self._dialogue_text
+        if self.dialogue.toPlainText() != text:
+            self.dialogue.setPlainText(text)
         self._update_line_visibility()
         self.dialogue_card.setTitle(
-            "Current line"
-            if self._dialogue_current or not self._dialogue_text
-            else "Last detected line"
+            document
+            or (
+                "Current line"
+                if self._dialogue_current or not self._dialogue_text
+                else "Last detected line"
+            )
         )
 
     def set_loading(self, loading: bool) -> None:
@@ -1798,9 +1820,25 @@ class ControlDashboard(QMainWindow):
             self.set_runtime_controls(self._runtime)
 
     def set_runtime_controls(self, state: RuntimeControlState) -> None:
+        document_changed = bool(state.document_title) != bool(
+            self._runtime.document_title
+        )
         self._runtime = state
+        if document_changed:
+            self.dialogue.setAccessibleName(
+                "Full text of the document"
+                if state.document_title
+                else "Full text of the line"
+            )
+            self._fit_text_height(self.dialogue, 4)
         self._update_model_action()
         self._set_line_audio(state)
+        self.anecdote_mode.setVisible(state.anecdote_active)
+        self.auto_advance_check.setText(
+            "Auto advance by clicking text"
+            if state.anecdote_active
+            else AUTO_ADVANCE_LABEL
+        )
         self.reading_notice.setText(state.reading_notice)
         self.reading_notice.setVisible(bool(state.reading_notice))
         self._recognition_allowed = (

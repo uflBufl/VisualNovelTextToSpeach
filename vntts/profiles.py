@@ -8,6 +8,7 @@ from vntts.ocr.regions import (
     CAPTURE_COORDINATE_SPACE,
     DialogRegion,
     OCRRegions,
+    anecdote_scene_region,
     get_dialog_region,
     get_story_region,
 )
@@ -16,6 +17,7 @@ from vntts.settings import (
     audio_source_policies,
     default_audio_source_policy,
     get_config_directory,
+    is_reverse1999_window,
     legacy_narrator_assignment_forces_live_tts,
     live_sequence_modes,
     normalize_audio_source_policy,
@@ -487,7 +489,20 @@ def resolve_story_region(
         profile.dialog_region if profile is not None else None,
         coordinate_space=profile.coordinate_space if profile is not None else None,
     )
-    return story_region if story_region.contains(dialog_region) else None
+    if story_region.contains(dialog_region):
+        return story_region
+    # Older calibrations could move the dialogue box out of its saved scene.
+    # Only repair an enabled, bound game scene. Never invent a missing binding.
+    if settings.discover_text_layouts and is_reverse1999_window(
+        settings.capture_mode, settings.game_window_title
+    ):
+        repaired = story_region.enclosing(dialog_region)
+        return (
+            repaired.enclosing(anecdote_scene_region)
+            if settings.detect_anecdotes
+            else repaired
+        )
+    return None
 
 
 def _validated_name(name: object) -> str:

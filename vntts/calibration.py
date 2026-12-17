@@ -55,6 +55,7 @@ from vntts.ocr.assets import RecognitionFilesUnavailable
 from vntts.ocr.regions import (
     CaptureRegionNeedsCalibration,
     DialogRegion,
+    anecdote_scene_region,
     default_dialog_region,
     get_dialog_region,
     get_dialog_region_file,
@@ -230,6 +231,7 @@ class DialogRegionOverlay(QDialog):
         capture_region: DialogRegion | None = None,
         story_region: DialogRegion | None = None,
         discover_text_layouts: bool = True,
+        anecdotes: bool = False,
         save_areas: Callable[[ReadingAreas], None] | None = None,
         recognizer: Callable[[Image.Image], OCRResult] = recognize_dialog_image_result,
         story_recognizer: StoryAreaRecognizer | None = None,
@@ -265,6 +267,8 @@ class DialogRegionOverlay(QDialog):
         self._debounce.timeout.connect(self._preview_dialogue)
         self.capture_preview: QDialog | None = None
 
+        if anecdotes and story_region is None and discover_text_layouts:
+            story_region = anecdote_scene_region
         areas = ReadingAreas(
             capture_region or default_dialog_region,
             story_region,
@@ -272,7 +276,9 @@ class DialogRegionOverlay(QDialog):
         )
         self.canvas = ReadingAreaCanvas(background, areas)
         self.canvas.setMinimumSize(250, 154)
-        self.scene_toggle = QCheckBox("Also read scene text")
+        self.scene_toggle = QCheckBox(
+            "Read scene text and anecdotes" if anecdotes else "Also read scene text"
+        )
         self.scene_toggle.setChecked(areas.enabled)
         self.scene_toggle.toggled.connect(self.canvas.set_scene_enabled)
         self.coordinates_button = QPushButton("Coordinates…")
@@ -304,7 +310,9 @@ class DialogRegionOverlay(QDialog):
         )
         self.guidance.addWidget(
             QLabel(
-                "Include the dialogue box and leave menus out. Scene text is read when there’s no dialogue.",
+                "Include the dialogue box and the full anecdote text column. Leave menus out."
+                if anecdotes
+                else "Include the dialogue box and leave menus out. Scene text is read when there’s no dialogue.",
                 wordWrap=True,
             )
         )
@@ -324,7 +332,9 @@ class DialogRegionOverlay(QDialog):
         self.scene_controls.addStretch()
         self.check_scene_button.clicked.connect(self._check_scene)
         self.check_scene_button.setToolTip(
-            "Look for captions in this frozen image. You can save the area even if no caption is visible."
+            "Check the latest anecdote entry or caption in this frozen image."
+            if anecdotes
+            else "Look for captions in this frozen image. You can save the area even if no caption is visible."
         )
         self.warning = QLabel(wordWrap=True)
         self.warning.setTextFormat(Qt.TextFormat.PlainText)
@@ -588,7 +598,9 @@ class DialogRegionOverlay(QDialog):
             message = "No scene text is visible in this image. You can still use this area for later captions."
         else:
             self._show_result(
-                "Scene text",
+                f"Anecdote · {result.character}"
+                if result.profile == "anecdote-ppocr"
+                else "Scene text",
                 result.text.strip(),
                 f"Recognition confidence {result.confidence:.1f}%",
             )
@@ -678,6 +690,7 @@ def show_calibration_overlay(
     capture_region: DialogRegion | None = None,
     story_region: DialogRegion | None = None,
     discover_text_layouts: bool = True,
+    anecdotes: bool = False,
     story_recognizer: StoryAreaRecognizer | None = None,
     draft: bool = False,
     recognizer: Callable[[Image.Image], OCRResult] = recognize_dialog_image_result,
@@ -694,6 +707,7 @@ def show_calibration_overlay(
         capture_region=capture_region,
         story_region=story_region,
         discover_text_layouts=discover_text_layouts,
+        anecdotes=anecdotes,
         story_recognizer=story_recognizer,
         draft=draft,
         language=language,

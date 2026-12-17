@@ -35,10 +35,7 @@ class ReadingAreas:
         scene, inner = self.scene, self.dialogue
         if not scene or scene.contains(inner):
             return self
-        left, top = min(scene.left, inner.left), min(scene.top, inner.top)
-        right = max(scene.left + scene.width, inner.left + inner.width)
-        bottom = max(scene.top + scene.height, inner.top + inner.height)
-        return replace(self, scene=DialogRegion(left, top, right - left, bottom - top))
+        return replace(self, scene=scene.enclosing(inner))
 
 
 class _AreaMap(QWidget):
@@ -111,7 +108,12 @@ class ReadingAreasSummary(QWidget):
         )
 
     def update_areas(
-        self, dialogue: DialogRegion | None, scene: DialogRegion | None, enabled: bool
+        self,
+        dialogue: DialogRegion | None,
+        scene: DialogRegion | None,
+        enabled: bool,
+        *,
+        anecdotes: bool = False,
     ) -> None:
         both = enabled and scene is not None
         self.diagram.areas = ReadingAreas(dialogue, scene, both) if dialogue else None
@@ -125,11 +127,17 @@ class ReadingAreasSummary(QWidget):
             self.hint.setText("Show a line in the game to select the dialogue box.")
         elif both:
             self.status.setText("Dialogue and scene text")
-            self.hint.setText("Scene text is read when the dialogue box is empty.")
+            self.hint.setText(
+                "Reading detects anecdote pages automatically."
+                if anecdotes
+                else "Scene text is read when the dialogue box is empty."
+            )
         else:
             self.status.setText("Dialogue only")
             self.hint.setText(
-                "Add a scene area to read captions outside the dialogue box."
+                "Enable scene text to read anecdotes."
+                if anecdotes
+                else "Add a scene area to read captions outside the dialogue box."
                 if scene is None
                 else "Your scene area is saved for later."
             )

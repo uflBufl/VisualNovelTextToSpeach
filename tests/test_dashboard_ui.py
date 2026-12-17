@@ -887,18 +887,60 @@ class ControlDashboardTest(unittest.TestCase):
                 compact.hide()
         compact.close()
 
-    def test_auto_advance_control_shows_key_and_capture_policy(self):
-        dashboard = ControlDashboard(
-            AppSettings(
-                capture_mode="window",
-                auto_advance_enabled=True,
-                auto_advance_key="right",
+    def test_open_document_temporarily_replaces_the_line_on_the_dashboard(self):
+        dashboard = ControlDashboard(AppSettings())
+        self.addCleanup(dashboard.close)
+        dashboard.set_dialogue("Ada", "Look here.")
+        initial_height = dashboard.dialogue.maximumHeight()
+        dashboard.set_runtime_controls(
+            RuntimeControlState(
+                ready=True,
+                live=True,
+                anecdote_active=True,
+                document_title="Letter",
+                speaking=True,
+                speaking_character="Narrator",
+                speaking_text="Dear Ada,\nHello!",
             )
         )
+        self.assertEqual(dashboard.reading_state.text(), "Reading document")
+        self.assertEqual(dashboard.speaker.text(), "Narrator")
+        self.assertEqual(dashboard.dialogue.toPlainText(), "Dear Ada,\nHello!")
+        self.assertGreater(dashboard.dialogue.maximumHeight(), initial_height)
+        dashboard.set_runtime_controls(
+            RuntimeControlState(
+                ready=True,
+                live=True,
+                anecdote_active=True,
+                reading_notice="Choose a route.",
+            )
+        )
+        self.assertEqual(dashboard.reading_state.text(), "Waiting for you")
+        self.assertEqual(dashboard.speaker.text(), "Ada")
+        self.assertEqual(dashboard.dialogue.toPlainText(), "Look here.")
+        self.assertEqual(dashboard.dialogue.maximumHeight(), initial_height)
+
+    def test_auto_advance_control_shows_key_and_capture_policy(self):
+        with patch(
+            "vntts.reading.auto_advance_policy.get_macos_permission_status",
+            return_value={"accessibility": True},
+        ):
+            dashboard = ControlDashboard(
+                AppSettings(
+                    capture_mode="window",
+                    game_window_title="Game",
+                    auto_advance_enabled=True,
+                    auto_advance_key="right",
+                )
+            )
         requested = []
         dashboard.auto_advance_requested.connect(requested.append)
         self.assertEqual(
-            dashboard.auto_advance_check.text(), "Press Right arrow after speech"
+            dashboard.auto_advance_check.text(), "Auto advance after speech"
+        )
+        self.assertIn("presses Right arrow", dashboard.auto_advance_check.toolTip())
+        self.assertIn(
+            "clicks the current text once", dashboard.auto_advance_check.toolTip()
         )
         self.assertTrue(dashboard.auto_advance_check.isChecked())
         dashboard.auto_advance_check.setChecked(False)

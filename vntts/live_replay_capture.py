@@ -910,6 +910,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         allowed_region=story_region,
                         covered_region=frame.capture_region,
                         dialogue_region=frame.dialogue_text_region,
+                        detect_anecdotes=settings.detect_anecdotes,
                     ),
                     settings.ocr_minimum_confidence,
                 )

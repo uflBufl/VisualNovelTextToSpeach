@@ -2,6 +2,8 @@
 
 from vntts.macos import get_macos_permission_status
 
+AUTO_ADVANCE_LABEL = "Auto advance after speech"
+
 auto_advance_key_labels = {
     "space": "Space",
     "enter": "Enter",
@@ -10,15 +12,13 @@ auto_advance_key_labels = {
 }
 
 
-def auto_advance_label(key: str) -> str:
-    return f"Press {auto_advance_key_labels.get(key, key)} after speech"
-
-
 def auto_advance_next_step(*, window_selected: bool) -> str:
     if not window_selected:
-        return "Select the game window to send keys after speech."
+        return "Select the game window to enable auto advance."
     if get_macos_permission_status()["accessibility"] is False:
-        return "Grant Accessibility permission in System Settings to send keys to the game."
+        return (
+            "Grant Accessibility permission in System Settings to enable auto advance."
+        )
     return ""
 
 
@@ -27,7 +27,12 @@ def auto_advance_allowed(capture_mode: str, sequence_mode: str) -> bool:
 
 
 def auto_advance_control_state(
-    capture_mode: str, sequence_mode: str, checked: bool
+    capture_mode: str,
+    sequence_mode: str,
+    checked: bool,
+    *,
+    key: str | None = None,
+    detect_anecdotes: bool = True,
 ) -> tuple[bool, bool, str]:
     allowed = auto_advance_allowed(capture_mode, sequence_mode)
     if capture_mode != "window":
@@ -38,9 +43,16 @@ def auto_advance_control_state(
             "manual recovery mode."
         )
     else:
+        key_label = (
+            auto_advance_key_labels.get(key, key) if key else "the configured key"
+        )
+        action = f"After speech, auto advance presses {key_label} for regular dialogue"
+        if detect_anecdotes:
+            action += " or clicks the current text once in Reverse: 1999 anecdotes"
         tooltip = (
-            "Auto advance can retry once if the same full line stays visible "
-            "and the game keeps focus."
+            f"{action}. "
+            "A key press can retry once if the same full line stays visible and "
+            "the game keeps focus. Make choices and interact with objects in the game."
         )
     if not allowed:
         tooltip = (

@@ -1983,7 +1983,7 @@ class OnboardingWizardTest(unittest.TestCase):
         )
         self.assertTrue(page.auto_advance.isVisibleTo(wizard))
         self.assertTrue(page.auto_advance.isChecked())
-        self.assertEqual(page.auto_advance.text(), "Press Space after speech")
+        self.assertEqual(page.auto_advance.text(), "Auto advance after speech")
         self.assertIn("Select the game window", page.auto_advance_reason.text())
 
         permission_status = {"accessibility": False}

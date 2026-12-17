@@ -110,6 +110,10 @@ def capture_target_identity(
     )
 
 
+def is_reverse1999_window(mode: str, title: str | None) -> bool:
+    return capture_target_identity(mode, title) == ("window", "reverse: 1999")
+
+
 def reconcile_capture_target(
     original: "AppSettings", candidate: "AppSettings"
 ) -> tuple["AppSettings", bool]:
@@ -204,6 +208,7 @@ class AppSettingsChanges(TypedDict, total=False):
     live_idle_flush_ms: int
     live_min_chunk_characters: int
     auto_advance_enabled: bool
+    speak_anecdote_hints: bool
     speaker_announcement_mode: str
     announce_speaker_changes: bool
     auto_advance_key: str
@@ -211,6 +216,7 @@ class AppSettingsChanges(TypedDict, total=False):
     ocr_minimum_confidence: int
     ocr_language: str
     discover_text_layouts: bool
+    detect_anecdotes: bool
     speech_backend: str
     offline_speech_backend: str
     audio_source_policy: str
@@ -299,6 +305,7 @@ class AppSettings:
     live_idle_flush_ms: int = 400
     live_min_chunk_characters: int = 20
     auto_advance_enabled: bool = True
+    speak_anecdote_hints: bool = False
     speaker_announcement_mode: str = "narrator-fallback-roles"
     # Compatibility for callers and settings written before schema 24.
     announce_speaker_changes: bool = False
@@ -307,6 +314,7 @@ class AppSettings:
     ocr_minimum_confidence: int = 60
     ocr_language: str = "eng"
     discover_text_layouts: bool = True
+    detect_anecdotes: bool = True
     speech_backend: str = "pocket-tts"
     offline_speech_backend: str = ""
     audio_source_policy: str = default_audio_source_policy
@@ -457,9 +465,11 @@ class AppSettings:
             "keep_running_on_close",
             "compact_controls",
             "auto_advance_enabled",
+            "speak_anecdote_hints",
             "announce_speaker_changes",
             "force_live_narrator",
             "discover_text_layouts",
+            "detect_anecdotes",
         )
 
         for name in string_fields:
