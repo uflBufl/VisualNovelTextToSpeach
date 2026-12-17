@@ -155,6 +155,49 @@ class AnecdoteActionsTest(unittest.TestCase):
         self.reader.active_generation += 1
         self.assertEqual(match(detected), tracker.silent_event_id)
 
+    def test_pause_can_disambiguate_headings_only_against_clear_word_starts(self):
+        self.ambiguous_heading()
+        tracker = self.reader.reading_session.tracker
+        tracker.silent_event_id = None
+        self.controller.chapter_voice_preloader = ChapterVoicePreloader(
+            ChapterDialogue(
+                f"reverse1999:hero-story-plot:{key}",
+                str(key),
+                1,
+                "Narrator",
+                "At home.",
+                "digest",
+            )
+            for key in (10, 20)
+        )
+        rows = [
+            [10, 1, "location", "", "", "title", 0, ""],
+            [11, 1, "aside", "", "", "pause", 0, ""],
+            [20, 2, "location", "", "", "title", 0, ""],
+            [21, 2, "aside", "", "", "other", 0, ""],
+        ]
+        dots = TextLine(DialogRegion(0.35, 0.6, 0.02, 0.01), "...", 100)
+        detected = ScreenTextDetection((dots,), anecdote="ellipsis")
+        match = self.controller._silent_anecdote_reply
+        language = {"title": "At home.", "pause": "..."}
+        for other in ("...", "... wait", ""):
+            self.controller.anecdote_script = anecdote_script(
+                rows, dict(language, other=other)
+            )
+            self.assertIsNone(match(detected))
+        language["other"] = "Dawn breaks."
+        option = [22, 2, "options", "", "", "choice", 0, ""]
+        self.controller.anecdote_script = anecdote_script(
+            rows[:-1] + [option, rows[-1]], language
+        )
+        self.assertIsNone(match(detected))
+        self.controller.anecdote_script = anecdote_script(rows, language)
+        self.assertEqual(match(detected), "reverse1999:hero-story-plot:11")
+        self.assertIsNone(tracker.canonical_line_id)
+        self.assertIsNone(self.controller.chapter_voice_preloader.current_match)
+        self.reader.active_generation += 1
+        self.assertIsNone(match(detected))
+
     def test_confirmation_of_an_ending_stays_on_its_own_route(self):
         script = anecdote_script(
             [

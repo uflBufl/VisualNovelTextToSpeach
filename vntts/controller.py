@@ -2359,6 +2359,25 @@ class AppController:
             layout_detection_ms=(monotonic() - started) * 1000,
         )
 
+    def _shared_heading_pause(
+        self, script: AnecdoteScript, completed: SpeechChunk
+    ) -> tuple[str, str] | None:
+        # A shared heading alone doesn't identify a chapter. Once the dots
+        # are visible, rule out only alternatives known to start with a word.
+        with self.story_cursor_lock:
+            matching = self.chapter_voice_preloader.matching_snapshot()
+        candidates = matching.equivalent_speech_candidates(
+            completed.character, completed.text
+        )
+        remaining = [
+            row.line_id
+            for row in candidates
+            if row.line_id not in script.word_after_heading
+        ]
+        if len(candidates) > 1 and len(remaining) == 1:
+            return script.ellipsis_after.get(remaining[0] or "")
+        return None
+
     def _silent_anecdote_reply(self, detection: ScreenTextDetection) -> str | None:
         # The speech index omits punctuation-only replies. A prefix like
         # "..." is not proof of completion without the preceding plot entry.
@@ -2385,12 +2404,21 @@ class AppController:
         else:
             return None
         with reader.state_lock:
-            session = reader.reading_session
             completed = reader.last_completed_chunk
-            if session is None or session.layout_id != "anecdote" or completed is None:
-                return None
-            expected = events.get(completed.line_id or "")
-            if expected is None or expected[1] != key:
+        if completed is None:
+            return None
+        expected = events.get(completed.line_id or "")
+        if completed.line_id is None and detection.anecdote == "ellipsis":
+            expected = self._shared_heading_pause(script, completed)
+        if expected is None or expected[1] != key:
+            return None
+        with reader.state_lock:
+            session = reader.reading_session
+            if (
+                session is None
+                or session.layout_id != "anecdote"
+                or reader.last_completed_chunk is not completed
+            ):
                 return None
             if session.tracker.silent_event_id == expected[0] or (
                 completed.generation == reader.active_generation

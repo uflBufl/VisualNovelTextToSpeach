@@ -25,6 +25,7 @@ class AnecdoteScript:
     hints: dict[str, str] = field(default_factory=dict)
     silent_after: dict[str, tuple[str, str]] = field(default_factory=dict)
     ellipsis_after: dict[str, tuple[str, str]] = field(default_factory=dict)
+    word_after_heading: set[str] = field(default_factory=set)
     confirmation_after: dict[str, tuple[str, str]] = field(default_factory=dict)
     documents_after: dict[str, tuple[AnecdoteDocument, ...]] = field(
         default_factory=dict
@@ -62,6 +63,7 @@ def anecdote_script(
     # The speech index omits control rows. Plot IDs are not monotone, so
     # associate each action with the preceding entry in *script* order.
     previous: dict[str, str] = {}
+    headings: set[str] = set()
     ending_confirmation: dict[str, tuple[str, str]] = {}
     script = AnecdoteScript()
     hints = script.hints
@@ -74,6 +76,18 @@ def anecdote_script(
         current = f"{ANECDOTE_LINE_PREFIX}{plot}"
         if kind in ("dialog", "aside", "location"):
             text = re.sub(r"<[^>]+>", "", language.get(str(row[5]), ""))
+            if kind == "location":
+                headings.add(current)
+            # Only an unambiguous word start rules out an ellipsis. Another
+            # chapter may begin with a prompt or a slowly typed "... wait".
+            if (
+                line_id
+                and line_id in headings
+                and line_id not in hints
+                and kind == "aside"
+                and text.lstrip()[:1].isalnum()
+            ):
+                script.word_after_heading.add(line_id)
             if line_id and line_id not in hints and is_symbol_only_text(text):
                 key = symbol_text_key(text)
                 if kind == "aside" and key == "...":
