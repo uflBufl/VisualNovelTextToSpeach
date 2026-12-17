@@ -23,11 +23,13 @@ class ReadingAreas:
     scene: DialogRegion | None
     enabled: bool
 
-    def with_scene_enabled(self, enabled: bool) -> "ReadingAreas":
+    def with_scene_enabled(
+        self, enabled: bool, suggested_scene: DialogRegion | None = None
+    ) -> "ReadingAreas":
         if not enabled:
             return replace(self, enabled=False)
         # Suggest a scene below common menu bars, including top-aligned dialogue.
-        scene = self.scene or DialogRegion(0.04, 0.15, 0.92, 0.80)
+        scene = self.scene or suggested_scene or DialogRegion(0.04, 0.15, 0.92, 0.80)
         return ReadingAreas(self.dialogue, scene, True).fit_scene_to_dialogue()
 
     def fit_scene_to_dialogue(self) -> "ReadingAreas":

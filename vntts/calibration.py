@@ -267,14 +267,16 @@ class DialogRegionOverlay(QDialog):
         self._debounce.timeout.connect(self._preview_dialogue)
         self.capture_preview: QDialog | None = None
 
-        if anecdotes and story_region is None and discover_text_layouts:
-            story_region = anecdote_scene_region
         areas = ReadingAreas(
             capture_region or default_dialog_region,
             story_region,
-            discover_text_layouts and story_region is not None,
+            discover_text_layouts and (story_region is not None or anecdotes),
         )
-        self.canvas = ReadingAreaCanvas(background, areas)
+        self.canvas = ReadingAreaCanvas(
+            background,
+            areas,
+            suggested_scene=anecdote_scene_region if anecdotes else None,
+        )
         self.canvas.setMinimumSize(250, 154)
         self.scene_toggle = QCheckBox(
             "Read scene text and anecdotes" if anecdotes else "Also read scene text"

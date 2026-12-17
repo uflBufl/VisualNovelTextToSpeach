@@ -76,10 +76,13 @@ class ReadingAreaCanvas(QWidget):
         background: Image.Image,
         areas: ReadingAreas,
         parent: QWidget | None = None,
+        *,
+        suggested_scene: DialogRegion | None = None,
     ) -> None:
         super().__init__(parent)
         self._image = pixmap_from_pil(background)
-        self.areas = areas.with_scene_enabled(areas.enabled)
+        self._suggested_scene = suggested_scene
+        self.areas = areas.with_scene_enabled(areas.enabled, suggested_scene)
         self.active_scene = areas.enabled
         self._history: list[tuple[ReadingAreas, bool]] = []
         self._editing = False
@@ -135,7 +138,9 @@ class ReadingAreaCanvas(QWidget):
 
     def set_scene_enabled(self, enabled: bool) -> None:
         self._finish()
-        self._change(self.areas.with_scene_enabled(enabled), enabled)
+        self._change(
+            self.areas.with_scene_enabled(enabled, self._suggested_scene), enabled
+        )
         self._finish()
 
     def _region(self, scene: bool) -> DialogRegion:

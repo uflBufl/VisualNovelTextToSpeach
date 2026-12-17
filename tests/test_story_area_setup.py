@@ -16,6 +16,7 @@ from vntts.calibration import DialogRegionOverlay  # noqa: E402
 from vntts.durable_settings import DurableSettingsMixin  # noqa: E402
 from vntts.ocr.regions import (
     DialogRegion,
+    anecdote_scene_region,
     get_story_region,
     save_dialog_region,
     save_story_region,
@@ -162,6 +163,25 @@ class StoryAreaSetupTest(unittest.TestCase):
         overlay.scene_toggle.click()
         overlay.save_button.click()
         self.assertFalse(wizard.draft_settings.discover_text_layouts)
+
+    def test_enabling_anecdotes_suggests_full_column_only_for_a_new_scene(self):
+        for saved in (None, self.story):
+            with self.subTest(saved=saved):
+                overlay = self._show_editor(
+                    None,
+                    background=Image.new("RGB", (640, 480)),
+                    capture_region=self.dialogue,
+                    story_region=saved,
+                    discover_text_layouts=False,
+                    anecdotes=True,
+                )
+                self.addCleanup(overlay.reject)
+                self.assertFalse(overlay.scene_toggle.isChecked())
+                self.assertEqual(overlay.canvas.areas.scene, saved)
+                overlay.scene_toggle.click()
+                self.assertEqual(
+                    overlay.canvas.areas.scene, saved or anecdote_scene_region
+                )
 
     def test_dialogue_only_tries_the_line_without_changing_permissions(self):
         wizard = self.wizard()
