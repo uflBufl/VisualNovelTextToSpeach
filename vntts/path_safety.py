@@ -120,12 +120,66 @@ def contained_path(
 ) -> Path:
     """Resolve a relative path and require it to stay inside its canonical root."""
     root = Path(root).resolve()
-    path = (root / relative).resolve()
+    return _resolve_within(root, root / relative, label, error_type)
+
+
+def _resolve_within(
+    root: Path, candidate: Path, label: str, error_type: type[Exception]
+) -> Path:
+    path = candidate.resolve()
     try:
         path.relative_to(root)
     except ValueError as error:
         raise error_type(f"{label} leaves its owning directory") from error
     return path
+
+
+# Where supported, a search-only open checks the entire directory chain for
+# links in the kernel without opening the recording or requiring read access.
+_DIRECTORY_SEARCH = getattr(os, "O_SEARCH", 0)
+_NOFOLLOW_ANY = getattr(os, "O_NOFOLLOW_ANY", 0)
+
+
+class ContainedPaths:
+    """Resolve siblings in one tree during a single copy or verification pass."""
+
+    def __init__(self, root: Path, *, error_type: type[Exception] = ValueError) -> None:
+        self.root = root
+        self.canonical_root = root.resolve()
+        self._error_type = error_type
+        self._parents: dict[Path, tuple[str, ...]] = {}
+
+    def _plain_directory(self, parent: Path) -> bool:
+        if _DIRECTORY_SEARCH and _NOFOLLOW_ANY:
+            try:
+                fd = os.open(parent, _DIRECTORY_SEARCH | _NOFOLLOW_ANY)
+            except OSError:
+                return False
+            os.close(fd)
+            return True
+        # Reuse the names, never the link targets. Include ancestors of the
+        # workspace itself since any component can change between siblings.
+        chain = self._parents.get(parent)
+        if chain is None:
+            chain = self._parents[parent] = tuple(
+                str(part) for part in (*reversed(parent.parents), parent) if part.name
+            )
+        return not any(map(os.path.islink, chain))
+
+    def resolve(self, relative: Path, label: str) -> Path:
+        # Keep native resolution for reparse points, aliases and non-relative
+        # inputs. Only the spelling of ordinary POSIX parent paths is reusable.
+        candidate = self.root / relative
+        if (
+            os.name == "posix"
+            and self.root == self.canonical_root
+            and not relative.is_absolute()
+            and ".." not in relative.parts
+            and self._plain_directory(candidate.parent)
+            and not candidate.is_symlink()
+        ):
+            return candidate
+        return _resolve_within(self.canonical_root, candidate, label, self._error_type)
 
 
 def contained_no_replace_destination(
@@ -179,6 +233,7 @@ def contained_regular_file(
 
 
 __all__ = [
+    "ContainedPaths",
     "contained_no_replace_destination",
     "contained_path",
     "contained_regular_file",

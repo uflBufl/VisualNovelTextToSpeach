@@ -10,6 +10,7 @@ from pathlib import Path
 from vntts.document_identity import is_lowercase_sha256, is_sha256, sha256_file
 from vntts.json_types import decode_json
 from vntts.path_safety import (
+    ContainedPaths,
     contained_path,
     contained_regular_file,
     read_regular_bytes,
@@ -119,6 +120,7 @@ def copy_workspace_tree_snapshot(
     if source.is_symlink() or not source.is_dir():
         raise error_type("Outcome merge immutable input tree is invalid")
     target.mkdir(parents=True)
+    paths = ContainedPaths(target, error_type=error_type)
     for path in sorted(source.rglob("*")):
         if path.is_symlink():
             raise error_type("Outcome merge immutable input tree contains a symlink")
@@ -133,12 +135,7 @@ def copy_workspace_tree_snapshot(
             error_type=error_type,
         )
         digest = hashlib.sha256(payload).hexdigest()
-        destination = contained_path(
-            target,
-            relative,
-            "Outcome merge immutable input",
-            error_type=error_type,
-        )
+        destination = paths.resolve(relative, "Outcome merge immutable input")
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(payload)
         snapshots.append((path, digest))
@@ -155,6 +152,7 @@ class StagedWavs:
         error_type: type[Exception],
     ) -> None:
         self.output = Path(output)
+        self._targets = ContainedPaths(self.output, error_type=error_type)
         self.snapshots = snapshots
         self.error_type = error_type
         self._owners: dict[Path, tuple[str, set[str]]] = {}
@@ -280,9 +278,7 @@ class StagedWavs:
             contained_path(self.output, old, label, error_type=self.error_type).unlink()
 
     def _write(self, relative: Path, payload: bytes, label: str) -> None:
-        target = contained_path(
-            self.output, relative, label, error_type=self.error_type
-        )
+        target = self._targets.resolve(relative, label)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(payload)
 

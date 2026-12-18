@@ -714,7 +714,7 @@ def _validate_state_item(
             locations.output,
             queue_item,
             validate_files=validate_files,
-            locations=None if validate_files else locations,
+            locations=locations,
         )
     _validate_failure_repair_record(result, queue_id, queue_item)
     _validate_seed_application(result, queue_id)

@@ -48,6 +48,7 @@ from vntts.document_identity import canonical_document_sha256, sha256_file
 from vntts.generation_database import read_snapshot, snapshot_file
 from vntts.json_types import decode_json, has_schema_version
 from vntts.path_safety import (
+    ContainedPaths,
     copy_regular_file,
     open_regular_text,
     read_regular_bytes,
@@ -1126,13 +1127,14 @@ def _validate_existing_artifacts(
         raise LegacyAuthoringImportError(
             f"Existing import artifact inventory is incomplete: {manifest_path}"
         )
+    paths = ContainedPaths(destination, error_type=LegacyAuthoringImportError)
     for artifact in artifacts:
         if not isinstance(artifact, dict):
             raise LegacyAuthoringImportError(
                 f"Existing import manifest is malformed: {manifest_path}"
             )
         relative = _safe_relative(artifact.get("path"), "imported artifact path")
-        path = _within(destination, relative, "imported artifact path")
+        path = paths.resolve(relative, "imported artifact path")
         if not path.is_file() or sha256_file(path) != artifact.get("sha256"):
             raise LegacyAuthoringImportError(
                 f"Existing imported artifact is missing or modified: {path}. No files were overwritten."
@@ -1240,18 +1242,6 @@ def _safe_relative(value: object, label: str) -> Path:
             f"{label} must stay within its owning directory"
         )
     return Path(*path.parts)
-
-
-def _within(root: str | Path, relative: Path, label: str) -> Path:
-    root = Path(root).resolve()
-    path = (root / relative).resolve()
-    try:
-        path.relative_to(root)
-    except ValueError as error:
-        raise LegacyAuthoringImportError(
-            f"{label} leaves its owning directory"
-        ) from error
-    return path
 
 
 def _load_json(path: str | Path, description: str) -> JsonDocument:

@@ -186,6 +186,7 @@ from vntts.authoring.workspace_voice_runtime import (
 from vntts.document_identity import canonical_document_sha256, file_sha256, sha256_file
 from vntts.json_types import is_json_object as _is_json_document
 from vntts.path_safety import (
+    ContainedPaths,
     contained_no_replace_destination,
     copy_regular_file,
     read_regular_bytes,
@@ -202,7 +203,6 @@ _IMPORT_ID_PATTERN = re.compile(r"legacy-[0-9a-f]{24}")
 
 WorkspaceSnapshot: TypeAlias = tuple[Path, str]
 SelectedSource: TypeAlias = tuple[Path, str, str]
-ArtifactRecord: TypeAlias = JsonDocument
 GenerationStateItems: TypeAlias = dict[str, JsonDocument]
 GenerationControls: TypeAlias = dict[str, tuple[Path, str]]
 
@@ -237,17 +237,22 @@ def default_workspaces_root() -> Path:
 
 
 @dataclass(frozen=True)
+class _ImportArtifact:
+    path: Path
+    sha256: str
+
+
+@dataclass(frozen=True)
 class _ResumeSource:
     directory: Path
     manifest: JsonDocument
-    import_path: Path
     import_sha256: str
     import_payload: bytes
     import_id: str
     source_fingerprint: str
-    queue_artifact: ArtifactRecord
-    state_artifact: ArtifactRecord
-    copied: tuple[ArtifactRecord, ...]
+    queue_artifact: _ImportArtifact
+    state_artifact: _ImportArtifact
+    copied: tuple[_ImportArtifact, ...]
 
 
 def create_resume_workspace(
@@ -295,11 +300,22 @@ def create_resume_workspace(
         )
 
 
+def _resume_input_paths(directory: Path, label: str) -> ContainedPaths:
+    # Each pass starts from the original canonical directory. A new symlink
+    # must not silently establish a different root for the publication check.
+    paths = ContainedPaths(directory, error_type=AuthoringWorkbenchError)
+    if paths.canonical_root != directory:
+        raise AuthoringWorkbenchError(
+            f"{label} directory changed while workspace was being created"
+        )
+    return paths
+
+
 def _load_resume_source(import_directory: str | Path) -> _ResumeSource:
     source = Path(import_directory).expanduser().resolve()
-    import_path = source / "import.json"
+    paths = _resume_input_paths(source, "Immutable import")
     manifest, import_sha256, import_payload = _load_json_snapshot(
-        import_path, "legacy import"
+        paths.resolve(Path("import.json"), "Import manifest"), "legacy import"
     )
     schema_version = manifest.get("schema_version")
     if (
@@ -323,15 +339,15 @@ def _load_resume_source(import_directory: str | Path) -> _ResumeSource:
         source_document.get("source_fingerprint"),
         "Legacy source fingerprint",
     )
-    artifacts = _validated_import_inventory(source, manifest)
+    artifacts = _validated_import_inventory(paths, manifest)
     queue_artifact = next(
-        (item for item in artifacts if item["path"] == "queue.jsonl"), None
+        (item for item in artifacts if item.path.as_posix() == "queue.jsonl"), None
     )
     state_artifact = next(
         (
             item
             for item in artifacts
-            if item["path"] == "generated-audio/generation-state.sqlite3"
+            if item.path.as_posix() == "generated-audio/generation-state.sqlite3"
         ),
         None,
     )
@@ -342,7 +358,6 @@ def _load_resume_source(import_directory: str | Path) -> _ResumeSource:
     return _ResumeSource(
         source,
         manifest,
-        import_path,
         import_sha256,
         import_payload,
         import_id,
@@ -361,11 +376,13 @@ def _copy_resume_seed_inputs(staging: Path, source: _ResumeSource) -> dict[str, 
     import_snapshot.write_bytes(source.import_payload)
     if sha256_file(import_snapshot) != source.import_sha256:
         raise AuthoringWorkbenchError("Unable to preserve exact import manifest")
+    paths = _resume_input_paths(source.directory, "Immutable import")
+    generated_manifest = Path("generated-audio/manifest.json")
     for item in source.copied:
-        relative = _safe_relative(item["path"], "Imported artifact path")
-        if relative == Path("generated-audio/manifest.json"):
+        relative = item.path
+        if relative == generated_manifest:
             continue
-        source_path = _within(source.directory, relative, "Imported artifact")
+        source_path = paths.resolve(relative, "Imported artifact")
         if not source_path.is_file():
             raise AuthoringWorkbenchError(
                 f"Imported artifact is missing or changed: {relative}"
@@ -374,13 +391,11 @@ def _copy_resume_seed_inputs(staging: Path, source: _ResumeSource) -> dict[str, 
         target.parent.mkdir(parents=True, exist_ok=True)
         copy_regular_file(source_path, target, preserve_metadata=True)
         if relative.suffix.lower() == ".wav":
-            recordings[relative.relative_to("generated-audio").as_posix()] = cast(
-                str, item["sha256"]
-            )
+            recordings[relative.relative_to("generated-audio").as_posix()] = item.sha256
         elif (
             relative.as_posix()
             not in {"queue.jsonl", "generated-audio/generation-state.sqlite3"}
-            and sha256_file(target) != item["sha256"]
+            and sha256_file(target) != item.sha256
         ):
             raise AuthoringWorkbenchError(
                 f"Imported artifact changed during workspace copy: {relative}"
@@ -399,12 +414,12 @@ def _resume_queue_inputs(
         queue_extension = _install_extended_generation_queue(
             staging,
             selected_queue_source,
-            imported_queue_sha256=source.queue_artifact["sha256"],
+            imported_queue_sha256=source.queue_artifact.sha256,
         )
     digest = (
         queue_extension["queue_sha256"]
         if queue_extension is not None
-        else source.queue_artifact["sha256"]
+        else source.queue_artifact.sha256
     )
     try:
         queue, queue_sha256 = load_stable_generation_queue(
@@ -658,7 +673,7 @@ def _resume_identity_and_document(
         "seed_inventory": [
             {"path": "provenance/import.json", "sha256": source.import_sha256},
             *(
-                {"path": item["path"], "sha256": item["sha256"]}
+                {"path": item.path.as_posix(), "sha256": item.sha256}
                 for item in source.copied
             ),
         ],
@@ -978,9 +993,7 @@ def _stage_resume_workspace(
     )
     atomic_write_json(staging / "workspace.json", workspace, sort_keys=True)
     _validate_workspace_failure_reference_binding(staging, workspace)
-    _verify_import_sources(
-        source.directory, source.copied, source.import_path, source.import_sha256
-    )
+    _verify_import_sources(source)
     _verify_selected_sources(
         (
             *selected_sources,
@@ -1572,12 +1585,10 @@ def _audio_event_workspace_document(
 
 
 def _preserve_seed_generation_state(
-    staging: Path, state_artifact: ArtifactRecord
+    staging: Path, state_artifact: _ImportArtifact
 ) -> JsonDocument:
     source = staging / "generated-audio" / "generation-state.sqlite3"
-    expected = _require_sha256(
-        state_artifact.get("sha256"), "Imported generation state SHA-256"
-    )
+    expected = state_artifact.sha256
     payload = _read_bound_bytes(source, expected, "Imported generation state")
     relative = Path("provenance/seed-generation-state.sqlite3")
     target = staging / relative
@@ -2253,6 +2264,7 @@ def _publish_carry_forward_staging(
         validate_generation_publication(target_state_path, committed)
     except BulkGenerationError as error:
         raise AuthoringWorkbenchError(str(error)) from error
+    paths = _resume_input_paths(source.output, "Carry-forward source")
     if (
         generation_state_sha256(source.state_path, error_type=AuthoringWorkbenchError)
         != source.state_sha256
@@ -2261,7 +2273,10 @@ def _publish_carry_forward_staging(
             "Carry-forward source state changed before workspace publication"
         )
     for path, digest in snapshots:
-        if not path.is_file() or file_sha256(path, error_type=OSError) != digest:
+        audio = paths.resolve(
+            path.relative_to(source.output), "Carry-forward source WAV"
+        )
+        if not audio.is_file() or file_sha256(audio, error_type=OSError) != digest:
             raise AuthoringWorkbenchError(
                 "Carry-forward source WAV changed before workspace publication"
             )
@@ -2648,13 +2663,13 @@ def _read_file_bytes(path: str | Path, label: str) -> bytes:
 
 
 def _validated_import_inventory(
-    source: Path, manifest: JsonDocument
-) -> tuple[ArtifactRecord, ...]:
+    paths: ContainedPaths, manifest: JsonDocument
+) -> tuple[_ImportArtifact, ...]:
     """Check the inventory and return just the entries bound to the workspace."""
     values = manifest.get("artifacts")
     if not isinstance(values, list) or not values:
         raise AuthoringWorkbenchError("Legacy import artifact inventory is missing")
-    inventory: list[ArtifactRecord] = []
+    inventory: list[_ImportArtifact] = []
     seen: set[str] = set()
     for value in values:
         if not isinstance(value, dict):
@@ -2668,12 +2683,12 @@ def _validated_import_inventory(
             raise AuthoringWorkbenchError("Legacy import has duplicate artifact paths")
         seen.add(name)
         if name == "queue.jsonl" or name.startswith("generated-audio/"):
-            inventory.append({"path": name, "sha256": digest})
+            inventory.append(_ImportArtifact(relative, digest))
             # Copied artifacts are verified on the private staged files and
             # independently checked at the source immediately before publication.
             if name != "generated-audio/manifest.json":
                 continue
-        path = _within(source, relative, "Imported artifact")
+        path = paths.resolve(relative, "Imported artifact")
         if not path.is_file() or sha256_file(path) != digest:
             raise AuthoringWorkbenchError(
                 f"Imported artifact is missing or changed: {relative}"
@@ -2865,23 +2880,16 @@ def _workspace_missing_voice_policy(workspace: WorkspaceDocument) -> MissingVoic
 
 
 @publication_errors(AuthoringWorkbenchError)
-def _verify_import_sources(
-    source: Path,
-    copied: Iterable[ArtifactRecord],
-    import_path: Path,
-    import_sha256: str,
-) -> None:
-    if not import_path.is_file() or sha256_file(import_path) != import_sha256:
+def _verify_import_sources(source: _ResumeSource) -> None:
+    paths = _resume_input_paths(source.directory, "Immutable import")
+    import_path = paths.resolve(Path("import.json"), "Import manifest")
+    if not import_path.is_file() or sha256_file(import_path) != source.import_sha256:
         raise AuthoringWorkbenchError(
             "Immutable import manifest changed while workspace was being created"
         )
-    for item in copied:
-        path = _within(
-            source,
-            _safe_relative(item["path"], "Imported artifact"),
-            "Imported artifact",
-        )
-        if not path.is_file() or sha256_file(path) != item["sha256"]:
+    for item in source.copied:
+        path = paths.resolve(item.path, "Imported artifact")
+        if not path.is_file() or sha256_file(path) != item.sha256:
             raise AuthoringWorkbenchError(
                 "Immutable import changed while workspace was being created"
             )

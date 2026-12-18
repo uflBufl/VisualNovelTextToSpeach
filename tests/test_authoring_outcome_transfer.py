@@ -289,6 +289,32 @@ class ResumeTransferTest(unittest.TestCase):
                 self.assertEqual(list(self.destination.iterdir()), [])
                 audio.write_bytes(before)
 
+    def test_redirecting_import_or_source_to_identical_wavs_blocks_publication(self):
+        validate = creation.validate_generation_publication
+        targets = [(self.imported / "import.json", "leaves its owning")]
+        for directory in (self.imported, self.source):
+            audio = _database(directory).parent / self.selected["path"]
+            targets.append((audio, "leaves its owning"))
+            targets.append((audio.parent, "leaves its owning"))
+            targets.append((directory, "directory changed"))
+        for original, error in targets:
+            with self.subTest(original=original):
+                moved = self.root / "outside"
+
+                def redirect(path, state):
+                    validate(path, state)
+                    original.rename(moved)
+                    symlink_or_skip(original, moved, target_is_directory=moved.is_dir())
+
+                with (
+                    patch.object(creation, "validate_generation_publication", redirect),
+                    self.assertRaisesRegex(AuthoringWorkbenchError, error),
+                ):
+                    self.resume()
+                self.assertEqual(list(self.destination.iterdir()), [])
+                original.unlink()
+                moved.rename(original)
+
     def test_import_digest_and_database_both_bind_the_staged_recording(self):
         manifest = self.imported / "import.json"
         value = json.loads(manifest.read_text())

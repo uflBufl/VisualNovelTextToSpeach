@@ -24,7 +24,7 @@ from vntts.authoring.generation_state import (
 )
 from vntts.authoring.workspace_config import workspace_queue_sha256
 from vntts.authoring.workspace_foundation import StagedWavs
-from vntts.path_safety import contained_path, safe_relative_path
+from vntts.path_safety import ContainedPaths, safe_relative_path
 
 WorkspaceState = tuple[VoiceGenerationQueue, dict[str, object], bytes, str]
 WorkspaceStateCache = dict[tuple[str, object], WorkspaceState]
@@ -210,14 +210,15 @@ def audit_workspace_recordings(
         ):
             owners.setdefault(path, []).append((queue_id, item))
 
+    paths = ContainedPaths(source, error_type=BulkGenerationError)
     for path, rows in owners.items():
         _audit_workspace_wav(
-            source, path, rows, destinations, label, discarded_snapshots
+            paths, path, rows, destinations, label, discarded_snapshots
         )
 
 
 def _audit_workspace_wav(
-    source: Path,
+    paths: ContainedPaths,
     path: str,
     rows: Sequence[tuple[str, dict[str, object]]],
     destinations: Mapping[str, StagedWavs],
@@ -225,7 +226,7 @@ def _audit_workspace_wav(
     discarded_snapshots: MutableSequence[tuple[Path, str]] | None,
 ) -> None:
     relative = safe_relative_path(path, label, error_type=BulkGenerationError)
-    audio = contained_path(source, relative, label, error_type=BulkGenerationError)
+    audio = paths.resolve(relative, label)
     capture = capture_generated_wav(rows[0][0], audio)
     if (
         discarded_snapshots is not None
@@ -257,7 +258,7 @@ def _audit_workspace_wav(
     if snapshots is not None:
         # A merge still binds the original base even when its last owner
         # is replaced. Keep the publication check without writing the WAV.
-        snapshots.append((source / relative, capture.sha256))
+        snapshots.append((paths.root / relative, capture.sha256))
 
 
 def _state_cache_key(

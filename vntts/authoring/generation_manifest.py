@@ -5,7 +5,6 @@ from __future__ import annotations
 import copy
 import hashlib
 import io
-import os
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -40,7 +39,7 @@ from vntts.bounded_cache import BoundedCache
 from vntts.content_revision import SourceSignature, reusable_file_signature
 from vntts.document_identity import canonical_document_sha256, sha256_file
 from vntts.json_types import decode_json
-from vntts.path_safety import read_regular_bytes
+from vntts.path_safety import ContainedPaths, read_regular_bytes
 from vntts.voices import validate_voice_reference_paths
 
 
@@ -423,6 +422,7 @@ def _manifest_entries(
     validate_files: bool,
 ) -> list[dict[str, object]]:
     entries = []
+    locations = RecordingPaths(Path(output_directory)) if validate_files else None
     for queue_id, result in _generation_items(state).items():
         status = result.get("status"), result.get("review_status")
         if status not in statuses:
@@ -430,10 +430,8 @@ def _manifest_entries(
         relative = safe_generation_relative_path(
             result.get("path"), f"State item {queue_id!r} path"
         )
-        if validate_files:
-            audio = contained_generation_path(
-                output_directory, relative, "Generated WAV"
-            )
+        if locations is not None:
+            audio = locations.resolve(relative, "Generated WAV")
             quality = validate_success_file(queue_id, result, audio)
             sample_rate = quality.sample_rate
             sample_count = quality.sample_count
@@ -650,37 +648,23 @@ def safe_generation_relative_path(value: object, label: str) -> Path:
 
 
 def contained_generation_path(root: Path | str, relative: Path, label: str) -> Path:
-    root = Path(root).resolve()
-    candidate = (root / relative).resolve()
-    try:
-        candidate.relative_to(root)
-    except ValueError as error:
-        raise BulkGenerationError(
-            f"{label} must stay within generation output"
-        ) from error
-    return candidate
+    return RecordingPaths(Path(root)).resolve(relative, label)
 
 
 class RecordingPaths:
-    """Resolve each parent once within a single inspection of one output."""
+    """Keep containment errors specific to generation output."""
 
     def __init__(self, output: Path) -> None:
         self.output = output
-        self._parents: dict[Path, Path] = {}
+        self._paths = ContainedPaths(output)
 
     def resolve(self, relative: Path, label: str) -> Path:
-        # Windows paths can contain reparse points and drive-relative names.
-        if os.name == "nt" or relative.name == "..":
-            return contained_generation_path(self.output, relative, label)
-        parent = relative.parent
-        if parent not in self._parents:
-            self._parents[parent] = contained_generation_path(
-                self.output, parent, label
-            )
-        candidate = self._parents[parent] / relative.name
-        if candidate.is_symlink():
-            return contained_generation_path(self.output, relative, label)
-        return candidate
+        try:
+            return self._paths.resolve(relative, label)
+        except ValueError as error:
+            raise BulkGenerationError(
+                f"{label} must stay within generation output"
+            ) from error
 
 
 def _integer(value: object, label: str) -> int:

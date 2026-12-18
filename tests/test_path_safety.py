@@ -21,6 +21,7 @@ from vntts import (
     game_audio_decoder,
     game_content_importer,
     model_assets,
+    path_safety,
     support,
     versioned_json,
     voice_candidate_cache,
@@ -66,6 +67,65 @@ class PathBoundaryError(RuntimeError):
 
 
 class PathSafetyTest(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "POSIX sibling resolution")
+    def test_siblings_share_root_resolution_but_recheck_all_link_components(self):
+        for flags in {0, path_safety._NOFOLLOW_ANY}:
+            with (
+                self.subTest(flags=flags),
+                TemporaryDirectory() as directory,
+                patch.object(path_safety, "_NOFOLLOW_ANY", flags),
+            ):
+                base = Path(directory).resolve()
+                root = base / "library/story"
+                parent = root / "audio/voice"
+                parent.mkdir(parents=True)
+                first = parent / "first.wav"
+                second = parent / "second.wav"
+                first.touch()
+                second.touch()
+                paths = path_safety.ContainedPaths(root, error_type=PathBoundaryError)
+                with patch.object(
+                    Path, "resolve", side_effect=AssertionError("full walk")
+                ):
+                    for wav in (first, second):
+                        self.assertEqual(
+                            paths.resolve(wav.relative_to(root), "Audio"), wav
+                        )
+
+                relative = second.relative_to(root)
+                for part in (second, parent, parent.parent, root, root.parent):
+                    with self.subTest(part=part):
+                        outside = part.rename(base / "moved")
+                        symlink_or_skip(
+                            part, outside, target_is_directory=outside.is_dir()
+                        )
+                        with self.assertRaisesRegex(
+                            PathBoundaryError, "leaves its owning"
+                        ):
+                            paths.resolve(relative, "Audio")
+                        part.unlink()
+                        outside.rename(part)
+
+    def test_contained_paths_follow_only_current_in_tree_links(self):
+        with TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            root = base / "story"
+            voice = root / "voice"
+            voice.mkdir(parents=True)
+            alias = root / "alias"
+            symlink_or_skip(alias, voice, target_is_directory=True)
+            recording = root / "clip.wav"
+            recording.touch()
+            symlink_or_skip(voice / "take.wav", recording)
+            relative = Path("alias/take.wav")
+            paths = path_safety.ContainedPaths(root)
+            self.assertEqual(paths.resolve(relative, "Audio"), recording)
+            alias.unlink()
+            symlink_or_skip(alias, base, target_is_directory=True)
+            for value in (relative, Path("../outside"), base / "absolute"):
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    paths.resolve(value, "Audio")
+
     def test_no_replace_destination_rejects_symlink_leaves_without_changing_targets(
         self,
     ):
