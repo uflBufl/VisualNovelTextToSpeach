@@ -788,7 +788,12 @@ class OnboardingWizardTest(unittest.TestCase):
                         name,
                     )
                     getattr(page, name).setText(str(external))
+                page.voice_manifest.setText(str(managed))
                 self.assertTrue(page.validatePage())
+                page.game_pack.setText("~unknown-vntts-user/pack.json")
+                self.assertIn(
+                    page.game_pack, [widget for widget, _ in page.validation_errors()]
+                )
                 wizard.deleteLater()
 
                 wizard = OnboardingWizard(apply_game_pack(settings, str(managed)))

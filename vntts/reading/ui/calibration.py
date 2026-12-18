@@ -24,7 +24,8 @@ from vntts.reading.ui.areas import ReadingAreas
 from vntts.settings import is_reverse1999_window
 
 if TYPE_CHECKING:
-    from vntts.app import SettingsDialog, TrayApplication
+    from vntts.app import TrayApplication
+    from vntts.settings_ui.dialog import SettingsDialog
 
 _CHANGED = "The selected game changed. Edit the reading areas again."
 

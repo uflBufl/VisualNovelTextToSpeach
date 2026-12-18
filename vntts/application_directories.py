@@ -6,6 +6,7 @@ from pathlib import Path
 
 from platformdirs import user_config_path, user_data_path
 
+application_name = "Visual Novel Text to Speech"
 application_directory_name = "VisualNovelTextToSpeech"
 
 

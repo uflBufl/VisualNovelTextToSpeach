@@ -24,7 +24,7 @@ from vntts.path_safety import (
     safe_relative_path,
 )
 from vntts.reading.sequence.status import reason_from_extension
-from vntts.settings import AppSettings
+from vntts.settings import AppSettings, resolve_content_path
 from vntts.source_audio_semantics import (
     SourceAudioSemanticEvidenceError,
     load_source_audio_semantic_evidence,
@@ -82,10 +82,10 @@ class GamePackImport:
 
 def game_pack_component_paths(pack: str | Path | None) -> dict[str, Path]:
     """Read declared component paths for clearing bindings without preflighting assets."""
-    if not pack:
+    path = resolve_content_path(pack)
+    if path is None:
         return {}
     try:
-        path = Path(pack).expanduser().resolve()
         document = loads(read_regular_text(path, encoding="utf-8"))
         components = document.get("components") if isinstance(document, dict) else None
         if not isinstance(components, dict):

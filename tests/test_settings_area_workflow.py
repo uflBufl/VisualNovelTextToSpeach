@@ -12,7 +12,6 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from tests.pocket_model_fixtures import pocket_model_readiness  # noqa: E402
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
-from vntts.app import SettingsDialog  # noqa: E402
 from vntts.application_lifecycle import ApplicationLifecycle  # noqa: E402
 from vntts.calibration import show_calibration_overlay  # noqa: E402
 from vntts.capture.window import WindowGeometry, WindowInfo  # noqa: E402
@@ -22,6 +21,7 @@ from vntts.ocr.result import OCRResult  # noqa: E402
 from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
 from vntts.reading.ui.calibration import ReadingCalibration  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
+from vntts.settings_ui.dialog import SettingsDialog  # noqa: E402
 
 
 class WorkflowOwner(ConfigurationApplyMixin, QObject):
@@ -121,7 +121,7 @@ class SettingsAreaWorkflowTest(unittest.TestCase):
         mode = self.dialog.capture_mode
         mode.setCurrentIndex(mode.findData("window"))
         windows = [WindowInfo(1, "Game", 10), WindowInfo(2, "Game", 20)]
-        with patch("vntts.app.list_windows", return_value=windows):
+        with patch("vntts.settings_ui.dialog.list_windows", return_value=windows):
             self.dialog.refresh_windows()
         picker = self.dialog.game_window
         picker.setCurrentIndex(0)

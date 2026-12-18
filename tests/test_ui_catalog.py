@@ -541,6 +541,9 @@ class UiCatalogTest(unittest.TestCase):
                         assert dialog.focusWidget() is dialog.game_window
                         viewport = dialog.settings_scroll.viewport()
                         assert viewport.rect().contains(dialog.game_window.mapTo(viewport, dialog.game_window.rect().center()))
+                        assert dialog.settings_scroll.horizontalScrollBar().maximum() == 0
+                        refresh = dialog.refresh_windows_button
+                        assert refresh.mapTo(viewport, refresh.rect().topRight()).x() < viewport.width()
                         if state.endswith("-end"):
                             assert summary.verticalScrollBar().value() == summary.verticalScrollBar().maximum()
                         else:

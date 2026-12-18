@@ -10,12 +10,13 @@ from PySide6.QtCore import QCoreApplication, QEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog  # noqa: E402
 
 from tests.pocket_model_fixtures import pocket_model_readiness  # noqa: E402
-from vntts.app import SettingsDialog, TrayApplication  # noqa: E402
+from vntts.app import TrayApplication  # noqa: E402
 from vntts.configuration_apply import EDIT_READING_AREAS  # noqa: E402
 from vntts.ocr.regions import DialogRegion, save_dialog_region  # noqa: E402
 from vntts.profiles import GameProfileStore  # noqa: E402
 from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
+from vntts.settings_ui.dialog import SettingsDialog  # noqa: E402
 
 
 class SettingsCaptureAreasTest(unittest.TestCase):
@@ -164,13 +165,29 @@ class SettingsCaptureAreasTest(unittest.TestCase):
         self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
         self.assertFalse((self.root / "region.json").exists())
 
+    def test_reopening_before_runtime_apply_uses_both_areas_of_saved_profile(self):
+        owner = Mock()
+        owner._settings_path = self.root / "settings.json"
+        owner.profile_store = GameProfileStore(self.root / "profiles.json")
+        dialogue = DialogRegion(0.1, 0.7, 0.8, 0.2)
+        scene = DialogRegion(0, 0.4, 1, 0.6)
+        settings = AppSettings(capture_mode="window", game_window_title="New game")
+        profile = owner.profile_store.create(
+            "New", settings, region=dialogue, story_region=scene
+        )
+        owner.settings = settings.updated(active_profile_id=profile.id)
+        owner.controller._story_region.return_value = DialogRegion(0, 0, 1, 1)
+        with patch("vntts.app.SettingsDialog") as factory:
+            TrayApplication._create_settings_dialog(owner)
+        self.assertEqual(factory.call_args.kwargs["dialogue_region"], dialogue)
+        self.assertEqual(factory.call_args.kwargs["story_region"], scene)
+
     def test_settings_summary_does_not_invent_a_saved_default_region(self):
         owner = Mock()
         owner.settings = AppSettings()
         owner._settings_path = self.root / "settings.json"
         owner._capture_setup_pending = False
         owner.profile_store = GameProfileStore(self.root / "profiles.json")
-        owner.controller._story_region.return_value = None
         with patch("vntts.app.SettingsDialog") as factory:
             TrayApplication._create_settings_dialog(owner)
         self.assertIsNone(factory.call_args.kwargs["dialogue_region"])

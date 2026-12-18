@@ -24,11 +24,11 @@ from vntts.settings import (
 from vntts.theme import set_north_theme_mode
 
 if TYPE_CHECKING:
-    from vntts.app import SettingsDialog
     from vntts.durable_settings import CaptureAreaEdits
     from vntts.ocr.regions import DialogRegion
     from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog
     from vntts.reading.ui.calibration import ReadingCalibration
+    from vntts.settings_ui.dialog import SettingsDialog
 
 
 EDIT_READING_AREAS = 2

@@ -60,7 +60,6 @@ from tests.qt_task_fixtures import (  # noqa: E402
 from tests.qt_window_fixtures import observe_window_shows  # noqa: E402
 from tests.story_fixtures import write_synthetic_game_pack  # noqa: E402
 from vntts.app import (  # noqa: E402
-    SettingsDialog,
     TrayApplication,
     create_application_icon,
     main,
@@ -144,6 +143,8 @@ from vntts.settings import (  # noqa: E402
     settings_schema_version,
     user_preferences,
 )
+from vntts.settings_ui.dialog import SettingsDialog  # noqa: E402
+from vntts.settings_ui.draft import read_draft  # noqa: E402
 from vntts.speaker_mapping_ui import SpeakerPrompt  # noqa: E402
 from vntts.speech.backends.moss.cpp_installation import (
     MossCppInstallRequired,  # noqa: E402
@@ -6669,7 +6670,7 @@ class TrayApplicationTest(unittest.TestCase):
                     AppSettings(capture_mode="window", game_window_title=saved_title)
                 )
                 with patch(
-                    "vntts.app.list_windows",
+                    "vntts.settings_ui.dialog.list_windows",
                     return_value=(
                         WindowInfo(1, "Unrelated window", 10),
                         WindowInfo(2, "Game", 20),
@@ -6696,7 +6697,9 @@ class TrayApplicationTest(unittest.TestCase):
         first = WindowInfo(1, "Game", 10)
         second = WindowInfo(2, "Game", 10)
         dialog = SettingsDialog(AppSettings(capture_mode="window"))
-        with patch("vntts.app.list_windows", return_value=[first, second]):
+        with patch(
+            "vntts.settings_ui.dialog.list_windows", return_value=[first, second]
+        ):
             dialog.refresh_windows()
             dialog.game_window.setCurrentIndex(1)
             dialog.refresh_windows()
@@ -6722,7 +6725,7 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(capture_mode="window", game_window_title="Game")
         )
         with patch(
-            "vntts.app.list_windows",
+            "vntts.settings_ui.dialog.list_windows",
             return_value=[WindowInfo(1, "Game", 10), WindowInfo(2, "Game", 20)],
         ):
             dialog.refresh_windows()
@@ -6740,7 +6743,8 @@ class TrayApplicationTest(unittest.TestCase):
         self.application.processEvents()
         game = WindowInfo(1, "Reverse: 1999", 10)
         with patch(
-            "vntts.app.list_windows", return_value=[WindowInfo(2, "Mail", 20), game]
+            "vntts.settings_ui.dialog.list_windows",
+            return_value=[WindowInfo(2, "Mail", 20), game],
         ):
             QTest.keyClicks(picker.lineEdit(), "1999")
             self.assertTrue(picker.view().isRowHidden(0))
@@ -6755,13 +6759,15 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(capture_mode="window", game_window_title="Saved game")
         )
         dialog.game_window.setCurrentText("Manual game")
-        with patch("vntts.app.list_windows", side_effect=OSError("permission")):
+        with patch(
+            "vntts.settings_ui.dialog.list_windows", side_effect=OSError("permission")
+        ):
             dialog.refresh_windows()
         self.assertEqual(dialog.settings().game_window_title, "Manual game")
         self.assertIsNone(dialog.game_window.selected_window())
         self.assertIn("could not be listed", dialog.game_window_help.text())
         chosen = WindowInfo(2, "Manual game", 20)
-        with patch("vntts.app.list_windows", return_value=[chosen]):
+        with patch("vntts.settings_ui.dialog.list_windows", return_value=[chosen]):
             dialog.refresh_windows()
         self.assertEqual(dialog.game_window.selected_window(), chosen)
         self.assertEqual(dialog.game_window_help.text(), "")
@@ -6778,7 +6784,7 @@ class TrayApplicationTest(unittest.TestCase):
         )
         dialog = SettingsDialog(original)
         with patch(
-            "vntts.app.list_windows",
+            "vntts.settings_ui.dialog.list_windows",
             return_value=[WindowInfo(1, "Game", 10), chosen],
         ):
             dialog.refresh_windows()
@@ -6821,7 +6827,7 @@ class TrayApplicationTest(unittest.TestCase):
         )
         dialog = SettingsDialog(original)
         with patch(
-            "vntts.app.list_windows",
+            "vntts.settings_ui.dialog.list_windows",
             return_value=[WindowInfo(1, "Game", 10), chosen],
         ):
             dialog.refresh_windows()
@@ -7363,7 +7369,7 @@ class TrayApplicationTest(unittest.TestCase):
             selected = Path(temporary_directory) / "story.jsonl"
             selected.touch()
             with patch(
-                "vntts.app.QFileDialog.getOpenFileName",
+                "vntts.settings_ui.dialog.QFileDialog.getOpenFileName",
                 return_value=(str(selected), ""),
             ):
                 dialog.story_index_button.click()
@@ -7457,7 +7463,7 @@ class TrayApplicationTest(unittest.TestCase):
             game_pack.write_text("{}", encoding="utf-8")
             dialog = SettingsDialog(AppSettings(screenshot_directory=str(root)))
             pool = ManualThreadPool()
-            dialog.game_pack_runner.thread_pool = pool
+            dialog.pack_check.runner.thread_pool = pool
             dialog.game_pack.setText(str(game_pack))
             dialog.show()
             self.application.processEvents()
@@ -7488,14 +7494,14 @@ class TrayApplicationTest(unittest.TestCase):
                     )
                 )
                 pool = ManualThreadPool()
-                dialog.game_pack_runner.thread_pool = pool
+                dialog.pack_check.runner.thread_pool = pool
                 for name in content_path_setting_names:
                     getattr(dialog, name).setText(str(managed))
 
                 dialog.validate_and_accept()
 
                 self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
-                self.assertFalse(dialog.game_pack_runner.active)
+                self.assertFalse(dialog.pack_check.runner.active)
                 errors = dialog.validation_errors()
                 for name in content_path_setting_names:
                     self.assertTrue(
@@ -7533,7 +7539,7 @@ class TrayApplicationTest(unittest.TestCase):
             with patch("vntts.settings.get_local_data_directory", return_value=root):
                 dialog = SettingsDialog(settings)
                 pool = ManualThreadPool()
-                dialog.game_pack_runner.thread_pool = pool
+                dialog.pack_check.runner.thread_pool = pool
                 dialog.output_volume.setValue(45)
 
                 dialog.validate_and_accept()
@@ -7568,12 +7574,14 @@ class TrayApplicationTest(unittest.TestCase):
 
             dialog = SettingsDialog(AppSettings(screenshot_directory=str(root)))
             pool = ManualThreadPool()
-            dialog.game_pack_runner.thread_pool = pool
+            dialog.pack_check.runner.thread_pool = pool
             dialog.voice_manifest.setText("hidden-stale-voices.json")
             dialog.story_index.setText("hidden-stale-story.jsonl")
             dialog.live_sequence_plan.setText("hidden-stale-sequence.json")
             dialog.generated_audio_manifest.setText("hidden-stale-generated.json")
-            with patch("vntts.app.apply_game_pack", side_effect=apply) as apply_mock:
+            with patch(
+                "vntts.settings_ui.game_pack.apply_game_pack", side_effect=apply
+            ) as apply_mock:
                 dialog.game_pack.setText(str(game_pack))
                 dialog.validate_and_accept()
                 dialog.output_volume.setValue(45)
@@ -7598,8 +7606,10 @@ class TrayApplicationTest(unittest.TestCase):
             pack.touch()
             manifest.touch()
             with (
-                patch("vntts.app.apply_game_pack") as apply,
-                patch("vntts.app.find_default_voice_manifest") as discover,
+                patch("vntts.settings_ui.game_pack.apply_game_pack") as apply,
+                patch(
+                    "vntts.settings_ui.dialog.find_default_voice_manifest"
+                ) as discover,
             ):
                 dialog = SettingsDialog(
                     AppSettings(
@@ -7610,7 +7620,7 @@ class TrayApplicationTest(unittest.TestCase):
                 )
                 dialog.game_window.setCurrentText("Another window")
                 dialog.ocr_language.set_code("jpn")
-                self.assertFalse(dialog.game_pack_runner.active)
+                self.assertFalse(dialog.pack_check.runner.active)
                 apply.assert_not_called()
                 discover.assert_not_called()
                 delete_dialog(dialog)
@@ -7623,7 +7633,7 @@ class TrayApplicationTest(unittest.TestCase):
             dialog.game_pack.setText(str(pack))
             pool = QThreadPool()
             self.addCleanup(pool.deleteLater)
-            dialog.game_pack_runner.thread_pool = pool
+            dialog.pack_check.runner.thread_pool = pool
             started, release = Event(), Event()
             threads, heartbeat = [], []
 
@@ -7633,7 +7643,9 @@ class TrayApplicationTest(unittest.TestCase):
                 release.wait(3)
                 return settings
 
-            with patch("vntts.app.apply_game_pack", side_effect=apply):
+            with patch(
+                "vntts.settings_ui.game_pack.apply_game_pack", side_effect=apply
+            ):
                 try:
                     dialog.validate_and_accept()
                     self.wait_until(started.is_set)
@@ -7646,7 +7658,7 @@ class TrayApplicationTest(unittest.TestCase):
                     self.assertNotEqual(threads, [get_ident()])
                     self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
                     dialog.reject()
-                    self.assertFalse(dialog.game_pack_runner.active)
+                    self.assertFalse(dialog.pack_check.runner.active)
                 finally:
                     release.set()
                     self.assertTrue(pool.waitForDone(3000))
@@ -7662,10 +7674,10 @@ class TrayApplicationTest(unittest.TestCase):
             second.touch()
             dialog = SettingsDialog(AppSettings(screenshot_directory=directory))
             pool = ManualThreadPool()
-            dialog.game_pack_runner.thread_pool = pool
+            dialog.pack_check.runner.thread_pool = pool
             dialog.game_pack.setText(str(first))
             with patch(
-                "vntts.app.apply_game_pack",
+                "vntts.settings_ui.game_pack.apply_game_pack",
                 side_effect=lambda settings, path=None: settings.updated(
                     story_index=str(root / "missing-story.jsonl")
                 ),
@@ -7675,7 +7687,7 @@ class TrayApplicationTest(unittest.TestCase):
                 self.assertTrue(dialog.save_button.isEnabled())
                 pool.run_next()
                 self.application.processEvents()
-                self.assertIsNone(dialog._game_pack_validation)
+                self.assertIsNone(dialog.pack_check.checked)
                 self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
                 dialog.validate_and_accept()
                 pool.run_next()
@@ -7692,17 +7704,18 @@ class TrayApplicationTest(unittest.TestCase):
             pack.touch()
             dialog = SettingsDialog(AppSettings(screenshot_directory=directory))
             pool = ManualThreadPool()
-            dialog.game_pack_runner.thread_pool = pool
+            dialog.pack_check.runner.thread_pool = pool
             dialog.game_pack.setText(str(pack))
             with patch(
-                "vntts.app.apply_game_pack", side_effect=OSError("Unreadable pack")
+                "vntts.settings_ui.game_pack.apply_game_pack",
+                side_effect=OSError("Unreadable pack"),
             ):
                 dialog.validate_and_accept()
                 pool.run_next()
                 self.application.processEvents()
             self.assertIn("Unreadable pack", dialog.validation_summary.toPlainText())
             with patch(
-                "vntts.app.apply_game_pack",
+                "vntts.settings_ui.game_pack.apply_game_pack",
                 side_effect=lambda settings, path=None: settings,
             ) as apply:
                 dialog.validate_and_accept()
@@ -7725,7 +7738,7 @@ class TrayApplicationTest(unittest.TestCase):
                 with self.subTest(has_plan=has_plan):
                     dialog = SettingsDialog(AppSettings(screenshot_directory=directory))
                     pool = ManualThreadPool()
-                    dialog.game_pack_runner.thread_pool = pool
+                    dialog.pack_check.runner.thread_pool = pool
                     dialog.game_pack.setText(str(pack))
                     dialog.live_sequence_mode.setCurrentIndex(
                         dialog.live_sequence_mode.findData("shadow")
@@ -7733,7 +7746,7 @@ class TrayApplicationTest(unittest.TestCase):
                     self.assertEqual(dialog.live_sequence_plan.text(), "")
                     self.assertEqual(dialog.story_index.text(), "")
                     with patch(
-                        "vntts.app.apply_game_pack",
+                        "vntts.settings_ui.game_pack.apply_game_pack",
                         side_effect=lambda settings, path=None: settings.updated(
                             live_sequence_plan=str(plan) if has_plan else None,
                             story_index=str(story),
@@ -7741,7 +7754,7 @@ class TrayApplicationTest(unittest.TestCase):
                         ),
                     ):
                         dialog.validate_and_accept()
-                        self.assertTrue(dialog.game_pack_runner.active)
+                        self.assertTrue(dialog.pack_check.runner.active)
                         pool.run_next()
                         self.application.processEvents()
                         self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
@@ -7772,7 +7785,9 @@ class TrayApplicationTest(unittest.TestCase):
                 live_sequence_plan=str(external_sequence),
                 live_sequence_mode="shadow",
             )
-            with patch("vntts.app.apply_game_pack", side_effect=apply):
+            with patch(
+                "vntts.settings_ui.game_pack.apply_game_pack", side_effect=apply
+            ):
                 dialog = SettingsDialog(original)
                 saved = dialog.settings()
 
@@ -8520,7 +8535,7 @@ class TrayApplicationTest(unittest.TestCase):
             dialog = SettingsDialog(original)
             dialog.output_volume.setValue(37)
             dialog.speech_backend.setCurrentIndex(dialog.speech_backend.findData(small))
-            selected = dialog._raw_settings()
+            selected = read_draft(dialog)
             self.assertEqual(selected.tts_model, small)
             self.assertEqual(selected.speech_backend, "pocket-tts")
             self.assertEqual(selected.offline_tts_model, "custom-moss.gguf")
@@ -8528,11 +8543,11 @@ class TrayApplicationTest(unittest.TestCase):
             dialog.offline_speech_backend.setCurrentIndex(
                 dialog.offline_speech_backend.findData(small)
             )
-            self.assertEqual(dialog._raw_settings().offline_tts_model, small)
+            self.assertEqual(read_draft(dialog).offline_tts_model, small)
             dialog.speech_backend.setCurrentIndex(
                 dialog.speech_backend.findData("pocket-tts")
             )
-            switched = dialog._raw_settings()
+            switched = read_draft(dialog)
             self.assertIsNone(switched.tts_model)
             self.assertEqual(switched.offline_tts_model, small)
             self.assertEqual(switched.output_volume_percent, 37)
@@ -8543,14 +8558,14 @@ class TrayApplicationTest(unittest.TestCase):
             ):
                 dialog._refresh_ready_models()
                 self.assertEqual(dialog.offline_speech_backend.currentIndex(), -1)
-                self.assertEqual(dialog._raw_settings().offline_tts_model, small)
+                self.assertEqual(read_draft(dialog).offline_tts_model, small)
                 self.assertEqual(dialog.speech_backend.currentData(), "pocket-tts")
             dialog._refresh_ready_models()
             self.assertEqual(dialog.offline_speech_backend.currentData(), small)
             dialog.offline_speech_backend.setCurrentIndex(
                 dialog.offline_speech_backend.findData("pocket-tts")
             )
-            self.assertIsNone(dialog._raw_settings().offline_tts_model)
+            self.assertIsNone(read_draft(dialog).offline_tts_model)
             delete_dialog(dialog)
 
     def test_settings_offer_default_streaming_backend(self):
@@ -8825,7 +8840,7 @@ class TrayApplicationTest(unittest.TestCase):
         for platform in ("darwin", "win32", "linux"):
             with (
                 self.subTest(platform=platform),
-                patch("vntts.app.sys", platform=platform),
+                patch("vntts.settings_ui.dialog.sys", platform=platform),
             ):
                 dialog = SettingsDialog(AppSettings())
                 dialog.resize(620, 500)
@@ -8903,7 +8918,7 @@ class TrayApplicationTest(unittest.TestCase):
             pack.write_text("{", encoding="utf-8")
             dialog = SettingsDialog(AppSettings())
             pool = ManualThreadPool()
-            dialog.game_pack_runner.thread_pool = pool
+            dialog.pack_check.runner.thread_pool = pool
             dialog.game_pack.setText(str(pack))
             dialog.save_button.click()
             pool.run_next()
@@ -10139,7 +10154,7 @@ class TrayApplicationTest(unittest.TestCase):
         errors = dialog.update_validation_summary()
         self.assertEqual([widget for widget, _ in errors], [dialog.live_hotkey])
         self.assertIn("Live reading", dialog.validation_summary.toPlainText())
-        draft = dialog._raw_settings()
+        draft = read_draft(dialog)
         self.assertEqual(draft.output_volume_percent, 37)
         self.assertEqual(draft.live_hotkey, original.live_hotkey)
         with self.assertRaisesRegex(ValueError, "press a shortcut"):
@@ -10382,7 +10397,7 @@ class TrayApplicationTest(unittest.TestCase):
             first, remembered_game_content=lambda _mode, _title: second
         )
         windows = [WindowInfo(1, "First game", 10), WindowInfo(2, "Second game", 20)]
-        with patch("vntts.app.list_windows", return_value=windows):
+        with patch("vntts.settings_ui.dialog.list_windows", return_value=windows):
             dialog.refresh_windows()
             pack_before_filter = dialog.game_pack.text()
             self.assertEqual(Path(pack_before_filter).resolve(), pack.resolve())
@@ -10403,7 +10418,7 @@ class TrayApplicationTest(unittest.TestCase):
         ):
             self.assertEqual(getattr(dialog, name).text(), "")
         self.assertEqual(dialog.live_sequence_mode.currentData(), "off")
-        with patch("vntts.app.apply_game_pack") as apply:
+        with patch("vntts.settings_ui.game_pack.apply_game_pack") as apply:
             dialog.game_window.setCurrentText("Second game")
             self.assertEqual(dialog.game_pack.text(), "second-pack.json")
             self.assertEqual(dialog.story_index.text(), "second-story.jsonl")
@@ -10526,12 +10541,12 @@ class TrayApplicationTest(unittest.TestCase):
 
         def edit_settings(edit):
             dialog = tray._create_settings_dialog()
-            dialog.game_pack_runner.thread_pool = ImmediateTaskPool()
+            dialog.pack_check.runner.thread_pool = ImmediateTaskPool()
 
             def edit_and_accept():
                 edit(dialog)
                 dialog.validate_and_accept()
-                self.wait_until(lambda: not dialog.game_pack_runner.active)
+                self.wait_until(lambda: not dialog.pack_check.runner.active)
                 self.assertEqual(
                     dialog.result(),
                     QDialog.DialogCode.Accepted,
@@ -13053,15 +13068,18 @@ class TrayApplicationTest(unittest.TestCase):
 
     def test_settings_remain_available_when_story_coordinates_need_calibration(self):
         controller = Mock()
-        controller._story_region.side_effect = CaptureRegionNeedsCalibration(
-            "Recalibrate"
-        )
         tray = TrayApplication(
             self.application,
             AppSettings(),
             controller_factory=Mock(return_value=controller),
         )
-        with patch("vntts.app.SettingsDialog") as factory:
+        with (
+            patch(
+                "vntts.app.resolve_story_region",
+                side_effect=CaptureRegionNeedsCalibration("Recalibrate"),
+            ),
+            patch("vntts.app.SettingsDialog") as factory,
+        ):
             tray._create_settings_dialog()
             self.assertIsNone(factory.call_args.kwargs["story_region"])
 

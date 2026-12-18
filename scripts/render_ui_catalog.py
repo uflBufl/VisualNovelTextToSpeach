@@ -24,7 +24,6 @@ if TYPE_CHECKING:
     from PySide6.QtCore import QProcess, QThreadPool
     from PySide6.QtWidgets import QApplication, QWidget
 
-    from vntts.app import SettingsDialog
     from vntts.asset_ui import AssetManagerDialog
     from vntts.authoring.cohort_bundle import CohortBundleSample, CohortReviewBundle
     from vntts.authoring.cohort_bundle_ui import (
@@ -45,6 +44,7 @@ if TYPE_CHECKING:
     from vntts.pregeneration.jobs.voices import VoicePlan
     from vntts.pregeneration.ui.audition import VoiceAuditionPanel
     from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog
+    from vntts.settings_ui.dialog import SettingsDialog
     from vntts.support import RuntimeSupportLog
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -1014,9 +1014,9 @@ def _settings_story(resources: ExitStack, state: str) -> SettingsDialog:
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
 
-    from vntts.app import SettingsDialog
     from vntts.ocr.regions import DialogRegion
     from vntts.settings import AppSettings
+    from vntts.settings_ui.dialog import SettingsDialog
 
     root = Path(
         resources.enter_context(temporary_directory(prefix="vntts-ui-catalog-"))
@@ -1064,7 +1064,7 @@ def _settings_story(resources: ExitStack, state: str) -> SettingsDialog:
     saved_areas = state in {"capture", "advanced-capture", "compact-capture"}
     dialogue = DialogRegion(0.1, 0.62, 0.82, 0.32) if saved_areas else None
     story = DialogRegion(0.04, 0.28, 0.92, 0.68) if saved_areas else None
-    with patch("vntts.app.sys", SimpleNamespace(platform=platform)):
+    with patch("vntts.settings_ui.dialog.sys", SimpleNamespace(platform=platform)):
         dialog = SettingsDialog(
             settings,
             dialogue_region=dialogue,
@@ -1142,7 +1142,7 @@ def _prepare_settings_screenshot(
 ) -> None:
     if not story_id.startswith("settings."):
         return
-    from vntts.app import SettingsDialog
+    from vntts.settings_ui.dialog import SettingsDialog
 
     assert isinstance(widget, SettingsDialog)
     app.processEvents()

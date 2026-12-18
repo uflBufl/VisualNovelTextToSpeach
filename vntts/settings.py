@@ -46,11 +46,35 @@ def preference_values(values: Mapping[str, object]) -> dict[str, object]:
     return result
 
 
+def _expanded_content_path(value: str | Path | None) -> Path | None:
+    """A partially entered home directory may not exist yet."""
+    try:
+        return Path(value).expanduser() if value else None
+    except RuntimeError:
+        return None
+
+
+def resolve_content_path(value: str | Path | None) -> Path | None:
+    path = _expanded_content_path(value)
+    if path is None:
+        return None
+    try:
+        return path.resolve()
+    except OSError, ValueError:
+        return None
+
+
+def content_file_exists(value: str) -> bool:
+    path = _expanded_content_path(value)
+    return path is not None and path.is_file()
+
+
 def _is_managed_preparation_path(value: object) -> bool:
     if not isinstance(value, str) or not value.strip():
         return False
     root = (get_local_data_directory() / "pregeneration").resolve()
-    return Path(value).expanduser().resolve().is_relative_to(root)
+    path = resolve_content_path(value)
+    return path is not None and path.is_relative_to(root)
 
 
 def content_path_import_error(value: str, original_value: str | None) -> str | None:
@@ -64,10 +88,24 @@ def content_path_import_error(value: str, original_value: str | None) -> str | N
 
 
 def content_path_import_errors(
-    values: Mapping[str, str], original_settings: "AppSettings"
+    values: Mapping[str, str],
+    original_settings: "AppSettings",
+    *,
+    pack_pending: bool = False,
 ) -> tuple[tuple[str, str], ...]:
     errors: list[tuple[str, str]] = []
+    pack = values.get("game_pack", "").strip()
+    if pack:
+        if _expanded_content_path(pack) is None:
+            errors.append(("game_pack", "Game pack: the selected file does not exist."))
+        elif message := content_path_import_error(pack, original_settings.game_pack):
+            errors.append(("game_pack", f"Game pack: {message}"))
+    # An importable pack replaces the standalone fields. Check their effective
+    # values after preflight, including any external plan it preserves.
+    defer_components = pack_pending and bool(pack) and not errors
     for name, value in values.items():
+        if name == "game_pack" or (defer_components and name != "live_speaker_corpus"):
+            continue
         message = content_path_import_error(value, getattr(original_settings, name))
         if message:
             errors.append((name, f"{name.replace('_', ' ').capitalize()}: {message}"))

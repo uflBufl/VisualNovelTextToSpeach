@@ -98,8 +98,10 @@ from vntts.section_button import SectionButton
 from vntts.settings import (
     AppSettings,
     capture_target_identity,
+    content_file_exists,
     content_path_import_errors,
     is_reverse1999_window,
+    resolve_content_path,
 )
 from vntts.speech.backends.moss.profiles import default_moss_tts_model
 from vntts.speech.presentation import speech_configuration_rows
@@ -552,7 +554,7 @@ class ConfigurationPage(QWizardPage):
                     original_pack
                 ].items():
                     current = content[name]
-                    if current and Path(current).expanduser().resolve() == component:
+                    if current and resolve_content_path(current) == component:
                         content[name] = None
                         if name == "live_sequence_plan":
                             content["live_sequence_mode"] = "off"
@@ -954,7 +956,7 @@ class ConfigurationPage(QWizardPage):
             backend is not None
             and narrator_reference
             and narrator_binding is None
-            and not Path(narrator_reference).expanduser().is_file()
+            and not content_file_exists(narrator_reference)
         ):
             add(
                 self.narrator_reference,
@@ -979,10 +981,11 @@ class ConfigurationPage(QWizardPage):
                     for name in ("game_pack", "voice_manifest")
                 },
                 self.original_settings,
+                pack_pending=bool(game_pack),
             )
         )
         manifest = self.voice_manifest.text().strip()
-        if not game_pack and manifest and not Path(manifest).expanduser().is_file():
+        if not game_pack and manifest and not content_file_exists(manifest):
             add(
                 self.voice_manifest,
                 "Voice manifest: the selected file does not exist.",
