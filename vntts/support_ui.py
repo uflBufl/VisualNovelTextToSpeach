@@ -295,6 +295,7 @@ class SupportCenterDialog(QDialog):
         self._history_busy = False
         self._export_busy = False
         self._history_status = ""
+        self._deletion_status = ""
         self._history_retry = QTimer(self)
         self._history_retry.setSingleShot(True)
         self._history_retry.timeout.connect(self.reading_history_requested.emit)
@@ -420,6 +421,7 @@ class SupportCenterDialog(QDialog):
                         self._launcher_status,
                         self._reading_start_error,
                         self._history_status,
+                        self._deletion_status,
                     ),
                 )
             )
@@ -464,22 +466,21 @@ class SupportCenterDialog(QDialog):
 
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
-        self.reading_history_requested.emit()
-        self.refresh()
+        self.refresh(request_history=True)
         self.timer.start()
 
     def hideEvent(self, event: QHideEvent) -> None:
         self.timer.stop()
         super().hideEvent(event)
 
-    def refresh_reading_session(self) -> None:
+    def refresh_reading_session(self, *, request_history: bool = False) -> None:
         report = (
             self.reading_status_provider() if self.reading_status_provider else None
         )
         previous = self._reading_report or {}
         current = report or {}
         self._reading_report = dict(report) if report else None
-        if (previous.get("session_id"), previous.get("status")) != (
+        if request_history or (previous.get("session_id"), previous.get("status")) != (
             current.get("session_id"),
             current.get("status"),
         ):
@@ -644,6 +645,10 @@ class SupportCenterDialog(QDialog):
         self._history_status = message
         self._show_status()
 
+    def set_deletion_status(self, message: str) -> None:
+        self._deletion_status = message
+        self._show_status()
+
     def _update_history_actions(self) -> None:
         entry = self.selected_diagnostic_session()
         current = self._reading_report or {}
@@ -693,9 +698,9 @@ class SupportCenterDialog(QDialog):
         if answer == QMessageBox.StandardButton.Yes:
             self.reading_delete_requested.emit(entry.session_id)
 
-    def refresh(self) -> None:
+    def refresh(self, *, request_history: bool = False) -> None:
         self._refresh_reading_report()
-        self.refresh_reading_session()
+        self.refresh_reading_session(request_history=request_history)
         entries = sorted(
             self.event_log.snapshot()
             + support.application_error_log.snapshot()

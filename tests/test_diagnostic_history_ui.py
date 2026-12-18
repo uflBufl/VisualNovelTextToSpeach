@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QPoint, Qt  # noqa: E402
+from PySide6.QtCore import QObject, QPoint, Qt  # noqa: E402
 from PySide6.QtGui import QAccessible  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
@@ -18,14 +18,16 @@ from PySide6.QtWidgets import (  # noqa: E402
     QMessageBox,
 )
 
-from tests.qt_task_fixtures import flush_deferred_deletes  # noqa: E402
-from vntts.app import TrayApplication  # noqa: E402
+from tests.qt_task_fixtures import (  # noqa: E402
+    ManualThreadPool,
+    flush_deferred_deletes,
+)
+from vntts.reading.ui.sessions import DiagnosticSessions  # noqa: E402
 from vntts.reading_diagnostics import (  # noqa: E402
     DiagnosticSessionEntry,
     SavedDiagnosticSession,
-    delete_saved_diagnostic_session,
-    list_diagnostic_sessions,
 )
+from vntts.settings import AppSettings  # noqa: E402
 from vntts.support_ui import SupportCenterDialog  # noqa: E402
 
 
@@ -559,107 +561,198 @@ class DiagnosticHistoryUITest(unittest.TestCase):
 
 
 class DiagnosticHistoryDispatchTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.application = QApplication.instance() or QApplication([])
+
     def setUp(self):
-        self.tray = SimpleNamespace(
-            reading_diagnostic_session=session_entry(2).saved,
-            support_dialog=Mock(),
-            support_export_runner=Mock(active=False),
-            support_history_runner=Mock(active=False),
-            _diagnostic_deletion_id=None,
-            _diagnostic_history_pending=False,
-            lifecycle=SimpleNamespace(shutting_down=False),
-            _start_support_export=Mock(),
-            refresh_diagnostic_history=Mock(),
-        )
+        self.addCleanup(flush_deferred_deletes)
+        self.tray = QObject()
+        self.addCleanup(self.tray.deleteLater)
+        self.tray.lifecycle = SimpleNamespace(closing=False, shutting_down=False)
+        self.tray.controller = Mock(settings=AppSettings())
+        self.tray.settings = self.tray.controller.settings
+        self.tray.support_log = Mock(snapshot=Mock(return_value=[]))
+        self.tray.generation_timelines = self.tray.session_timings = None
+        self.tray.previous_session = {}
+        self.tray.audio_lifecycle = None
+        self.tray.support_dialog = Mock()
+        self.sessions = DiagnosticSessions(self.tray, Path("sessions"), restore=False)
+        self.sessions.current = session_entry(2).saved
+        self.pool = ManualThreadPool()
+        self.sessions.history_runner.thread_pool = self.pool
+        self.sessions.export_runner.thread_pool = self.pool
+
+    def _open(self):
+        dialog = self.tray.support_dialog = SupportCenterDialog(self.tray.support_log)
+        self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dialog.close)
+        self.sessions.bind(dialog)
+        dialog.show()
+        return dialog
 
     def test_export_uses_selected_saved_session_without_changing_current_owner(self):
         selected = session_entry(1).saved
-        current = self.tray.reading_diagnostic_session
-        with patch(
-            "vntts.app.load_saved_diagnostic_session", return_value=selected
-        ) as load:
-            TrayApplication.export_reading_diagnostics(self.tray, selected.session_id)
-        self.assertEqual(load.call_args.args[1], selected.session_id)
-        self.tray._start_support_export.assert_called_once_with(
-            selected.directory / "support.zip", selected
+        current = self.sessions.current
+        with (
+            patch(
+                "vntts.reading.ui.sessions.load_saved_diagnostic_session",
+                return_value=selected,
+            ) as load,
+            patch("vntts.reading.ui.sessions.SupportBundleBuilder") as builder,
+        ):
+            self.sessions.export_session(selected.session_id)
+            load.assert_not_called()
+            self.pool.run_next()
+        load.assert_called_once_with(self.sessions.root, selected.session_id)
+        self.assertIs(builder.call_args.kwargs["diagnostic_session"], selected)
+        builder.return_value.build.assert_called_once_with(
+            str(selected.directory / "support.zip")
         )
-        self.assertIs(self.tray.reading_diagnostic_session, current)
+        self.assertIs(self.sessions.current, current)
+
+    def test_missing_session_recovers_actions_and_refreshes_inventory(self):
+        with (
+            patch(
+                "vntts.reading.ui.sessions.list_diagnostic_sessions",
+                side_effect=[[session_entry(1)], []],
+            ),
+            patch(
+                "vntts.reading.ui.sessions.load_saved_diagnostic_session",
+                return_value=None,
+            ),
+            patch("vntts.reading.ui.sessions.SupportBundleBuilder") as builder,
+        ):
+            dialog = self._open()
+            self.pool.run_next()
+            self.assertTrue(dialog.reading_export.isEnabled())
+            dialog.reading_export.click()
+            self.assertFalse(dialog.reading_delete.isEnabled())
+            self.pool.run_next()
+            builder.assert_not_called()
+            self.assertIn("no longer available", dialog.operation_status.toPlainText())
+            self.pool.run_next()
+            self.assertIsNone(dialog.selected_diagnostic_session())
+            self.assertTrue(dialog.export_button.isEnabled())
+            self.assertFalse(dialog.reading_export.isEnabled())
 
     def test_active_export_blocks_delete_and_second_export(self):
-        self.tray.support_export_runner.active = True
-        TrayApplication.delete_reading_diagnostics(
-            self.tray, session_entry(1).session_id
-        )
-        TrayApplication.export_reading_diagnostics(
-            self.tray, session_entry(1).session_id
-        )
-        with patch("vntts.app.QFileDialog.getSaveFileName") as picker:
-            TrayApplication.export_support_bundle(self.tray)
+        self.sessions.export_session(session_entry(1).session_id)
+        self.sessions.delete(session_entry(2).session_id)
+        self.sessions.export_session(session_entry(2).session_id)
+        with patch("vntts.reading.ui.sessions.QFileDialog.getSaveFileName") as picker:
+            self.sessions.export_report()
         picker.assert_not_called()
-        self.tray.support_history_runner.start.assert_not_called()
-        self.tray._start_support_export.assert_not_called()
+        self.assertFalse(self.sessions.history_runner.active)
+        self.assertEqual(len(self.pool.tasks), 1)
 
-    def test_active_or_finalizing_target_cannot_be_deleted(self):
+    def test_active_or_finalizing_target_cannot_be_deleted_or_exported(self):
         current = SimpleNamespace(
             session_id=session_entry(1).session_id,
             finished=Mock(is_set=Mock(return_value=False)),
         )
-        self.tray.reading_diagnostic_session = current
-        TrayApplication.delete_reading_diagnostics(self.tray, current.session_id)
-        self.tray.support_history_runner.start.assert_not_called()
-        TrayApplication.delete_reading_diagnostics(
-            self.tray, session_entry(2).session_id
-        )
-        self.assertIs(
-            self.tray.support_history_runner.start.call_args.args[0],
-            delete_saved_diagnostic_session,
-        )
-        self.assertEqual(
-            self.tray.support_history_runner.start.call_args.args[-1],
-            session_entry(2).session_id,
-        )
+        self.sessions.current = current
+        self.sessions.delete(current.session_id)
+        self.sessions.export_session(current.session_id)
+        self.assertEqual(self.pool.tasks, [])
+        with patch(
+            "vntts.reading.ui.sessions.delete_saved_diagnostic_session"
+        ) as delete:
+            self.sessions.delete(session_entry(2).session_id)
+            self.pool.run_next()
+        delete.assert_called_once_with(self.sessions.root, session_entry(2).session_id)
+        self.assertIs(self.sessions.current, current)
 
     def test_deletion_started_during_export_picker_restores_ui_request(self):
         def choose_path(*args):
-            self.tray._diagnostic_deletion_id = session_entry(1).session_id
+            self.sessions.delete(session_entry(1).session_id)
             return "support.zip", "ZIP archives (*.zip)"
 
-        with patch("vntts.app.QFileDialog.getSaveFileName", side_effect=choose_path):
-            TrayApplication.export_support_bundle(self.tray)
-        self.tray._start_support_export.assert_not_called()
+        with patch(
+            "vntts.reading.ui.sessions.QFileDialog.getSaveFileName",
+            side_effect=choose_path,
+        ):
+            self.sessions.export_report()
+        self.assertFalse(self.sessions.export_runner.active)
         self.tray.support_dialog.set_export_result.assert_called_once()
 
     def test_delete_refreshes_history_and_only_clears_deleted_owner(self):
-        for deleted_id in (session_entry(1).session_id, session_entry(2).session_id):
-            with self.subTest(deleted_id=deleted_id):
-                current = session_entry(2).saved
-                self.tray.reading_diagnostic_session = current
-                self.tray._diagnostic_deletion_id = deleted_id
-                TrayApplication._diagnostic_history_finished(self.tray, None, None)
-                self.assertEqual(
-                    self.tray.reading_diagnostic_session,
-                    None if deleted_id == current.session_id else current,
-                )
-        self.assertEqual(self.tray.refresh_diagnostic_history.call_count, 2)
+        with (
+            patch("vntts.reading.ui.sessions.delete_saved_diagnostic_session"),
+            patch(
+                "vntts.reading.ui.sessions.list_diagnostic_sessions", return_value=[]
+            ) as inventory,
+        ):
+            for deleted_id in (
+                session_entry(1).session_id,
+                session_entry(2).session_id,
+            ):
+                with self.subTest(deleted_id=deleted_id):
+                    current = session_entry(2).saved
+                    self.sessions.current = current
+                    self.sessions.delete(deleted_id)
+                    self.pool.run_next()
+                    self.assertEqual(
+                        self.sessions.current,
+                        None if deleted_id == current.session_id else current,
+                    )
+                    self.pool.run_next()
+        self.assertEqual(inventory.call_count, 2)
 
-    def test_refresh_during_worker_is_deferred_and_failure_is_visible(self):
-        self.tray.support_history_runner.active = True
-        TrayApplication.refresh_diagnostic_history(self.tray)
-        self.tray.support_history_runner.start.assert_not_called()
-        self.assertTrue(self.tray._diagnostic_history_pending)
-        self.tray.support_history_runner.active = False
-        TrayApplication._diagnostic_history_finished(
-            self.tray, None, PermissionError("denied")
-        )
-        self.tray.refresh_diagnostic_history.assert_called_once_with()
-        self.assertIn(
-            "denied", self.tray.support_dialog.set_history_status.call_args.args[0]
-        )
-        TrayApplication.refresh_diagnostic_history(self.tray)
-        self.assertIs(
-            self.tray.support_history_runner.start.call_args.args[0],
-            list_diagnostic_sessions,
-        )
+    def test_refresh_during_worker_is_deferred_and_failure_clears_on_retry(self):
+        with patch(
+            "vntts.reading.ui.sessions.list_diagnostic_sessions",
+            side_effect=[PermissionError("denied"), [session_entry(2)]],
+        ) as inventory:
+            dialog = self._open()
+            self.sessions.refresh_history()
+            self.sessions.refresh_history()
+            self.assertEqual(len(self.pool.tasks), 1)
+            self.pool.run_next()
+            self.assertIn("denied", dialog.operation_status.toPlainText())
+            self.assertEqual(len(self.pool.tasks), 1)
+            self.pool.run_next()
+            self.assertNotIn("denied", dialog.operation_status.toPlainText())
+            self.assertTrue(dialog.reading_delete.isEnabled())
+            self.assertEqual(inventory.call_count, 2)
+            self.assertFalse(self.pool.tasks)
+
+    def test_deletion_error_survives_automatic_history_reload(self):
+        with (
+            patch(
+                "vntts.reading.ui.sessions.list_diagnostic_sessions",
+                return_value=[session_entry(2)],
+            ),
+            patch(
+                "vntts.reading.ui.sessions.delete_saved_diagnostic_session",
+                side_effect=OSError("locked"),
+            ),
+        ):
+            dialog = self._open()
+            self.pool.run_next()
+            self.assertFalse(self.pool.tasks)
+            self.sessions.delete(session_entry(2).session_id)
+            self.pool.run_next()
+            self.pool.run_next()
+            self.assertIn("locked", dialog.operation_status.toPlainText())
+            self.assertTrue(dialog.reading_delete.isEnabled())
+            self.assertEqual(
+                self.sessions.current.session_id, session_entry(2).session_id
+            )
+
+    def test_shutdown_during_picker_does_not_queue_an_export(self):
+        def quit_during_picker(*args):
+            self.tray.lifecycle.closing = self.tray.lifecycle.shutting_down = True
+            self.sessions.shutdown()
+            return "support.zip", ""
+
+        with patch(
+            "vntts.reading.ui.sessions.QFileDialog.getSaveFileName",
+            side_effect=quit_during_picker,
+        ):
+            self.sessions.export_report()
+        self.assertFalse(self.pool.tasks)
+        self.tray.support_dialog.set_export_started.assert_not_called()
 
 
 if __name__ == "__main__":

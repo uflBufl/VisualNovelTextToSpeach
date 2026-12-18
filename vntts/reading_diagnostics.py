@@ -20,6 +20,7 @@ from uuid import uuid4
 import psutil
 from vntts_artifacts.atomic_io import atomic_output_path
 
+from vntts.cleanup import attempt_cleanup
 from vntts.diagnostic_recording import (
     MAX_DIAGNOSTIC_MEDIA_BYTES,
     MAX_DIAGNOSTIC_SECONDS,
@@ -36,6 +37,7 @@ if TYPE_CHECKING:
     from vntts.support import GenerationTimelineLog
 
 _active: "ReadingDiagnosticSession | None" = None
+_active_session_lock = Lock()
 # Windows cannot replace a report while the desktop history reader has it open.
 _session_report_lock = Lock()
 _dead_owners_seen: dict[tuple[int, float], float] = {}
@@ -142,7 +144,11 @@ def arm_audio_worker_recording(
     identity: dict[str, object], interrupted: Callable[[], bool]
 ) -> bool:
     session = _active
-    if session is None or session.recording is None or session.phase != "recording":
+    if (
+        session is None
+        or session.recording is None
+        or not session._accepting_evidence()
+    ):
         return True
     started = monotonic()
     try:
@@ -197,7 +203,7 @@ def retain_diagnostic_source(
         return
     if re.fullmatch(r"[0-9a-f]{64}", digest):
         with session.source_lock:
-            if session.phase == "recording" and len(session.sources) < 200:
+            if session._accepting_evidence() and len(session.sources) < 200:
                 session.sources[(line_id, digest)] = path
 
 
@@ -229,7 +235,7 @@ def retain_visual_wait_frames(
     try:
         with session.visual_wait_lock:
             key = (run_id, generation)
-            if session.phase != "recording" or key in session.visual_wait_frames:
+            if not session._accepting_evidence() or key in session.visual_wait_frames:
                 return
             pixels = sum(frame.image.width * frame.image.height for frame in frames)
             if (
@@ -256,6 +262,8 @@ def retain_visual_wait_frames(
                     for frame in frames
                 ],
             }
+            if not session._accepting_evidence():
+                return
             session.visual_wait_frames[key] = (images, metadata)
             session.visual_wait_pixels += pixels
     except Exception:
@@ -429,16 +437,22 @@ def _session_report(directory: Path) -> dict[str, object]:
     return report
 
 
+def _is_active_session(directory: Path) -> bool:
+    # A worker may release the current session while history is loading.
+    active = _active
+    return (
+        active is not None
+        and not active.finished.is_set()
+        and active.directory.resolve() == directory.resolve()
+    )
+
+
 def _finished_session(
     directory: Path, report: dict[str, object]
 ) -> SavedDiagnosticSession:
     if report.get("status") != "finished":
         raise ValueError("Diagnostic session is not finished")
-    if (
-        _active is not None
-        and not _active.finished.is_set()
-        and _active.directory.resolve() == directory.resolve()
-    ):
+    if _is_active_session(directory):
         raise ValueError("Diagnostic session is still active or finalizing")
     for name in ("timeline", "runtime"):
         journal = report.get(name)
@@ -553,11 +567,7 @@ def _exportable_session(
         return _finished_session(directory, report)
     except ValueError as error:
         reason = str(error)
-    if (
-        _active is not None
-        and not _active.finished.is_set()
-        and _active.directory.resolve() == directory.resolve()
-    ):
+    if _is_active_session(directory):
         raise ValueError("Diagnostic session is still active or finalizing")
     if report.get("status") not in {"recording", "stopping", "finalizing", "finished"}:
         raise ValueError(reason)
@@ -746,13 +756,23 @@ class ReadingDiagnosticSession:
         seconds: int = 600,
         target: dict[str, object] | None = None,
     ) -> None:
-        global _active
         if type(seconds) is not int or not 1 <= seconds <= MAX_DIAGNOSTIC_SECONDS:
             raise ValueError(
                 "Diagnostic session duration must be between 1 and 3600 seconds"
             )
-        if _active is not None:
-            raise RuntimeError("A diagnostic session is already active")
+        with _active_session_lock:
+            if _active is not None:
+                raise RuntimeError("A diagnostic session is already active")
+            self._start(root, timelines, seconds, target)
+
+    def _start(
+        self,
+        root: Path,
+        timelines: "GenerationTimelineLog",
+        seconds: int,
+        target: dict[str, object] | None,
+    ) -> None:
+        global _active
         root.mkdir(parents=True, exist_ok=True)
         self.session_id = uuid4().hex
         started = datetime.now(timezone.utc)
@@ -762,11 +782,11 @@ class ReadingDiagnosticSession:
         self.directory = root / (
             started.strftime("%Y-%m-%d_%H-%M-%SZ_") + title + "_" + self.session_id
         )
-        self.directory.mkdir(parents=True)
-        self.timelines, self.seconds = timelines, seconds
+        self.seconds = seconds
         self._initialize_retained_evidence()
         self.started_at = started.isoformat()
         self.started_monotonic = monotonic()
+        self.deadline = self.started_monotonic + seconds
         process = psutil.Process()
         self.owner = {
             "pid": os.getpid(),
@@ -779,45 +799,69 @@ class ReadingDiagnosticSession:
         self.phase = "recording"
         self.failure: str | None = None
         self.recording: NativeDiagnosticRecording | None = None
-        self.analysis_status = "not-requested"
-        self.timeline_status: dict[str, object] = {}
-        capacity = math.ceil(seconds / 600)
-        limits = {
-            "maximum_events": 20_000 * capacity,
-            "maximum_bytes": 8 * 1024**2 * capacity,
-        }
-        self.runtime = TimelineAcquisition(self.directory / "runtime.jsonl", **limits)
-        try:
-            timelines.start_acquisition(self.directory / "timeline.jsonl", **limits)
-            acquisition = timelines.acquisition
-            assert acquisition is not None
-            self.timeline = acquisition
-        except Exception:
-            self.runtime.stop()
-            raise
         if target is not None:
             from vntts.audio.rust.worker import active_audio_workers
 
+            # Prepare the recorder before creating a history entry or opening journals.
             self.recording = NativeDiagnosticRecording(
                 self.directory,
                 target,
                 seconds,
                 active_audio_workers,
                 root.parent / "diagnostic-tools",
-                deadline=self.started_monotonic + self.seconds,
+                deadline=self.deadline,
             )
+        self.analysis_status = "not-requested"
+        capacity = math.ceil(seconds / 600)
+        limits = {
+            "maximum_events": 20_000 * capacity,
+            "maximum_bytes": 8 * 1024**2 * capacity,
+        }
+        self.directory.mkdir()
+        self.runtime = TimelineAcquisition(
+            self.directory / "runtime.jsonl",
+            accepting_events=self._accepting_evidence,
+            **limits,
+        )
+        timeline = None
         try:
+            timelines.start_acquisition(
+                self.directory / "timeline.jsonl",
+                accepting_events=self._accepting_evidence,
+                **limits,
+            )
+            timeline = timelines.acquisition
+            assert timeline is not None
+            self.timeline = timeline
             self._persist()
             self.thread = Thread(
                 target=self._run, name="reading-diagnostics", daemon=True
             )
             _active = self
             self.thread.start()
-        except Exception:
-            _active = None
-            timelines.stop_acquisition()
-            self.runtime.stop()
+        except BaseException as error:
+            if _active is self:
+                _active = None
+            self.stop_requested.set()
+            if timeline is not None:
+                attempt_cleanup(
+                    timeline.stop,
+                    description="Diagnostic timeline rollback",
+                    primary_error=error,
+                )
+            attempt_cleanup(
+                self.runtime.stop,
+                description="Diagnostic runtime journal rollback",
+                primary_error=error,
+            )
             raise
+
+    def _accepting_evidence(self) -> bool:
+        return (
+            self.phase == "recording"
+            and not self.stop_requested.is_set()
+            and monotonic() < self.deadline
+        )
 
     def _initialize_retained_evidence(self) -> None:
         self.sources: dict[tuple[str, str], Path] = {}
@@ -833,22 +877,27 @@ class ReadingDiagnosticSession:
         self.visual_wait_dropped = 0
 
     def _run_recording(self) -> None:
+        assert self.recording is not None
         try:
-            assert self.recording is not None
             self.recording.run()
         except Exception as error:
             self.failure = type(error).__name__
+            self.recording.worker_failed(error)
 
     def _run(self) -> None:
         recording_thread = None
         try:
             if self.recording is not None:
-                recording_thread = Thread(
-                    target=self._run_recording, name="reading-media", daemon=True
-                )
-                recording_thread.start()
+                try:
+                    recording_thread = Thread(
+                        target=self._run_recording, name="reading-media", daemon=True
+                    )
+                    recording_thread.start()
+                except Exception as error:
+                    self.failure = type(error).__name__
+                    self.recording.worker_failed(error)
             while not self.stop_requested.is_set():
-                remaining = self.started_monotonic + self.seconds - monotonic()
+                remaining = self.deadline - monotonic()
                 if remaining <= 0:
                     break
                 try:
@@ -860,42 +909,46 @@ class ReadingDiagnosticSession:
                     self._persist()
                 except (OSError, ValueError) as error:
                     self.failure = type(error).__name__
-                self.stop_requested.wait(
-                    min(1, max(0, self.started_monotonic + self.seconds - monotonic()))
-                )
+                self.stop_requested.wait(min(1, max(0, self.deadline - monotonic())))
         except Exception as error:
             self.failure = type(error).__name__
-            self.stop_requested.wait(
-                max(0, self.started_monotonic + self.seconds - monotonic())
-            )
+            self.stop_requested.wait(max(0, self.deadline - monotonic()))
         finally:
             self._finalize(recording_thread)
 
     def _finalize(self, recording_thread: Thread | None) -> None:
         global _active
         self.phase = "finalizing"
-        # Close admission on both journals before waiting for any writer or recorder.
-        self.timeline.stop(timeout=0)
-        self.runtime.stop(timeout=0)
-        if self.recording is not None:
-            self.recording.cancelled.set()
-        self.timeline_status = self.timelines.stop_acquisition()
-        self.runtime.stop()
         try:
+            # Signal both journal writers and the recorder before waiting for them.
+            self.timeline.close_admission()
+            self.runtime.close_admission()
+            if self.recording is not None:
+                self.recording.cancelled.set()
+            for journal in (self.timeline, self.runtime):
+                try:
+                    journal.stop()
+                except Exception as error:
+                    self.failure = type(error).__name__
             if self.recording is not None:
                 self._analyze_recorded_media(recording_thread)
         except Exception as error:
-            self.analysis_status = "unavailable"
-            self.failure = type(error).__name__
-        self.phase = "finished"
-        try:
-            self._persist()
-        except OSError as error:
+            if self.recording is not None:
+                self.analysis_status = "unavailable"
             self.failure = type(error).__name__
         finally:
-            if _active is self:
-                _active = None
-            self.finished.set()
+            try:
+                # The UI requests its final inventory when it observes "finished".
+                # Keep reporting "finalizing" until the saved report is available.
+                self._persist(finished=True)
+            except OSError as error:
+                self.failure = type(error).__name__
+            finally:
+                with _active_session_lock:
+                    if _active is self:
+                        _active = None
+                    self.phase = "finished"
+                    self.finished.set()
 
     def _analyze_recorded_media(self, recording_thread: Thread | None) -> None:
         if recording_thread is not None and recording_thread.is_alive():
@@ -923,6 +976,23 @@ class ReadingDiagnosticSession:
             self.thread.join(max(0, min(timeout, 15)))
 
     def status(self) -> dict[str, object]:
+        phase = self.phase
+        timeline = self.timeline.status()
+        runtime = self.runtime.status()
+        if phase == "finished" and (
+            timeline["writer_running"] or runtime["writer_running"]
+        ):
+            # A bounded stop can return before the journal cutoff reaches disk.
+            phase = "finalizing"
+        remaining_seconds = (
+            max(0, math.ceil(self.deadline - monotonic()))
+            if phase == "recording"
+            else 0
+        )
+        if phase == "recording" and (
+            self.stop_requested.is_set() or remaining_seconds == 0
+        ):
+            phase = "stopping"
         return {
             "schema": "vntts.reading-diagnostics",
             "version": 1,
@@ -930,15 +1000,9 @@ class ReadingDiagnosticSession:
             "started_at": self.started_at,
             "started_monotonic": self.started_monotonic,
             "duration_limit_seconds": self.seconds,
-            "remaining_seconds": max(
-                0, math.ceil(self.started_monotonic + self.seconds - monotonic())
-            )
-            if self.phase == "recording"
-            else 0,
+            "remaining_seconds": remaining_seconds if phase == "recording" else 0,
             "owner": self.owner,
-            "status": "stopping"
-            if self.stop_requested.is_set() and self.phase == "recording"
-            else self.phase,
+            "status": phase,
             "media_status": self.recording.status if self.recording else "disabled",
             "target": self.recording.target if self.recording else None,
             "media_error": self.recording.error_message if self.recording else None,
@@ -946,8 +1010,8 @@ class ReadingDiagnosticSession:
             "visual_wait_pairs": len(self.visual_wait_frames),
             "visual_wait_dropped": self.visual_wait_dropped,
             "error_type": self.failure,
-            "timeline": self.timeline.status(),
-            "runtime": self.runtime.status(),
+            "timeline": timeline,
+            "runtime": runtime,
             "privacy": (
                 "Media recording was selected. The session may include selected game "
                 "video/audio, used source WAVs, recognized text and matched story "
@@ -959,8 +1023,10 @@ class ReadingDiagnosticSession:
             ),
         }
 
-    def _persist(self) -> None:
+    def _persist(self, *, finished: bool = False) -> None:
         report = self.status()
+        if finished:
+            report["status"] = "finished"
         if self.recording:
             report["recording"] = self.recording.report()
         with _session_report_lock:
@@ -972,10 +1038,7 @@ class ReadingDiagnosticSession:
         with self.source_lock:
             pending = list(self.sources.items())
         for key, audio in pending:
-            if self.phase == "recording" and (
-                self.stop_requested.is_set()
-                or monotonic() >= self.started_monotonic + self.seconds
-            ):
+            if self.phase == "recording" and not self._accepting_evidence():
                 break
             if key in self.retained_sources or key in self.source_errors:
                 continue

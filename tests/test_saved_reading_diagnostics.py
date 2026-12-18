@@ -15,9 +15,10 @@ import psutil
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QObject  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from vntts.app import TrayApplication  # noqa: E402
+from vntts.reading.ui.sessions import DiagnosticSessions  # noqa: E402
 from vntts.reading_diagnostics import (  # noqa: E402
     DiagnosticSessionEntry,
     ReadingDiagnosticSession,
@@ -812,31 +813,25 @@ class SavedReadingDiagnosticsTest(unittest.TestCase):
                     "analysis_status": "not-requested",
                     "target": target,
                 }
-                tray = SimpleNamespace(
-                    reading_diagnostic_session=previous,
-                    support_dialog=dialog,
-                    support_export_runner=Mock(active=False),
-                    support_history_runner=Mock(active=False),
-                    _diagnostic_deletion_id=None,
-                    controller=SimpleNamespace(capture_target=object()),
-                    generation_timelines=GenerationTimelineLog(),
-                    set_status=Mock(),
-                )
-                dialog.reading_status_provider = lambda: (
-                    tray.reading_diagnostic_session.status()
-                )
-                dialog.reading_start_requested.connect(
-                    lambda media, seconds: TrayApplication.start_reading_diagnostics(
-                        tray, media, seconds
-                    )
-                )
+                tray = QObject()
+                tray.lifecycle = SimpleNamespace(closing=False)
+                tray.support_dialog = dialog
+                tray.controller = SimpleNamespace(capture_target=object())
+                tray.generation_timelines = GenerationTimelineLog()
+                tray.set_status = Mock()
+                sessions = DiagnosticSessions(tray, Path("sessions"), restore=False)
+                sessions.current = previous
+                dialog.reading_status_provider = sessions.status
+                dialog.reading_start_requested.connect(sessions.start)
                 dialog.reading_media.setChecked(True)
                 with (
                     patch(
-                        "vntts.app.selected_recording_target", return_value=target
+                        "vntts.reading.ui.sessions.selected_recording_target",
+                        return_value=target,
                     ) as select,
                     patch(
-                        "vntts.app.ReadingDiagnosticSession", return_value=replacement
+                        "vntts.reading.ui.sessions.ReadingDiagnosticSession",
+                        return_value=replacement,
                     ) as create,
                 ):
                     failing = select if failure_at == "target" else create
@@ -844,7 +839,7 @@ class SavedReadingDiagnosticsTest(unittest.TestCase):
                     dialog.reading_start.click()
                     for _ in range(3):
                         dialog.refresh()
-                    self.assertIs(tray.reading_diagnostic_session, previous)
+                    self.assertIs(sessions.current, previous)
                     self.assertIn(message, dialog.operation_status.toPlainText())
                     self.assertIn("Window 10", dialog.reading_status.text())
                     self.assertTrue(dialog.reading_start.isEnabled())
@@ -854,7 +849,7 @@ class SavedReadingDiagnosticsTest(unittest.TestCase):
                     failing.side_effect = None
                     dialog.reading_start.click()
                     dialog.refresh()
-                    self.assertIs(tray.reading_diagnostic_session, replacement)
+                    self.assertIs(sessions.current, replacement)
                     self.assertNotIn(message, dialog.operation_status.toPlainText())
                     self.assertIn(
                         "Folder opened", dialog.operation_status.toPlainText()

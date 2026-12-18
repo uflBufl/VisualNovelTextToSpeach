@@ -118,7 +118,6 @@ from vntts.data_folder import (
     relocation_crash_log,
 )
 from vntts.data_folder_ui import DataFolderPanel
-from vntts.diagnostics import DiagnosticSnapshot
 from vntts.dialog_capture import format_runtime_error
 from vntts.durable_settings import (
     CaptureAreaEdits,
@@ -170,7 +169,6 @@ from vntts.pregeneration.playback.coordinator import (
 from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog
 from vntts.profiles import GameProfileStore
 from vntts.profiles_ui import GameProfilesDialog
-from vntts.qt_dialogs import confirm_export_destination
 from vntts.readiness_ui import ReadinessDialog
 from vntts.reading.auto_advance_policy import (
     AUTO_ADVANCE_LABEL,
@@ -191,19 +189,10 @@ from vntts.reading.ui.preparation import (
     playback_source,
 )
 from vntts.reading.ui.scope import LiveScopeController
+from vntts.reading.ui.sessions import DiagnosticSessions
 from vntts.reading.ui.setup import ReadingSetupController
 from vntts.reading.ui.startup import ReadingStartupController, window_recovery_hint
-from vntts.reading_diagnostics import (
-    DiagnosticSessionEntry,
-    ReadingDiagnosticSession,
-    SavedDiagnosticSession,
-    delete_saved_diagnostic_session,
-    latest_finished_diagnostic_session,
-    list_diagnostic_sessions,
-    load_saved_diagnostic_session,
-    record_diagnostic_event,
-    selected_recording_target,
-)
+from vntts.reading_diagnostics import record_diagnostic_event
 from vntts.release_backends import speech_model_profile, speech_model_selection
 from vntts.release_smoke_test import (
     configure_release_smoke_arguments,
@@ -245,7 +234,6 @@ from vntts.support import (
     DesktopSessionTimingLog,
     GenerationTimelineLog,
     RuntimeSupportLog,
-    SupportBundleBuilder,
     SupportDocument,
     capture_unhandled_errors,
     configure_application_error_log,
@@ -257,7 +245,6 @@ from vntts.support import (
     configure_pregeneration_support,
     preserve_previous_session,
     record_background_operation,
-    support_bundle_path,
 )
 from vntts.support_ui import SupportCenterDialog
 from vntts.theme import (
@@ -321,7 +308,6 @@ class AppSignals(QObject):
     live_changed = Signal(bool)
     speech_paused_changed = Signal(bool)
     error_reported = Signal(object)
-    support_export_progress = Signal(str)
     diagnostics_changed = Signal(object)
     sequence_status_changed = Signal(object)
     hotkeys_requested = Signal()
@@ -1973,14 +1959,10 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                 else None
             )
         )
-        self.reading_diagnostic_session: (
-            ReadingDiagnosticSession | SavedDiagnosticSession | None
-        ) = (
-            latest_finished_diagnostic_session(
-                get_local_data_directory() / "reading-diagnostics"
-            )
-            if uses_saved_settings
-            else None
+        self.diagnostic_sessions = DiagnosticSessions(
+            self,
+            get_local_data_directory() / "reading-diagnostics",
+            restore=uses_saved_settings,
         )
         self.moss_runtime = moss_runtime or RetainedMossRuntime()
         self.pocket_runtime = pocket_runtime or RetainedWorkerRuntime(
@@ -2042,13 +2024,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.live_diagnostics = LiveDiagnostics(self)
         self.moss_runtime_runner = LatestTaskRunner(self)
         self.moss_runtime_runner.finished.connect(self._moss_runtime_finished)
-        self.support_export_runner = LatestTaskRunner(self)
-        self.support_export_runner.finished.connect(self._support_export_finished)
-        self.signals.support_export_progress.connect(self._support_export_progress)
-        self.support_history_runner = LatestTaskRunner(self)
-        self.support_history_runner.finished.connect(self._diagnostic_history_finished)
-        self._diagnostic_deletion_id: str | None = None
-        self._diagnostic_history_pending = False
         self._profile_restart_generation: int | None = None
 
     def _initialize_session_state(
@@ -2064,7 +2039,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             and not self.settings.onboarding_completed
         )
         self._pocket_model_reload_pending = False
-        self._reported_diagnostic_failure: str | None = None
         self.correction_store = correction_store or OCRCorrectionStore.load()
         self.hotkey_listener: MacOSHotkeys | keyboard.GlobalHotKeys | None = None
         self._shortcut_labels = ("", "")
@@ -2547,7 +2521,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def _update_speech_runtime(
         self, reading: RuntimeControlState, preparing: bool
     ) -> None:
-        self._refresh_reading_diagnostic_status()
+        self.diagnostic_sessions.report_media_failure()
         self.dashboard.set_speech_runtime(self._speech_runtime_label())
         loaded = self.moss_runtime.loaded
         label = (
@@ -3801,182 +3775,16 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if self.support_dialog is None:
             self.support_dialog = SupportCenterDialog(self.support_log, self.dashboard)
             self.support_dialog.reading_report_provider = self.dashboard.reading_report
-            self.support_dialog.reading_status_provider = lambda: (
-                self.reading_diagnostic_session.status()
-                if self.reading_diagnostic_session
-                else None
-            )
-            self.support_dialog.reading_start_requested.connect(
-                self.start_reading_diagnostics
-            )
-            self.support_dialog.reading_stop_requested.connect(
-                self.stop_reading_diagnostics
-            )
-            self.support_dialog.reading_export_requested.connect(
-                self.export_reading_diagnostics
-            )
-            self.support_dialog.reading_delete_requested.connect(
-                self.delete_reading_diagnostics
-            )
-            self.support_dialog.reading_history_requested.connect(
-                self.refresh_diagnostic_history
-            )
-            self.support_dialog.reading_folder_requested.connect(
-                self.open_reading_diagnostics_folder
-            )
+            self.diagnostic_sessions.bind(self.support_dialog)
             self.support_dialog.diagnostics_requested.connect(
                 self.open_support_diagnostics
             )
-            self.support_dialog.export_requested.connect(self.export_support_bundle)
             self.support_dialog.settings_folder_requested.connect(
                 self.open_support_settings_folder
             )
         self.support_dialog.show()
         self.support_dialog.raise_()
         self.support_dialog.activateWindow()
-
-    def start_reading_diagnostics(self, media: bool, seconds: int) -> None:
-        try:
-            target = (
-                selected_recording_target(self.controller.capture_target)
-                if media
-                else None
-            )
-            self.reading_diagnostic_session = ReadingDiagnosticSession(
-                get_local_data_directory() / "reading-diagnostics",
-                self.generation_timelines,
-                seconds=seconds,
-                target=target,
-            )
-            if self.support_dialog is not None:
-                self.support_dialog.set_reading_start_error("")
-                self.support_dialog.refresh_reading_session()
-            identity = (
-                f" Window {target['window_id']}, PID {target['pid']}: {target['title']}."
-                if target
-                else ""
-            )
-            self.set_status("Diagnostic session started." + identity)
-        except Exception as error:
-            logging.getLogger(__name__).exception("Unable to start diagnostic session")
-            if self.support_dialog is not None:
-                self.support_dialog.set_reading_start_error(
-                    f"Unable to start diagnostics: {error}"
-                )
-
-    def _refresh_reading_diagnostic_status(self) -> None:
-        session = self.reading_diagnostic_session
-        if session is None or isinstance(session, SavedDiagnosticSession):
-            return
-        status = session.status()
-        session_id = status.get("session_id")
-        if (
-            not isinstance(session_id, str)
-            or status.get("media_status") not in {"degraded", "failed"}
-            or session_id == self._reported_diagnostic_failure
-        ):
-            return
-        self._reported_diagnostic_failure = session_id
-        message = (
-            "Diagnostic media recording is incomplete. Available media streams and "
-            "Reading logs continue until Stop or the session deadline; open Support "
-            "to inspect missing intervals or capture errors."
-            if status.get("status") == "recording"
-            else "Diagnostic media recording is incomplete; open Support to inspect missing intervals or capture errors."
-        )
-        self.support_log.add(
-            "diagnostic-recording",
-            message,
-            session_id=status.get("session_id"),
-            media_status=status.get("media_status"),
-        )
-        self.set_status(message)
-
-    def stop_reading_diagnostics(self) -> None:
-        if self.reading_diagnostic_session is not None and not isinstance(
-            self.reading_diagnostic_session, SavedDiagnosticSession
-        ):
-            self.reading_diagnostic_session.stop()
-            if self.support_dialog is not None:
-                self.support_dialog.refresh_reading_session()
-
-    def open_reading_diagnostics_folder(self) -> None:
-        path = get_local_data_directory() / "reading-diagnostics"
-        path.mkdir(parents=True, exist_ok=True)
-        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
-            self.show_error("Unable to open the diagnostic sessions folder")
-
-    def refresh_diagnostic_history(self) -> None:
-        if self.support_history_runner.active:
-            self._diagnostic_history_pending = True
-            return
-        self._diagnostic_history_pending = False
-        if self.support_dialog is not None:
-            self.support_dialog.set_history_busy(True)
-        self.support_history_runner.start(
-            list_diagnostic_sessions,
-            get_local_data_directory() / "reading-diagnostics",
-        )
-
-    def _diagnostic_history_finished(
-        self, entries: list[DiagnosticSessionEntry] | None, error: Exception | None
-    ) -> None:
-        deleted_id = self._diagnostic_deletion_id
-        self._diagnostic_deletion_id = None
-        if self.lifecycle.shutting_down:
-            return
-        if deleted_id is not None and error is None:
-            current = self.reading_diagnostic_session
-            if current is not None and current.session_id == deleted_id:
-                self.reading_diagnostic_session = None
-        if self.support_dialog is not None:
-            self.support_dialog.set_history_busy(False)
-            if error is not None or deleted_id is not None:
-                self.support_dialog.set_history_status(
-                    f"Unable to {'delete session' if deleted_id else 'load session history'}: {error}"
-                    if error
-                    else ""
-                )
-            if entries is not None:
-                self.support_dialog.set_diagnostic_sessions(entries)
-            self.support_dialog.refresh_reading_session()
-        if deleted_id is not None or self._diagnostic_history_pending:
-            self.refresh_diagnostic_history()
-
-    def delete_reading_diagnostics(self, session_id: str) -> None:
-        if self.support_export_runner.active or self.support_history_runner.active:
-            return
-        current = self.reading_diagnostic_session
-        if (
-            current is not None
-            and current.session_id == session_id
-            and not isinstance(current, SavedDiagnosticSession)
-            and not current.finished.is_set()
-        ):
-            return
-        self._diagnostic_deletion_id = session_id
-        if self.support_dialog is not None:
-            self.support_dialog.set_history_busy(True)
-            self.support_dialog.set_history_status("Deleting selected session...")
-        self.support_history_runner.start(
-            delete_saved_diagnostic_session,
-            get_local_data_directory() / "reading-diagnostics",
-            session_id,
-        )
-
-    def export_reading_diagnostics(self, session_id: str) -> None:
-        if self.support_export_runner.active or self.support_history_runner.active:
-            return
-        session = load_saved_diagnostic_session(
-            get_local_data_directory() / "reading-diagnostics", session_id
-        )
-        if session is None:
-            self.support_export_finished(
-                False, "Selected session is no longer available for export"
-            )
-            self.refresh_diagnostic_history()
-            return
-        self._start_support_export(session.directory / "support.zip", session)
 
     def open_support_diagnostics(self) -> None:
         try:
@@ -4061,126 +3869,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                         self.signals.live_changed.emit(running)
                 else:
                     self.toggle_live(from_ocr=from_ocr)
-
-    def export_support_bundle(self) -> None:
-        if (
-            self.support_export_runner.active
-            or self._diagnostic_deletion_id is not None
-        ):
-            if (
-                not self.support_export_runner.active
-                and self.support_dialog is not None
-            ):
-                self.support_dialog.set_export_result(
-                    None, "Wait until session deletion finishes, then export again."
-                )
-            return
-        path, _selected_filter = QFileDialog.getSaveFileName(
-            None,
-            "Export support bundle",
-            "vntts-support.zip",
-            "ZIP archives (*.zip)",
-        )
-        destination = support_bundle_path(path) if path else None
-        if destination is None or not confirm_export_destination(
-            None, Path(path).expanduser(), destination
-        ):
-            if self.support_dialog is not None:
-                self.support_dialog.set_export_result(
-                    None,
-                    "Support report export cancelled.",
-                )
-            return
-        if (
-            self.support_export_runner.active
-            or self._diagnostic_deletion_id is not None
-        ):
-            if (
-                not self.support_export_runner.active
-                and self.support_dialog is not None
-            ):
-                self.support_dialog.set_export_result(
-                    None, "Wait until session deletion finishes, then export again."
-                )
-            return
-        self._start_support_export(destination)
-
-    def _start_support_export(
-        self, destination: Path, session: SavedDiagnosticSession | None = None
-    ) -> None:
-        self.support_log.add("status", "Creating support bundle...")
-        diagnostic = self.controller.get_latest_diagnostic()
-        if self.support_dialog is not None:
-            self.support_dialog.set_export_started()
-        self.support_export_runner.start(
-            self._build_support_bundle, str(destination), diagnostic, session
-        )
-
-    def _build_support_bundle(
-        self,
-        path: str,
-        diagnostic: DiagnosticSnapshot | None,
-        diagnostic_session: ReadingDiagnosticSession
-        | SavedDiagnosticSession
-        | None = None,
-    ) -> str:
-        active_settings = getattr(self.controller, "settings", None)
-        return str(
-            SupportBundleBuilder(
-                self.settings,
-                self.support_log,
-                active_settings=active_settings
-                if isinstance(active_settings, AppSettings)
-                else None,
-                diagnostic=diagnostic,
-                diagnostic_session=diagnostic_session,
-                generation_timelines=self.generation_timelines,
-                session_timings=self.session_timings,
-                previous_session=self.previous_session,
-                audio_lifecycle=self.audio_lifecycle,
-                voice_library=self.controller.voice_library,
-                progress=self.signals.support_export_progress.emit,
-            ).build(path)
-        )
-
-    def _support_export_progress(self, message: str) -> None:
-        if not self.lifecycle.shutting_down and self.support_dialog is not None:
-            self.support_dialog.set_export_progress(message)
-
-    def _support_export_finished(
-        self, output: str | None, error: Exception | None
-    ) -> None:
-        if self.lifecycle.shutting_down:
-            return
-        if error is None and output is not None:
-            self.support_export_finished(True, output)
-        else:
-            self.support_export_finished(
-                False, str(error or "No support bundle returned")
-            )
-
-    def support_export_finished(self, successful: bool, message: str) -> None:
-        dialog = self.support_dialog
-        if dialog is not None:
-            dialog.set_export_result(successful, message)
-        if successful:
-            self.support_log.add("status", f"Support bundle saved to {message}")
-            self.refresh_diagnostic_history()
-            return
-
-        failure = f"Support bundle export failed: {message}"
-        self.support_log.add("error", failure)
-        if dialog is not None and dialog.isVisible() and not dialog.isMinimized():
-            return
-        if self.tray.isVisible() and QSystemTrayIcon.supportsMessages():
-            self._show_tray_notification(
-                "Support report export failed",
-                "Open Support and logs for details.",
-                QSystemTrayIcon.MessageIcon.Critical,
-                recovery="support",
-            )
-        else:
-            self.set_status(failure)
 
     def open_macos_permissions(self) -> None:
         MacOSPermissionsDialog().exec()
@@ -4522,10 +4210,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if self.pregeneration_dialog is not None:
             self.pregeneration_dialog.close()
         self.session_owner.close()
-        if self.reading_diagnostic_session is not None and not isinstance(
-            self.reading_diagnostic_session, SavedDiagnosticSession
-        ):
-            self.reading_diagnostic_session.stop(timeout=15)
+        self.diagnostic_sessions.shutdown()
         self._cancel_shutdown_tasks()
         if self._story_importer is not None:
             self._story_importer.close()

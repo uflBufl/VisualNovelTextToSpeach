@@ -511,9 +511,18 @@ class NativeDiagnosticRecording:
                 if self._native_gaps
                 else "stopped"
             )
+            self._notify_finished()
+
+    def worker_failed(self, error: Exception) -> None:
+        """Release audio waiters if the media worker could not start or exited unexpectedly."""
+        self.error_type, self.error_message = type(error).__name__, str(error)
+        self.status = "failed"
+        self._notify_finished()
+
+    def _notify_finished(self) -> None:
+        with self._arming:
             self._finished.set()
-            with self._arming:
-                self._arming.notify_all()
+            self._arming.notify_all()
 
     def _start_target_captures(
         self, video: Path, audio: Path, deadline: float | None

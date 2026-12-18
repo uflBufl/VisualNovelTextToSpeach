@@ -3,6 +3,7 @@
 import json
 import math
 import re
+from collections.abc import Callable
 from datetime import datetime, timezone
 from hashlib import sha256
 from itertools import islice
@@ -426,6 +427,7 @@ class TimelineAcquisition:
         *,
         maximum_events: int = 20_000,
         maximum_bytes: int = 8 * 1024 * 1024,
+        accepting_events: Callable[[], bool] | None = None,
     ) -> None:
         if (
             type(maximum_events) is not int
@@ -441,6 +443,7 @@ class TimelineAcquisition:
         self.acquisition_id = uuid4().hex
         self.maximum_events = maximum_events
         self.maximum_bytes = maximum_bytes
+        self._accepting_events = accepting_events
         self.lock = Lock()
         self.stop_requested = Event()
         self.queue: Queue[bytes] = Queue(maxsize=128)
@@ -556,7 +559,9 @@ class TimelineAcquisition:
             }
         )
         with self.lock:
-            if self.stop_requested.is_set():
+            if self.stop_requested.is_set() or (
+                self._accepting_events is not None and not self._accepting_events()
+            ):
                 self.late_rejected += 1
                 return
             if self.error_type is not None:
@@ -598,9 +603,13 @@ class TimelineAcquisition:
                 "file_closed": self.file_closed,
             }
 
-    def stop(self, timeout: float = 1.0) -> dict[str, object]:
+    def close_admission(self) -> None:
         with self.lock:
             self.stop_requested.set()
+            self._accepting_events = None
+
+    def stop(self, timeout: float = 1.0) -> dict[str, object]:
+        self.close_admission()
         self.thread.join(timeout=max(0.0, min(1.0, timeout)))
         return self.status()
 

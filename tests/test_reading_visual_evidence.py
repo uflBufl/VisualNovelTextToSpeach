@@ -3,7 +3,8 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Lock
+from threading import Event, Lock
+from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -26,6 +27,8 @@ class ReadingVisualEvidenceTest(unittest.TestCase):
         self.session.directory = Path(self.temporary.name)
         self.session.recording = SimpleNamespace(target={"pid": 2, "window_id": 1})
         self.session.phase = "recording"
+        self.session.stop_requested = Event()
+        self.session.deadline = monotonic() + 60
         self.session.visual_wait_lock = Lock()
         self.session.visual_wait_frames = {}
         self.session.visual_wait_pixels = self.session.visual_wait_dropped = 0

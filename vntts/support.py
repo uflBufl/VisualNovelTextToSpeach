@@ -680,6 +680,7 @@ class GenerationTimelineLog:
         *,
         maximum_events: int = 20_000,
         maximum_bytes: int = 8 * 1024 * 1024,
+        accepting_events: Callable[[], bool] | None = None,
     ) -> SupportDocument:
         """Explicit opt-in. Use a new path; stop before shutdown or another acquisition."""
         with self.lock:
@@ -689,6 +690,7 @@ class GenerationTimelineLog:
                 path,
                 maximum_events=maximum_events,
                 maximum_bytes=maximum_bytes,
+                accepting_events=accepting_events,
             )
             return self.acquisition.status()
 

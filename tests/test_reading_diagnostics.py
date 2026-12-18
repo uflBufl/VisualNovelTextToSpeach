@@ -10,11 +10,14 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PIL import Image  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from tests.qt_task_fixtures import flush_deferred_deletes  # noqa: E402
+from vntts.capture.provenance import CaptureProvenance  # noqa: E402
 from vntts.capture.targets import WindowCaptureTarget  # noqa: E402
 from vntts.capture.window import WindowGeometry, WindowInfo  # noqa: E402
+from vntts.dialog_capture import CapturedDialogFrame  # noqa: E402
 from vntts.reading_diagnostics import (  # noqa: E402
     DiagnosticSessionEntry,
     ReadingDiagnosticSession,
@@ -26,9 +29,11 @@ from vntts.reading_diagnostics import (  # noqa: E402
     finish_audio_worker_recording,
     record_diagnostic_event,
     retain_diagnostic_source,
+    retain_visual_wait_frames,
     selected_recording_target,
 )
 from vntts.support import GenerationTimelineLog  # noqa: E402
+from vntts.support_timeline_acquisition import TimelineAcquisition  # noqa: E402
 from vntts.support_ui import SupportCenterDialog  # noqa: E402
 
 
@@ -62,7 +67,8 @@ class ReadingDiagnosticSessionTest(unittest.TestCase):
         interrupted = Mock(return_value=False)
         recorder = Mock()
         recorder.wait_for_worker.return_value = False, "capture-failed"
-        session = SimpleNamespace(recording=recorder, phase="recording")
+        session = Mock(recording=recorder)
+        session._accepting_evidence.return_value = True
         with (
             patch("vntts.reading_diagnostics._active", session),
             patch("vntts.reading_diagnostics.record_diagnostic_event") as record,
@@ -71,14 +77,15 @@ class ReadingDiagnosticSessionTest(unittest.TestCase):
             recorder.wait_for_worker.assert_called_once_with(identity, interrupted)
             self.assertEqual(record.call_args.kwargs["reason"], "capture-failed")
             self.assertFalse(record.call_args.kwargs["ready"])
-            session.phase = "finalizing"
+            session._accepting_evidence.return_value = False
             arm_audio_worker_recording(identity, interrupted)
             self.assertEqual(recorder.wait_for_worker.call_count, 1)
 
     def test_unexpected_recorder_error_preserves_playback_and_records_failure(self):
         recorder = Mock()
         recorder.wait_for_worker.side_effect = OSError("metadata unavailable")
-        session = SimpleNamespace(recording=recorder, phase="recording")
+        session = Mock(recording=recorder)
+        session._accepting_evidence.return_value = True
         with (
             patch("vntts.reading_diagnostics._active", session),
             patch("vntts.reading_diagnostics.record_diagnostic_event") as record,
@@ -238,12 +245,214 @@ class ReadingDiagnosticSessionTest(unittest.TestCase):
         session.stop(3)
         self.session().stop(3)
 
+    def test_stop_and_deadline_reject_evidence_while_persistence_is_blocked(self):
+        target = {"pid": 2, "window_id": 1}
+        source = self.root / "source.wav"
+        source.write_bytes(b"admitted PCM")
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        frame = CapturedDialogFrame(
+            Image.new("RGB", (1, 1)),
+            1,
+            provenance=CaptureProvenance(
+                "capture",
+                "run",
+                100,
+                100,
+                "Game",
+                1,
+                "Game",
+                2,
+                None,
+                None,
+                (1, 1),
+                True,
+            ),
+        )
+        original_persist = ReadingDiagnosticSession._persist
+        for cutoff in ("stop", "deadline"):
+            with self.subTest(cutoff=cutoff):
+                blocked, release = threading.Event(), threading.Event()
+                clock = [100.0]
+                recorder = Mock(status="stopped", error_message=None, target=target)
+                recorder.cancelled = threading.Event()
+                recorder.report.return_value = {"status": "stopped"}
+
+                def persist(session, *, finished=False):
+                    if (
+                        threading.current_thread() is getattr(session, "thread", None)
+                        and not finished
+                    ):
+                        blocked.set()
+                        release.wait(5)
+                    original_persist(session, finished=finished)
+
+                with (
+                    patch(
+                        "vntts.reading_diagnostics.monotonic",
+                        side_effect=lambda: clock[0],
+                    ),
+                    patch(
+                        "vntts.reading_diagnostics.NativeDiagnosticRecording",
+                        return_value=recorder,
+                    ),
+                    patch.object(ReadingDiagnosticSession, "_persist", persist),
+                    patch("vntts.reading_diagnostics_analysis.analyze_session"),
+                ):
+                    session = self.session(seconds=10, target=target)
+                    try:
+                        self.assertTrue(blocked.wait(2))
+                        self.timelines.record("capture", 1, clock[0])
+                        record_diagnostic_event("audio", "before-cutoff")
+                        retain_diagnostic_source("before", source, digest)
+                        retain_visual_wait_frames(
+                            frame, frame, run_id="run", generation=1, frame_version=1
+                        )
+                        if cutoff == "stop":
+                            session.stop()
+                        else:
+                            clock[0] = 110.0
+                        self.assertEqual(session.status()["status"], "stopping")
+                        self.assertTrue(arm_audio_worker_recording({}, lambda: False))
+                        recorder.wait_for_worker.assert_not_called()
+                        self.timelines.record("capture", 2, clock[0])
+                        record_diagnostic_event("audio", "after-cutoff")
+                        retain_diagnostic_source("after", source, digest)
+                        retain_visual_wait_frames(
+                            frame, frame, run_id="run", generation=2, frame_version=2
+                        )
+                        self.assertFalse(session.finished.is_set())
+                    finally:
+                        release.set()
+                    self.assertTrue(session.finished.wait(2))
+
+                timeline = (session.directory / "timeline.jsonl").read_text()
+                runtime = (session.directory / "runtime.jsonl").read_text()
+                sources = json.loads((session.directory / "sources.json").read_text())
+                visual_waits = json.loads(
+                    (session.directory / "visual-waits" / "frames.json").read_text()
+                )
+                self.assertIn('"generation":1', timeline)
+                self.assertNotIn('"generation":2', timeline)
+                self.assertIn("before-cutoff", runtime)
+                self.assertNotIn("after-cutoff", runtime)
+                self.assertEqual(
+                    [entry["line_id"] for entry in sources["entries"]], ["before"]
+                )
+                self.assertEqual(
+                    [entry["generation"] for entry in visual_waits["entries"]], [1]
+                )
+
     def test_failed_acquisition_does_not_replace_existing_writer(self):
         self.timelines.start_acquisition(self.root / "existing.jsonl")
         self.addCleanup(self.timelines.stop_acquisition)
         with self.assertRaises(RuntimeError):
             self.session()
         self.assertFalse(self.timelines.acquisition.stop_requested.is_set())
+
+    def test_failed_recorder_construction_leaves_no_history_entry_or_writer(self):
+        with patch(
+            "vntts.reading_diagnostics.NativeDiagnosticRecording",
+            side_effect=OSError("recorder unavailable"),
+        ):
+            with self.assertRaisesRegex(OSError, "recorder unavailable"):
+                self.session(target={"pid": 50})
+        self.assertIsNone(self.timelines.acquisition)
+        self.assertEqual(list(self.root.iterdir()), [])
+        self.session().stop(3)
+
+    def test_failed_startup_report_closes_journals_before_retry(self):
+        journals = []
+
+        def acquire_runtime(*args, **kwargs):
+            journal = TimelineAcquisition(*args, **kwargs)
+            journals.append(journal)
+            return journal
+
+        with (
+            patch(
+                "vntts.reading_diagnostics.TimelineAcquisition",
+                side_effect=acquire_runtime,
+            ),
+            patch.object(
+                ReadingDiagnosticSession,
+                "_persist",
+                side_effect=OSError("write failed"),
+            ),
+        ):
+            with self.assertRaisesRegex(OSError, "write failed"):
+                self.session()
+
+        for journal in (*journals, self.timelines.acquisition):
+            self.addCleanup(journal.stop)
+            self.assertTrue(journal.status()["file_closed"])
+            self.assertFalse(journal.status()["writer_running"])
+        retry = self.session()
+        retry.stop(3)
+        self.assertTrue(retry.finished.is_set())
+        self.assertTrue(retry.export_entries())
+
+    def test_media_worker_start_failure_releases_audio_and_keeps_journals(self):
+        def thread(*args, **kwargs):
+            if kwargs["name"] == "reading-media":
+                raise RuntimeError("media worker unavailable")
+            return threading.Thread(*args, **kwargs)
+
+        with (
+            patch("vntts.reading_diagnostics.Thread", side_effect=thread),
+            patch("vntts.reading_diagnostics_analysis.analyze_session"),
+        ):
+            session = self.session(target={"pid": 50})
+            self.assertTrue(session.recording._finished.wait(2))
+            self.assertEqual(session.status()["media_status"], "failed")
+            self.assertEqual(
+                session.status()["media_error"], "media worker unavailable"
+            )
+            self.assertEqual(session.status()["status"], "recording")
+            record_diagnostic_event("audio", "after-worker-failure")
+            session.stop(3)
+            self.assertTrue(session.finished.is_set())
+            self.assertIn(
+                "after-worker-failure",
+                (session.directory / "runtime.jsonl").read_text(),
+            )
+
+    def test_final_report_is_visible_before_history_observes_completion(self):
+        entered, release = threading.Event(), threading.Event()
+        original_persist = ReadingDiagnosticSession._persist
+
+        def persist(session, *, finished=False):
+            if finished:
+                entered.set()
+                release.wait(3)
+            original_persist(session, finished=finished)
+
+        with patch.object(ReadingDiagnosticSession, "_persist", persist):
+            session = self.session()
+            session.stop()
+            try:
+                self.assertTrue(entered.wait(2))
+                self.assertEqual(session.status()["status"], "finalizing")
+                self.assertFalse(session.finished.is_set())
+            finally:
+                release.set()
+            self.assertTrue(session.finished.wait(2))
+            self.assertEqual(session.status()["status"], "finished")
+            self.assertEqual(_session_report(session.directory)["status"], "finished")
+
+    def test_failed_final_report_releases_session_for_retry(self):
+        original_persist = ReadingDiagnosticSession._persist
+
+        def persist(session, *, finished=False):
+            if finished:
+                raise OSError("report unavailable")
+            original_persist(session)
+
+        with patch.object(ReadingDiagnosticSession, "_persist", persist):
+            session = self.session()
+            session.stop(3)
+            self.assertTrue(session.finished.is_set())
+            self.assertEqual(session.status()["error_type"], "OSError")
+        self.session().stop(3)
 
     def test_export_rejects_symlink_and_new_sessions_never_delete_old_data(self):
         session = self.session()
@@ -275,9 +484,11 @@ class ReadingDiagnosticSessionTest(unittest.TestCase):
         with patch.object(
             session.timeline, "status", return_value={"writer_running": True}
         ):
+            self.assertEqual(session.status()["status"], "finalizing")
             with self.assertRaisesRegex(RuntimeError, "finalizing"):
                 session.export_entries()
         self.assertTrue(session.export_entries())
+        self.assertEqual(session.status()["status"], "finished")
         self.assertFalse(session.status()["timeline"]["writer_running"])
 
     def test_retained_source_is_exact_admitted_bytes_and_change_fails_closed(self):

@@ -809,7 +809,7 @@ class TrayApplicationTest(unittest.TestCase):
             dialog = tray.support_dialog
             self.assertFalse(dialog.reading_media.isChecked())
             dialog.reading_start.click()
-            session = tray.reading_diagnostic_session
+            session = tray.diagnostic_sessions.current
             self.assertIsInstance(session, ReadingDiagnosticSession)
             tray.generation_timelines.record("capture", 1, 1.0)
             dialog.reading_stop.click()
@@ -822,7 +822,8 @@ class TrayApplicationTest(unittest.TestCase):
             archive_path = session.directory / "support.zip"
             self.wait_until(
                 lambda: (
-                    archive_path.is_file() and not tray.support_export_runner.active
+                    archive_path.is_file()
+                    and not tray.diagnostic_sessions.export_runner.active
                 ),
                 timeout_ms=3000,
             )
@@ -837,17 +838,17 @@ class TrayApplicationTest(unittest.TestCase):
             tray.shutdown()
             restored = TrayApplication(self.application, pocket_runtime=Mock())
             self.assertIsInstance(
-                restored.reading_diagnostic_session, SavedDiagnosticSession
+                restored.diagnostic_sessions.current, SavedDiagnosticSession
             )
             self.assertEqual(
-                restored.reading_diagnostic_session.session_id, session.session_id
+                restored.diagnostic_sessions.current.session_id, session.session_id
             )
             restored.open_support_center()
             dialog = restored.support_dialog
             self.wait_until(dialog.reading_export.isEnabled)
             archive_path.unlink()
             dialog.reading_start.click()
-            current = restored.reading_diagnostic_session
+            current = restored.diagnostic_sessions.current
             self.assertIsInstance(current, ReadingDiagnosticSession)
             history = dialog.reading_history
             self.wait_until(lambda: history.topLevelItemCount() == 2)
@@ -863,7 +864,8 @@ class TrayApplicationTest(unittest.TestCase):
             dialog.reading_export.click()
             self.wait_until(
                 lambda: (
-                    archive_path.is_file() and not restored.support_export_runner.active
+                    archive_path.is_file()
+                    and not restored.diagnostic_sessions.export_runner.active
                 ),
                 timeout_ms=3000,
             )
@@ -874,7 +876,7 @@ class TrayApplicationTest(unittest.TestCase):
                     archive.read("reading-session/timeline.jsonl"), timeline
                 )
                 self.assertIn("reading-session/runtime.jsonl", archive.namelist())
-            self.assertIs(restored.reading_diagnostic_session, current)
+            self.assertIs(restored.diagnostic_sessions.current, current)
             self.assertEqual(current.status()["status"], "recording")
             restored.shutdown()
 
@@ -891,8 +893,8 @@ class TrayApplicationTest(unittest.TestCase):
             "media_status": "degraded",
             "media_error": "capture exited",
         }
-        tray.reading_diagnostic_session = Mock()
-        tray.reading_diagnostic_session.status.return_value = status
+        tray.diagnostic_sessions.current = Mock(session_id=status["session_id"])
+        tray.diagnostic_sessions.current.status.return_value = status
         tray._refresh_speech_runtime()
         self.assertIsNone(tray.support_dialog)
         self.assertIn(
@@ -917,7 +919,7 @@ class TrayApplicationTest(unittest.TestCase):
         session.stop.side_effect = lambda **kwargs: self.assertTrue(
             tray.controller.shutdown_requested.is_set()
         )
-        tray.reading_diagnostic_session = session
+        tray.diagnostic_sessions.current = session
         tray.shutdown()
         session.stop.assert_called_once_with(timeout=15)
 
@@ -9768,36 +9770,35 @@ class TrayApplicationTest(unittest.TestCase):
         builder = Mock()
         builder.build.return_value = Path("support.zip")
         tray_application.support_dialog = Mock()
-        tray_application.support_export_runner = LatestTaskRunner(
-            tray_application,
-            thread_pool=pool,
-        )
-        tray_application.support_export_runner.finished.connect(
-            tray_application._support_export_finished
-        )
+        tray_application.diagnostic_sessions.export_runner.thread_pool = pool
         tray_application.set_status("Existing reading warning")
 
         with (
             patch(
-                "vntts.app.QFileDialog.getSaveFileName",
+                "vntts.reading.ui.sessions.QFileDialog.getSaveFileName",
                 return_value=("support.zip", "ZIP archives (*.zip)"),
             ),
-            patch("vntts.app.SupportBundleBuilder", return_value=builder) as factory,
+            patch(
+                "vntts.reading.ui.sessions.SupportBundleBuilder", return_value=builder
+            ) as factory,
         ):
-            tray_application.export_support_bundle()
+            tray_application.diagnostic_sessions.export_report()
             tray_application.support_dialog.set_export_started.assert_called_once_with()
             tray_application.support_dialog.set_export_result.assert_not_called()
-            self.assertTrue(tray_application.support_export_runner.active)
+            self.assertTrue(tray_application.diagnostic_sessions.export_runner.active)
             builder.build.assert_not_called()
             self.assertEqual(
                 tray_application.status_action.text(), "Existing reading warning"
             )
-            tray_application.signals.support_export_progress.emit(
-                "Archiving game.mp4: 50%"
-            )
-            tray_application.support_dialog.set_export_progress.assert_called_once_with(
-                "Archiving game.mp4: 50%"
-            )
+            # A queued export owns the settings and diagnostic from the click.
+            controller.settings = applied.updated(story_index="changed-story.jsonl")
+            controller.get_latest_diagnostic.return_value = None
+
+            def write(path):
+                factory.call_args.kwargs["progress"]("Archiving game.mp4: 50%")
+                return Path(path)
+
+            builder.build.side_effect = write
             pool.tasks.pop(0).run()
             self.application.processEvents()
 
@@ -9812,7 +9813,10 @@ class TrayApplicationTest(unittest.TestCase):
             previous_session=tray_application.previous_session,
             audio_lifecycle=tray_application.audio_lifecycle,
             voice_library=tray_application.controller.voice_library,
-            progress=tray_application.signals.support_export_progress.emit,
+            progress=ANY,
+        )
+        tray_application.support_dialog.set_export_progress.assert_called_once_with(
+            "Archiving game.mp4: 50%"
         )
         builder.build.assert_called_once_with("support.zip")
         tray_application.support_dialog.set_export_result.assert_called_once_with(
@@ -9854,21 +9858,23 @@ class TrayApplicationTest(unittest.TestCase):
 
             with (
                 patch(
-                    "vntts.app.QFileDialog.getSaveFileName",
+                    "vntts.reading.ui.sessions.QFileDialog.getSaveFileName",
                     return_value=(str(selected), ""),
                 ),
                 patch("vntts.qt_dialogs.QMessageBox.exec", confirm),
-                patch.object(tray_application.support_export_runner, "start") as start,
+                patch.object(
+                    tray_application.diagnostic_sessions.export_runner, "start"
+                ) as start,
             ):
-                tray_application.export_support_bundle()
+                tray_application.diagnostic_sessions.export_report()
                 start.assert_not_called()
                 tray_application.support_dialog.set_export_result.assert_called_once_with(
                     None, "Support report export cancelled."
                 )
 
                 answer = QMessageBox.StandardButton.Yes
-                tray_application.export_support_bundle()
-                self.assertEqual(start.call_args.args[1], str(destination))
+                tray_application.diagnostic_sessions.export_report()
+                self.assertEqual(start.call_args.args[1], destination)
 
     def test_cancelled_support_export_restores_dialog_action(self):
         tray_application = TrayApplication(
@@ -9879,10 +9885,10 @@ class TrayApplicationTest(unittest.TestCase):
         tray_application.support_dialog = Mock()
 
         with patch(
-            "vntts.app.QFileDialog.getSaveFileName",
+            "vntts.reading.ui.sessions.QFileDialog.getSaveFileName",
             return_value=("", ""),
         ):
-            tray_application.export_support_bundle()
+            tray_application.diagnostic_sessions.export_report()
 
         tray_application.support_dialog.set_export_started.assert_not_called()
         tray_application.support_dialog.set_export_result.assert_called_once_with(
@@ -9901,18 +9907,18 @@ class TrayApplicationTest(unittest.TestCase):
 
         with (
             patch(
-                "vntts.app.QFileDialog.getSaveFileName",
+                "vntts.reading.ui.sessions.QFileDialog.getSaveFileName",
                 return_value=("support.zip", "ZIP archives (*.zip)"),
             ),
             patch.object(
-                tray_application.support_export_runner.thread_pool,
+                tray_application.diagnostic_sessions.export_runner.thread_pool,
                 "start",
                 side_effect=RuntimeError("cannot start worker"),
             ),
         ):
-            tray_application.export_support_bundle()
+            tray_application.diagnostic_sessions.export_report()
 
-        self.assertFalse(tray_application.support_export_runner.active)
+        self.assertFalse(tray_application.diagnostic_sessions.export_runner.active)
         self.assertEqual(
             tray_application.support_dialog.method_calls[:2],
             [
@@ -9937,14 +9943,18 @@ class TrayApplicationTest(unittest.TestCase):
 
         with (
             patch(
-                "vntts.app.QFileDialog.getSaveFileName",
+                "vntts.reading.ui.sessions.QFileDialog.getSaveFileName",
                 return_value=("support.zip", "ZIP archives (*.zip)"),
             ),
-            patch("vntts.app.SupportBundleBuilder", return_value=builder),
+            patch(
+                "vntts.reading.ui.sessions.SupportBundleBuilder", return_value=builder
+            ),
             patch.object(tray_application.tray, "showMessage") as notification,
         ):
-            tray_application.export_support_bundle()
-            self.wait_until(lambda: not tray_application.support_export_runner.active)
+            tray_application.diagnostic_sessions.export_report()
+            self.wait_until(
+                lambda: not tray_application.diagnostic_sessions.export_runner.active
+            )
 
         tray_application.support_dialog.set_export_result.assert_called_once_with(
             False, "disk full"
@@ -9968,23 +9978,26 @@ class TrayApplicationTest(unittest.TestCase):
         dialog = tray.support_dialog
         tray.set_status("Existing reading warning")
         pool = ManualThreadPool()
-        tray.support_export_runner.thread_pool = pool
+        tray.diagnostic_sessions.export_runner.thread_pool = pool
         error = "Unable to write /private/path: disk full"
         with (
             patch(
-                "vntts.app.QFileDialog.getSaveFileName",
+                "vntts.reading.ui.sessions.QFileDialog.getSaveFileName",
                 return_value=("support.zip", ""),
             ),
-            patch.object(tray, "_build_support_bundle", side_effect=OSError(error)),
+            patch(
+                "vntts.reading.ui.sessions.SupportBundleBuilder",
+                side_effect=OSError(error),
+            ),
             patch.object(tray.tray, "isVisible", return_value=True),
             patch("vntts.app.QSystemTrayIcon.supportsMessages", return_value=True),
             patch.object(tray.tray, "showMessage") as notification,
         ):
-            tray.export_support_bundle()
-            self.assertTrue(tray.support_export_runner.active)
+            tray.diagnostic_sessions.export_report()
+            self.assertTrue(tray.diagnostic_sessions.export_runner.active)
             self.assertTrue(dialog.close())
             pool.run_next()
-            self.wait_until(lambda: not tray.support_export_runner.active)
+            self.wait_until(lambda: not tray.diagnostic_sessions.export_runner.active)
             notification.assert_called_once()
             self.assertNotIn("/private/path", notification.call_args.args[1])
             self.assertEqual(tray.dashboard.status.text(), "Existing reading warning")
@@ -10003,7 +10016,7 @@ class TrayApplicationTest(unittest.TestCase):
             patch.object(tray.tray, "isVisible", return_value=False),
             patch.object(tray.tray, "showMessage") as notification,
         ):
-            tray.support_export_finished(False, "disk full")
+            tray.diagnostic_sessions._export_finished(None, OSError("disk full"))
 
         notification.assert_not_called()
         self.assertIn("disk full", tray.dashboard.status.text())
@@ -10017,24 +10030,20 @@ class TrayApplicationTest(unittest.TestCase):
             controller_factory=Mock(return_value=Mock()),
         )
         tray_application.support_dialog = Mock()
-        tray_application.support_export_runner = LatestTaskRunner(
-            tray_application,
-            thread_pool=pool,
-        )
-        tray_application.support_export_runner.finished.connect(
-            tray_application._support_export_finished
-        )
+        tray_application.diagnostic_sessions.export_runner.thread_pool = pool
         builder = Mock()
         builder.build.return_value = Path("support.zip")
 
         with (
             patch(
-                "vntts.app.QFileDialog.getSaveFileName",
+                "vntts.reading.ui.sessions.QFileDialog.getSaveFileName",
                 return_value=("support.zip", "ZIP archives (*.zip)"),
             ),
-            patch("vntts.app.SupportBundleBuilder", return_value=builder),
+            patch(
+                "vntts.reading.ui.sessions.SupportBundleBuilder", return_value=builder
+            ),
         ):
-            tray_application.export_support_bundle()
+            tray_application.diagnostic_sessions.export_report()
             tray_application.shutdown()
             pool.tasks.pop(0).run()
             self.application.processEvents()
