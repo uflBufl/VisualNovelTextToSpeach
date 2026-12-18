@@ -588,7 +588,7 @@ class AuthoringWorkbenchTest(unittest.TestCase):
                 def capture_seed(*args, **kwargs):
                     seed = load_target(*args, **kwargs)
                     path = args[0] / "generated-audio/generation-state.sqlite3"
-                    seeds.append((seed, generation_database.read_state(path)))
+                    seeds.append((seed.state, generation_database.read_state(path)))
                     return seed
 
                 def replace_input(*args, **kwargs):
@@ -3086,19 +3086,18 @@ class AuthoringWorkbenchTest(unittest.TestCase):
                 )
 
             state_path = source.directory / "generated-audio/generation-state.sqlite3"
-            real_validate = workspace_creation_module.validate_generation_output
+            real_validate = workspace_creation_module.validate_generation_publication
 
             def mutate_source_after_staging(*args, **kwargs):
-                result = real_validate(*args, **kwargs)
+                real_validate(*args, **kwargs)
                 state = generation_database.read_state(state_path)
                 state["external_change"] = True
                 replace_generation_state(state_path, state)
-                return result
 
             with (
                 patch.object(
                     workspace_creation_module,
-                    "validate_generation_output",
+                    "validate_generation_publication",
                     side_effect=mutate_source_after_staging,
                 ),
                 self.assertRaisesRegex(AuthoringWorkbenchError, "source state changed"),

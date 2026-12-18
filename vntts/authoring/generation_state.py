@@ -9,7 +9,7 @@ import json
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
-from typing import Callable, TypeAlias
+from typing import Callable, TypeAlias, cast
 
 from vntts_artifacts.voice_generation_queue import (
     VoiceGenerationQueue,
@@ -536,6 +536,58 @@ def _validate_render_review_fallback_evidence(
         )
 
 
+@dataclass(frozen=True)
+class ValidatedGenerationSeed:
+    """Private resume seed. Transfers replace whole rows without editing the seed."""
+
+    state: StateObject
+    expected: generation_database.ExpectedItemWrite
+    queue_by_id: QueueById
+
+    @property
+    def items(self) -> StateItems:
+        return cast(StateItems, self.state["items"])
+
+    @classmethod
+    def load(
+        cls, path: Path, queue: VoiceGenerationQueue, queue_sha256: str
+    ) -> ValidatedGenerationSeed:
+        try:
+            state, expected = generation_database.read_state_for_item_update(path)
+        except (OSError, ValueError) as error:
+            raise BulkGenerationError(str(error)) from error
+        by_id = _validate_state_document(
+            state, path.parent, queue, queue_sha256, validate_files=False
+        )
+        assert by_id is not None
+        return cls(state, expected, by_id)
+
+    def validate_commit(self, path: Path, replacements: StateItems) -> StateObject:
+        try:
+            committed = self.expected.verify_staged(path, replacements)
+        except (OSError, ValueError) as error:
+            raise BulkGenerationError(str(error)) from error
+        # The database comparison binds metadata, controls and unchanged rows.
+        # Links and rules involving other rows still need a fresh check.
+        with generation_database.measure_generation_phase("state-validation"):
+            locations = RecordingPaths(path.parent)
+            for key, item in committed.items():
+                _validate_state_item(
+                    key, item, locations, self.queue_by_id, validate_files=False
+                )
+            validate_recording_locations(
+                path.parent,
+                (
+                    (key, item)
+                    for key, item in self.items.items()
+                    if key not in committed
+                ),
+            )
+            state = {**self.state, "items": self.items | committed}
+            _validate_state_relationships(state, self.queue_by_id)
+            return state
+
+
 @generation_database.measure_generation_phase("state-validation")
 def _validate_state_document(
     state: StateObject,
@@ -546,7 +598,7 @@ def _validate_state_document(
     selected_line_ids: frozenset[str] | None = None,
     validate_files: bool = True,
     validated_recordings: ValidatedRecordings | None = None,
-) -> None:
+) -> QueueById | None:
     schema_pair = (state.get("schema"), state.get("schema_version"))
     if type(state.get("schema_version")) is not int or schema_pair != (
         STATE_SCHEMA,
@@ -598,6 +650,13 @@ def _validate_state_document(
                 )
             ),
         )
+    _validate_state_relationships(state, queue_by_id)
+    return queue_by_id
+
+
+def _validate_state_relationships(
+    state: StateObject, queue_by_id: QueueById | None
+) -> None:
     _validate_reviewed_waveform_publication(state, queue_by_id)
     _validate_state_active(state, queue_by_id)
 
@@ -3085,6 +3144,7 @@ __all__ = [
     "STATE_SCHEMA",
     "STATE_VERSION",
     "StateItems",
+    "ValidatedGenerationSeed",
     "ValidatedRecordings",
     "generation_state_items",
     "contained_state_path",

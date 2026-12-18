@@ -12,7 +12,8 @@
 ## Stories generation performance
 
 - [ ] On Windows, profile repeated SQLite opens during selected generation. Only retain a connection if an in-place restore can be detected even when file size, mtime and the SQLite header are unchanged. Verify with a replaced cancellation record.
-- [ ] Profile the final `validate_generation_output` in `_publish_carry_forward_staging`. Check whether unchanged seed rows can reuse synthesis validation while still verifying the committed database, replacement rows and cross-row publication rules. Test an unexpected change to an untouched row.
+- [ ] Reduce repeated parent path resolution in `_copy_resume_seed_inputs`, `audit_workspace_recordings` and `_verify_import_sources`. Keep each input tree and final publication check independent. Test directory and file link swaps, then compare full Fish and MOSS transfers.
+- [ ] In `_load_carry_forward_source`, check whether identical seed and source SQLite rows can share synthesis validation under the same queue digest. Keep independent source metadata, WAV and publication checks. Measure the full transfer and test a changed unselected source row.
 - [ ] At the next shared queue library update, expose a byte or stream loader using its existing parser. Replace the temporary file in `load_generation_queue_snapshot` and verify equivalent queue identity and malformed-input errors.
 - [ ] Trace `_validate_voice_input` and the subsequent workbench read together. Reuse the authority's typed catalog where input identity is unchanged, retaining independent checks at publication and generation. Test a file swap between validation and display.
 - [ ] Reuse the checked manifest and reference hashes in `reviewed_waveform_publication`, `reviewed_rejection_fallback` and `known_role_reuse`. Preserve the legacy narrator rules, strict queue ID overrides and independent publication checks. Compare ledger identities and test changed inputs.

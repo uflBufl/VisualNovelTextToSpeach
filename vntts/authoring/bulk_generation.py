@@ -3707,9 +3707,14 @@ def validate_generation_output(state_path: str | Path) -> JsonDocument:
         state = load_generation_state(state_path, queue, validate_files=False)
     else:
         state = load_generation_state(state_path, validate_files=False)
-    validate_authoring_publication_authority(state_path, state)
-    approved_manifest_entries(state, output_directory, validate_files=False)
+    validate_generation_publication(state_path, state)
     return state
+
+
+def validate_generation_publication(state_path: Path, state: JsonDocument) -> None:
+    """Check workspace authority and the manifest across all validated rows."""
+    validate_authoring_publication_authority(state_path, state)
+    approved_manifest_entries(state, state_path.parent, validate_files=False)
 
 
 def validate_terminal_conflict_publication_authority(

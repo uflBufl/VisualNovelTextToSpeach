@@ -50,7 +50,7 @@ from vntts.authoring.bulk_generation import (
     normalize_short_trailing_ellipsis,
     sha256_control_path,
     snapshot_generation_control_files,
-    validate_generation_output,
+    validate_generation_publication,
 )
 from vntts.authoring.bulk_generation import (
     inspect_generated_wav as inspect_generated_wav,
@@ -85,6 +85,7 @@ from vntts.authoring.generation_manifest import (
     inspect_generated_wav_with_samples,
 )
 from vntts.authoring.generation_state import (
+    ValidatedGenerationSeed,
     generation_state_sha256,
     generation_state_snapshot,
     load_generation_state_from_snapshot,
@@ -489,17 +490,23 @@ def _load_resume_seed(
     projection_ids: Sequence[str],
     *,
     validate_state: bool,
-) -> GenerationState | None:
+    carry_forward: bool,
+) -> ValidatedGenerationSeed | None:
     output = staging / "generated-audio"
-    state = None
+    seed = None
     checked: dict[str, str] = {}
-    if validate_state:
+    if carry_forward or validate_state:
         try:
-            state = read_generation_state_document(output / "generation-state.sqlite3")
-            validate_generation_state_snapshot(
-                state, output, queue, queue_sha256, validate_files=False
-            )
-            items = cast(GenerationStateItems, state["items"])
+            state_path = output / "generation-state.sqlite3"
+            if carry_forward:
+                seed = ValidatedGenerationSeed.load(state_path, queue, queue_sha256)
+                items = seed.items
+            else:
+                state = read_generation_state_document(state_path)
+                validate_generation_state_snapshot(
+                    state, output, queue, queue_sha256, validate_files=False
+                )
+                items = cast(GenerationStateItems, state["items"])
             audit_workspace_recordings(output, items, {})
         except BulkGenerationError as error:
             raise AuthoringWorkbenchError(str(error)) from error
@@ -526,7 +533,7 @@ def _load_resume_seed(
             raise AuthoringWorkbenchError(
                 f"Imported artifact changed during workspace copy: generated-audio/{path}"
             )
-    return state
+    return seed
 
 
 def _resume_run_config(
@@ -913,9 +920,8 @@ def _stage_resume_workspace(
         queue_sha256,
         recordings,
         projection_ids,
-        validate_state=bool(projection_ids)
-        or queue_extension is not None
-        or carry_forward_from is not None,
+        validate_state=bool(projection_ids) or queue_extension is not None,
+        carry_forward=carry_forward_from is not None,
     )
     run_config = _resume_run_config(
         backend, model, generation_profile, policy, repair_policy, projection_ids
@@ -2231,19 +2237,20 @@ def _validate_carry_forward_results(
 @publication_errors(AuthoringWorkbenchError)
 def _publish_carry_forward_staging(
     target_state_path: Path,
-    target_state: GenerationState,
+    seed: ValidatedGenerationSeed,
     source: _CarryForwardSource,
     snapshots: Iterable[WorkspaceSnapshot],
-    changed_items: tuple[str, ...],
+    replacements: GenerationStateItems,
 ) -> None:
-    write_generation_state(
-        target_state_path,
-        target_state,
-        changed_items=changed_items,
-        controls_unchanged=True,
-    )
     try:
-        validate_generation_output(target_state_path)
+        write_generation_state(
+            target_state_path,
+            {**seed.state, "items": replacements},
+            changed_items=tuple(replacements),
+            controls_unchanged=True,
+        )
+        committed = seed.validate_commit(target_state_path, replacements)
+        validate_generation_publication(target_state_path, committed)
     except BulkGenerationError as error:
         raise AuthoringWorkbenchError(str(error)) from error
     if (
@@ -2290,7 +2297,7 @@ def _carry_forward_review_outcomes(
     staging: Path,
     target_queue: VoiceGenerationQueue,
     *,
-    target_seed: GenerationState | None,
+    target_seed: ValidatedGenerationSeed | None,
     queue_sha256: str,
     import_id: str,
     voice_config: JsonDocument | None,
@@ -2313,7 +2320,7 @@ def _carry_forward_review_outcomes(
             "Carry-forward outcomes require a source workspace"
         )
     assert target_seed is not None
-    if target_seed.get("active") is not None:
+    if target_seed.state.get("active") is not None:
         raise AuthoringWorkbenchError(
             "Carry-forward target seed has an active generation attempt"
         )
@@ -2337,7 +2344,7 @@ def _carry_forward_review_outcomes(
     )
     # Both transfer paths replace whole rows. Keep the seed intact for
     # review comparisons and WAV ownership until all selections succeed.
-    seed_items = cast(GenerationStateItems, target_seed["items"])
+    seed_items = target_seed.items
     replacements: GenerationStateItems = {}
     carried, snapshots = _carry_forward_reviewed_items(
         staging,
@@ -2358,9 +2365,8 @@ def _carry_forward_review_outcomes(
         )
     )
     _validate_carry_forward_results(selection, carried)
-    target_state = {**target_seed, "items": seed_items | replacements}
     _publish_carry_forward_staging(
-        target_state_path, target_state, source, snapshots, tuple(replacements)
+        target_state_path, target_seed, source, snapshots, replacements
     )
     return (
         _carry_forward_document(

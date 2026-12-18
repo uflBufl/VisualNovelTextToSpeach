@@ -653,6 +653,49 @@ class GenerationDatabaseTest(unittest.TestCase):
                     connection.execute("SELECT revision FROM run").fetchone(), (1,)
                 )
 
+    def test_staged_write_verifies_exact_seed_records_and_decodes_only_changes(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "generation-state.sqlite3"
+            original = state()
+            database.write_state(path, original)
+            with closing(sqlite3.connect(path)) as connection:
+                # Imported records need not use the writer's compact JSON layout.
+                connection.execute("UPDATE run SET metadata=' ' || metadata")
+                connection.execute(
+                    "UPDATE items SET payload=' ' || payload WHERE queue_id='two'"
+                )
+                connection.commit()
+            seed, expected = database.read_state_for_item_update(path)
+            self.assertEqual(seed, original)
+            changes = {"one": item(attempts=3), "new": item("new")}
+            database.write_state(
+                path,
+                {**seed, "items": changes},
+                changed_items=tuple(changes),
+                controls_unchanged=True,
+            )
+            with patch.object(
+                database, "_decode_item", wraps=database._decode_item
+            ) as decode:
+                self.assertEqual(expected.verify_staged(path, changes), changes)
+            self.assertEqual(decode.call_count, len(changes))
+            committed = path.read_bytes()
+            for sql in (
+                "UPDATE run SET metadata=' ' || metadata",
+                "UPDATE controls SET payload='[]'",
+                "UPDATE items SET attempts=4 WHERE queue_id='two'",
+                "UPDATE items SET payload=replace(payload,'true','1') WHERE queue_id='two'",
+                "DELETE FROM items WHERE queue_id='two'",
+                "DELETE FROM items WHERE queue_id='new'",
+            ):
+                with self.subTest(sql=sql):
+                    path.write_bytes(committed)
+                    with closing(sqlite3.connect(path)) as connection:
+                        connection.execute(sql)
+                        connection.commit()
+                    with self.assertRaisesRegex(ValueError, "expected item update"):
+                        expected.verify_staged(path, changes)
+
     def test_full_and_delta_updates_delete_only_the_requested_items(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "generation-state.sqlite3"

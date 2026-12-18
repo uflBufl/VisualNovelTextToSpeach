@@ -8,12 +8,16 @@ from unittest.mock import patch
 from tests.authoring_fixtures import (
     create_carry_source_workspace,
     create_outcome_merge_repair,
+    tree_hashes,
     write_carry_target_manifest,
 )
-from tests.generation_state_fixtures import replace_generation_state
+from tests.generation_state_fixtures import (
+    corrupt_generation_item,
+    replace_generation_state,
+)
 from tests.symlink_support import symlink_or_skip
 from vntts import generation_database, path_safety
-from vntts.authoring import workspace_authority
+from vntts.authoring import bulk_generation, generation_state, workspace_authority
 from vntts.authoring import workspace_creation as creation
 from vntts.authoring.workbench import (
     AuthoringWorkbenchError,
@@ -167,6 +171,82 @@ class ResumeTransferTest(unittest.TestCase):
         with self.assertRaisesRegex(AuthoringWorkbenchError, "quality"):
             self.resume()
 
+    def test_publication_checks_replaced_synthesis_and_the_full_ledger(self):
+        publish = creation._publish_carry_forward_staging
+
+        def check_publication(*args):
+            with (
+                patch.object(
+                    generation_state,
+                    "_validate_synthesis_identity",
+                    wraps=generation_state._validate_synthesis_identity,
+                ) as synthesis,
+                patch.object(
+                    generation_state,
+                    "_validate_reviewed_waveform_publication",
+                    wraps=generation_state._validate_reviewed_waveform_publication,
+                ) as ledger,
+                patch.object(
+                    bulk_generation,
+                    "approved_manifest_entries",
+                    wraps=bulk_generation.approved_manifest_entries,
+                ) as manifest,
+            ):
+                publish(*args)
+            self.assertEqual(
+                [call.args[1] for call in synthesis.call_args_list], [self.key]
+            )
+            for check in (ledger, manifest):
+                check.assert_called_once()
+                self.assertEqual(
+                    check.call_args.args[0]["items"].keys(), self.state["items"].keys()
+                )
+
+        with patch.object(
+            creation, "_publish_carry_forward_staging", side_effect=check_publication
+        ) as publication:
+            self.resume()
+        publication.assert_called_once()
+
+    def test_invalid_replacement_or_changed_seed_aborts_publication(self):
+        write = creation.write_generation_state
+        self.destination.mkdir()
+        before = tree_hashes(self.root)
+        for fault, error in (
+            ("replacement", "identity does not match queue item"),
+            ("untouched", "expected item update"),
+            ("redirect", "must stay within generation output"),
+        ):
+            with self.subTest(fault=fault):
+
+                def tamper(path, state, **kwargs):
+                    if fault == "replacement":
+                        state["items"][self.key]["text_sha256"] = "0" * 64
+                    write(path, state, **kwargs)
+                    if fault == "untouched":
+                        # Still a valid pending recording, with the original run revision.
+                        rows = generation_database.read_state(path)["items"]
+                        (other,) = rows.keys() - {self.key}
+                        corrupt_generation_item(
+                            path, other, {**rows[other], "external_change": True}
+                        )
+                    elif fault == "redirect":
+                        wav = path.parent / self.other["path"]
+                        wav.unlink()
+                        symlink_or_skip(
+                            wav, _database(self.source).parent / self.other["path"]
+                        )
+
+                with (
+                    patch.object(
+                        creation, "write_generation_state", side_effect=tamper
+                    ),
+                    self.assertRaisesRegex(AuthoringWorkbenchError, error),
+                ):
+                    self.resume()
+                self.assertEqual(list(self.destination.iterdir()), [])
+                self.assertEqual(tree_hashes(self.root), before)
+
     def test_changed_staged_seed_or_queue_prevents_publication(self):
         route = creation._carry_forward_routing
         for relative, error in (
@@ -189,20 +269,19 @@ class ResumeTransferTest(unittest.TestCase):
                 self.assertEqual(list(self.destination.iterdir()), [])
 
     def test_replaced_import_or_reviewed_wav_still_aborts_before_publication(self):
-        validate = creation.validate_generation_output
+        validate = creation.validate_generation_publication
         for directory in (self.imported, self.source):
             with self.subTest(directory=directory):
                 audio = _database(directory).parent / self.selected["path"]
                 before = audio.read_bytes()
 
-                def replace_after_audit(path):
-                    result = validate(path)
+                def replace_after_audit(path, state):
+                    validate(path, state)
                     audio.write_bytes(before[:-1] + bytes([before[-1] ^ 1]))
-                    return result
 
                 with (
                     patch.object(
-                        creation, "validate_generation_output", replace_after_audit
+                        creation, "validate_generation_publication", replace_after_audit
                     ),
                     self.assertRaisesRegex(AuthoringWorkbenchError, "changed"),
                 ):

@@ -9,7 +9,7 @@ import re
 import sqlite3
 import stat
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -574,6 +574,13 @@ def _marked(item: dict[str, object]) -> bool:
     return "config_rebase" in item or "terminal_conflict_resolution" in item
 
 
+def _decode_item(row: tuple[object, ...]) -> dict[str, object]:
+    item = _object(row[-1])
+    if _item_index(item) != row[1:-1]:
+        raise ValueError("Generation database item index differs from its evidence")
+    return item
+
+
 def _read_items(
     connection: sqlite3.Connection,
     selected_line_ids: frozenset[str] | None,
@@ -618,13 +625,9 @@ def _read_items(
     if session is not None:
         session.progress = None
     for query, parameters in queries:
-        for key, *values, payload in connection.execute(query, parameters):
-            item = _object(payload)
-            if _item_index(item) != tuple(values):
-                raise ValueError(
-                    "Generation database item index differs from its evidence"
-                )
-            items[key] = item
+        for row in connection.execute(query, parameters):
+            item = _decode_item(row)
+            items[row[0]] = item
             if session is not None and _marked(item):
                 session.unmarked = False
                 session = None
@@ -639,6 +642,14 @@ def _read_metadata(connection: sqlite3.Connection) -> dict[str, object]:
     ).fetchone()
     if row is None:
         raise ValueError("Generation database has no committed state")
+    return _decode_metadata(
+        row, connection.execute("SELECT identity, payload FROM controls")
+    )
+
+
+def _decode_metadata(
+    row: tuple[object, ...], control_rows: Iterable[tuple[str, str]]
+) -> dict[str, object]:
     state = _object(row[1])
     if (
         state.get("queue_sha256") != row[0]
@@ -646,10 +657,7 @@ def _read_metadata(connection: sqlite3.Connection) -> dict[str, object]:
         or "synthesis_controls" in state
     ):
         raise ValueError("Generation database metadata differs from its indexes")
-    controls = {
-        key: decode_json(payload)
-        for key, payload in connection.execute("SELECT identity,payload FROM controls")
-    }
+    controls = {key: decode_json(payload) for key, payload in control_rows}
     if row[2] == "object":
         state["synthesis_controls"] = controls
     elif controls:
@@ -1031,6 +1039,16 @@ def _encode(value: object) -> str:
         raise ValueError(f"Generation database value is not JSON: {error}") from error
 
 
+def _encode_metadata(state: dict[str, object]) -> str:
+    return _encode(
+        {
+            key: value
+            for key, value in state.items()
+            if key not in {"items", "synthesis_controls"}
+        }
+    )
+
+
 def _write(
     connection: sqlite3.Connection,
     state: dict[str, object],
@@ -1055,13 +1073,7 @@ def _write(
             "Generation database requires items, controls and queue identity"
         )
     controls = {} if controls is None else controls
-    encoded = _encode(
-        {
-            key: value
-            for key, value in state.items()
-            if key not in {"items", "synthesis_controls"}
-        }
-    )
+    encoded = _encode_metadata(state)
     existing = connection.execute(
         "SELECT queue_sha256,controls_kind FROM run WHERE id=1"
     ).fetchone()
@@ -1285,7 +1297,7 @@ def review_item(
 
 
 @dataclass
-class CohortReviewWrite:
+class ExpectedItemWrite:
     """Expected raw SQLite records for the independent post-commit check."""
 
     run: tuple[object, ...]
@@ -1295,19 +1307,40 @@ class CohortReviewWrite:
     @classmethod
     def _capture(
         cls, connection: sqlite3.Connection, *, writing: bool
-    ) -> CohortReviewWrite:
+    ) -> ExpectedItemWrite:
         # Keep payloads opaque. A selected-row readback alone would miss a
         # concurrent edit to another recording or its synthesis controls.
         run = connection.execute(
-            "SELECT queue_sha256, metadata, controls_kind, revision + ? FROM run",
+            "SELECT queue_sha256, metadata, controls_kind, revision + ? FROM run WHERE id=1",
             (int(writing),),
         ).fetchone()
+        if run is None:
+            raise ValueError("Generation database has no committed state")
         controls = dict(connection.execute("SELECT identity, payload FROM controls"))
         rows = {
             row[0]: row
             for row in connection.execute(f"SELECT {_ITEM_COLUMNS} FROM items")
         }
         return cls(run, controls, rows)
+
+    def _with_changes(self, changes: dict[str, dict[str, object]]) -> ExpectedItemWrite:
+        updates = {
+            key: (key, *_item_index(item), _encode(item))
+            for key, item in changes.items()
+        }
+        return ExpectedItemWrite(self.run, self.controls, self.rows | updates)
+
+    def verify_staged(
+        self, path: Path, changes: dict[str, dict[str, object]]
+    ) -> dict[str, dict[str, object]]:
+        """Check every committed record, decoding only the replacements."""
+        with _connection(path) as connection:
+            actual = self._capture(connection, writing=False)
+        if actual != self._with_changes(changes):
+            raise ValueError(
+                "Staged generation state differs from the expected item update"
+            )
+        return {key: _decode_item(actual.rows[key]) for key in changes}
 
     def verify(self, path: Path) -> str:
         """Bind the receipt digest to the same committed state we compared."""
@@ -1317,6 +1350,20 @@ class CohortReviewWrite:
             return _review_digest(connection, path)
 
 
+def read_state_for_item_update(
+    path: Path,
+) -> tuple[dict[str, object], ExpectedItemWrite]:
+    """Decode the seed from the same raw rows used to verify a partial write."""
+    with _connection(path) as connection:
+        _validate_item_headers(connection, None)
+        expected = ExpectedItemWrite._capture(connection, writing=True)
+    state = _decode_metadata(expected.run, expected.controls.items())
+    # write_state normalizes run metadata even when only items change.
+    expected.run = (expected.run[0], _encode_metadata(state), *expected.run[2:])
+    state["items"] = {key: _decode_item(row) for key, row in expected.rows.items()}
+    return state, expected
+
+
 def review_cohort(
     path: Path,
     queue_ids: frozenset[str],
@@ -1324,17 +1371,16 @@ def review_cohort(
     state_sha256: str,
     queue_sha256: str,
     update: Callable[[dict[str, object]], dict[str, dict[str, object]]],
-) -> tuple[dict[str, dict[str, object]], CohortReviewWrite]:
+) -> tuple[dict[str, dict[str, object]], ExpectedItemWrite]:
     """Decide only displayed rows while holding a single SQLite write lock."""
     identity = path.stat(follow_symlinks=False)
     with _connection(path, write=True) as connection:
         items = _review_rows(connection, path, queue_ids, state_sha256, queue_sha256)
-        expected = CohortReviewWrite._capture(connection, writing=True)
+        expected = ExpectedItemWrite._capture(connection, writing=True)
         changes = update(items)
         if not changes or not changes.keys() <= queue_ids:
             raise ValueError("Cohort changes must belong to the displayed selection")
-        for key, item in changes.items():
-            expected.rows[key] = (key, *_item_index(item), _encode(item))
+        expected = expected._with_changes(changes)
         _finish_review(connection, path, identity, dict(changes))
         return changes, expected
 
