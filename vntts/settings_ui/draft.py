@@ -3,8 +3,7 @@
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from vntts.release_backends import speech_model_profile, speech_model_selection
-from vntts.settings import AppSettings, capture_target_identity
+from vntts.settings import AppSettings, AppSettingsChanges, capture_target_identity
 
 if TYPE_CHECKING:
     from PySide6.QtWidgets import QLineEdit
@@ -56,13 +55,7 @@ def read_draft(form: SettingsDialog) -> AppSettings:
     def optional_text(widget: QLineEdit) -> str | None:
         return widget.text().strip() or None
 
-    live, model = speech_model_selection(
-        form._live_choice, optional_text(form.tts_model)
-    )
-    offline, offline_model = speech_model_selection(
-        form._offline_choice, optional_text(form.offline_tts_model)
-    )
-    return form.original_settings.updated(
+    changes = AppSettingsChanges(
         retain_uncertain_frames=form.retain_uncertain_frames.isChecked(),
         capture_mode=form.capture_mode.currentData(),
         game_window_title=form.game_window.selected_text().strip() or None,
@@ -70,18 +63,7 @@ def read_draft(form: SettingsDialog) -> AppSettings:
         ocr_language=form.ocr_language.code(),
         discover_text_layouts=form.scene_enabled(),
         detect_anecdotes=form.detect_anecdotes.isChecked(),
-        speech_backend=live,
-        live_model_selected=form._live_model_selected,
-        offline_speech_backend=offline,
         audio_source_policy=form.audio_source_policy.currentData(),
-        tts_model=model,
-        offline_tts_model=offline_model,
-        offline_tts_profile=speech_model_profile(
-            offline,
-            form.original_settings.offline_tts_profile
-            if form._offline_choice == form.original_settings.offline_speech_backend
-            else "stable",
-        ),
         tts_language=optional_text(form.tts_language),
         game_pack=optional_text(form.game_pack),
         voice_manifest=optional_text(form.voice_manifest),
@@ -90,7 +72,6 @@ def read_draft(form: SettingsDialog) -> AppSettings:
         live_sequence_mode=form.live_sequence_mode.currentData(),
         live_speaker_corpus=optional_text(form.live_speaker_corpus),
         generated_audio_manifest=optional_text(form.generated_audio_manifest),
-        tts_profile=speech_model_profile(live, form.tts_profile.currentText()),
         output_volume_percent=form.output_volume.value(),
         speech_rate_percent=form.speech_rate.value(),
         auto_advance_enabled=form.auto_advance.isChecked(),
@@ -107,6 +88,8 @@ def read_draft(form: SettingsDialog) -> AppSettings:
         keep_running_on_close=form.keep_running_on_close.isChecked(),
         xtts_terms_accepted=form._xtts_terms_accepted(),
     )
+    changes.update(form.speech_models.changes(form.tts_profile.currentText()))
+    return form.original_settings.updated(**changes)
 
 
 def read_settings(form: SettingsDialog) -> AppSettings:

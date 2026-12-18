@@ -7166,7 +7166,7 @@ class TrayApplicationTest(unittest.TestCase):
                     delete_dialog(dialog)
 
     def test_settings_never_shows_controls_as_separate_windows(self):
-        models = {"pocket-tts": "Pocket TTS"}
+        models = {"pocket-tts": ("Pocket TTS", None)}
         action = QAction("Load OpenMOSS")
         for live, offline, runtime in (
             ({}, {}, False),
@@ -7177,7 +7177,7 @@ class TrayApplicationTest(unittest.TestCase):
                 action.setVisible(runtime)
                 with observe_window_shows(self.application) as shown:
                     with patch(
-                        "vntts.model_download_ui.ModelSetup.ready_models",
+                        "vntts.model_download_ui.ModelSetup.ready_model_entries",
                         side_effect=[live, offline],
                     ):
                         dialog = SettingsDialog(
@@ -8322,16 +8322,12 @@ class TrayApplicationTest(unittest.TestCase):
         tray.shutdown()
 
     def test_settings_model_catalog_and_speech_share_one_draft(self):
-        from vntts.release_backends import POCKET_18M_MODEL, SPEECH_MODEL_LABELS
+        from vntts.release_backends import POCKET_18M_MODEL
 
         original = AppSettings(
             offline_tts_model=POCKET_18M_MODEL, offline_speech_backend="pocket-tts"
         )
         with (
-            patch(
-                "vntts.model_download_ui.ModelSetup.ready_models",
-                return_value=SPEECH_MODEL_LABELS,
-            ),
             patch(
                 "vntts.speech.catalog.packaged_speech_backend_available",
                 return_value=True,
@@ -8378,6 +8374,30 @@ class TrayApplicationTest(unittest.TestCase):
             "fish-s2-pro", None, FISH_4BIT_CHOICE, MODEL_4BIT_REPO
         )
 
+    @patch("vntts.speech.runtime.platform.sys", SimpleNamespace(platform="darwin"))
+    @patch("vntts.release_backends.sys", SimpleNamespace(platform="darwin"))
+    @patch("platform.machine", lambda: "arm64")
+    def test_settings_catalog_assigns_local_fish_copy_to_other_role(self):
+        from vntts.release_backends import FISH_4BIT_CHOICE
+
+        with patch(
+            "vntts.speech.backends.fish.model.local_fish_bits",
+            side_effect=lambda source: 4 if source == "local-fish" else None,
+        ):
+            dialog = SettingsDialog(
+                AppSettings(
+                    speech_backend="fish-s2-pro",
+                    tts_model="local-fish",
+                    offline_speech_backend="pocket-tts",
+                )
+            )
+            self.addCleanup(delete_dialog, dialog)
+            dialog.select_section("Models")
+            panel = dialog.model_catalog
+            panel._choices[panel.STORY, FISH_4BIT_CHOICE, None].click()
+            self.assertEqual(dialog.settings().offline_tts_model, "local-fish")
+            self.assertEqual(dialog.settings().tts_model, "local-fish")
+
     @patch("vntts.speech.runtime.platform.sys", SimpleNamespace(platform="win32"))
     @patch("vntts.release_backends.sys", SimpleNamespace(platform="win32"))
     @patch("platform.machine", lambda: "AMD64")
@@ -8389,16 +8409,15 @@ class TrayApplicationTest(unittest.TestCase):
         )
 
     def _check_fish_model_menus(self, first, first_model, second, second_model):
-        from vntts.release_backends import SPEECH_MODEL_LABELS
-
-        ready = {choice: SPEECH_MODEL_LABELS[choice] for choice in (first, second)}
+        ready = {first, second}
         original = AppSettings(
             speech_backend="fish-s2-pro",
             offline_speech_backend="fish-s2-pro",
             live_model_selected=True,
         )
         with patch(
-            "vntts.model_download_ui.ModelSetup.ready_models", return_value=ready
+            "vntts.model_download_ui.ModelSetup.is_ready_for_use",
+            side_effect=lambda backend, **kwargs: backend in ready,
         ):
             dialog = SettingsDialog(original)
             self.addCleanup(delete_dialog, dialog)
@@ -8409,7 +8428,7 @@ class TrayApplicationTest(unittest.TestCase):
                     for role, choice, _ in choices
                     if role == "Live reading" and choice.startswith("fish-")
                 },
-                set(ready),
+                ready,
             )
             choices["Live reading", second, None].click()
             self.assertEqual(dialog.speech_backend.currentData(), second)
@@ -8433,13 +8452,9 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertEqual(dialog.settings().effective_tts_model, first_model)
 
     def test_settings_catalog_reveals_new_model_without_switching_saved_choice(self):
-        from vntts.release_backends import POCKET_18M_MODEL, SPEECH_MODEL_LABELS
+        from vntts.release_backends import POCKET_18M_MODEL
 
         with (
-            patch(
-                "vntts.model_download_ui.ModelSetup.ready_models",
-                return_value=SPEECH_MODEL_LABELS,
-            ),
             patch(
                 "vntts.speech.catalog.packaged_speech_backend_available",
                 return_value=True,
@@ -8517,13 +8532,10 @@ class TrayApplicationTest(unittest.TestCase):
         self,
     ):
         small = "english_18m_2026-10"
-        ready = {
-            "pocket-tts": "Pocket TTS",
-            small: "Pocket TTS 18M",
-            "moss-tts": "MOSS",
-        }
+        ready = {"pocket-tts", small, "moss-tts"}
         with patch(
-            "vntts.model_download_ui.ModelSetup.ready_models", return_value=ready
+            "vntts.model_download_ui.ModelSetup.is_ready_for_use",
+            side_effect=lambda backend, **kwargs: backend in ready,
         ):
             original = AppSettings(
                 speech_backend="pocket-tts",
@@ -8551,16 +8563,13 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertIsNone(switched.tts_model)
             self.assertEqual(switched.offline_tts_model, small)
             self.assertEqual(switched.output_volume_percent, 37)
-            with patch.object(
-                dialog.model_setup,
-                "ready_models",
-                return_value={"pocket-tts": "Pocket TTS"},
-            ):
-                dialog._refresh_ready_models()
-                self.assertEqual(dialog.offline_speech_backend.currentIndex(), -1)
-                self.assertEqual(read_draft(dialog).offline_tts_model, small)
-                self.assertEqual(dialog.speech_backend.currentData(), "pocket-tts")
-            dialog._refresh_ready_models()
+            ready.remove(small)
+            dialog.model_setup.models_changed.emit()
+            self.assertEqual(dialog.offline_speech_backend.currentIndex(), -1)
+            self.assertEqual(read_draft(dialog).offline_tts_model, small)
+            self.assertEqual(dialog.speech_backend.currentData(), "pocket-tts")
+            ready.add(small)
+            dialog.model_setup.models_changed.emit()
             self.assertEqual(dialog.offline_speech_backend.currentData(), small)
             dialog.offline_speech_backend.setCurrentIndex(
                 dialog.offline_speech_backend.findData("pocket-tts")

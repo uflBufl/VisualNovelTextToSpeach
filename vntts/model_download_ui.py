@@ -374,13 +374,22 @@ class ModelSetup(QObject):
             )
         )
 
-    def ready_models(self, settings: AppSettings | None = None) -> dict[str, str]:
+    def ready_model_entries(
+        self, settings: AppSettings | None = None
+    ) -> dict[str, tuple[str, str | None]]:
+        """Keep the exact model source that passed the local readiness check."""
         from vntts.speech.catalog import speech_catalog_entries
 
         return {
-            backend: label
+            backend: (label, model_name)
             for backend, (label, model_name) in speech_catalog_entries(settings).items()
             if self.is_ready_for_use(backend, model_name=model_name)
+        }
+
+    def ready_models(self, settings: AppSettings | None = None) -> dict[str, str]:
+        return {
+            choice: label
+            for choice, (label, _) in self.ready_model_entries(settings).items()
         }
 
     def open_catalog(self) -> None:
@@ -1910,6 +1919,12 @@ class ModelCatalogPanel(QWidget):
         backend, label, model = self._row_models[row_key]
         choice = speech_model_choice(backend, model)
         custom = configurable_model(backend, model)
+        # A local copy can share a picker key with the bundled variant.
+        source = (
+            model
+            if speech_model_selection(choice, model) != speech_model_selection(choice)
+            else None
+        )
         controls = QWidget()
         buttons = QHBoxLayout(controls)
         buttons.setContentsMargins(0, 3, 0, 0)
@@ -1922,7 +1937,7 @@ class ModelCatalogPanel(QWidget):
             group.addButton(button)
             button.clicked.connect(
                 lambda _checked=False, name=role: self.model_selected.emit(
-                    name, choice, custom
+                    name, choice, source
                 )
             )
             buttons.addWidget(button)

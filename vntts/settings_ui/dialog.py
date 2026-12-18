@@ -42,7 +42,6 @@ from vntts.model_download_ui import ModelCatalogPanel, ModelSetup
 from vntts.model_picker_ui import InstalledModelPicker
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.ui.language import OcrLanguagePicker
-from vntts.pregeneration.jobs.voices import resolve_pregeneration_settings
 from vntts.reading.areas import CaptureAreaEdits, ReadingAreas
 from vntts.reading.auto_advance_policy import (
     AUTO_ADVANCE_LABEL,
@@ -51,7 +50,6 @@ from vntts.reading.auto_advance_policy import (
     auto_advance_next_step,
 )
 from vntts.reading.ui.areas import ReadingAreasSummary
-from vntts.release_backends import speech_model_selection
 from vntts.section_button import SectionButton
 from vntts.settings import (
     AppSettings,
@@ -64,10 +62,9 @@ from vntts.settings import (
 )
 from vntts.settings_ui.draft import ContentDrafts, read_draft, read_settings
 from vntts.settings_ui.game_pack import GamePackCheck
+from vntts.settings_ui.models import SpeechModels
 from vntts.settings_ui.navigation import SettingsNavigation
 from vntts.settings_ui.validation import settings_errors
-from vntts.speech.backends.coqui.models import DEFAULT_XTTS
-from vntts.speech.backends.moss.profiles import default_moss_tts_model
 from vntts.speech.presentation import reading_policy_label
 from vntts.theme import add_section_heading, heading_label
 from vntts.ui_text import add_composite_form_row as _add_composite_form_row
@@ -122,7 +119,6 @@ class SettingsDialog(QDialog):
 
     def _initialize_settings(self, settings: AppSettings) -> None:
         self.original_settings = settings
-        self._live_model_selected = settings.live_model_selected
         self.pack_check = GamePackCheck(self)
         self.pack_check.finished.connect(self._finish_save)
         self.setWindowTitle(f"{application_name} settings")
@@ -173,16 +169,14 @@ class SettingsDialog(QDialog):
         return window_layout
 
     def _build_engine_controls(self, settings: AppSettings) -> None:
-        self.tts_model = QLineEdit(settings.tts_model or "")
-        self.offline_tts_model = QLineEdit(settings.offline_tts_model or "")
-        self.offline_tts_model.setAccessibleName("Offline preparation model")
-        self.speech_backend = InstalledModelPicker()
+        self.speech_models = SpeechModels(settings, self.model_setup, self)
+        self.speech_backend = self.speech_models.live.picker
+        self.offline_speech_backend = self.speech_models.offline.picker
+        self.tts_model = self.speech_models.live.model
+        self.offline_tts_model = self.speech_models.offline.model
         self.speech_backend.setAccessibleName("Live reading engine")
-        self.offline_speech_backend = InstalledModelPicker()
         self.offline_speech_backend.setAccessibleName("Offline preparation engine")
-        self._live_choice = settings.live_model_choice
-        self._offline_choice = settings.offline_model_choice
-        self._refresh_ready_models()
+        self.offline_tts_model.setAccessibleName("Offline preparation model")
         self.audio_source_policy = QComboBox()
         for policy, label in audio_source_policy_labels.items():
             self.audio_source_policy.addItem(label, policy)
@@ -196,70 +190,6 @@ class SettingsDialog(QDialog):
         self.ocr_minimum_confidence.setRange(0, 100)
         self.ocr_minimum_confidence.setSuffix("%")
         self.ocr_minimum_confidence.setValue(settings.ocr_minimum_confidence)
-
-    def _refresh_ready_models(self) -> None:
-        settings = self.original_settings
-        for combo, current, scope, model in (
-            (self.speech_backend, self._live_choice, settings, self.tts_model.text()),
-            (
-                self.offline_speech_backend,
-                self._offline_choice,
-                resolve_pregeneration_settings(settings),
-                self.offline_tts_model.text(),
-            ),
-        ):
-            engine, selected_model = speech_model_selection(current, model or None)
-            ready = self.model_setup.ready_models(
-                scope.updated(speech_backend=engine, tts_model=selected_model)
-            )
-            selected = (
-                current
-                if combo is self.offline_speech_backend or self._live_model_selected
-                else None
-            )
-            fresh_live_choice = (
-                combo is self.speech_backend and not self._live_model_selected
-            )
-            combo.set_models(ready, selected, select_only=fresh_live_choice)
-            if fresh_live_choice and (choice := combo.currentData()):
-                self._remember_live_choice(choice)
-        if hasattr(self, "speech_form"):
-            self.update_speech_backend_controls()
-            self.update_validation_summary()
-            if self._model_catalog is not None:
-                self._sync_catalog_selection()
-
-    def _sync_catalog_selection(self) -> None:
-        self.model_catalog.set_selection(
-            ModelCatalogPanel.LIVE,
-            self.speech_backend.currentData(),
-            self.tts_model.text().strip(),
-        )
-        self.model_catalog.set_selection(
-            ModelCatalogPanel.STORY,
-            self.offline_speech_backend.currentData(),
-            self.offline_tts_model.text().strip(),
-        )
-
-    def _select_catalog_model(self, role: str, choice: str, model: str | None) -> None:
-        if role == ModelCatalogPanel.LIVE:
-            self._remember_live_choice(choice)
-            self.tts_model.setText(model or "")
-        else:
-            self._offline_choice = choice
-            self.offline_tts_model.setText(model or "")
-        self._refresh_ready_models()
-
-    def _remember_live_choice(self, choice: str) -> None:
-        if self._live_choice != choice:
-            self.tts_model.setText(speech_model_selection(choice)[1] or "")
-        self._live_choice = choice
-        self._live_model_selected = True
-
-    def _live_choice_changed(self) -> None:
-        if choice := self.speech_backend.currentData():
-            self._remember_live_choice(choice)
-        self.update_speech_backend_controls()
 
     def select_section(self, title: str) -> None:
         self.navigation.select(title)
@@ -728,7 +658,7 @@ class SettingsDialog(QDialog):
             self._models_form.addRow(panel)
             self._configure_settings_choices(panel)
             make_text_copyable(panel)
-            panel.model_selected.connect(self._select_catalog_model)
+            panel.model_selected.connect(self.speech_models.select_catalog_model)
             panel.model_installed.connect(self._reveal_setting)
             panel.xtts_terms.toggled.connect(self.update_validation_summary)
             self._model_catalog = panel
@@ -784,14 +714,7 @@ class SettingsDialog(QDialog):
         self.capture_mode.currentIndexChanged.connect(self.update_capture_controls)
         self.game_window.selection_changed.connect(self.update_capture_controls)
         self.detect_anecdotes.toggled.connect(self.update_capture_controls)
-        self.speech_backend.opening.connect(self._refresh_ready_models)
-        self.offline_speech_backend.opening.connect(self._refresh_ready_models)
-        self.model_setup.models_changed.connect(self._refresh_ready_models)
-        self.speech_backend.currentIndexChanged.connect(self._live_choice_changed)
-        self.speech_backend.activated.connect(self._live_choice_changed)
-        self.offline_speech_backend.currentIndexChanged.connect(
-            self._offline_backend_changed
-        )
+        self.speech_models.changed.connect(self.update_speech_backend_controls)
         self.auto_advance.toggled.connect(self.update_auto_advance_controls)
         self.auto_advance_key.currentIndexChanged.connect(
             self.update_auto_advance_controls
@@ -1003,7 +926,7 @@ class SettingsDialog(QDialog):
     def show_settings_section(self, title: str) -> None:
         note = ""
         if title == "Models":
-            self._sync_catalog_selection()
+            self.speech_models.sync_catalog(self.model_catalog)
             note = "Save to apply your choices. Downloads and removals take effect immediately."
         elif title == "Keyboard shortcuts" and sys.platform != "darwin":
             note = "Hotkey changes take effect when saved."
@@ -1014,6 +937,7 @@ class SettingsDialog(QDialog):
         self.settings_scroll.verticalScrollBar().setValue(0)
 
     def _connect_validation_updates(self) -> None:
+        self.speech_models.changed.connect(self.update_validation_summary)
         self.model_setup.pocket_cloning_installed.connect(
             self.update_validation_summary
         )
@@ -1024,8 +948,6 @@ class SettingsDialog(QDialog):
             recorder.keySequenceChanged.connect(self.update_validation_summary)
         self.ocr_language.currentTextChanged.connect(self.update_validation_summary)
         for text_field in (
-            self.tts_model,
-            self.offline_tts_model,
             self.tts_language,
             self.game_pack,
             self.voice_manifest,
@@ -1038,8 +960,6 @@ class SettingsDialog(QDialog):
         for combo_box in (
             self.capture_mode,
             self.game_window,
-            self.speech_backend,
-            self.offline_speech_backend,
             self.live_sequence_mode,
         ):
             combo_box.currentIndexChanged.connect(self.update_validation_summary)
@@ -1155,47 +1075,27 @@ class SettingsDialog(QDialog):
         self.speak_anecdote_hints.setEnabled(self.detect_anecdotes.isChecked())
         self.update_auto_advance_controls()
 
-    def _offline_backend_changed(self) -> None:
-        if backend := self.offline_speech_backend.currentData():
-            self._offline_choice = backend
-            self.offline_tts_model.setText(speech_model_selection(backend)[1] or "")
-        self.update_speech_backend_controls()
-
     def update_speech_backend_controls(self) -> None:
-        backend = self.speech_backend.currentData()
-        uses_xtts = backend == "coqui-xtts"
-        uses_moss = backend == "moss-tts"
-        if uses_moss and self.tts_model.text().strip() in {
-            "",
-            DEFAULT_XTTS,
-        }:
-            self.tts_model.setText(default_moss_tts_model)
-        elif uses_xtts and self.tts_model.text().strip() in {
-            "",
-            default_moss_tts_model,
-        }:
-            self.tts_model.setText(DEFAULT_XTTS)
-        self.tts_model.setEnabled(uses_xtts or uses_moss)
+        if self._model_catalog is not None:
+            self.speech_models.sync_catalog(self._model_catalog)
+        live_model = self.speech_backend.currentData() in {"coqui-xtts", "moss-tts"}
         offline_model = self.offline_speech_backend.currentData() in {
             "coqui-xtts",
             "moss-tts",
         }
+        self.tts_model.setEnabled(live_model)
         self.offline_tts_model.setEnabled(offline_model)
-        configurable = uses_moss or uses_xtts or offline_model
+        configurable = live_model or offline_model
         self.model_options.setVisible(configurable)
         advanced = self.model_options.isChecked() and configurable
         self.speech_form.setRowVisible(self.tts_language, advanced)
-        self.speech_form.setRowVisible(
-            self.tts_profile, advanced and (uses_xtts or uses_moss)
-        )
+        self.speech_form.setRowVisible(self.tts_profile, advanced and live_model)
         self.speech_form.setRowVisible(
             self.offline_tts_model, advanced and offline_model
         )
-        self.speech_form.setRowVisible(
-            self.tts_model, advanced and (uses_xtts or uses_moss)
-        )
-        self.tts_language.setEnabled(uses_xtts or uses_moss or offline_model)
-        self.tts_profile.setEnabled(uses_xtts or uses_moss)
+        self.speech_form.setRowVisible(self.tts_model, advanced and live_model)
+        self.tts_language.setEnabled(configurable)
+        self.tts_profile.setEnabled(live_model)
         self.update_speech_rate_controls()
 
     def update_speech_rate_controls(self) -> None:

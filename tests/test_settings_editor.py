@@ -15,14 +15,14 @@ from vntts.settings import AppSettings  # noqa: E402
 from vntts.settings_ui.dialog import SettingsDialog  # noqa: E402
 
 
-class SettingsXttsConsentTest(unittest.TestCase):
+class SettingsModelSelectionTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
         self.installed = {"pocket-tts"}
-        self.enterContext(
+        self.ready = self.enterContext(
             patch(
                 "vntts.model_download_ui.ModelSetup.is_ready_for_use",
                 side_effect=lambda backend, **kwargs: backend in self.installed,
@@ -34,6 +34,85 @@ class SettingsXttsConsentTest(unittest.TestCase):
         self.addCleanup(dialog.deleteLater)
         self.addCleanup(dialog.close)
         return dialog
+
+    def test_only_a_fresh_live_choice_follows_the_sole_installed_model(self):
+        self.installed.add("coqui-xtts")
+        dialog = self.open_settings(
+            live_model_selected=False,
+            offline_speech_backend="pocket-tts",
+            xtts_terms_accepted=True,
+        )
+        self.assertIsNone(dialog.speech_backend.currentData())
+        self.assertFalse(dialog.settings().live_model_selected)
+
+        self.installed.remove("pocket-tts")
+        dialog.speech_backend.opening.emit()
+        self.assertEqual(dialog.speech_backend.currentData(), "coqui-xtts")
+        self.assertTrue(dialog.settings().live_model_selected)
+        self.assertIsNone(dialog.offline_speech_backend.currentData())
+        self.assertEqual(dialog.settings().offline_speech_backend, "pocket-tts")
+
+        self.installed.clear()
+        self.installed.add("pocket-tts")
+        dialog.model_setup.models_changed.emit()
+        self.assertIsNone(dialog.speech_backend.currentData())
+        self.assertEqual(dialog.settings().speech_backend, "coqui-xtts")
+        self.assertEqual(dialog.offline_speech_backend.currentData(), "pocket-tts")
+
+    def test_picker_keeps_the_custom_model_that_passed_readiness(self):
+        self.ready.side_effect = lambda backend, model_name=None: (
+            backend == "pocket-tts" or model_name == "story-xtts"
+        )
+        dialog = self.open_settings(
+            speech_backend="pocket-tts",
+            offline_speech_backend="coqui-xtts",
+            offline_tts_model="story-xtts",
+            offline_tts_profile="natural",
+            xtts_terms_accepted=True,
+        )
+        picker = dialog.speech_backend
+        picker.setCurrentIndex(picker.findData("coqui-xtts"))
+        self.assertEqual(dialog.settings().tts_model, "story-xtts")
+        dialog.model_setup.models_changed.emit()
+        self.assertEqual(picker.currentData(), "coqui-xtts")
+        self.assertEqual(dialog.settings().offline_tts_profile, "natural")
+        dialog.select_section("Models")
+        catalog = dialog.model_catalog
+        for role in (catalog.LIVE, catalog.STORY):
+            self.assertTrue(
+                catalog._choices[role, "coqui-xtts", "story-xtts"].isChecked()
+            )
+
+    def test_refresh_matches_each_role_by_trimmed_model_name(self):
+        installed = {"live-xtts", "story-xtts"}
+        self.ready.side_effect = lambda backend, model_name=None: (
+            model_name in installed
+        )
+        dialog = self.open_settings(
+            speech_backend="coqui-xtts",
+            tts_model="live-xtts",
+            offline_speech_backend="coqui-xtts",
+            offline_tts_model="story-xtts",
+            xtts_terms_accepted=True,
+        )
+        dialog.tts_model.setText("  live-xtts  ")
+        dialog.select_section("Models")
+        catalog = dialog.model_catalog
+        live = catalog._choices[catalog.LIVE, "coqui-xtts", "live-xtts"]
+        story = catalog._choices[catalog.STORY, "coqui-xtts", "story-xtts"]
+        installed.remove("story-xtts")
+        dialog.model_setup.models_changed.emit()
+        self.assertTrue(live.isChecked())
+        self.assertFalse(story.isChecked())
+        self.assertIsNone(dialog.offline_speech_backend.currentData())
+        self.assertEqual(dialog.settings().tts_model, "live-xtts")
+        self.assertEqual(dialog.settings().offline_tts_model, "story-xtts")
+
+        installed.add("story-xtts")
+        dialog.model_setup.models_changed.emit()
+        self.assertTrue(live.isChecked())
+        self.assertTrue(story.isChecked())
+        self.assertEqual(dialog.offline_speech_backend.currentData(), "coqui-xtts")
 
     def test_save_reveals_consent_for_missing_live_model_hidden_by_filter(self):
         dialog = self.open_settings(
