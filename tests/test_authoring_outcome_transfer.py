@@ -8,6 +8,7 @@ from unittest.mock import patch
 from tests.authoring_fixtures import (
     create_carry_source_workspace,
     create_outcome_merge_repair,
+    current_carry_fields,
     tree_hashes,
     write_carry_target_manifest,
 )
@@ -27,6 +28,11 @@ from vntts.authoring.workbench import (
     review_workspace_item,
 )
 from vntts.authoring.workspace_foundation import StagedWavs
+from vntts.authoring.workspace_state import (
+    cached_workspace_generation_state,
+    load_stable_workspace_generation_state,
+    shared_workspace_state_reads,
+)
 from vntts.document_identity import canonical_document_sha256, sha256_file
 
 
@@ -420,6 +426,129 @@ class ResumeTransferTest(unittest.TestCase):
                     else:
                         create_resume_workspace(self.imported, self.destination)
                 self.assertEqual(list(self.destination.iterdir()), [])
+
+
+class MergedResumeTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        fixture, base, repair, _ = create_outcome_merge_repair(self.root)
+        self.job = fixture["job"]
+        self.key = fixture["queue_id"]
+        database = _database(repair.directory)
+        state = generation_database.read_state(database)
+        row = state["items"][self.key]
+        # A full transfer requires the controls of the merged workspace.
+        queue = creation.VoiceGenerationQueue.load(base.directory / "queue.jsonl")
+        row.update(
+            current_carry_fields(
+                base.directory, queue.items[0], database.parent / row["path"]
+            )
+        )
+        replace_generation_state(database, state)
+        self.source = merge_workspace_outcomes(
+            base.directory, (repair.directory,), self.root / "merged"
+        ).directory
+        self.database = _database(self.source)
+        self.state = generation_database.read_state(self.database)
+        self.row = self.state["items"][self.key]
+        self.destination = self.root / "resumed"
+
+    def resume(self):
+        return create_resume_workspace(
+            next((self.root / "imports").glob("legacy-*")),
+            self.destination,
+            story_index=self.job["story_index"],
+            voice_manifest=self.job["voice_manifest"],
+            backend="moss-tts",
+            model="model with spaces",
+            generation_profile="stable",
+            narrator_character="Rhiannon",
+            carry_forward_from=self.source,
+            carry_forward_characters=("Rhiannon",),
+        ).directory
+
+    def test_merge_and_transfer_share_one_fresh_capture_and_recording_audit(self):
+        document = json.loads((self.source / "workspace.json").read_text("utf-8"))
+        audio = self.database.parent / self.row["path"]
+        validate = workspace_authority._validate_workspace_outcome_merge
+        with shared_workspace_state_reads():
+            outer = load_stable_workspace_generation_state(self.source, document, "UI")
+
+            def check_merge(directory, workspace, *, state=None):
+                if directory == self.source:
+                    captured = cached_workspace_generation_state(directory, workspace)
+                    self.assertIsNot(captured[1], outer[1])
+                    self.assertIs(captured[1], state)
+                    self.assertEqual(captured[0].path, self.source / "queue.jsonl")
+                    self.assertEqual(captured[2:], outer[2:])
+                validate(directory, workspace, state=state)
+
+            with (
+                patch.object(
+                    workspace_authority,
+                    "_validate_workspace_outcome_merge",
+                    check_merge,
+                ),
+                patch.object(
+                    generation_database,
+                    "snapshot_file",
+                    wraps=generation_database.snapshot_file,
+                ) as reads,
+                patch.object(
+                    path_safety,
+                    "open_regular_candidate",
+                    wraps=path_safety.open_regular_candidate,
+                ) as opens,
+                patch.object(
+                    creation.VoiceGenerationQueue,
+                    "load",
+                    wraps=creation.VoiceGenerationQueue.load,
+                ) as parse,
+            ):
+                output = self.resume()
+            self.assertIs(
+                cached_workspace_generation_state(self.source, document), outer
+            )
+        parse.assert_called_once()
+        self.assertEqual(
+            [call.args[0] for call in reads.call_args_list].count(self.database), 1
+        )
+        # Audit and stage together, then independently verify at publication.
+        self.assertEqual(
+            [Path(call.args[0]) for call in opens.call_args_list].count(audio), 2
+        )
+        result = generation_database.read_state(_database(output))["items"][self.key]
+        self.assertEqual(result["carry_forward"]["mode"], "full-outcome")
+        self.assertEqual(result["outcome_merge"], self.row["outcome_merge"])
+
+    def test_changed_merge_ledger_cannot_be_carried(self):
+        self.row["outcome_merge"]["source_item_sha256"] = "0" * 64
+        replace_generation_state(self.database, self.state)
+        with self.assertRaisesRegex(
+            AuthoringWorkbenchError, "outcome merge result changed"
+        ):
+            self.resume()
+        self.assertEqual(list(self.destination.iterdir()), [])
+
+    def test_commit_after_merge_validation_aborts_publication(self):
+        validate = workspace_authority._validate_workspace_outcome_merge
+
+        def commit(directory, workspace, *, state=None):
+            validate(directory, workspace, state=state)
+            if directory == self.source:
+                self.row["updated_at"] = "2026-01-02T03:04:05+00:00"
+                replace_generation_state(self.database, self.state)
+
+        with (
+            patch.object(
+                workspace_authority, "_validate_workspace_outcome_merge", commit
+            ),
+            self.assertRaisesRegex(
+                AuthoringWorkbenchError, "source state changed before"
+            ),
+        ):
+            self.resume()
+        self.assertEqual(list(self.destination.iterdir()), [])
 
 
 class OutcomeTransferTest(unittest.TestCase):

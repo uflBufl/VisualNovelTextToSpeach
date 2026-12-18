@@ -360,9 +360,7 @@ def _validate_workspace_layout(
     return narrator, run_config, queue_digest
 
 
-def _load_workspace_validation_state(
-    directory: Path, workspace: WorkspaceDocument
-) -> tuple[GenerationState | None, str | None, SourceSignature | None]:
+def requires_stable_workspace_state(workspace: WorkspaceDocument) -> bool:
     stable_extensions = (
         "known_role_live_fallback",
         "audio_event_omission",
@@ -370,6 +368,12 @@ def _load_workspace_validation_state(
         "reviewed_waveform_publication",
         "reviewed_rejection_live_fallback",
     )
+    return any(workspace.get(field) is not None for field in stable_extensions)
+
+
+def _load_workspace_validation_state(
+    directory: Path, workspace: WorkspaceDocument
+) -> tuple[GenerationState | None, str | None, SourceSignature | None]:
     direct_extensions = (
         "outcome_merge",
         "terminal_conflict_merge",
@@ -377,7 +381,7 @@ def _load_workspace_validation_state(
         "explicit_fallback_merge",
     )
     carry = workspace.get("carry_forward")
-    if any(workspace.get(field) is not None for field in stable_extensions):
+    if requires_stable_workspace_state(workspace):
         cached = cached_workspace_generation_state(directory, workspace)
         if cached is not None:
             return cached[1], cached[3], None
@@ -452,7 +456,6 @@ def validate_workspace_state_extensions(
     state: GenerationState | None,
 ) -> None:
     """Check all provenance overlays against the current workspace state."""
-    _validate_workspace_failure_reference_binding(directory, workspace)
     _validate_workspace_offline_fallback_state(directory, workspace, state=state)
     _validate_workspace_outcome_merge(directory, workspace, state=state)
     _validate_workspace_terminal_conflict_merge(directory, workspace, state=state)
@@ -1317,6 +1320,7 @@ def _validate_workspace_input_config(
     voice = workspace.get("voice_manifest")
     if voice is not None:
         _validate_voice_input(directory, voice, import_snapshot)
+    _validate_workspace_failure_reference_binding(directory, workspace)
 
 
 def _validate_story_input(
@@ -2183,6 +2187,7 @@ __all__ = [
     "_workspace_title",
     "load_workspace_authority",
     "load_workspace_transfer_inputs",
+    "requires_stable_workspace_state",
     "validate_workspace_state_extensions",
     "validate_workspace_provenance_extensions",
 ]

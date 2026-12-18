@@ -181,10 +181,16 @@ def _require_inactive(
 ) -> None:
     if parsed.get("active") is not None:
         raise error_type(f"Outcome merge {label} has an active generation attempt")
+    check_generation_artifacts(output, f"Outcome merge {label}", error_type)
+
+
+def check_generation_artifacts(
+    output: Path, label: str, error_type: type[Exception]
+) -> None:
     if (output / ".generation-lease.json").exists():
-        raise error_type(f"Outcome merge {label} has a generation lease")
+        raise error_type(f"{label} has a generation lease")
     if any(output.rglob("*.partial.wav")):
-        raise error_type(f"Outcome merge {label} has a partial generation artifact")
+        raise error_type(f"{label} has a partial generation artifact")
 
 
 def audit_workspace_recordings(
@@ -274,6 +280,7 @@ __all__ = [
     "assert_workspace_state_current",
     "audit_workspace_recordings",
     "cached_workspace_generation_state",
+    "check_generation_artifacts",
     "checked_workspace_queue",
     "load_stable_workspace_generation_state",
     "load_workspace_transfer_state",

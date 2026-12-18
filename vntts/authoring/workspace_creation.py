@@ -6,7 +6,7 @@ import hashlib
 import io
 import re
 from collections.abc import Iterable, Mapping, MutableSequence, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TypeAlias, TypeGuard, cast
@@ -160,13 +160,14 @@ from vntts.authoring.workspace_authority import (
     _workspace_failure_repair_policy,
     _workspace_run_config_with_policy,
     _workspace_title,
+    load_workspace_transfer_inputs,
+    requires_stable_workspace_state,
 )
 from vntts.authoring.workspace_config import (
     workspace_audio_event_spoken_projection_queue_ids,
     workspace_config_fingerprint,
     workspace_id_for_config,
     workspace_missing_voice_policy,
-    workspace_queue_sha256,
     workspace_successor_config_fingerprint,
 )
 from vntts.authoring.workspace_foundation import (
@@ -174,7 +175,11 @@ from vntts.authoring.workspace_foundation import (
     copy_workspace_tree_snapshot,
     read_regular_file,
 )
-from vntts.authoring.workspace_state import audit_workspace_recordings
+from vntts.authoring.workspace_state import (
+    audit_workspace_recordings,
+    check_generation_artifacts,
+)
+from vntts.authoring.workspace_successor import SuccessorBase
 from vntts.authoring.workspace_voice_runtime import (
     FailureReferenceRuntimeBinding,
     WorkspaceVoiceRouting,
@@ -939,26 +944,20 @@ def _stage_resume_workspace(
     run_config = _resume_run_config(
         backend, model, generation_profile, policy, repair_policy, projection_ids
     )
-    failure_reference_binding, binding_sources = (
-        _copy_carry_forward_failure_reference_binding(
-            staging,
+    carry_forward, failure_reference_binding, authority_sources = (
+        _carry_forward_review_outcomes(
             carry_forward_from,
-            repair_policy.queue_ids,
+            staging,
+            target_seed=target_seed,
+            import_id=source.import_id,
+            voice_config=voice_config,
+            run_config=run_config,
+            characters=carry_forward_characters,
+            failure_repair_policy=repair_policy,
+            offline_fallback_authorities=offline_fallback_authorities,
         )
     )
-    carry_forward, authority_sources = _carry_forward_review_outcomes(
-        carry_forward_from,
-        staging,
-        target_seed=target_seed,
-        import_id=source.import_id,
-        voice_config=voice_config,
-        run_config=run_config,
-        characters=carry_forward_characters,
-        failure_repair_policy=repair_policy,
-        failure_reference_binding=failure_reference_binding,
-        offline_fallback_authorities=offline_fallback_authorities,
-    )
-    selected_sources = (*selected_sources, *binding_sources, *authority_sources)
+    selected_sources = (*selected_sources, *authority_sources)
     if selected_queue_source is not None:
         if queue_extension is None:
             raise AuthoringWorkbenchError(
@@ -1127,7 +1126,6 @@ def _stage_failure_reference_workspace(
         staging / "provenance/import.json", "failure-reference import snapshot"
     )
     _validate_workspace_input_config(staging, workspace, import_snapshot)
-    _validate_workspace_failure_reference_binding(staging, workspace)
     _validate_workspace_carry_forward(staging, workspace)
     _validate_workspace_offline_fallback_state(staging, workspace)
     _validate_workspace_outcome_merge(staging, workspace)
@@ -1647,16 +1645,17 @@ class _CarryForwardSelection:
 
 @dataclass(frozen=True)
 class _CarryForwardSource:
-    directory: Path
-    document: WorkspaceDocument
-    queue: VoiceGenerationQueue
-    queue_sha256: str
+    base: SuccessorBase
     routing: WorkspaceVoiceRouting
-    output: Path
     run_config: JsonDocument
-    items: GenerationStateItems
-    state_path: Path
-    state_sha256: str
+
+    @property
+    def output(self) -> Path:
+        return self.base.directory / "generated-audio"
+
+    @property
+    def state_path(self) -> Path:
+        return self.output / "generation-state.sqlite3"
 
 
 def _validate_carry_forward_source_config(
@@ -1773,29 +1772,20 @@ def _load_carry_forward_source(
     *,
     import_id: str,
     run_config: JsonDocument,
-    failure_reference_binding: JsonDocument | None,
     selection: _CarryForwardSelection,
 ) -> _CarryForwardSource:
-    source_directory, source_document = _load_workspace(source_workspace)
-    if (
-        failure_reference_binding is not None
-        and source_document.get("failure_reference_binding")
-        != failure_reference_binding
-    ):
-        raise AuthoringWorkbenchError(
-            "Carry-forward failure-reference binding differs from its source"
-        )
+    source_directory = Path(source_workspace).expanduser().resolve()
+    source_document, workspace_sha256, workspace_payload, queue = (
+        load_workspace_transfer_inputs(source_directory)
+    )
     source_metadata = _json_document(source_document.get("source"), "Workspace source")
     if source_metadata.get("import_id") != import_id:
         raise AuthoringWorkbenchError(
             "Carry-forward source and target must share one immutable import"
         )
-    # _load_workspace checked the live source. The target was parsed from
-    # bytes with this digest, and both files are checked again at publication.
-    source_queue_sha256 = workspace_queue_sha256(
-        source_document, error_type=AuthoringWorkbenchError
-    )
-    if source_queue_sha256 != target_seed.queue_sha256:
+    # Reuse the parsed seed only for byte-identical queues. Nested validators
+    # must still see the source path, never the private staging directory.
+    if queue.sha256 != target_seed.queue_sha256:
         raise AuthoringWorkbenchError(
             "Carry-forward source and target queues are not byte-identical"
         )
@@ -1805,7 +1795,9 @@ def _load_carry_forward_source(
     source_output = source_directory / "generated-audio"
     source_state_path = source_output / "generation-state.sqlite3"
     try:
-        state, source_state_sha256 = target_seed.load_source(source_state_path)
+        state, source_state_sha256, state_payload = target_seed.load_source(
+            source_state_path
+        )
         if (
             generation_state_sha256(
                 source_state_path, error_type=AuthoringWorkbenchError
@@ -1823,19 +1815,23 @@ def _load_carry_forward_source(
         raise AuthoringWorkbenchError(
             "Carry-forward source has an active generation attempt"
         )
-    return _CarryForwardSource(
+    base = SuccessorBase(
         source_directory,
         source_document,
-        target_seed.queue,
-        source_queue_sha256,
+        workspace_sha256,
+        workspace_payload,
+        queue.payload,
+        replace(target_seed.queue, path=queue.path),
+        state,
+        state_payload,
+        source_state_sha256,
+    )
+    return _CarryForwardSource(
+        base,
         load_workspace_voice_routing(
             source_directory, source_document, error_type=AuthoringWorkbenchError
         ),
-        source_output,
         source_run_config_normalized,
-        cast(GenerationStateItems, state["items"]),
-        source_state_path,
-        source_state_sha256,
     )
 
 
@@ -1854,7 +1850,7 @@ def _stage_offline_fallback_authorities(
         loaded: tuple[OfflineFallbackAuthority, ...] = (
             load_offline_fallback_authorities(
                 authorities,
-                source.items,
+                source.base.items,
                 selection.offline_queue_ids,
             )
         )
@@ -1914,13 +1910,13 @@ def _carry_forward_reviewed_items(
     source_provenance = None
     snapshots: list[WorkspaceSnapshot] = []
     carried: list[JsonDocument] = []
-    source_items = source.items
+    source_items = source.base.items
     staged = StagedWavs(
         staging / "generated-audio", snapshots, error_type=AuthoringWorkbenchError
     )
     if selection.characters:
         staged.seed(target_seed_items)
-    for queue_item in source.queue.items if selection.characters else ():
+    for queue_item in source.base.queue.items if selection.characters else ():
         result = source_items.get(queue_item.queue_id)
         if result is None or not _terminal_review_outcome(result):
             continue
@@ -1941,13 +1937,14 @@ def _carry_forward_reviewed_items(
         )
         carried.append({"queue_id": queue_item.queue_id, **carry_record})
     try:
-        audit_workspace_recordings(
-            source.output,
-            source_items,
-            dict.fromkeys(target_items, staged),
-            label="Carry-forward WAV",
+        source.base.audit_recordings(
+            dict.fromkeys(target_items, staged), "Carry-forward WAV"
         )
-    except BulkGenerationError as error:
+        if requires_stable_workspace_state(source.base.document):
+            check_generation_artifacts(
+                source.output, "Carry-forward source", AuthoringWorkbenchError
+            )
+    except (OSError, ValueError, BulkGenerationError) as error:
         raise AuthoringWorkbenchError(
             f"Carry-forward source state is invalid: {error}"
         ) from error
@@ -1969,10 +1966,10 @@ def _carry_forward_reviewed_item(
         mode = "full-outcome"
         if source_provenance is None:
             source_provenance = _workspace_generation_provenance(
-                source.directory,
-                source.document,
+                source.base.directory,
+                source.base.document,
                 routing=source.routing,
-                queue=source.queue,
+                queue=source.base.queue,
             )
         source_character = source.routing.overrides.get(queue_item.queue_id, character)
         target_character = target_routing.overrides.get(queue_item.queue_id, character)
@@ -1984,7 +1981,7 @@ def _carry_forward_reviewed_item(
             queue_item,
             result,
             source_character,
-            source.document,
+            source.base.document,
             source.run_config,
             source_provenance,
             source.routing,
@@ -1992,8 +1989,8 @@ def _carry_forward_reviewed_item(
         )
     carry_record = {
         "mode": mode,
-        "source_workspace_id": source.document["workspace_id"],
-        "source_state_sha256": source.state_sha256,
+        "source_workspace_id": source.base.document["workspace_id"],
+        "source_state_sha256": source.base.state_sha256,
         "source_item_sha256": canonical_document_sha256(result),
         "audio_sha256": result.get("file_sha256"),
         "character": character,
@@ -2060,7 +2057,7 @@ def _validate_failed_carry_forward_source(
         raise AuthoringWorkbenchError(
             f"Failure repair references unknown queue item {queue_id!r}"
         )
-    result = source.items.get(queue_id)
+    result = source.base.items.get(queue_id)
     if result is None or result.get("status") != "failed":
         raise AuthoringWorkbenchError(
             f"Failure repair requires a current failed source outcome for {queue_id!r}"
@@ -2174,7 +2171,7 @@ def _carry_forward_failed_items(
         )
         reference_character = (
             _required_text(
-                source.document.get("narrator_character"),
+                source.base.document.get("narrator_character"),
                 "Carry-forward source narrator character",
             )
             if effective_character == "Narrator"
@@ -2182,8 +2179,8 @@ def _carry_forward_failed_items(
         )
         carry_record = {
             "mode": "failed-outcome",
-            "source_workspace_id": source.document["workspace_id"],
-            "source_state_sha256": source.state_sha256,
+            "source_workspace_id": source.base.document["workspace_id"],
+            "source_state_sha256": source.base.state_sha256,
             "source_item_sha256": canonical_document_sha256(result),
             "character": effective_character,
             "source_provider": result["provider"],
@@ -2251,7 +2248,7 @@ def _publish_carry_forward_staging(
     paths = _resume_input_paths(source.output, "Carry-forward source")
     if (
         generation_state_sha256(source.state_path, error_type=AuthoringWorkbenchError)
-        != source.state_sha256
+        != source.base.state_sha256
     ):
         raise AuthoringWorkbenchError(
             "Carry-forward source state changed before workspace publication"
@@ -2278,14 +2275,14 @@ def _carry_forward_document(
         "schema_version": 4
         if authorities
         else (3 if selection.failed_queue_ids else 1),
-        "source_workspace_id": source.document["workspace_id"],
-        "source_state_sha256": source.state_sha256,
+        "source_workspace_id": source.base.document["workspace_id"],
+        "source_state_sha256": source.base.state_sha256,
         "characters": list(selection.characters),
         "items": carried,
     }
     if selection.failed_queue_ids:
         document["failed_queue_ids"] = list(selection.failed_queue_ids)
-        document["source_run_config"] = source.document.get("run_config")
+        document["source_run_config"] = source.base.document.get("run_config")
     if authorities:
         document["offline_fallback_authorities"] = authority_records
     return document
@@ -2301,9 +2298,8 @@ def _carry_forward_review_outcomes(
     run_config: JsonDocument,
     characters: Iterable[object] | None,
     failure_repair_policy: FailureRepairPolicy,
-    failure_reference_binding: JsonDocument | None,
     offline_fallback_authorities: Iterable[str | Path] | None,
-) -> tuple[JsonDocument | None, tuple[SelectedSource, ...]]:
+) -> tuple[JsonDocument | None, JsonDocument | None, tuple[SelectedSource, ...]]:
     selection = _select_carry_forward_outcomes(
         source_workspace,
         characters,
@@ -2311,7 +2307,7 @@ def _carry_forward_review_outcomes(
         offline_fallback_authorities,
     )
     if selection is None:
-        return None, ()
+        return None, None, ()
     if source_workspace is None:
         raise AuthoringWorkbenchError(
             "Carry-forward outcomes require a source workspace"
@@ -2326,8 +2322,12 @@ def _carry_forward_review_outcomes(
         target_seed,
         import_id=import_id,
         run_config=run_config,
-        failure_reference_binding=failure_reference_binding,
         selection=selection,
+    )
+    failure_reference_binding, binding_sources = (
+        _copy_carry_forward_failure_reference_binding(
+            staging, source, selection.failed_queue_ids
+        )
     )
     authorities, authority_by_queue_id, authority_records, authority_sources = (
         _stage_offline_fallback_authorities(
@@ -2367,11 +2367,18 @@ def _carry_forward_review_outcomes(
         _carry_forward_document(
             source, selection, carried, authorities, authority_records
         ),
+        failure_reference_binding,
         (
+            *binding_sources,
             *authority_sources,
             (
-                source.directory / "queue.jsonl",
-                source.queue_sha256,
+                source.base.directory / "workspace.json",
+                source.base.workspace_sha256,
+                "carry-forward workspace",
+            ),
+            (
+                source.base.directory / "queue.jsonl",
+                source.base.queue_sha256,
                 "carry-forward queue",
             ),
             *(
@@ -2790,23 +2797,17 @@ def _copy_input_snapshots(
 
 def _copy_carry_forward_failure_reference_binding(
     staging: Path,
-    source_workspace: str | Path | None,
+    source: _CarryForwardSource,
     failure_queue_ids: Iterable[str],
 ) -> tuple[JsonDocument | None, tuple[SelectedSource, ...]]:
-    selected = set(failure_queue_ids)
-    if source_workspace is None or not selected:
-        return None, ()
-    source_directory, source_document = _load_workspace(source_workspace)
-    runtime_binding = _failure_reference_runtime_binding(
-        source_directory,
-        source_document,
-    )
-    if runtime_binding is None or not (
-        selected & set(runtime_binding.queue_voice_overrides)
+    runtime_binding = source.routing.failure_binding
+    if runtime_binding is None or not any(
+        queue_id in runtime_binding.queue_voice_overrides
+        for queue_id in failure_queue_ids
     ):
         return None, ()
     config = _json_document(
-        source_document["failure_reference_binding"],
+        source.base.document["failure_reference_binding"],
         "Failure-reference binding",
     )
     snapshots: list[WorkspaceSnapshot] = []

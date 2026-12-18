@@ -54,6 +54,32 @@ def _fallback_workspace(root):
 
 
 class WorkspaceQueueReuseTests(unittest.TestCase):
+    def test_carry_from_stable_extension_still_requires_inactive_source(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        source = _stable_workspace(root)
+        imported = next((root / "source" / "imports").glob("legacy-*"))
+        for marker, error in (
+            (".generation-lease.json", "generation lease"),
+            ("unfinished.partial.wav", "partial generation artifact"),
+        ):
+            with self.subTest(marker=marker):
+                path = source / "generated-audio" / marker
+                path.touch()
+                with self.assertRaisesRegex(AuthoringWorkbenchError, error):
+                    create_resume_workspace(
+                        imported,
+                        root / "resumed",
+                        story_index=source / "inputs/story-index.jsonl",
+                        voice_manifest=source / "inputs/voice/manifest.json",
+                        backend="moss-tts",
+                        model="model",
+                        generation_profile="stable",
+                        narrator_character="Centurion",
+                        carry_forward_from=source,
+                        carry_forward_characters=("Rhiannon",),
+                    )
+                path.unlink()
+
     def test_extensions_validate_one_live_queue_capture(self):
         for create in (_stable_workspace, _direct_workspace, _fallback_workspace):
             with self.subTest(create=create.__name__), TemporaryDirectory() as temp:

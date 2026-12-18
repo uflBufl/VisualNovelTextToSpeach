@@ -572,7 +572,7 @@ class AuthoringWorkbenchTest(unittest.TestCase):
             self.assertTrue(projection.voices)
 
     def test_source_controls_changed_after_carry_cannot_be_published(self):
-        for relative in ("queue.jsonl", "inputs/voice/rhiannon.wav"):
+        for relative in ("workspace.json", "queue.jsonl", "inputs/voice/rhiannon.wav"):
             with self.subTest(relative=relative), TemporaryDirectory() as directory:
                 root = Path(directory)
                 fixture, imported, source = create_carry_source_workspace(root)
@@ -2026,17 +2026,28 @@ class AuthoringWorkbenchTest(unittest.TestCase):
             fallback_policy = FailureRepairPolicy(
                 offline_fallback_queue_ids=(fixture["queue_id"],)
             )
-            fallback = create_resume_workspace(
-                imported,
-                root / "fallback",
-                story_index=fixture["job"]["story_index"],
-                voice_manifest=fixture["job"]["voice_manifest"],
-                backend="pocket-tts",
-                model="pocket-tts",
-                generation_profile="default",
-                narrator_character="Rhiannon",
-                failure_repair_policy=fallback_policy,
-                carry_forward_from=repaired.directory,
+            with patch.object(
+                generation_database,
+                "snapshot_file",
+                wraps=generation_database.snapshot_file,
+            ) as snapshots:
+                fallback = create_resume_workspace(
+                    imported,
+                    root / "fallback",
+                    story_index=fixture["job"]["story_index"],
+                    voice_manifest=fixture["job"]["voice_manifest"],
+                    backend="pocket-tts",
+                    model="pocket-tts",
+                    generation_profile="default",
+                    narrator_character="Rhiannon",
+                    failure_repair_policy=fallback_policy,
+                    carry_forward_from=repaired.directory,
+                )
+            self.assertEqual(
+                [call.args[0] for call in snapshots.call_args_list].count(
+                    repaired_state_path.resolve()
+                ),
+                1,
             )
             fallback_state_path = (
                 fallback.directory / "generated-audio/generation-state.sqlite3"

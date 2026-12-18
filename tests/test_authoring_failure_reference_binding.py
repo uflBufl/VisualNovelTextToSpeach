@@ -48,6 +48,7 @@ from vntts.authoring.workbench import (
     inspect_workspace,
     review_workspace_item,
 )
+from vntts.authoring.workspace_successor import validate_staged_successor
 
 
 class FailureReferenceBindingTest(unittest.TestCase):
@@ -864,6 +865,9 @@ class FailureReferenceBindingTest(unittest.TestCase):
             ).write_bytes(b"changed")
             with self.assertRaisesRegex(AuthoringWorkbenchError, "modified|changed"):
                 inspect_workspace(created.directory)
+            document = json.loads((created.directory / "workspace.json").read_text())
+            with self.assertRaisesRegex(AuthoringWorkbenchError, "modified|changed"):
+                validate_staged_successor(created.directory, document, "repair")
 
     def test_successor_rejects_base_mutation_during_snapshot_copy(self):
         with TemporaryDirectory() as directory:

@@ -564,7 +564,7 @@ class ValidatedGenerationSeed:
         assert by_id is not None
         return cls(state, expected, queue, queue_sha256, by_id)
 
-    def load_source(self, path: Path) -> tuple[StateObject, str]:
+    def load_source(self, path: Path) -> tuple[StateObject, str, bytes]:
         """Check the source against the same queue, borrowing only exact rows."""
         payload = read_generation_state_payload(path)
         try:
@@ -576,7 +576,7 @@ class ValidatedGenerationSeed:
         with generation_database.measure_generation_phase("state-validation"):
             _validate_state_header(state, self.queue, self.queue_sha256)
             self._validate_related_items(path.parent, state)
-        return state, hashlib.sha256(payload).hexdigest()
+        return state, hashlib.sha256(payload).hexdigest(), payload
 
     def validate_commit(self, path: Path, replacements: StateItems) -> StateObject:
         try:
