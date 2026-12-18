@@ -15,6 +15,93 @@ from vntts.settings import AppSettings  # noqa: E402
 from vntts.settings_ui.dialog import SettingsDialog  # noqa: E402
 
 
+class SettingsXttsConsentTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.installed = {"pocket-tts"}
+        self.enterContext(
+            patch(
+                "vntts.model_download_ui.ModelSetup.is_ready_for_use",
+                side_effect=lambda backend, **kwargs: backend in self.installed,
+            )
+        )
+
+    def open_settings(self, **choices):
+        dialog = SettingsDialog(AppSettings(**choices))
+        self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dialog.close)
+        return dialog
+
+    def test_save_reveals_consent_for_missing_live_model_hidden_by_filter(self):
+        dialog = self.open_settings(
+            speech_backend="coqui-xtts",
+            tts_model="custom-xtts",
+            offline_speech_backend="pocket-tts",
+        )
+        self.assertIsNone(dialog.speech_backend.currentData())
+        dialog.show()
+        dialog.select_section("Models")
+        panel = dialog.model_catalog
+        panel.without_recording.setChecked(True)
+        self.app.processEvents()
+        self.assertFalse(panel.xtts_terms.isVisible())
+        dialog.select_section("Speech")
+
+        with patch.object(dialog.model_setup, "download_backend") as download:
+            dialog.save_button.click()
+            self.app.processEvents()
+            self.assertIn("CPML", dialog.validation_summary.toPlainText())
+            self.assertIs(dialog.focusWidget(), panel.xtts_terms)
+            self.assertTrue(panel.xtts_terms.isVisible())
+            panel.xtts_terms.click()
+            dialog.save_button.click()
+            self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+            download.assert_not_called()
+        saved = dialog.settings()
+        self.assertTrue(saved.xtts_terms_accepted)
+        self.assertEqual(saved.speech_backend, "coqui-xtts")
+        self.assertEqual(saved.tts_model, "custom-xtts")
+
+    def test_removed_offline_model_requires_consent_until_replaced(self):
+        self.installed.add("coqui-xtts")
+        dialog = self.open_settings(
+            speech_backend="pocket-tts",
+            offline_speech_backend="coqui-xtts",
+            xtts_terms_accepted=True,
+        )
+        picker = dialog.offline_speech_backend
+        self.assertEqual(picker.currentData(), "coqui-xtts")
+        self.installed.remove("coqui-xtts")
+        dialog.model_setup.models_changed.emit()
+        self.assertIsNone(picker.currentData())
+        self.assertEqual(dialog.settings().offline_speech_backend, "coqui-xtts")
+        dialog.model_catalog.xtts_terms.setChecked(False)
+        dialog.validate_and_accept()
+        self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
+        self.assertIn("CPML", dialog.validation_summary.toPlainText())
+
+        picker.setCurrentIndex(picker.findData("pocket-tts"))
+        dialog.validate_and_accept()
+        self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+        self.assertEqual(dialog.settings().offline_speech_backend, "pocket-tts")
+        self.assertFalse(dialog.settings().xtts_terms_accepted)
+
+    def test_unselected_live_placeholder_does_not_require_consent(self):
+        self.installed.clear()
+        dialog = self.open_settings(
+            live_model_selected=False,
+            speech_backend="coqui-xtts",
+            offline_speech_backend="pocket-tts",
+        )
+        dialog.validate_and_accept()
+        self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+        self.assertFalse(dialog.settings().live_model_selected)
+        self.assertFalse(dialog.settings().xtts_terms_accepted)
+
+
 class SettingsPackSaveTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

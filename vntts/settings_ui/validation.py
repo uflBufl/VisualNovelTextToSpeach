@@ -24,13 +24,16 @@ def settings_errors(
     effective: AppSettings | None,
     *,
     pack_error: str | None,
-    xtts_selected: bool,
 ) -> Iterator[FieldError]:
     if draft.capture_mode == "window" and not draft.game_window_title:
         yield "game_window", "Capture source: select the game window."
     if not draft.ocr_language:
         yield "ocr_language", "Choose the OCR language shown in the game."
-    if xtts_selected and not draft.xtts_terms_accepted:
+    # The draft retains configured models even when the installed pickers are empty.
+    uses_xtts = (
+        draft.live_model_selected and draft.speech_backend == "coqui-xtts"
+    ) or draft.offline_speech_backend == "coqui-xtts"
+    if uses_xtts and not draft.xtts_terms_accepted:
         yield "xtts_terms", "XTTS license: accept the CPML terms."
 
     values = effective or draft

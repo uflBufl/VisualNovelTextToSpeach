@@ -1058,11 +1058,6 @@ class SettingsDialog(QDialog):
             draft,
             self.pack_check.resolve(draft),
             pack_error=self.pack_check.error,
-            xtts_selected="coqui-xtts"
-            in (
-                self.speech_backend.currentData(),
-                self.offline_speech_backend.currentData(),
-            ),
         ):
             widget = (
                 self.model_catalog.xtts_terms

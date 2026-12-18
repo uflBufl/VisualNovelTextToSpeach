@@ -1,9 +1,5 @@
 # TODO
 
-## Settings
-
-- [ ] Check XTTS consent when a configured model disappears from the installed list. Keep the saved choice and verify that any blocking error has a reachable control on each supported platform.
-
 ## Anecdote playback
 
 - [ ] On the next live macOS `click-point-off-display` failure, confirm that the reader retries once on a fresh frame and resumes without manual advancement.
