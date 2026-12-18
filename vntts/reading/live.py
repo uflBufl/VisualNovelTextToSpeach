@@ -26,7 +26,7 @@ from vntts.dialog import ocr_texts_equivalent
 from vntts.dialog_capture import OCRUncertainError
 from vntts.numeric_values import optional_finite_number
 from vntts.ocr.timeout import OCRPreviewCancelled
-from vntts.reading.anecdote_actions import AnecdoteDocument
+from vntts.reading.documents import ReadingDocument
 from vntts.reading.session import ReadingSession
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 from vntts.reading_diagnostics import retain_visual_wait_frames
@@ -653,7 +653,7 @@ class LiveDialogReader:
         self.reading_notice: tuple[str, int, int, str] | None = None
         self._notice_future: Future[None] | None = None
         self._notice_interrupted = False
-        self._open_document: tuple[str, int, int, AnecdoteDocument] | None = None
+        self._open_document: tuple[str, int, int, ReadingDocument] | None = None
         self._document_observation_missing = False
         self._document_playback_attempted = False
         self.output_interrupted_chunk: SpeechChunk | None = None
@@ -824,7 +824,7 @@ class LiveDialogReader:
                 and not self.paused
             )
             if document is not None:
-                speaker, text = "Narrator", document.text
+                speaker, text = document.speaker, document.text
                 has_audio = False
             elif audible is not None:
                 _, speaker, text = audible
@@ -923,7 +923,7 @@ class LiveDialogReader:
             self._queue_notice_locked(self.reading_notice, announce)
 
     def show_document(
-        self, document: AnecdoteDocument, read: Callable[[Callable[[], bool]], object]
+        self, document: ReadingDocument, read: Callable[[Callable[[], bool]], object]
     ) -> None:
         """Read a manually opened document once, without consuming a story entry."""
         with self.state_lock:
@@ -952,12 +952,12 @@ class LiveDialogReader:
             self._document_playback_attempted = False
             self.reading_notice = (
                 *scope,
-                f"{document.title} is open. Close it in the game to continue.",
+                document.notice,
             )
             self._queue_notice_locked(self.reading_notice, read)
 
     @property
-    def open_document(self) -> AnecdoteDocument | None:
+    def open_document(self) -> ReadingDocument | None:
         with self.state_lock:
             document = self._open_document
             if document is not None and self._notice_current_locked(document[:3]):
@@ -1329,6 +1329,38 @@ class LiveDialogReader:
         )
         return self.paused
 
+    def _explicit_generation(self, auto_advance_block_reason: str | None) -> int | None:
+        with self.state_lock:
+            if self.is_shutting_down:
+                return None
+            generation = self.active_generation + 1
+            # Explicit lines advance the shared queue without advancing the OCR tracker.
+            self._explicit_generation_offset += 1
+            self._set_generation(generation)
+            self._confirmed_advance_origin_generation = None
+            if auto_advance_block_reason is not None:
+                self.auto_advance_blocked_generation = generation
+                self.auto_advance_block_reason = auto_advance_block_reason
+            return generation
+
+    def enqueue_document(self, document: ReadingDocument) -> bool:
+        """Keep a one-time map read in order and reuse each paragraph's audio."""
+        generation = self._explicit_generation("map")
+        if generation is None:
+            return False
+        self._schedule(
+            SpeechChunk(
+                generation,
+                row.speaker,
+                row.text,
+                ordinal=ordinal,
+                line_id=row.line_id,
+                one_shot=True,
+            )
+            for ordinal, row in enumerate(document.rows, start=1)
+        )
+        return True
+
     def enqueue(
         self,
         character: str,
@@ -1339,17 +1371,9 @@ class LiveDialogReader:
         one_shot: bool = False,
         anecdote: bool = False,
     ) -> bool:
-        with self.state_lock:
-            if self.is_shutting_down:
-                return False
-            generation = self.active_generation + 1
-            # Explicit lines advance the shared queue without advancing the OCR tracker.
-            self._explicit_generation_offset += 1
-            self._set_generation(generation)
-            self._confirmed_advance_origin_generation = None
-            if auto_advance_block_reason is not None:
-                self.auto_advance_blocked_generation = generation
-                self.auto_advance_block_reason = auto_advance_block_reason
+        generation = self._explicit_generation(auto_advance_block_reason)
+        if generation is None:
+            return False
         self._schedule(
             [
                 SpeechChunk(

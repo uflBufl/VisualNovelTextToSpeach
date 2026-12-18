@@ -40,6 +40,9 @@ def projection_may_match(
 class DialogueStore:
     """One immutable dialogue source, with bounded hydration and candidate queries."""
 
+    def map_panel_labels(self) -> Iterable[tuple[str, str]]:
+        return ()
+
     def ensure_open(self) -> None:
         """Check the lifetime of a backing resource before returning cached rows."""
 
@@ -252,6 +255,18 @@ class IndexedDialogueStore(DialogueStore):
         self._chapters: BoundedCache[str, tuple[ChapterDialogue, ...]] = BoundedCache(2)
         self._chapter_ids = catalog.chapter_ids()
         self._speakers = catalog.speakers()
+
+    def map_panel_labels(self) -> Iterable[tuple[str, str]]:
+        labels = self.catalog.metadata.get("map_panel_labels")
+        if isinstance(labels, list):
+            for pair in labels:
+                if (
+                    isinstance(pair, list)
+                    and len(pair) == 2
+                    and isinstance(pair[0], str)
+                    and isinstance(pair[1], str)
+                ):
+                    yield pair[0], pair[1]
 
     def __len__(self) -> int:
         return self.catalog.count

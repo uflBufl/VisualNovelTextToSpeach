@@ -5,10 +5,10 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from vntts.reading.anecdote_actions import (
-    AnecdoteDocument,
     anecdote_script,
     load_anecdote_script,
 )
+from vntts.reading.documents import ReadingDocument
 
 
 class AnecdoteDocumentsTest(unittest.TestCase):
@@ -40,7 +40,7 @@ class AnecdoteDocumentsTest(unittest.TestCase):
             script.documents_after,
             {
                 "reverse1999:hero-story-plot:90": (
-                    AnecdoteDocument(
+                    ReadingDocument(
                         "reverse1999:hero-story-introduce:101",
                         "Letter",
                         "Dear friend,\n\nWe arrived safely.",
@@ -115,7 +115,7 @@ class AnecdoteDocumentsTest(unittest.TestCase):
         self.assertEqual(
             script.documents_after["reverse1999:hero-story-plot:10"],
             (
-                AnecdoteDocument(
+                ReadingDocument(
                     "reverse1999:hero-story-introduce:101",
                     "Letter",
                     "The telescope is ready.",

@@ -33,6 +33,10 @@ class PreparedDialogueStore(DialogueStore):
             "prepared_dialogue_query_cancellation", default=None
         )
 
+    def map_panel_labels(self) -> Iterator[tuple[str, str]]:
+        for store in self.stores:
+            yield from store.map_panel_labels()
+
     def ensure_open(self) -> None:
         cancelled = self._query_cancellation.get()
         if cancelled is not None and cancelled():

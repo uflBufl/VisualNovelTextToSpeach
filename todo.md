@@ -1,5 +1,9 @@
 # TODO
 
+## Map notes and conversations
+
+- [ ] In a live event with a choice or unsigned narration, verify that the player keeps control, only the narrator reads the unsigned lines, and ordinary dialogue resumes after leaving the map.
+
 ## Anecdote playback
 
 - [ ] On the next live macOS `click-point-off-display` failure, confirm that the reader retries once on a fresh frame and resumes without manual advancement.

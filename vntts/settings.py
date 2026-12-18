@@ -255,6 +255,7 @@ class AppSettingsChanges(TypedDict, total=False):
     ocr_language: str
     discover_text_layouts: bool
     detect_anecdotes: bool
+    read_map_content: bool
     speech_backend: str
     offline_speech_backend: str
     audio_source_policy: str
@@ -353,6 +354,7 @@ class AppSettings:
     ocr_language: str = "eng"
     discover_text_layouts: bool = True
     detect_anecdotes: bool = True
+    read_map_content: bool = True
     speech_backend: str = "pocket-tts"
     offline_speech_backend: str = ""
     audio_source_policy: str = default_audio_source_policy
@@ -508,6 +510,7 @@ class AppSettings:
             "force_live_narrator",
             "discover_text_layouts",
             "detect_anecdotes",
+            "read_map_content",
         )
 
         for name in string_fields:

@@ -52,7 +52,7 @@ from vntts.ocr.result import (
 from vntts.ocr.review import UncertainFrameRecorder
 from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.ocr.worker import recognize_dialog_image_result
-from vntts.reading.anecdote_actions import AnecdoteDocument
+from vntts.reading.documents import ReadingDocument
 from vntts.speech.errors import AudioPlaybackError, TTSError
 from vntts.voices import VoiceManifestError
 
@@ -102,7 +102,7 @@ class CapturedDialogFrame:
     layout_detection_ms: float = 0.0
     continue_point: tuple[float, float] | None = None
     silent_event_id: str | None = None
-    document: AnecdoteDocument | None = None
+    document: ReadingDocument | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(

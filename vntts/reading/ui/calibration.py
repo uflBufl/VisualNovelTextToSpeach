@@ -223,6 +223,7 @@ class ReadingCalibration(QObject):
             dialogue, scene = dialog.capture_areas()
             enabled = dialog.scene_enabled()
             detect_anecdotes = dialog.detect_anecdotes.isChecked()
+            read_map_content = dialog.read_map_content.isChecked()
             language = dialog.ocr_language.code()
             minimum = dialog.ocr_minimum_confidence.value()
         else:
@@ -233,6 +234,7 @@ class ReadingCalibration(QObject):
                 dialogue, scene = None, None
             enabled = self.tray.settings.discover_text_layouts
             detect_anecdotes = self.tray.settings.detect_anecdotes
+            read_map_content = self.tray.settings.read_map_content
             language = self.tray.settings.ocr_language
             minimum = self.tray.settings.ocr_minimum_confidence
         overlay = edit.overlay = show_calibration_overlay(
@@ -248,6 +250,7 @@ class ReadingCalibration(QObject):
                 self.tray.controller.preview_story_area,
                 minimum_confidence=minimum,
                 detect_anecdotes=detect_anecdotes,
+                read_map_content=read_map_content,
             ),
             draft=dialog is not None,
             language=language,

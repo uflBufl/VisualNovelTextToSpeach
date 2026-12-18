@@ -18,12 +18,12 @@ from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
 from vntts.reading.advance_click import ClickContinueResult
 from vntts.reading.anecdote_actions import (
-    AnecdoteDocument,
     AnecdoteScript,
     anecdote_script,
     load_anecdote_script,
 )
 from vntts.reading.anecdote_documents import visible_document
+from vntts.reading.documents import ReadingDocument
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.session import ReadingSession
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
@@ -492,8 +492,8 @@ class AnecdoteActionsTest(unittest.TestCase):
 
     def test_open_document_requires_a_unique_heading_and_visible_body(self):
         body = "The roses behind the house are in bloom again."
-        document = AnecdoteDocument("one", "Letter", body)
-        other = AnecdoteDocument("two", "Letter", "A different message.")
+        document = ReadingDocument("one", "Letter", body)
+        other = ReadingDocument("two", "Letter", "A different message.")
         heading = TextLine(DialogRegion(0.3, 0.1, 0.2, 0.06), "Letter", 99)
         line = TextLine(DialogRegion(0.3, 0.2, 0.5, 0.06), body[4:], 90)
         for lines in ((line,), (heading,), (heading, replace(line, confidence=47))):
@@ -518,7 +518,7 @@ class AnecdoteActionsTest(unittest.TestCase):
             speak_anecdote_hints=False
         )
         self.ambiguous_heading()
-        document = AnecdoteDocument(
+        document = ReadingDocument(
             "one", "Letter", "Dear Ada,\n\nThe flowers look lovely this summer."
         )
         self.controller.anecdote_script.hints = {"second": "Open the letter."}
@@ -575,7 +575,7 @@ class AnecdoteActionsTest(unittest.TestCase):
     def test_letter_stays_open_across_an_inconclusive_frame_and_scrolling(self):
         body = "The roses behind the house are in bloom again."
         later = "I hope to hear from you in the spring."
-        document = AnecdoteDocument("one", "Letter", f"{body}\n\n{later}")
+        document = ReadingDocument("one", "Letter", f"{body}\n\n{later}")
         self.controller.anecdote_script.documents_after = {"line": (document,)}
         image_frame = replace(self.frame, canonical_image=self.frame.image)
         title = TextLine(DialogRegion(0.3, 0.1, 0.2, 0.06), "Letter", 99)
@@ -619,7 +619,7 @@ class AnecdoteActionsTest(unittest.TestCase):
             self.assertIsNone(self.reader.open_document)
 
     def test_open_letter_retries_on_refocus_if_audio_had_not_started(self):
-        document = AnecdoteDocument("one", "Letter", "Dear Ada.")
+        document = ReadingDocument("one", "Letter", "Dear Ada.")
         frame = replace(
             self.frame,
             layout_id="anecdote",
@@ -650,7 +650,7 @@ class AnecdoteActionsTest(unittest.TestCase):
             layout_id="anecdote",
             layout_kind="pending",
             navigation_allowed=False,
-            document=AnecdoteDocument("one", "Letter", "Dear Ada,\n\nMore text."),
+            document=ReadingDocument("one", "Letter", "Dear Ada,\n\nMore text."),
         )
 
         def dismiss(_character, _text, current):

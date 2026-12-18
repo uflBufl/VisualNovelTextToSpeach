@@ -6991,6 +6991,10 @@ class TrayApplicationTest(unittest.TestCase):
         )
         self.addCleanup(delete_dialog, dialog)
         dialog.navigation.select("Capture and OCR")
+        self.assertTrue(dialog.read_map_content.isVisibleTo(dialog))
+        self.assertTrue(dialog.read_map_content.isChecked())
+        dialog.read_map_content.click()
+        self.assertFalse(dialog.settings().read_map_content)
         self.assertTrue(dialog.detect_anecdotes.isVisibleTo(dialog))
         self.assertTrue(dialog.detect_anecdotes.isChecked())
         self.assertIn("anecdote", dialog.area_summary.hint.text())
@@ -7004,6 +7008,7 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertNotIn("anecdote", dialog.auto_advance.toolTip())
         reopened = SettingsDialog(saved)
         self.addCleanup(delete_dialog, reopened)
+        self.assertFalse(reopened.read_map_content.isChecked())
         self.assertFalse(reopened.detect_anecdotes.isChecked())
         reopened.detect_anecdotes.click()
         self.assertTrue(reopened.speak_anecdote_hints.isEnabled())
@@ -10814,6 +10819,7 @@ class TrayApplicationTest(unittest.TestCase):
                     profile_store=store,
                 )
                 dialog = tray._create_settings_dialog()
+                dialog.read_map_content.setChecked(False)
                 dialog.select_draft_areas(ReadingAreas(dialogue, scene, enabled))
                 dialog.capture_mode.setCurrentIndex(
                     dialog.capture_mode.findData("screen")
@@ -10841,6 +10847,7 @@ class TrayApplicationTest(unittest.TestCase):
                 self.assertEqual(resolve_story_region(restored, reopened), scene)
                 self.assertEqual(reopened.get(profile.id).ocr_regions, split)
                 self.assertEqual(restored.discover_text_layouts, enabled)
+                self.assertFalse(restored.read_map_content)
                 # Returning via window selection also reuses the saved OCR split.
                 tray._save_capture_selection(
                     selected.updated(capture_mode="window", game_window_title="Game")

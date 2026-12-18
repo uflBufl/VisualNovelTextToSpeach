@@ -11,13 +11,7 @@ from vntts.application_directories import get_config_directory
 from vntts.dialog import is_symbol_only_text, symbol_text_key
 from vntts.json_types import decode_json
 from vntts.path_safety import read_regular_text
-
-
-@dataclass(frozen=True)
-class AnecdoteDocument:
-    id: str
-    title: str
-    text: str
+from vntts.reading.documents import ReadingDocument
 
 
 @dataclass
@@ -27,7 +21,7 @@ class AnecdoteScript:
     ellipsis_after: dict[str, tuple[str, str]] = field(default_factory=dict)
     word_after_heading: set[str] = field(default_factory=set)
     confirmation_after: dict[str, tuple[str, str]] = field(default_factory=dict)
-    documents_after: dict[str, tuple[AnecdoteDocument, ...]] = field(
+    documents_after: dict[str, tuple[ReadingDocument, ...]] = field(
         default_factory=dict
     )
 
@@ -39,8 +33,8 @@ def _document_text(text: str) -> str:
 
 def _introduction_documents(
     rows: Iterable[list[object]], language: Mapping[str, str]
-) -> dict[str, AnecdoteDocument]:
-    documents: dict[str, AnecdoteDocument] = {}
+) -> dict[str, ReadingDocument]:
+    documents: dict[str, ReadingDocument] = {}
     for row in rows:
         if not isinstance(row, list) or len(row) < 4:
             continue
@@ -48,7 +42,7 @@ def _introduction_documents(
         title = _document_text(language.get(str(row[1]), ""))
         text = _document_text(language.get(str(row[3]), ""))
         if title and text:
-            documents[entry_id] = AnecdoteDocument(
+            documents[entry_id] = ReadingDocument(
                 f"reverse1999:hero-story-introduce:{entry_id}", title, text
             )
     return documents

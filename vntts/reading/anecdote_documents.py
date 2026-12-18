@@ -4,14 +4,14 @@ from collections.abc import Iterable
 from difflib import SequenceMatcher
 
 from vntts.ocr.detection import TextLine
-from vntts.reading.anecdote_actions import AnecdoteDocument
+from vntts.reading.documents import ReadingDocument
 
 
 def _letters(text: str) -> str:
     return "".join(char for char in text.casefold() if char.isalnum())
 
 
-def _matches_body(excerpt: str, document: AnecdoteDocument) -> bool:
+def _matches_body(excerpt: str, document: ReadingDocument) -> bool:
     return (
         SequenceMatcher(None, excerpt, _letters(document.text), autojunk=False)
         .find_longest_match()
@@ -21,12 +21,12 @@ def _matches_body(excerpt: str, document: AnecdoteDocument) -> bool:
 
 
 def visible_document(
-    documents: tuple[AnecdoteDocument, ...],
+    documents: tuple[ReadingDocument, ...],
     lines: Iterable[TextLine],
     minimum_confidence: float,
     *,
-    current: AnecdoteDocument | None = None,
-) -> AnecdoteDocument | None:
+    current: ReadingDocument | None = None,
+) -> ReadingDocument | None:
     """A title or an illustration alone cannot authorize reading hidden text."""
     visible = [
         _letters(line.text)

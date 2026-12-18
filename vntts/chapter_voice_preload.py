@@ -7,6 +7,7 @@ from contextlib import ExitStack
 from copy import copy
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from functools import cached_property
 from hashlib import sha256
 from itertools import chain
 from pathlib import Path
@@ -53,6 +54,7 @@ from vntts.story_text_matching import (
 
 if TYPE_CHECKING:
     from vntts.dialogue_search import DialogueStore
+    from vntts.reading.map_text import MapTextIndex
 
 EXACT_STORY_MATCHES = frozenset(
     {
@@ -204,6 +206,12 @@ class ChapterVoicePreloader:
         )
         preloader.speaker_names = store.speakers()
         return preloader
+
+    @cached_property
+    def map_text(self) -> "MapTextIndex":
+        from vntts.reading.map_text import MapTextIndex
+
+        return MapTextIndex.from_store(self.store)
 
     @property
     def has_dialogue(self) -> bool:

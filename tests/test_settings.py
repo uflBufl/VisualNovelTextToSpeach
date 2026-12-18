@@ -24,6 +24,14 @@ from vntts.settings import (
 
 
 class SettingsTest(unittest.TestCase):
+    def test_map_content_is_independent_of_anecdotes(self):
+        settings = AppSettings(detect_anecdotes=False)
+        self.assertTrue(settings.read_map_content)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            settings.updated(read_map_content=False).save(path)
+            self.assertFalse(load_app_settings(path, environment={}).read_map_content)
+
     def test_theme_follows_system_by_default_and_persists_without_runtime_restart(self):
         default = AppSettings.from_mapping({})
         self.assertEqual(default.theme_mode, "system")

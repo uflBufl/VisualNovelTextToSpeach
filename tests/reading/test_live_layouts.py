@@ -8,7 +8,8 @@ from tests.reading.test_live import FakeClock, ManualTimerScheduler, QueuedExecu
 from vntts.controller import AppController
 from vntts.ocr.detection import ScreenTextDetection, TextLine
 from vntts.ocr.regions import DialogRegion
-from vntts.reading.anecdote_actions import AnecdoteDocument, AnecdoteScript
+from vntts.reading.anecdote_actions import AnecdoteScript
+from vntts.reading.documents import ReadingDocument
 from vntts.reading.live import AutoAdvanceAttempt, LiveDialogReader, RecognizedDialog
 from vntts.reading.tracking import IncrementalDialogTracker
 from vntts.settings import AppSettings
@@ -274,7 +275,7 @@ class LiveLayoutsTest(unittest.TestCase):
     def test_completed_entry_survives_repeat_and_temporary_caption(self):
         controller = AppController(AppSettings())
         controller.live_reader = self.reader
-        letter = AnecdoteDocument("letter", "Letter", "Dear Ada.")
+        letter = ReadingDocument("letter", "Letter", "Dear Ada.")
         controller.anecdote_script = AnecdoteScript(
             ellipsis_after={"line": ("pause", "...")},
             documents_after={"line": (letter,)},

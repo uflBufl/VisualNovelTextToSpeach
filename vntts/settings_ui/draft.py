@@ -63,6 +63,7 @@ def read_draft(form: SettingsDialog) -> AppSettings:
         ocr_language=form.ocr_language.code(),
         discover_text_layouts=form.scene_enabled(),
         detect_anecdotes=form.detect_anecdotes.isChecked(),
+        read_map_content=form.read_map_content.isChecked(),
         audio_source_policy=form.audio_source_policy.currentData(),
         tts_language=optional_text(form.tts_language),
         game_pack=optional_text(form.game_pack),

@@ -133,7 +133,6 @@ from vntts.pregeneration.jobs.setup import PregenerationJobStore
 from vntts.profiles import GameProfileStore, resolve_story_region
 from vntts.reading.advance_click import ClickContinueResult, click_continue
 from vntts.reading.anecdote_actions import (
-    AnecdoteDocument,
     AnecdoteScript,
     load_anecdote_script,
 )
@@ -149,6 +148,7 @@ from vntts.reading.content.discovery import (
     discover_prepared_audio,
 )
 from vntts.reading.content.game import GameReadingContent
+from vntts.reading.documents import ReadingDocument
 from vntts.reading.live import (
     AdaptiveSpeechBackpressure,
     AutoAdvanceAttempt,
@@ -469,11 +469,14 @@ class LiveSequenceStatus:
     indexed_current_event_id: str | None = None
 
 
+type _DeliverDialog = Callable[[str, str, CapturedDialogFrame | None], object]
+
+
 class _ScheduledDialogRead:
     def __init__(
         self,
-        submit: Callable[[Callable[[str, str, bool], object]], _DialogReadFuture],
-        deliver: Callable[[str, str, bool], object],
+        submit: Callable[[_DeliverDialog], _DialogReadFuture],
+        deliver: _DeliverDialog,
         live_reader: _LiveReaderState | None,
         shutdown_requested: Event | None = None,
     ) -> None:
@@ -537,14 +540,16 @@ class _ScheduledDialogRead:
             self._generation += 1
             generation = self._generation
 
-            def guarded_deliver(character: str, text: str, anecdote: bool) -> object:
+            def guarded_deliver(
+                character: str, text: str, selected: CapturedDialogFrame | None
+            ) -> object:
                 with self._lock:
                     if generation != self._generation or (
                         self._shutdown_requested is not None
                         and self._shutdown_requested.is_set()
                     ):
                         return False
-                    return self._deliver(character, text, anecdote)
+                    return self._deliver(character, text, selected)
 
             self._active_read = self._submit(guarded_deliver)
             return True
@@ -573,9 +578,13 @@ def create_dialog_read_scheduler(
     frame_selector: Callable[[CapturedDialogFrame], CapturedDialogFrame] | None = None,
     prefer_dialogue: bool = True,
 ) -> _ScheduledDialogRead:
-    def deliver(character: str, text: str, anecdote: bool) -> object:
+    def deliver(
+        character: str, text: str, selected: CapturedDialogFrame | None
+    ) -> object:
         if speech_handler is not None:
-            if anecdote:
+            if selected and selected.document and selected.document.rows:
+                return speech_handler(character, text, document=selected.document)
+            if selected and selected.layout_kind == "anecdote":
                 return speech_handler(character, text, anecdote=True)
             return speech_handler(character, text)
         speak = getattr(voice_router, "speak")
@@ -586,17 +595,16 @@ def create_dialog_read_scheduler(
         return None
 
     def submit(
-        guarded_deliver: Callable[[str, str, bool], object],
+        guarded_deliver: _DeliverDialog,
     ) -> _DialogReadFuture:
         # Scope the selected layout to this capture, even if a cancelled job
         # finishes after another read has been requested.
-        anecdote = False
+        selected = None
 
         def select(frame: CapturedDialogFrame) -> CapturedDialogFrame:
-            nonlocal anecdote
+            nonlocal selected
             assert frame_selector is not None
             selected = frame_selector(frame)
-            anecdote = selected.layout_kind == "anecdote"
             return selected
 
         return executor.submit(
@@ -606,7 +614,7 @@ def create_dialog_read_scheduler(
             error_handler=error_handler,
             capture_target=capture_target,
             speech_handler=lambda character, text: guarded_deliver(
-                character, text, anecdote
+                character, text, selected
             ),
             minimum_confidence=minimum_confidence,
             uncertain_frame_recorder=uncertain_frame_recorder,
@@ -1984,6 +1992,7 @@ class AppController:
         *,
         minimum_confidence: float | None = None,
         detect_anecdotes: bool | None = None,
+        read_map_content: bool | None = None,
     ) -> OCRResult:
         """Test a frozen image without changing saved permission or reading state."""
         if not story_region.contains(dialogue_region):
@@ -2012,11 +2021,12 @@ class AppController:
             capture_region=dialogue_region,
         )
         discovery = self._prepare_caption_discovery(cancel_event)
+        maps = self._map_text_enabled(read_map_content)
         detection = discovery.detect(
             image,
             allowed_region=story_region,
-            covered_region=dialogue_region,
-            dialogue_region=frame.dialogue_text_region,
+            covered_region=None if maps else dialogue_region,
+            dialogue_region=None if maps else frame.dialogue_text_region,
             detect_anecdotes=(
                 self.settings.detect_anecdotes
                 if detect_anecdotes is None
@@ -2029,6 +2039,10 @@ class AppController:
                 raise OCRPreviewCancelled("Screen text detection cancelled")
             if self.caption_discovery is discovery:
                 self.caption_discovery_unavailable = False
+        if maps and (opened := self._map_frame(frame, detection, minimum)):
+            return opened.recognized_result or OCRResult(
+                "Narrator", "", 0, "layout-pending", 0
+            )
         selected = self._select_story_caption(
             frame,
             detection,
@@ -2104,19 +2118,20 @@ class AppController:
             layout_session=self.live_dialog_layout,
             layout_context=self.settings.active_profile_id,
         )
-        if not self.settings.detect_anecdotes:
-            return self._select_text_layout(frame, cancel_event=cancellation)
-        documents = self._pending_anecdote_documents()
+        anecdotes = self.settings.detect_anecdotes
+        documents = self._pending_anecdote_documents() if anecdotes else ()
         selected = self._select_text_layout(
             frame, cancel_event=cancellation, documents=documents
         )
         if isinstance(selected, CapturedDialogFrame):
+            if not anecdotes:
+                return self._hold_document(selected) or selected
             if selected.layout_id == "anecdote" and self.anecdote_script is None:
                 self.anecdote_script = load_anecdote_script()
             return self._hold_anecdote_action(selected)
         return selected
 
-    def _pending_anecdote_documents(self) -> tuple[AnecdoteDocument, ...]:
+    def _pending_anecdote_documents(self) -> tuple[ReadingDocument, ...]:
         reader, script = self.live_reader, self.anecdote_script
         if (
             not isinstance(reader, LiveDialogReader)
@@ -2150,8 +2165,24 @@ class AppController:
         )
 
     def _read_document(
-        self, document: AnecdoteDocument, current: Callable[[], bool]
+        self, document: ReadingDocument, current: Callable[[], bool]
     ) -> None:
+        if document.rows:
+            for row in document.rows:
+                if not current():
+                    break
+                backend = self.speech_backend
+                if isinstance(backend, GeneratedAudioFallbackBackend):
+                    route = backend.prepare_route(
+                        row.speaker, row.text, line_id=row.line_id
+                    )
+                    outcome = backend.play_route(route, playback_guard=current)
+                    raise_playback_failure(outcome)
+                    if not outcome.successful:
+                        break
+                elif not self._speak_with_live_backend(row.speaker, row.text, current):
+                    break
+            return
         for paragraph in document.text.splitlines():
             if not current():
                 return
@@ -2160,25 +2191,43 @@ class AppController:
             ):
                 return
 
+    def _hold_document(self, frame: CapturedDialogFrame) -> CapturedDialogFrame | None:
+        reader = self.live_reader
+        if not isinstance(reader, LiveDialogReader):
+            return None
+        previous = reader.open_document
+        if frame.document is not None:
+            if previous is not None and frame.document != previous:
+                reader.dismiss_document()
+            reader.show_document(
+                frame.document, partial(self._read_document, frame.document)
+            )
+            return frame
+        if previous is None:
+            return None
+        if (
+            frame.layout_kind != "anecdote"
+            and frame.layout_id not in ("anecdote", "map")
+            and reader.hold_document()
+        ):
+            return replace(
+                frame,
+                layout_id="anecdote" if previous.kind == "letter" else "map",
+                layout_kind="pending",
+                navigation_allowed=False,
+                continue_point=None,
+            )
+        reader.dismiss_document()
+        return None
+
     def _hold_anecdote_action(self, frame: CapturedDialogFrame) -> CapturedDialogFrame:
         # A modal choice or illustration can cover the entire sheet. While
         # waiting for it, never route its controls as lower dialogue.
         reader = self.live_reader
         if not isinstance(reader, LiveDialogReader):
             return frame
-        if frame.document is not None:
-            reader.show_document(
-                frame.document,
-                partial(self._read_document, frame.document),
-            )
-            return frame
-        if (
-            frame.layout_kind != "anecdote"
-            and frame.layout_id != "anecdote"
-            and reader.hold_document()
-        ):
-            return self._pending_anecdote_frame(frame)
-        reader.dismiss_document()
+        if held := self._hold_document(frame):
+            return held
         if frame.layout_kind == "anecdote":
             return frame
         with reader.state_lock:
@@ -2265,6 +2314,61 @@ class AppController:
             recognized_result=None,
         )
 
+    def _map_text_enabled(self, enabled: bool | None = None) -> bool:
+        return bool(
+            (self.settings.read_map_content if enabled is None else enabled)
+            and not self._live_sequence_audio_active()
+            and self.chapter_voice_preloader.map_text
+        )
+
+    def _map_frame(
+        self, frame: CapturedDialogFrame, detection: ScreenTextDetection, minimum: float
+    ) -> CapturedDialogFrame | None:
+        if detection.anecdote or detection.dialogue_text_present:
+            return None
+        index = self.chapter_voice_preloader.map_text
+        pending = replace(
+            frame,
+            layout_kind="pending",
+            layout_id="map",
+            navigation_allowed=False,
+            continue_point=None,
+            recognized_result=None,
+        )
+        reader = self.live_reader
+        current = reader.open_document if isinstance(reader, LiveDialogReader) else None
+        match = index.match(
+            detection.lines, minimum, current_id=current.id if current else None
+        )
+        if index.controls_visible(detection.lines, minimum, match):
+            return pending
+        if match is None:
+            return pending if index.dialogue_pending(detection.lines, minimum) else None
+        first = match.rows[0]
+        if match.kind == "note":
+            title = first.text if first.sequence == 0 else "Map note"
+        else:
+            title = first.speaker
+        document = ReadingDocument(
+            match.id,
+            title,
+            "\n".join(row.text for row in match.rows),
+            match.kind,
+            match.rows,
+        )
+        return replace(
+            pending,
+            document=document,
+            recognized_result=OCRResult(
+                first.speaker,
+                document.text,
+                min(line.confidence for line in match.lines),
+                f"map-{match.kind}",
+                1,
+                source_text_confirmed=True,
+            ),
+        )
+
     def _select_text_layout(
         self,
         frame: CapturedDialogFrame,
@@ -2272,7 +2376,7 @@ class AppController:
         cancel_event: Event | None = None,
         story_region: DialogRegion | None = None,
         require_model: bool = False,
-        documents: tuple[AnecdoteDocument, ...] = (),
+        documents: tuple[ReadingDocument, ...] = (),
     ) -> CapturedDialogFrame:
         cancellation = (
             cancel_event if cancel_event is not None else self.shutdown_requested
@@ -2314,14 +2418,19 @@ class AppController:
                 )
                 return frame
         started = monotonic()
+        # The bottom of an opened sheet can overlap the ordinary dialogue strip.
+        maps = self._map_text_enabled()
+        full_scene = bool(documents or maps)
         detection = discovery.detect(
             frame.canonical_image,
             allowed_region=story_region,
-            covered_region=None if documents else frame.capture_region,
-            dialogue_region=None if documents else frame.dialogue_text_region,
+            covered_region=None if full_scene else frame.capture_region,
+            dialogue_region=None if full_scene else frame.dialogue_text_region,
             detect_anecdotes=self.settings.detect_anecdotes,
             cancel_event=cancellation,
         )
+        if cancellation.is_set() or self.shutdown_requested.is_set():
+            raise OCRPreviewCancelled("Story caption selection cancelled")
         if documents and not detection.anecdote:
             reader = self.live_reader
             document = visible_document(
@@ -2341,6 +2450,12 @@ class AppController:
                     navigation_allowed=False,
                     layout_detection_ms=(monotonic() - started) * 1000,
                 )
+        if maps and (
+            opened := self._map_frame(
+                frame, detection, self.settings.ocr_minimum_confidence
+            )
+        ):
+            return replace(opened, layout_detection_ms=(monotonic() - started) * 1000)
         return replace(
             self._select_story_caption(
                 frame,
@@ -2472,6 +2587,10 @@ class AppController:
                 recover_crop_noise=True,
                 fully_observed_line_id=fully_observed_line_id,
             )
+            if matched.line is not None and matched.line.chapter.startswith("map:"):
+                # A fragment must pass the map matcher, including when the
+                # setting is disabled or the game is still typing a reply.
+                return StoryObservationMatch(None, "expected-no-match")
             if not matched.complete and preloader.equivalent_speech_candidates(
                 speaker or "Narrator", corrected
             ):
@@ -5622,11 +5741,20 @@ class AppController:
         )
 
     def _enqueue_dialog(
-        self, character: str, text: str, *, anecdote: bool = False
+        self,
+        character: str,
+        text: str,
+        *,
+        anecdote: bool = False,
+        document: ReadingDocument | None = None,
     ) -> bool:
         if self.shutdown_requested.is_set():
             return False
         reader = self.live_reader
+        if document is not None:
+            return isinstance(reader, LiveDialogReader) and reader.enqueue_document(
+                document
+            )
         if isinstance(reader, LiveDialogReader) and not reader.is_running:
             with self.diagnostic_lock:
                 snapshot = self.last_diagnostic

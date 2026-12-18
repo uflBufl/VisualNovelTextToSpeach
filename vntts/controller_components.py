@@ -113,7 +113,7 @@ def _prefer_dialogue(settings: AppSettings) -> bool:
     # A full-page entry can also produce a confident but cropped lower line.
     return not (
         settings.discover_text_layouts
-        and settings.detect_anecdotes
+        and (settings.detect_anecdotes or settings.read_map_content)
         and is_reverse1999_window(settings.capture_mode, settings.game_window_title)
     )
 

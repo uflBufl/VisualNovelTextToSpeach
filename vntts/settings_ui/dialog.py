@@ -213,6 +213,13 @@ class SettingsDialog(QDialog):
             "Turning this off keeps regular dialogue and scene text available."
         )
         self.detect_anecdotes.setAccessibleDescription(self.detect_anecdotes.toolTip())
+        self.read_map_content = QCheckBox("Read map notes and conversations")
+        self.read_map_content.setChecked(settings.read_map_content)
+        self.read_map_content.setToolTip(
+            "Enable scene text to read notes and unvoiced conversations on the "
+            "Reverse: 1999 map. You choose replies and close notes yourself."
+        )
+        self.read_map_content.setAccessibleDescription(self.read_map_content.toolTip())
         self.tts_language = QLineEdit(settings.tts_language or "")
         default_voice_manifest = (
             None if settings.voice_manifest else find_default_voice_manifest()
@@ -439,6 +446,7 @@ class SettingsDialog(QDialog):
         add_section_heading(capture_form, "Reading areas", divider=True)
         capture_form.addRow(self.area_summary)
         capture_form.addRow(self.detect_anecdotes)
+        capture_form.addRow(self.read_map_content)
         add_section_heading(capture_form, "Text recognition", divider=True)
         capture_form.addRow("OCR language", self.ocr_language)
         self.ocr_options = SectionButton("OCR options")

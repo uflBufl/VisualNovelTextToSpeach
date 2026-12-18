@@ -1,0 +1,334 @@
+import unittest
+from pathlib import Path
+from threading import Event
+from unittest.mock import Mock, call, patch
+
+from PIL import Image
+
+from tests.reading.test_live import QueuedExecutor
+from tests.reading.test_map_text import line, row
+from vntts.audio.playback import PlaybackOutcome, PlaybackStatus
+from vntts.chapter_voice_preload import ChapterVoicePreloader
+from vntts.controller import AppController, create_dialog_read_scheduler
+from vntts.dialog_capture import CapturedDialogFrame
+from vntts.generated_audio import GeneratedAudioFallbackBackend
+from vntts.ocr.detection import ScreenTextDetection
+from vntts.ocr.regions import DialogRegion
+from vntts.reading.live import LiveDialogReader
+from vntts.settings import AppSettings
+
+
+class MapPlaybackTest(unittest.TestCase):
+    def setUp(self):
+        self.controller = AppController(
+            AppSettings(detect_anecdotes=False, speak_anecdote_hints=False)
+        )
+        self.controller.status_handler = Mock()
+        self.live = self.controller._speak_with_live_backend = Mock(return_value=True)
+        self.playback = QueuedExecutor()
+        self.reader = self.controller.live_reader = LiveDialogReader(
+            capture_executor=Mock(),
+            ocr_executor=Mock(),
+            speech_executor=QueuedExecutor(),
+            playback_executor=self.playback,
+            capture_frame=Mock(),
+            recognize_frame=Mock(),
+            prepare_chunk=Mock(),
+            play_prepared=Mock(),
+            report_error=Mock(),
+        )
+        self.reader.auto_advance = Mock()
+        self.reader.interrupt_speech = Mock()
+        self.note = (
+            row("map:note:journal", 0, "Journal"),
+            row(
+                "map:note:journal",
+                1,
+                "The lighthouse keeper recorded three strange lights offshore.",
+            ),
+            row("map:note:journal", 2, "The compass was lying on the windowsill."),
+        )
+        self.pilot = row(
+            "map:dialogue:ferry",
+            1,
+            "We should reach the harbor well before sunrise.",
+            speaker="Ferry Pilot",
+        )
+        self.next = row(
+            "map:dialogue:ferry",
+            2,
+            "Only if we leave the dock immediately.",
+            speaker="Ada",
+        )
+        self.controller.chapter_voice_preloader = ChapterVoicePreloader(
+            (*self.note, self.pilot, self.next)
+        )
+        self.enterContext(
+            patch.object(
+                self.controller.chapter_voice_preloader.store,
+                "map_panel_labels",
+                return_value=(
+                    ("On the pier", "Read the log"),
+                    ("Letter from home", ""),
+                    ("Handbook of Harbor Signals II", ""),
+                    ("Ada", ""),
+                ),
+            )
+        )
+        screen = Image.new("RGB", (800, 480))
+        region = DialogRegion(0, 0.7, 1, 0.3)
+        self.frame = CapturedDialogFrame(
+            region.crop(screen), 0, canonical_image=screen, capture_region=region
+        )
+        self.detector = Mock()
+        self.enterContext(
+            patch.object(
+                self.controller,
+                "_prepare_caption_discovery",
+                return_value=self.detector,
+            )
+        )
+        self.enterContext(
+            patch.object(
+                self.controller, "_story_region", return_value=DialogRegion(0, 0, 1, 1)
+            )
+        )
+        self.enterContext(
+            patch("vntts.controller.capture_live_frame", return_value=self.frame)
+        )
+
+    def capture(self, *lines):
+        self.detector.detect.return_value = ScreenTextDetection(lines)
+        return self.controller._capture_live_frame()
+
+    def test_scrolling_and_one_uncertain_capture_do_not_restart_a_note(self):
+        for lines in [
+            (line(self.note[1].text, y=0.82),),
+            (),
+            (
+                line(self.note[2].text),
+                line("A different line behind the note.", y=0.82),
+            ),
+        ]:
+            frame = self.capture(*lines)
+            self.assertFalse(frame.navigation_allowed)
+            self.assertIsNone(frame.continue_point)
+            self.assertEqual(frame.layout_kind, "pending")
+            self.assertEqual(frame.layout_id, "map")
+        self.assertIsNone(self.detector.detect.call_args.kwargs["dialogue_region"])
+        self.assertEqual(self.reader.open_document.rows, self.note)
+        self.playback.run_next().result()
+        self.capture(line(self.note[1].text))
+        self.assertEqual(
+            [item.args[:2] for item in self.live.call_args_list],
+            [(r.speaker, r.text) for r in self.note],
+        )
+        self.assertFalse(self.playback.jobs)
+        self.reader.auto_advance.assert_not_called()
+        self.capture()
+        self.capture()
+        self.assertIsNone(self.reader.open_document)
+        self.capture(line(self.note[2].text))
+        self.assertEqual(len(self.playback.jobs), 1)
+
+    def test_return_to_replay_list_or_marker_prompt_stops_immediately_without_clicks(
+        self,
+    ):
+        for controls in (
+            (line("Paper Trail"), line("1 On the pier")),
+            (line("On the pier"), line("Read the log")),
+            (
+                line("Handbook of Harbor Signals Il", y=0.32, height=0.045),
+                line("A list of warning signs."),
+            ),
+            (
+                line("Letter from home", y=0.31, height=0.045),
+                line("A long day at sea."),
+                line(self.note[1].text),
+            ),
+        ):
+            self.capture(line(self.note[1].text))
+            self.assertIsNotNone(self.reader.open_document)
+            for _ in range(2):
+                frame = self.capture(*controls)
+                self.assertIsNone(self.reader.open_document)
+                self.assertEqual(frame.layout_id, "map")
+                self.assertEqual(frame.layout_kind, "pending")
+                self.assertIsNone(frame.recognized_result)
+                self.assertFalse(frame.navigation_allowed)
+                self.assertIsNone(frame.continue_point)
+            self.playback.run_next().result()
+        self.live.assert_not_called()
+        self.reader.auto_advance.assert_not_called()
+        for label in ("Paper Trail", "On the pier", "Read the log"):
+            self.assertNotEqual(self.capture(line(label)).layout_id, "map")
+
+    def test_card_title_matching_a_speaker_does_not_hide_dialogue(self):
+        regular = self.capture(
+            line("Ada", y=0.72),
+            line("The boat is leaving", y=0.78),
+            line("in a moment.", y=0.82),
+        )
+        self.assertEqual(regular.layout_kind, "dialogue")
+        self.assertIsNone(regular.document)
+        actor = line("Ada", y=0.335, height=0.047)
+        upper = self.capture(actor, line("Our boat is leaving.", y=0.398, height=0.045))
+        self.assertEqual(upper.layout_kind, "dialogue")
+        self.assertIsNone(upper.document)
+        turn = self.capture(actor, line(self.next.text, y=0.398, height=0.045))
+        self.assertEqual(turn.document.rows, (self.next,))
+        self.assertFalse(turn.navigation_allowed)
+        card = self.capture(
+            actor,
+            line(self.note[1].text, y=0.398, height=0.045),
+            line("The sun set on the far shore.", y=0.57),
+        )
+        self.assertIsNone(card.document)
+        self.assertFalse(card.navigation_allowed)
+
+    def test_chat_reads_only_the_new_bottom_bubble_and_stops_at_the_end(self):
+        first = (
+            line(self.pilot.speaker, y=0.22, width=0.1),
+            line(self.pilot.text, y=0.25),
+        )
+        answer = (
+            line(self.next.speaker, x=0.64, width=0.06, y=0.34),
+            line("Only if we leave", x=0.31, width=0.20, y=0.37),
+            line("the dock immediately.", x=0.31, width=0.38, y=0.40),
+        )
+        self.capture(*first)
+        self.playback.run_next().result()
+        for _ in range(2):
+            frame = self.capture(*first, *answer)
+            self.assertEqual(frame.document.rows, (self.next,))
+            self.assertFalse(frame.navigation_allowed)
+        self.playback.run_next().result()
+        end = self.capture(*first, *answer, line("END OF DIALOGUE", y=0.53))
+        self.assertIsNone(end.document)
+        self.assertFalse(end.navigation_allowed)
+        self.assertFalse(self.playback.jobs)
+        self.assertEqual(
+            [call.args[:2] for call in self.live.call_args_list],
+            [
+                (self.pilot.speaker, self.pilot.text),
+                (self.next.speaker, self.next.text),
+            ],
+        )
+
+    def test_typing_and_multiple_options_never_fall_back_to_lower_box_speech(self):
+        for visible in (
+            (line("Ferry Pilot", y=0.74), line("We should", y=0.8)),
+            (line("We should reach the harbor well", y=0.8),),
+            (line(self.pilot.text, y=0.73), line(self.next.text, y=0.89)),
+        ):
+            frame = self.capture(*visible)
+            self.assertEqual(frame.layout_id, "map")
+            self.assertFalse(frame.navigation_allowed)
+            self.assertIsNone(frame.document)
+            self.assertFalse(self.playback.jobs)
+        ordinary = self.capture(line("Our train leaves in an hour.", y=0.85))
+        self.assertEqual(ordinary.layout_kind, "dialogue")
+
+    def test_each_visible_turn_uses_its_own_speaker_and_requires_manual_progress(self):
+        self.controller.settings = self.controller.settings.updated(
+            detect_anecdotes=True
+        )
+        for turn in (self.pilot, self.next):
+            frame = self.capture(line(turn.speaker, y=0.40), line(turn.text))
+            self.assertFalse(frame.navigation_allowed)
+            self.assertEqual(frame.document.rows, (turn,))
+            self.playback.run_next().result()
+            self.assertEqual(self.live.call_args.args[:2], (turn.speaker, turn.text))
+            self.assertFalse(self.playback.jobs)
+        self.reader.auto_advance.assert_not_called()
+
+    def test_prepared_audio_uses_exact_line_and_stops_when_closed(self):
+        backend = self.controller.speech_backend = Mock(
+            spec=GeneratedAudioFallbackBackend
+        )
+
+        def play(_route, *, playback_guard):
+            self.assertTrue(playback_guard())
+            self.capture()
+            self.capture()
+            self.assertFalse(playback_guard())
+            return PlaybackOutcome(PlaybackStatus.INTERRUPTED, 0)
+
+        backend.play_route.side_effect = play
+        self.capture(line(self.note[1].text))
+        self.playback.run_next().result()
+        first = self.note[0]
+        self.assertEqual(
+            backend.prepare_route.call_args_list,
+            [call(first.speaker, first.text, line_id=first.line_id)],
+        )
+        self.reader.interrupt_speech.assert_called_once()
+        self.reader.auto_advance.assert_not_called()
+        self.live.assert_not_called()
+
+    def test_disabled_map_and_ordinary_dialogue_preserve_existing_capture(self):
+        ordinary = self.capture(line("Our train leaves in an hour.", y=0.85))
+        self.assertEqual(ordinary.layout_kind, "dialogue")
+        self.assertIs(ordinary.image, self.frame.image)
+        self.assertIsNone(ordinary.document)
+        self.controller.settings = self.controller.settings.updated(
+            read_map_content=False
+        )
+        unseen = self.capture(line(self.note[1].text))
+        self.assertIsNone(unseen.document)
+        self.assertIsNone(unseen.recognized_result)
+        self.assertEqual(
+            self.detector.detect.call_args.kwargs["covered_region"],
+            self.frame.capture_region,
+        )
+        self.assertFalse(self.playback.jobs)
+
+    def test_one_time_read_keeps_the_exact_rows_in_a_single_manual_generation(self):
+        self.detector.detect.return_value = ScreenTextDetection(
+            (line(self.note[1].text),)
+        )
+        executor = Mock()
+        schedule = create_dialog_read_scheduler(
+            executor,
+            Mock(),
+            Path("captures"),
+            live_reader=self.reader,
+            frame_selector=self.controller._select_text_layout,
+            speech_handler=self.controller._enqueue_dialog,
+        )
+        self.assertTrue(schedule())
+        request = executor.submit.call_args.kwargs
+        selected = request["frame_selector"](self.frame)
+        result = selected.recognized_result
+        self.assertTrue(request["speech_handler"](result.character, result.text))
+        chunks = tuple(self.reader.accepted_chunks.values())
+        self.assertEqual([c.line_id for c in chunks], [r.line_id for r in self.note])
+        self.assertTrue(
+            all(
+                c.one_shot and c.generation == self.reader.active_generation
+                for c in chunks
+            )
+        )
+        self.assertEqual(
+            self.reader.active_generation, self.reader.auto_advance_blocked_generation
+        )
+        self.reader.auto_advance.assert_not_called()
+
+    def test_preview_uses_unsaved_toggle_without_starting_playback(self):
+        self.detector.detect.return_value = ScreenTextDetection(
+            (line(self.note[1].text),)
+        )
+
+        def preview(enabled):
+            return self.controller.preview_story_area(
+                self.frame.canonical_image,
+                DialogRegion(0, 0, 1, 1),
+                self.frame.capture_region,
+                Event(),
+                read_map_content=enabled,
+            )
+
+        self.assertFalse(preview(False).text)
+        self.assertEqual(preview(True).text, "\n".join(r.text for r in self.note))
+        self.assertFalse(self.playback.jobs)
+        self.assertIsNone(self.reader.open_document)
