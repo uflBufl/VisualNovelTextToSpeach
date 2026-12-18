@@ -27,28 +27,20 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from vntts.async_ui import LatestTaskRunner
-from vntts.huggingface_assets import (
-    AssetProgress,
-    SnapshotSize,
-    inspect_snapshot,
-    with_model_download_progress,
-)
+from vntts.huggingface_assets import AssetProgress, SnapshotSize
 from vntts.huggingface_auth import (
     HubAccountStatus,
     hub_account_status,
-    hub_download_token,
     sign_out_of_hub,
 )
 from vntts.model_activity import (
     ModelActivity,
-    begin_model_activity,
     get_model_activity,
     get_model_activity_snapshot,
     model_activities,
 )
 from vntts.model_assets import ModelAssetManager
-from vntts.model_catalog_assets import managed_model_removable, remove_managed_model
-from vntts.model_download_worker import download_model_snapshot
+from vntts.model_catalog_assets import managed_model_removable
 from vntts.pocket_setup_ui import HubSignInPanel, PocketCloningPanel
 from vntts.release_backends import (
     FISH_4BIT_CHOICE,
@@ -60,28 +52,17 @@ from vntts.release_backends import (
     speech_model_selection,
 )
 from vntts.settings import AppSettings
-from vntts.speech.backends.moss.cpp_backend import moss_cpp_paths
-from vntts.speech.backends.moss.cpp_installation import (
-    ensure_moss_cpp,
-    managed_download_space,
-    moss_cpp_requested,
-)
+from vntts.speech.backends.moss import cpp_installation
 from vntts.speech.backends.pocket import model as pocket_model
-from vntts.speech.backends.pocket.model import (
-    estimate_pocket_public_assets_download_size,
-    prepare_pocket_public_assets,
-    repair_pocket_runtime,
-)
-from vntts.speech.backends.qwen.model import (
-    QWEN_CUDA_MODEL,
-    QWEN_CUDA_REVISION,
-    QWEN_MODEL,
-    QWEN_REVISION,
-    ensure_qwen_runtime,
-    qwen_assets_status,
-)
+from vntts.speech.backends.qwen import model as qwen_model
 from vntts.speech.errors import TTSConfigurationError
-from vntts.speech.runtime.preparation import check_runtime_cancelled
+from vntts.speech.model_operations import (
+    COQUI_BACKEND,
+    MOSS_BACKEND,
+    POCKET_BACKEND,
+    QWEN_BACKEND,
+    ModelFiles,
+)
 from vntts.speech.ui.progress import (
     ModelDownloadState,
     ModelKind,
@@ -92,8 +73,6 @@ from vntts.speech.ui.progress import (
 if TYPE_CHECKING:
     from vntts.speech.ui.download import ModelDownloadDialog
 
-QWEN_BACKEND = "qwen-tts"
-POCKET_BACKEND = "pocket-tts"
 POCKET_CLONING = "pocket-voice-cloning"
 POCKET_CLONING_CHOICES = {
     POCKET_BACKEND: POCKET_CLONING,
@@ -104,8 +83,6 @@ POCKET_CLONING_MODELS = {
     clone: speech_model_selection(choice)[1]
     for choice, clone in POCKET_CLONING_CHOICES.items()
 }
-MOSS_BACKEND = "moss-tts"
-COQUI_BACKEND = "coqui-xtts"
 FISH_CHOICES = ("fish-s2-pro", FISH_4BIT_CHOICE, *FISH_GGUF_CHOICES)
 MODEL_NAMES = {
     POCKET_BACKEND: "Pocket TTS built-in voices",
@@ -140,7 +117,7 @@ def _configured_selection(
 
 def moss_cpp_assets_ready(model_name: str | None = None) -> bool:
     try:
-        moss_cpp_paths(model_name)
+        cpp_installation.moss_cpp_paths(model_name)
     except OSError, TTSConfigurationError:
         return False
     return True
@@ -179,9 +156,9 @@ class ModelSetup(QObject):
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         source, revision = (
-            (QWEN_CUDA_MODEL, QWEN_CUDA_REVISION)
+            (qwen_model.QWEN_CUDA_MODEL, qwen_model.QWEN_CUDA_REVISION)
             if sys.platform == "win32"
-            else (QWEN_MODEL, QWEN_REVISION)
+            else (qwen_model.QWEN_MODEL, qwen_model.QWEN_REVISION)
         )
         environment = ModelAssetManager().huggingface_environment()
         self.source = source
@@ -198,7 +175,7 @@ class ModelSetup(QObject):
             for backend in (*POCKET_MODELS, QWEN_BACKEND)
             if packaged_speech_backend_available(backend)
         }
-        self._legacy_model_names: dict[str, str | None] = {}
+        self._configured_sources: dict[str, str | None] = {}
         self._configured_backend: str | None = None
         self._repair_reason = ""
         self._pocket_repair_required = ""
@@ -280,6 +257,21 @@ class ModelSetup(QObject):
                 self.check()
             self.changed.emit()
 
+    def _model_files(self) -> ModelFiles:
+        choice = self.backend
+        engine, model = _configured_selection(
+            choice, self._configured_sources.get(choice)
+        )
+        return ModelFiles(
+            choice=choice,
+            label=MODEL_NAMES[choice],
+            engine=engine,
+            model_name=model,
+            cache_dir=self.cache_dir,
+            qwen_source=self.source,
+            qwen_revision=self.revision,
+        )
+
     def check(self) -> None:
         if self.backend in POCKET_CLONING_MODELS:
             if self._cloning_panel is None:
@@ -297,8 +289,15 @@ class ModelSetup(QObject):
             return
         self._issue = ""
         self._operation = "check"
-        self.runner.start(self._inspect, self.backend)
+        self.runner.start(self._model_files().inspect)
         self.changed.emit()
+
+    def _discard_check(self) -> None:
+        # A queued size check and the permission to download belong to its source.
+        self.runner.cancel()
+        self._operation = None
+        self._download_requested = False
+        self._catalog_download = False
 
     def select_backend(self, backend: str, *, check: bool = True) -> None:
         if self._choice_required and backend not in self.models:
@@ -310,9 +309,8 @@ class ModelSetup(QObject):
             or self._request_backend is not None
         ):
             return
-        self.runner.cancel()
+        self._discard_check()
         self._cloning_panel = None
-        self._operation = None
         self._repair_verified = False
         if backend not in POCKET_MODELS:
             self._repair_reason = ""
@@ -448,7 +446,7 @@ class ModelSetup(QObject):
                 speech_model_selection(backend)[1]
             ).ready
         if backend == QWEN_BACKEND:
-            return qwen_assets_status(cache_dir=self.cache_dir).ready
+            return qwen_model.qwen_assets_status(cache_dir=self.cache_dir).ready
         if backend is None:
             return False
         from vntts.speech.catalog import configured_speech_ready
@@ -520,7 +518,7 @@ class ModelSetup(QObject):
                 self._dialog.show()
                 self._dialog.raise_()
             return
-        if (
+        if self._operation == "remove" or (
             self._repair_reason
             and self._operation == "download"
             and backend in {None, *POCKET_MODELS}
@@ -537,14 +535,8 @@ class ModelSetup(QObject):
                 self.open_dialog()
                 return
             self.select_backend(backend, check=False)
-            self.runner.cancel()
-            self._operation = None
-            self._repair_reason = repair_reason
-            self._repair_verified = False
-            self._checked = True
-            self._ready = False
-            self._snapshot = None
-            self._issue = ""
+            self._discard_check()
+            self._offer_pocket_repair()
         if (
             not configured_model
             and self._configured_backend is not None
@@ -567,15 +559,7 @@ class ModelSetup(QObject):
                     on_cancel()
                 self.open_dialog()
                 return
-            self._legacy_model_names[backend] = model_name
-            self._configured_backend = backend
-            self._saved_states.pop(backend, None)
-            if self.backend == backend:
-                self.runner.cancel()
-                self._operation = None
-                self._snapshot = None
-                self._checked = self._ready = False
-                self._issue = ""
+            self._configure_model(backend, model_name)
         if (
             backend is None
             and self._operation == "download"
@@ -772,8 +756,7 @@ class ModelSetup(QObject):
             "zonos3-mini",
             *FISH_CHOICES,
         }:
-            self.runner.cancel()
-            self._operation = None
+            self._discard_check()
             self.backend = POCKET_BACKEND
             self._snapshot = None
             self._checked = self._ready = False
@@ -794,49 +777,6 @@ class ModelSetup(QObject):
             self._dialog.close()
         if callback is not None:
             callback(backend)
-
-    def _inspect(self, backend: str) -> SnapshotSize:
-        if backend in FISH_CHOICES:
-            from vntts.speech.backends.fish.model import fish_assets_size
-
-            return fish_assets_size(
-                _configured_selection(backend, self._legacy_model_names.get(backend))[1]
-            )
-        if backend == "zonos3-mini":
-            from vntts.speech.backends.zonos.model import zonos_assets_size
-
-            return zonos_assets_size()
-        if backend == MOSS_BACKEND and not moss_cpp_requested(
-            self._legacy_model_names.get(backend)
-        ):
-            return SnapshotSize("configured", None, None, None, 0, 0)
-        if backend == MOSS_BACKEND:
-            remaining, _required, _free = managed_download_space(
-                self._legacy_model_names.get(backend)
-            )
-            if not remaining:
-                return SnapshotSize("native", None, None, None, 0, 0)
-            return SnapshotSize("native", None, None, remaining, 0, 0)
-        if backend in {COQUI_BACKEND, "chatterbox-nano"}:
-            return SnapshotSize("configured", None, None, None, 0, 0)
-        if backend in POCKET_MODELS:
-            status = pocket_model.pocket_public_assets_status(
-                speech_model_selection(backend)[1]
-            )
-            if status.ready:
-                return status.snapshot or SnapshotSize("public", None, None, 0, 1, 1)
-            return estimate_pocket_public_assets_download_size(
-                speech_model_selection(backend)[1]
-            )
-        local = qwen_assets_status(cache_dir=self.cache_dir)
-        if local.snapshot is not None:
-            return local.snapshot
-        return inspect_snapshot(
-            self.source,
-            revision=self.revision,
-            cache_dir=self.cache_dir,
-            token=hub_download_token(),
-        )
 
     def open_dialog(
         self, *, backend: str | None = None, temporary: bool = False
@@ -931,17 +871,32 @@ class ModelSetup(QObject):
             self._operation = "download"
             self._issue = ""
             self._cancel = Event()
-            self.runner.start(self._download, self._cancel)
+            self.runner.start(
+                self._model_files().download,
+                self._cancel,
+                repair=bool(self._repair_reason),
+            )
             self.changed.emit()
+
+    def _offer_pocket_repair(self) -> None:
+        self._repair_reason = self._pocket_repair_required
+        self._repair_verified = False
+        self._checked = True
+        self._ready = False
+        self._snapshot = None
+        self._issue = ""
 
     def require_pocket_repair(self, reason: str) -> None:
         self._pocket_repair_required = reason
-        self._repair_verified = False
-        self._repair_reason = reason if self.backend in POCKET_MODELS else ""
         if self.backend in POCKET_MODELS:
-            self._ready = False
-            self._checked = True
-            self._snapshot = None
+            if self._operation in {"download", "remove"}:
+                # Keep the active task and its progress intact until it settles.
+                return
+            if self._operation == "check":
+                self._discard_check()
+            self._offer_pocket_repair()
+            if self._pending is not None and self._dialog is None:
+                self.open_dialog()
         self.changed.emit()
         self.models_changed.emit()
 
@@ -973,14 +928,23 @@ class ModelSetup(QObject):
             self._cancel.set()
             self.changed.emit()
 
+    def _configure_model(self, backend: str, model_name: str | None) -> None:
+        self._configured_sources[backend] = model_name
+        self._configured_backend = backend
+        self._saved_states.pop(backend, None)
+        if self.backend == backend:
+            self._discard_check()
+            self._snapshot = None
+            self._checked = self._ready = False
+            self._issue = ""
+
     def download_backend(self, backend: str, model_name: str | None = None) -> None:
         backend = _setup_choice(backend, model_name)
         if self._operation in {"download", "remove"} or self._pending is not None:
             self.open_dialog()
             return
         if backend not in {*POCKET_MODELS, QWEN_BACKEND}:
-            self._configured_backend = backend
-            self._legacy_model_names[backend] = model_name
+            self._configure_model(backend, model_name)
         self.select_backend(backend, check=False)
         if self.backend != backend:
             return
@@ -1008,24 +972,13 @@ class ModelSetup(QObject):
         ):
             return
         if backend not in {*POCKET_MODELS, QWEN_BACKEND}:
-            self._configured_backend = backend
-            self._legacy_model_names[backend] = model_name
+            self._configure_model(backend, model_name)
         self.select_backend(backend, check=False)
         if self.backend != backend:
             return
         self._operation = "remove"
-        self.runner.start(self._remove, backend, model_name)
+        self.runner.start(self._model_files().remove)
         self.changed.emit()
-
-    def _remove(self, backend: str, model_name: str | None) -> None:
-        if backend in {*POCKET_MODELS, QWEN_BACKEND}:
-            engine, model = speech_model_selection(backend)
-            remove_managed_model(engine, self.cache_dir, model_name=model)
-        else:
-            from vntts.speech.catalog import remove_configured_speech
-
-            engine, model = _configured_selection(backend, model_name)
-            remove_configured_speech(engine, model)
 
     def shutdown(self) -> None:
         self._closing = True
@@ -1079,136 +1032,6 @@ class ModelSetup(QObject):
             self._complete_pending()
             self.pocket_cloning_installed.emit(choice)
 
-    def _download(self, cancelled: Event) -> SnapshotSize:
-        check_runtime_cancelled(cancelled)
-        backend = self.backend
-        owner = begin_model_activity(
-            backend,
-            AssetProgress("runtime", "Preparing Pocket TTS runtime")
-            if self._repair_reason
-            else AssetProgress("downloading", MODEL_NAMES[backend]),
-        )
-
-        try:
-            if backend == MOSS_BACKEND and not moss_cpp_requested(
-                self._legacy_model_names.get(backend)
-            ):
-                from vntts.speech.catalog import prepare_configured_speech
-
-                prepare_configured_speech(
-                    backend,
-                    self._legacy_model_names.get(backend),
-                    cancelled,
-                    owner.report,
-                )
-                return SnapshotSize("configured", None, None, 0, 1, 1)
-            if backend == MOSS_BACKEND:
-                ensure_moss_cpp(
-                    self._legacy_model_names.get(backend),
-                    cancellation=cancelled,
-                    progress=lambda message: owner.report(
-                        AssetProgress("runtime", message)
-                    ),
-                    allow_download=True,
-                    asset_progress=owner.report,
-                )
-                moss_cpp_paths(self._legacy_model_names.get(backend))
-                return self._inspect(backend)
-            if backend == COQUI_BACKEND:
-                model_name = self._legacy_model_names.get(backend)
-                if not model_name:
-                    raise TTSConfigurationError(
-                        "Select a Coqui model before downloading."
-                    )
-
-                def report_bytes(done: int, total: int) -> None:
-                    if total > 0 and 0 <= done <= total:
-                        owner.report(
-                            AssetProgress(
-                                "downloading", "XTTS", model_bytes=(done, total)
-                            )
-                        )
-
-                ModelAssetManager().download(
-                    model_name,
-                    progress=lambda _percent, message: owner.report(
-                        AssetProgress("downloading", message)
-                    ),
-                    byte_progress=report_bytes,
-                    cancel_event=cancelled,
-                )
-                return SnapshotSize("configured", None, None, 0, 1, 1)
-            if backend in POCKET_MODELS:
-                if self._repair_reason:
-                    repair_pocket_runtime(cancelled=cancelled, progress=owner.report)
-                    return SnapshotSize("runtime", None, None, None, 0, 0)
-                prepare_pocket_public_assets(
-                    cancelled=cancelled,
-                    progress=owner.report,
-                    model_name=speech_model_selection(backend)[1],
-                )
-                status = pocket_model.pocket_public_assets_status(
-                    speech_model_selection(backend)[1]
-                )
-                if not status.ready:
-                    raise RuntimeError(
-                        status.reason or "Pocket model verification failed"
-                    )
-                return status.snapshot or SnapshotSize("public", None, None, 0, 1, 1)
-            if backend in {"chatterbox-nano", "zonos3-mini", *FISH_CHOICES}:
-                from vntts.speech.catalog import prepare_configured_speech
-
-                engine, model = _configured_selection(
-                    backend, self._legacy_model_names.get(backend)
-                )
-                prepare_configured_speech(
-                    engine,
-                    model,
-                    cancelled,
-                    owner.report,
-                )
-                return SnapshotSize("configured", None, None, 0, 1, 1)
-            ensure_qwen_runtime(
-                cancellation=cancelled,
-                progress=lambda message: owner.report(
-                    AssetProgress("runtime", message)
-                ),
-            )
-            local = qwen_assets_status(cache_dir=self.cache_dir)
-            if local.ready and local.snapshot is not None:
-                return local.snapshot
-            snapshot = local.snapshot
-
-            def report_progress(event: AssetProgress) -> None:
-                if (
-                    snapshot is not None
-                    and snapshot.total_bytes is not None
-                    and snapshot.cached_bytes is not None
-                ):
-                    event = with_model_download_progress(
-                        event,
-                        complete_bytes=snapshot.cached_bytes,
-                        model_total_bytes=snapshot.total_bytes,
-                    )
-                owner.report(event)
-
-            download_model_snapshot(
-                self.source,
-                revision=self.revision,
-                cache_dir=self.cache_dir,
-                cancelled=cancelled,
-                progress=report_progress,
-            )
-            owner.report(AssetProgress("verifying", "Qwen3-TTS model"))
-            return inspect_snapshot(
-                self.source,
-                revision=self.revision,
-                cache_dir=self.cache_dir,
-                token=hub_download_token(),
-            )
-        finally:
-            owner.close()
-
     def _finished(self, result: object, error: Exception | None) -> None:
         operation = self._operation
         self._operation = None
@@ -1223,13 +1046,18 @@ class ModelSetup(QObject):
             self._reset_configured_model()
             return
         cancelled = operation == "download" and self._cancel.is_set()
-        if isinstance(result, SnapshotSize) and not cancelled:
+        repair = operation == "download" and bool(self._repair_reason)
+        pending_repair = (
+            operation == "download"
+            and self.backend in POCKET_MODELS
+            and self._pocket_repair_required
+            and self._pocket_repair_required != self._repair_reason
+        )
+        if pending_repair:
+            self._offer_pocket_repair()
+        elif isinstance(result, SnapshotSize) and not cancelled:
             self._snapshot = result
-            if (
-                self.backend in POCKET_MODELS
-                and self._repair_reason
-                and operation == "download"
-            ):
+            if repair:
                 self._pocket_repair_required = ""
                 self._repair_verified = True
                 if self._catalog_download and not self.is_ready_for_use(self.backend):
@@ -1268,10 +1096,12 @@ class ModelSetup(QObject):
             if self._cancel.is_set():
                 self._issue = (
                     "Runtime repair stopped. Retry when ready."
-                    if self._repair_reason
+                    if repair
                     else "Download stopped. Saved files can be reused."
                 )
-            elif self._repair_reason:
+            elif pending_repair and isinstance(result, SnapshotSize):
+                self._issue = ""
+            elif repair:
                 self._issue = "Runtime repair failed. Retry when ready."
             elif isinstance(error, TimeoutError):
                 self._issue = "Download stalled. Check your connection and try again."
@@ -1310,7 +1140,9 @@ class ModelSetup(QObject):
         if self.backend == MOSS_BACKEND:
             return (
                 "openmoss"
-                if moss_cpp_requested(self._legacy_model_names.get(self.backend))
+                if cpp_installation.moss_cpp_requested(
+                    self._configured_sources.get(self.backend)
+                )
                 else "moss"
             )
         return "standard"
@@ -1327,7 +1159,9 @@ class ModelSetup(QObject):
             and activity is None
         ):
             try:
-                moss_cpp_paths(self._legacy_model_names.get(self.backend))
+                cpp_installation.moss_cpp_paths(
+                    self._configured_sources.get(self.backend)
+                )
             except (OSError, TTSConfigurationError) as error:
                 runtime_issue = str(error)
 

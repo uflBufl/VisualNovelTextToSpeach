@@ -208,7 +208,7 @@ def _complete_fresh_onboarding(application, settings):
         with (
             public_pocket_model_readiness(False) as public_assets,
             patch(
-                "vntts.model_download_ui.prepare_pocket_public_assets",
+                "vntts.speech.backends.pocket.model.prepare_pocket_public_assets",
                 side_effect=install_public_model,
             ) as prepare_model,
             patch(

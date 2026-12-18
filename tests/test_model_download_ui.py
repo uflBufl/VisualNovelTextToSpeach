@@ -1,9 +1,9 @@
 import os
 import unittest
 from pathlib import Path
-from threading import Event, get_ident
+from threading import get_ident
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -70,7 +70,9 @@ class ModelDownloadUITest(unittest.TestCase):
             )
         )
         self.hub_token = self.enterContext(
-            patch("vntts.model_download_ui.hub_download_token", return_value=False)
+            patch(
+                "vntts.speech.model_operations.hub_download_token", return_value=False
+            )
         )
         self.enterContext(
             patch(
@@ -80,11 +82,11 @@ class ModelDownloadUITest(unittest.TestCase):
         )
         self.qwen_status = self.enterContext(
             patch(
-                "vntts.model_download_ui.qwen_assets_status",
+                "vntts.speech.backends.qwen.model.qwen_assets_status",
                 return_value=QwenAssetsStatus(False, "Missing files"),
             )
         )
-        self.enterContext(patch("vntts.model_download_ui.ensure_qwen_runtime"))
+        self.enterContext(patch("vntts.speech.backends.qwen.model.ensure_qwen_runtime"))
 
     def test_catalogue_hugging_face_status_is_local_and_controls_owned_login(self):
         setup = self.make_setup()
@@ -278,19 +280,58 @@ class ModelDownloadUITest(unittest.TestCase):
             setup._dialog.close()
             self.assertTrue(catalog.hub_button.isEnabled())
 
-    def test_qwen_inspection_uses_explicit_hugging_face_download_identity(self):
+    def test_qwen_tasks_capture_source_and_cache_but_resolve_login_in_worker(self):
         setup = self.make_setup()
-        self.hub_token.return_value = "test-hub-token"
-        with patch("vntts.model_download_ui.inspect_snapshot") as inspect:
-            setup._inspect(QWEN_BACKEND)
-            self.assertEqual(inspect.call_args.kwargs["token"], "test-hub-token")
         with (
-            patch("vntts.model_download_ui.download_model_snapshot"),
-            patch("vntts.model_download_ui.inspect_snapshot") as inspect,
+            patch("vntts.speech.model_operations.download_model_snapshot") as download,
+            patch(
+                "vntts.speech.model_operations.inspect_snapshot",
+                return_value=SnapshotSize("pin", 4096, 0, 4096, 1, 0),
+            ) as inspect,
         ):
-            setup.backend = QWEN_BACKEND
-            setup._download(Event())
-            self.assertEqual(inspect.call_args.kwargs["token"], "test-hub-token")
+            setup.source, setup.revision, setup.cache_dir = (
+                "source",
+                "pin",
+                Path("original"),
+            )
+            setup.download_backend(QWEN_BACKEND)
+            self.hub_token.assert_not_called()
+            self.hub_token.return_value = "first-login"
+            self.finish_task(setup)
+            inspect.assert_called_once_with(
+                "source",
+                revision="pin",
+                cache_dir=Path("original"),
+                token="first-login",
+            )
+
+            setup.source, setup.revision, setup.cache_dir = (
+                "other",
+                "new",
+                Path("other"),
+            )
+            self.hub_token.return_value = "current-login"
+            self.finish_task(setup)
+            self.assertEqual(download.call_args.args, ("source",))
+            self.assertEqual(download.call_args.kwargs["revision"], "pin")
+            self.assertEqual(download.call_args.kwargs["cache_dir"], Path("original"))
+            inspect.assert_called_with(
+                "source",
+                revision="pin",
+                cache_dir=Path("original"),
+                token="current-login",
+            )
+
+    def test_queued_removal_keeps_selected_pocket_variant_and_cache(self):
+        setup = self.make_setup()
+        with patch("vntts.speech.model_operations.remove_managed_model") as remove:
+            setup.cache_dir = Path("original")
+            setup.remove_backend(POCKET_BACKEND, POCKET_18M_MODEL)
+            setup.cache_dir = Path("other")
+            self.finish_task(setup)
+            remove.assert_called_once_with(
+                POCKET_BACKEND, Path("original"), model_name=POCKET_18M_MODEL
+            )
 
     def test_automatic_dialog_is_nonmodal_and_stays_closed_for_activity(self):
         setup = self.make_setup()
@@ -536,7 +577,7 @@ class ModelDownloadUITest(unittest.TestCase):
         pool = ManualThreadPool()
         setup.runner.thread_pool = pool
         with patch(
-            "vntts.model_download_ui.inspect_snapshot",
+            "vntts.speech.model_operations.inspect_snapshot",
             return_value=SnapshotSize(
                 setup.revision, 3 * 1024**3, 1024**3, 2 * 1024**3, 9, 3
             ),
@@ -615,7 +656,7 @@ class ModelDownloadUITest(unittest.TestCase):
 
         with (
             patch(
-                "vntts.model_download_ui.inspect_snapshot",
+                "vntts.speech.model_operations.inspect_snapshot",
                 side_effect=[
                     SnapshotSize(setup.revision, 4096, 0, 4096, 2, 0),
                     SnapshotSize(setup.revision, 4096, 1024, 3072, 2, 1),
@@ -623,7 +664,7 @@ class ModelDownloadUITest(unittest.TestCase):
                 ],
             ),
             patch(
-                "vntts.model_download_ui.download_model_snapshot",
+                "vntts.speech.model_operations.download_model_snapshot",
                 side_effect=[TimeoutError(), None],
             ) as download,
         ):
@@ -734,10 +775,12 @@ class ModelDownloadUITest(unittest.TestCase):
                 side_effect=lambda _model: status,
             ),
             patch(
-                "vntts.model_download_ui.estimate_pocket_public_assets_download_size",
+                "vntts.speech.backends.pocket.model.estimate_pocket_public_assets_download_size",
                 return_value=SnapshotSize("public", 4096, 1024, 3072, 4, 1),
             ),
-            patch("vntts.model_download_ui.prepare_pocket_public_assets") as prepare,
+            patch(
+                "vntts.speech.backends.pocket.model.prepare_pocket_public_assets"
+            ) as prepare,
         ):
             setup.request_ready(None, ready)
             dialog = setup._dialog
@@ -771,9 +814,11 @@ class ModelDownloadUITest(unittest.TestCase):
                 return_value=PocketPublicAssetsStatus(True, "Ready"),
             ),
             patch(
-                "vntts.model_download_ui.estimate_pocket_public_assets_download_size"
+                "vntts.speech.backends.pocket.model.estimate_pocket_public_assets_download_size"
             ) as estimate,
-            patch("vntts.model_download_ui.prepare_pocket_public_assets") as prepare,
+            patch(
+                "vntts.speech.backends.pocket.model.prepare_pocket_public_assets"
+            ) as prepare,
         ):
             setup.request_ready(None, ready)
             self.finish_task(setup)
@@ -792,7 +837,7 @@ class ModelDownloadUITest(unittest.TestCase):
         setup = self.make_setup()
         ready = Mock()
         with patch(
-            "vntts.model_download_ui.inspect_snapshot",
+            "vntts.speech.model_operations.inspect_snapshot",
             return_value=SnapshotSize(setup.revision, 4096, 4096, 0, 2, 2),
         ):
             setup.request_ready(QWEN_BACKEND, ready)
@@ -809,7 +854,7 @@ class ModelDownloadUITest(unittest.TestCase):
         self.qwen_status.return_value = QwenAssetsStatus(
             False, "Missing runtime", snapshot
         )
-        with patch("vntts.model_download_ui.ensure_qwen_runtime") as prepare:
+        with patch("vntts.speech.backends.qwen.model.ensure_qwen_runtime") as prepare:
             prepare.side_effect = RuntimeError("runtime executable is not writable")
             setup.request_ready(QWEN_BACKEND, ready)
             # A slow size check exposes the same dialog before a transfer starts.
@@ -841,7 +886,9 @@ class ModelDownloadUITest(unittest.TestCase):
         owner, other = self.make_owner(), self.make_owner()
         ready, cancel = Mock(), Mock()
         snapshot = SnapshotSize(setup.revision, 4096, 0, 4096, 2, 0)
-        with patch("vntts.model_download_ui.inspect_snapshot", return_value=snapshot):
+        with patch(
+            "vntts.speech.model_operations.inspect_snapshot", return_value=snapshot
+        ):
             setup.request_ready(QWEN_BACKEND, ready, owner=owner, on_cancel=cancel)
             self.finish_task(setup)
             self.assertIsNotNone(setup._dialog)
@@ -852,21 +899,54 @@ class ModelDownloadUITest(unittest.TestCase):
             cancel.assert_called_once_with()
             ready.assert_not_called()
 
+    def test_replacing_configured_source_keeps_checks_and_download_consent_separate(
+        self,
+    ):
+        setup = self.make_setup()
+        ready = Mock()
+        with (
+            patch(
+                "vntts.speech.backends.moss.cpp_installation.managed_download_space",
+                side_effect=[(1024, 1024, 16384), (4096, 4096, 16384)],
+            ) as space,
+            patch("vntts.speech.backends.moss.cpp_installation.moss_cpp_paths"),
+            patch(
+                "vntts.speech.backends.moss.cpp_installation.ensure_moss_cpp"
+            ) as install,
+        ):
+            setup.download_backend(MOSS_BACKEND, "first.gguf")
+            setup.request_ready(
+                MOSS_BACKEND, ready, model_name="second.gguf", configured_model=True
+            )
+            self.finish_task(setup)
+            self.assertIsNone(setup.state().size)
+            self.finish_task(setup)
+            self.assertEqual(
+                space.call_args_list, [call("first.gguf"), call("second.gguf")]
+            )
+            self.assertEqual(setup.state().size.remaining_bytes, 4096)
+            self.assertEqual(setup.state().action, "Prepare OpenMOSS")
+            self.assertFalse(setup.runner.active)
+            install.assert_not_called()
+            ready.assert_not_called()
+
     def test_configured_moss_install_requires_consent_then_retries_real_error(self):
         setup = self.make_setup()
         ready = Mock()
         with (
             patch(
-                "vntts.model_download_ui.moss_cpp_paths",
+                "vntts.speech.backends.moss.cpp_installation.moss_cpp_paths",
                 side_effect=TTSConfigurationError(
                     "Native server executable is missing"
                 ),
             ) as paths,
             patch(
-                "vntts.model_download_ui.managed_download_space",
+                "vntts.speech.backends.moss.cpp_installation.managed_download_space",
                 return_value=(4 * 1024**3, 5 * 1024**3, 8 * 1024**3),
             ),
-            patch("vntts.model_download_ui.ensure_moss_cpp") as install,
+            patch(
+                "vntts.speech.backends.moss.cpp_installation.ensure_moss_cpp"
+            ) as install,
         ):
             setup.request_ready(
                 MOSS_BACKEND, ready, model_name="configured.gguf", configured_model=True
@@ -907,16 +987,21 @@ class ModelDownloadUITest(unittest.TestCase):
         setup = self.make_setup()
         ready = Mock()
         with (
-            patch("vntts.model_download_ui.moss_cpp_requested", return_value=True),
             patch(
-                "vntts.model_download_ui.moss_cpp_paths",
+                "vntts.speech.backends.moss.cpp_installation.moss_cpp_requested",
+                return_value=True,
+            ),
+            patch(
+                "vntts.speech.backends.moss.cpp_installation.moss_cpp_paths",
                 return_value=("server", "model", "audio"),
             ),
             patch(
-                "vntts.model_download_ui.managed_download_space",
+                "vntts.speech.backends.moss.cpp_installation.managed_download_space",
                 return_value=(0, 0, 16384),
             ),
-            patch("vntts.model_download_ui.ensure_moss_cpp") as install,
+            patch(
+                "vntts.speech.backends.moss.cpp_installation.ensure_moss_cpp"
+            ) as install,
         ):
             setup.request_ready(MOSS_BACKEND, ready, configured_model=True)
             self.finish_task(setup)
@@ -934,14 +1019,16 @@ class ModelDownloadUITest(unittest.TestCase):
         ready, cancel = Mock(), Mock()
         with (
             patch(
-                "vntts.model_download_ui.moss_cpp_paths",
+                "vntts.speech.backends.moss.cpp_installation.moss_cpp_paths",
                 side_effect=TTSConfigurationError("Model GGUF is missing"),
             ),
             patch(
-                "vntts.model_download_ui.managed_download_space",
+                "vntts.speech.backends.moss.cpp_installation.managed_download_space",
                 return_value=(4096, 8192, 16384),
             ),
-            patch("vntts.model_download_ui.ensure_moss_cpp") as install,
+            patch(
+                "vntts.speech.backends.moss.cpp_installation.ensure_moss_cpp"
+            ) as install,
             patch(
                 "vntts.speech.backends.pocket.model.pocket_public_assets_status",
                 return_value=PocketPublicAssetsStatus(True, "Ready"),
@@ -968,7 +1055,7 @@ class ModelDownloadUITest(unittest.TestCase):
     ):
         setup = self.make_setup()
         ready = Mock()
-        with patch("vntts.model_download_ui.ModelAssetManager") as assets:
+        with patch("vntts.speech.model_operations.ModelAssetManager") as assets:
             setup.request_ready(
                 COQUI_BACKEND,
                 ready,
@@ -1245,11 +1332,17 @@ class ModelDownloadUITest(unittest.TestCase):
                     for label in panel.findChildren(QLabel)
                 )
             )
-            with patch.object(setup, "open_dialog"):
+            with (
+                patch(
+                    "vntts.speech.backends.zonos.model.zonos_assets_size",
+                    return_value=SnapshotSize("pin", 4096, 0, 4096, 1, 0),
+                ),
+                patch("vntts.speech.catalog.prepare_configured_speech") as prepare,
+            ):
                 panel.cards["zonos3-mini"].download.click()
-            self.assertEqual(setup.backend, "zonos3-mini")
-            with patch("vntts.speech.catalog.prepare_configured_speech") as prepare:
-                setup._download(Event())
+                self.assertEqual(setup.backend, "zonos3-mini")
+                self.finish_task(setup)
+                self.finish_task(setup)
             self.assertEqual(prepare.call_args.args[:2], ("zonos3-mini", None))
 
     def test_fish_catalogue_prepares_shared_setup_and_checks_installed_assets(self):
@@ -1309,11 +1402,17 @@ class ModelDownloadUITest(unittest.TestCase):
                 license_link.textInteractionFlags()
                 & Qt.TextInteractionFlag.LinksAccessibleByKeyboard
             )
-            with patch.object(setup, "open_dialog"):
+            with (
+                patch(
+                    "vntts.speech.backends.fish.model.fish_assets_size",
+                    return_value=SnapshotSize("pin", 4096, 0, 4096, 1, 0),
+                ),
+                patch("vntts.speech.catalog.prepare_configured_speech") as prepare,
+            ):
                 panel.cards[MODEL_GGUF].download.click()
-            self.assertEqual(setup.backend, MODEL_GGUF)
-            with patch("vntts.speech.catalog.prepare_configured_speech") as prepare:
-                setup._download(Event())
+                self.assertEqual(setup.backend, MODEL_GGUF)
+                self.finish_task(setup)
+                self.finish_task(setup)
             self.assertEqual(prepare.call_args.args[:2], ("fish-s2-pro", MODEL_GGUF))
 
     @patch("sys.platform", "darwin")
@@ -1366,19 +1465,22 @@ class ModelDownloadUITest(unittest.TestCase):
             ready.side_effect = None
             ready.return_value = False
             panel.refresh()
-            with patch.object(setup, "open_dialog"):
-                panel.cards[FISH_4BIT_CHOICE].download.click()
+            panel.cards[FISH_4BIT_CHOICE].download.click()
             self.assertEqual(setup.backend, FISH_4BIT_CHOICE)
-            with patch("vntts.speech.backends.fish.model.fish_assets_size") as size:
-                setup._inspect(FISH_4BIT_CHOICE)
+            with patch(
+                "vntts.speech.backends.fish.model.fish_assets_size",
+                return_value=SnapshotSize("pin", 4096, 0, 4096, 1, 0),
+            ) as size:
+                self.finish_task(setup)
                 size.assert_called_once_with(MODEL_4BIT_REPO)
             with patch("vntts.speech.catalog.prepare_configured_speech") as prepare:
-                setup._download(Event())
+                self.finish_task(setup)
                 self.assertEqual(
                     prepare.call_args.args[:2], ("fish-s2-pro", MODEL_4BIT_REPO)
                 )
             with patch("vntts.speech.catalog.remove_configured_speech") as remove:
-                setup._remove(FISH_4BIT_CHOICE, MODEL_4BIT_REPO)
+                setup.remove_backend(FISH_4BIT_CHOICE, MODEL_4BIT_REPO)
+                self.finish_task(setup)
                 remove.assert_called_once_with("fish-s2-pro", MODEL_4BIT_REPO)
 
     def test_fish_gguf_setup_uses_its_own_download_and_assignment_for_both_roles(self):
@@ -1405,7 +1507,8 @@ class ModelDownloadUITest(unittest.TestCase):
                 "vntts.speech.catalog.configured_speech_removable", return_value=False
             ),
             patch(
-                "vntts.speech.backends.fish.gguf_installation.fish_gguf_assets_size"
+                "vntts.speech.backends.fish.gguf_installation.fish_gguf_assets_size",
+                return_value=SnapshotSize("pin", 4096, 0, 4096, 1, 0),
             ) as size,
             patch("vntts.speech.catalog.prepare_configured_speech") as prepare,
             patch("vntts.speech.catalog.remove_configured_speech") as remove,
@@ -1423,12 +1526,12 @@ class ModelDownloadUITest(unittest.TestCase):
                         for label in card.findChildren(QLabel)
                     )
                 )
-                with patch.object(setup, "open_dialog"):
-                    card.download.click()
+                card.download.click()
                 self.assertEqual(setup.backend, model)
-                self.assertIs(setup._inspect(setup.backend), size.return_value)
+                self.finish_task(setup)
+                self.assertIs(setup.state().size, size.return_value)
                 size.assert_called_with(model)
-                setup._download(Event())
+                self.finish_task(setup)
                 self.assertEqual(prepare.call_args.args[:2], ("fish-s2-pro", model))
                 installed.add(model)
                 panel.refresh()
@@ -1436,7 +1539,8 @@ class ModelDownloadUITest(unittest.TestCase):
                 for role in (panel.LIVE, panel.STORY):
                     panel._choices[role, model, None].click()
                     selected.assert_called_with(role, model, None)
-                setup._remove(model, model)
+                setup.remove_backend(model, model)
+                self.finish_task(setup)
                 remove.assert_called_with("fish-s2-pro", model)
 
     def test_windows_fish_setup_uses_q4_for_legacy_mlx_requests(self):
@@ -1453,16 +1557,20 @@ class ModelDownloadUITest(unittest.TestCase):
                 "vntts.model_download_ui.packaged_speech_backend_available",
                 packaged_speech_backend_available,
             ),
-            patch("vntts.speech.backends.fish.model.fish_assets_size") as size,
+            patch(
+                "vntts.speech.backends.fish.model.fish_assets_size",
+                return_value=SnapshotSize("pin", 4096, 0, 4096, 1, 0),
+            ) as size,
             patch("vntts.speech.catalog.prepare_configured_speech") as prepare,
         ):
             setup.request_ready(
                 "fish-s2-pro", Mock(), model_name=MODEL_4BIT_REPO, configured_model=True
             )
             self.assertEqual(setup.backend, MODEL_GGUF)
-            setup._inspect(setup.backend)
+            self.finish_task(setup)
             size.assert_called_once_with(MODEL_GGUF)
-            setup._download(Event())
+            setup.action()
+            self.finish_task(setup)
             self.assertEqual(prepare.call_args.args[:2], ("fish-s2-pro", MODEL_GGUF))
 
     def test_fish_quantization_progress_uses_selected_variant(self):
@@ -2102,11 +2210,11 @@ class ModelDownloadUITest(unittest.TestCase):
                 return_value=False,
             ),
             patch(
-                "vntts.model_download_ui.estimate_pocket_public_assets_download_size",
+                "vntts.speech.backends.pocket.model.estimate_pocket_public_assets_download_size",
                 return_value=SnapshotSize("public", 16, 0, 16, 2, 0),
             ) as estimate,
             patch(
-                "vntts.model_download_ui.prepare_pocket_public_assets",
+                "vntts.speech.backends.pocket.model.prepare_pocket_public_assets",
                 side_effect=lambda **kw: installed.add(kw["model_name"]),
             ) as prepare,
             patch(
@@ -2140,6 +2248,63 @@ class ModelDownloadUITest(unittest.TestCase):
                 )
                 self.assertEqual(setup._cloning_panel.model_name, POCKET_18M_MODEL)
 
+    def test_pocket_repair_replaces_pending_size_check_and_keeps_prompt_open(self):
+        setup = self.make_setup()
+        ready = Mock()
+        with (
+            patch(
+                "vntts.speech.backends.pocket.model.pocket_public_assets_status",
+                return_value=PocketPublicAssetsStatus(False, "Missing files"),
+            ),
+            patch(
+                "vntts.speech.model_operations.ModelFiles.inspect",
+                return_value=SnapshotSize("public", 4096, 0, 4096, 1, 0),
+            ),
+        ):
+            setup.request_ready(POCKET_BACKEND, ready)
+            setup.require_pocket_repair("Pocket worker cannot import")
+            self.finish_task(setup)
+            self.assertTrue(setup._dialog.isVisible())
+            self.assertEqual(setup.state().action, "Repair Pocket TTS")
+            self.assertIsNone(setup.state().size)
+            self.assertFalse(setup.runner.active)
+            ready.assert_not_called()
+
+    def test_pocket_runtime_failure_during_weights_download_still_needs_repair(self):
+        setup = self.make_setup()
+        ready = Mock()
+        with (
+            patch(
+                "vntts.speech.backends.pocket.model.pocket_public_assets_status",
+                return_value=PocketPublicAssetsStatus(False, "Missing files"),
+            ) as status,
+            patch(
+                "vntts.speech.backends.pocket.model.estimate_pocket_public_assets_download_size",
+                return_value=SnapshotSize("public", 4096, 0, 4096, 1, 0),
+            ),
+            patch(
+                "vntts.speech.backends.pocket.model.prepare_pocket_public_assets"
+            ) as weights,
+            patch("vntts.speech.backends.pocket.model.repair_pocket_runtime") as repair,
+        ):
+            setup.request_ready(POCKET_BACKEND, ready)
+            self.finish_task(setup)
+            setup.action()
+            setup.require_pocket_repair("Pocket worker cannot import")
+            self.assertEqual(setup.state().action, "Cancel download")
+            status.return_value = PocketPublicAssetsStatus(True, "Ready")
+            self.finish_task(setup)
+            weights.assert_called_once()
+            repair.assert_not_called()
+            ready.assert_not_called()
+            self.assertFalse(setup.is_ready_for_use(POCKET_BACKEND))
+            self.assertEqual(setup.state().action, "Repair Pocket TTS")
+            self.assertIn("Pocket worker cannot import", setup.state().detail)
+            setup.action()
+            self.finish_task(setup)
+            repair.assert_called_once()
+            ready.assert_called_once_with(POCKET_BACKEND)
+
     def test_catalogue_pocket_runtime_failure_stays_unavailable_until_repaired(self):
         setup = self.make_setup()
         with (
@@ -2147,7 +2312,7 @@ class ModelDownloadUITest(unittest.TestCase):
                 "vntts.speech.backends.pocket.model.pocket_public_assets_status",
                 return_value=PocketPublicAssetsStatus(True, "Ready"),
             ),
-            patch("vntts.model_download_ui.repair_pocket_runtime") as repair,
+            patch("vntts.speech.backends.pocket.model.repair_pocket_runtime") as repair,
         ):
             setup.require_pocket_repair("Pocket worker cannot import")
             setup.select_backend(POCKET_BACKEND, check=False)
@@ -2162,8 +2327,9 @@ class ModelDownloadUITest(unittest.TestCase):
     def test_explicit_catalogue_download_checks_then_starts_shared_transfer(self):
         setup = self.make_setup()
         with (
-            patch.object(
-                setup, "_inspect", return_value=SnapshotSize("public", 1, 0, 1, 1, 0)
+            patch(
+                "vntts.speech.model_operations.ModelFiles.inspect",
+                return_value=SnapshotSize("public", 1, 0, 1, 1, 0),
             ),
             patch(
                 "vntts.speech.backends.pocket.model.pocket_public_assets_status",
@@ -2205,7 +2371,7 @@ class ModelDownloadUITest(unittest.TestCase):
         setup = self.make_setup()
         configured_ready, configured_cancel = Mock(), Mock()
         fresh_ready, fresh_cancel = Mock(), Mock()
-        with patch("vntts.model_download_ui.ModelAssetManager") as assets:
+        with patch("vntts.speech.model_operations.ModelAssetManager") as assets:
             setup.request_ready(
                 COQUI_BACKEND,
                 configured_ready,
@@ -2243,8 +2409,10 @@ class ModelDownloadUITest(unittest.TestCase):
                 "vntts.speech.backends.pocket.model.pocket_public_assets_status",
                 return_value=PocketPublicAssetsStatus(True, "Ready"),
             ),
-            patch("vntts.model_download_ui.repair_pocket_runtime") as repair,
-            patch("vntts.model_download_ui.prepare_pocket_public_assets") as prepare,
+            patch("vntts.speech.backends.pocket.model.repair_pocket_runtime") as repair,
+            patch(
+                "vntts.speech.backends.pocket.model.prepare_pocket_public_assets"
+            ) as prepare,
         ):
             setup.request_ready(
                 POCKET_BACKEND,
@@ -2287,7 +2455,9 @@ class ModelDownloadUITest(unittest.TestCase):
                 "vntts.speech.worker.runtime.probe_speech_runtime",
                 side_effect=TTSConfigurationError("Pocket worker import failed"),
             ) as probe,
-            patch("vntts.model_download_ui.prepare_pocket_public_assets") as prepare,
+            patch(
+                "vntts.speech.backends.pocket.model.prepare_pocket_public_assets"
+            ) as prepare,
         ):
             setup.request_ready(
                 POCKET_BACKEND, ready, repair_reason="Pocket runtime failed"
@@ -2317,7 +2487,7 @@ class ModelDownloadUITest(unittest.TestCase):
                 "vntts.speech.backends.pocket.model.pocket_public_assets_status",
                 return_value=PocketPublicAssetsStatus(True, "Ready"),
             ),
-            patch("vntts.model_download_ui.repair_pocket_runtime") as repair,
+            patch("vntts.speech.backends.pocket.model.repair_pocket_runtime") as repair,
         ):
             setup.open_dialog()
             self.finish_task(setup)
@@ -2336,7 +2506,7 @@ class ModelDownloadUITest(unittest.TestCase):
                 "vntts.speech.backends.pocket.model.pocket_public_assets_status",
                 return_value=PocketPublicAssetsStatus(True, "Ready"),
             ),
-            patch("vntts.model_download_ui.repair_pocket_runtime"),
+            patch("vntts.speech.backends.pocket.model.repair_pocket_runtime"),
         ):
             setup.request_ready(
                 POCKET_BACKEND,
@@ -2400,7 +2570,9 @@ class ModelDownloadUITest(unittest.TestCase):
                 "vntts.speech.runtime.installation._install_runtime_generation",
                 side_effect=installed,
             ) as install,
-            patch("vntts.model_download_ui.prepare_pocket_public_assets") as weights,
+            patch(
+                "vntts.speech.backends.pocket.model.prepare_pocket_public_assets"
+            ) as weights,
         ):
             setup.request_ready(
                 POCKET_BACKEND,
@@ -2426,7 +2598,7 @@ class ModelDownloadUITest(unittest.TestCase):
                 "vntts.speech.backends.pocket.model.pocket_public_assets_status",
                 return_value=PocketPublicAssetsStatus(True, "Ready"),
             ),
-            patch("vntts.model_download_ui.repair_pocket_runtime"),
+            patch("vntts.speech.backends.pocket.model.repair_pocket_runtime"),
         ):
             setup.request_ready(
                 POCKET_BACKEND,
@@ -2452,18 +2624,19 @@ class ModelDownloadUITest(unittest.TestCase):
         setup = self.make_setup()
         ready = Mock()
         with (
-            patch.object(
-                setup,
-                "_inspect",
+            patch(
+                "vntts.speech.model_operations.ModelFiles.inspect",
                 side_effect=AssertionError("Weight metadata must not be inspected"),
             ) as inspect,
             patch(
                 "vntts.speech.backends.pocket.model.pocket_public_assets_status",
                 return_value=PocketPublicAssetsStatus(False, "Model files are missing"),
             ),
-            patch("vntts.model_download_ui.prepare_pocket_public_assets") as weights,
             patch(
-                "vntts.model_download_ui.repair_pocket_runtime",
+                "vntts.speech.backends.pocket.model.prepare_pocket_public_assets"
+            ) as weights,
+            patch(
+                "vntts.speech.backends.pocket.model.repair_pocket_runtime",
                 side_effect=[RuntimeError("Runtime verification failed"), None],
             ) as repair,
         ):
@@ -2497,7 +2670,7 @@ class ModelDownloadUITest(unittest.TestCase):
                 return_value=PocketPublicAssetsStatus(True, "Ready"),
             ) as status,
             patch(
-                "vntts.model_download_ui.estimate_pocket_public_assets_download_size",
+                "vntts.speech.backends.pocket.model.estimate_pocket_public_assets_download_size",
                 return_value=SnapshotSize("public", 1024, 0, 1024, 1, 0),
             ),
         ):
@@ -2518,7 +2691,7 @@ class ModelDownloadUITest(unittest.TestCase):
         owner.show()
         ready, cancel = Mock(), Mock()
         with patch(
-            "vntts.model_download_ui.inspect_snapshot",
+            "vntts.speech.model_operations.inspect_snapshot",
             return_value=SnapshotSize(setup.revision, 4096, 4096, 0, 2, 2),
         ):
             setup.request_ready(QWEN_BACKEND, ready, owner=owner, on_cancel=cancel)
@@ -2540,10 +2713,12 @@ class ModelDownloadUITest(unittest.TestCase):
                 side_effect=lambda _model: status,
             ),
             patch(
-                "vntts.model_download_ui.estimate_pocket_public_assets_download_size",
+                "vntts.speech.backends.pocket.model.estimate_pocket_public_assets_download_size",
                 return_value=SnapshotSize("public", 4096, 0, 4096, 2, 0),
             ),
-            patch("vntts.model_download_ui.prepare_pocket_public_assets") as prepare,
+            patch(
+                "vntts.speech.backends.pocket.model.prepare_pocket_public_assets"
+            ) as prepare,
         ):
             setup.request_ready(None, ready, on_cancel=cancel)
             self.finish_task(setup)
@@ -2562,10 +2737,11 @@ class ModelDownloadUITest(unittest.TestCase):
     def test_closing_catalogue_size_check_cannot_start_a_late_download(self):
         setup = self.make_setup()
         with (
-            patch.object(
-                setup, "_inspect", return_value=SnapshotSize("pin", 4096, 0, 4096, 1, 0)
+            patch(
+                "vntts.speech.model_operations.ModelFiles.inspect",
+                return_value=SnapshotSize("pin", 4096, 0, 4096, 1, 0),
             ),
-            patch.object(setup, "_download") as download,
+            patch("vntts.speech.model_operations.ModelFiles.download") as download,
         ):
             setup.download_backend(QWEN_BACKEND)
             self.assertEqual(setup._operation, "check")
@@ -2581,9 +2757,8 @@ class ModelDownloadUITest(unittest.TestCase):
                 with self.subTest(route=route, phase=phase):
                     setup = self.make_setup()
                     with (
-                        patch.object(
-                            setup,
-                            "_inspect",
+                        patch(
+                            "vntts.speech.model_operations.ModelFiles.inspect",
                             return_value=SnapshotSize("pin", 4096, 0, 4096, 1, 0),
                         ),
                         patch(
@@ -2642,8 +2817,9 @@ class ModelDownloadUITest(unittest.TestCase):
         owner = self.make_owner()
         with (
             patch.object(setup, "_model_ready", return_value=False),
-            patch.object(
-                setup, "_inspect", return_value=SnapshotSize("pin", 4096, 0, 4096, 1, 0)
+            patch(
+                "vntts.speech.model_operations.ModelFiles.inspect",
+                return_value=SnapshotSize("pin", 4096, 0, 4096, 1, 0),
             ),
         ):
             setup.request_ready(QWEN_BACKEND, Mock(), owner=owner)
@@ -2663,7 +2839,11 @@ class ModelDownloadUITest(unittest.TestCase):
             patch("vntts.speech.catalog.remove_configured_speech") as remove,
         ):
             setup.remove_backend("zonos3-mini")
-            setup.open_dialog()
+            cancel = Mock()
+            setup.request_ready(
+                "zonos3-mini", Mock(), configured_model=True, on_cancel=cancel
+            )
+            cancel.assert_called_once_with()
             self.assertEqual(setup.state().title, "Removing model files")
             self.assertFalse(setup.state().action)
             setup._dialog.close()
@@ -2740,10 +2920,12 @@ class ModelDownloadUITest(unittest.TestCase):
                 side_effect=lambda _model: status,
             ),
             patch(
-                "vntts.model_download_ui.estimate_pocket_public_assets_download_size",
+                "vntts.speech.backends.pocket.model.estimate_pocket_public_assets_download_size",
                 return_value=SnapshotSize("public", 4096, 0, 4096, 2, 0),
             ),
-            patch("vntts.model_download_ui.prepare_pocket_public_assets") as prepare,
+            patch(
+                "vntts.speech.backends.pocket.model.prepare_pocket_public_assets"
+            ) as prepare,
         ):
             setup.request_ready(None, ready, on_cancel=cancel)
             self.finish_task(setup)

@@ -74,7 +74,10 @@ class ReadyModelConsumersTest(unittest.TestCase):
         self.enterContext(patch.object(setup, "ready_models", return_value={}))
         self.enterContext(patch.object(setup, "is_ready_for_use", return_value=False))
         download = self.enterContext(
-            patch.object(setup, "_download", side_effect=TimeoutError("Offline"))
+            patch(
+                "vntts.speech.model_operations.ModelFiles.download",
+                side_effect=TimeoutError("Offline"),
+            )
         )
         wizard = OnboardingWizard(
             AppSettings(
