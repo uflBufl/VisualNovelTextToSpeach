@@ -31,7 +31,7 @@ from vntts.profiles import (  # noqa: E402
     resolve_story_region,
 )
 from vntts.readiness_ui import ReadinessDialog  # noqa: E402
-from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
+from vntts.reading.areas import ReadingAreas  # noqa: E402
 from vntts.settings import AppSettings, load_app_settings  # noqa: E402
 from vntts.versioned_json import (  # noqa: E402
     StaleDocumentError,
@@ -506,8 +506,8 @@ class StoryAreaSetupTest(unittest.TestCase):
         self.host._save_settings_candidate(
             self.settings,
             area_edits={
-                ("screen", None): (screen_dialogue, full),
-                ("window", "game"): (self.dialogue, self.story),
+                ("screen", None): ReadingAreas(screen_dialogue, full, True),
+                ("window", "game"): ReadingAreas(self.dialogue, self.story, True),
             },
         )
         self.assertEqual(
@@ -515,8 +515,10 @@ class StoryAreaSetupTest(unittest.TestCase):
             self.story,
         )
         self.host._save_settings_candidate(
-            self.settings, area_edits={("window", "game"): (full, None)}
+            self.settings,
+            area_edits={("window", "game"): ReadingAreas(full, None, False)},
         )
+        self.assertFalse(self.host._last_saved_settings.discover_text_layouts)
         self.assertIsNone(
             get_story_region(capture_mode="window", game_window_title="Game")
         )
@@ -730,6 +732,48 @@ class StoryAreaSetupTest(unittest.TestCase):
         self.host.profile_store.save()
         return self.settings.updated(active_profile_id="fixture")
 
+    def test_failed_switch_restores_outgoing_scene_choice_and_bounds(self):
+        selected = self.saved_profile()
+        store = self.host.profile_store
+        original = store.update_story_region("fixture", self.story)
+        self.host.settings = selected
+        self.host._save_settings_candidate(selected)
+        edited = ReadingAreas(
+            DialogRegion(0.15, 0.7, 0.7, 0.2), DialogRegion(0, 0, 1, 1), False
+        )
+
+        def fail_settings(*_args, **_kwargs):
+            peer = GameProfileStore.load(store.path)
+            saved = peer.get(original.id)
+            self.assertEqual(saved.dialog_region, edited.dialogue)
+            self.assertEqual(saved.story_region, edited.scene)
+            self.assertFalse(saved.discover_text_layouts)
+            peer.rename(original.id, "Peer title")
+            raise OSError("settings disk full")
+
+        with (
+            patch(
+                "vntts.durable_settings.write_versioned_json_if_unchanged",
+                side_effect=fail_settings,
+            ),
+            self.assertRaisesRegex(OSError, "settings disk full"),
+        ):
+            self.host._save_settings_candidate(
+                selected.updated(active_profile_id=None, game_window_title="Other"),
+                area_edits={("window", "game"): edited},
+            )
+
+        restored = GameProfileStore.load(store.path).get(original.id)
+        self.assertEqual(restored.name, "Peer title")
+        self.assertEqual(restored.dialog_region, original.dialog_region)
+        self.assertEqual(restored.story_region, original.story_region)
+        self.assertTrue(restored.discover_text_layouts)
+        self.assertEqual(store.get(original.id), restored)
+        self.assertEqual(
+            load_app_settings(self.host._settings_path, environment={}), selected
+        )
+        store.rename(original.id, "Next edit")
+
     def test_failed_profile_write_restores_capture_fields_and_refreshes_store(self):
         selected = self.saved_profile()
         previous = self.host.profile_store.get("fixture")
@@ -764,17 +808,19 @@ class StoryAreaSetupTest(unittest.TestCase):
                 changed_dialogue = DialogRegion(0.15, 0.7, 0.7, 0.2)
                 write_capture = getattr(self.host.profile_store, method)
 
-                def concurrent_edit(*args):
+                def concurrent_edit(*args, **kwargs):
                     peer = GameProfileStore.load(self.host.profile_store.path)
-                    getattr(peer, method)(*args)
-                    return write_capture(*args)
+                    getattr(peer, method)(*args, **kwargs)
+                    return write_capture(*args, **kwargs)
 
                 with patch.object(
                     self.host.profile_store, method, side_effect=concurrent_edit
                 ):
                     with self.assertRaises(StaleDocumentError) as caught:
                         self.host._save_settings_candidate(
-                            selected.updated(onboarding_completed=True),
+                            selected.updated(
+                                onboarding_completed=True, discover_text_layouts=False
+                            ),
                             dialog_region=changed_dialogue,
                             story_region=self.story,
                         )
@@ -786,6 +832,7 @@ class StoryAreaSetupTest(unittest.TestCase):
                     self.assertEqual(saved.dialog_region, changed_dialogue)
                 else:
                     self.assertEqual(saved.story_region, self.story)
+                    self.assertFalse(saved.discover_text_layouts)
                 self.assertFalse(self.host._settings_path.exists())
 
     def test_settings_failure_restores_only_owned_profile_fields(self):
@@ -848,8 +895,8 @@ class StoryAreaSetupTest(unittest.TestCase):
         selected = self.saved_profile()
         write_story = self.host.profile_store.update_story_region
 
-        def publish_then_fail(*args):
-            write_story(*args)
+        def publish_then_fail(*args, **kwargs):
+            write_story(*args, **kwargs)
             raise OSError("profile durability failure")
 
         with patch.object(
@@ -859,12 +906,15 @@ class StoryAreaSetupTest(unittest.TestCase):
         ):
             with self.assertRaisesRegex(OSError, "profile durability failure"):
                 self.host._save_settings_candidate(
-                    selected.updated(onboarding_completed=True),
+                    selected.updated(
+                        onboarding_completed=True, discover_text_layouts=False
+                    ),
                     dialog_region=self.dialogue,
                     story_region=self.story,
                 )
         saved = GameProfileStore.load(self.host.profile_store.path).get("fixture")
         self.assertIsNone(saved.story_region)
+        self.assertTrue(saved.discover_text_layouts)
         self.assertIsNone(self.host.profile_store.get("fixture").story_region)
         self.assertFalse(self.host._settings_path.exists())
 

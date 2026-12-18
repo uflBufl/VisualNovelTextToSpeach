@@ -64,8 +64,8 @@ from vntts.ocr.regions import (
 from vntts.ocr.result import OCRResult, default_minimum_ocr_confidence
 from vntts.ocr.worker import recognize_dialog_image_result
 from vntts.qt_images import pixmap_from_pil
+from vntts.reading.areas import ReadingAreas
 from vntts.reading.ui.area_canvas import ReadingAreaCanvas
-from vntts.reading.ui.areas import ReadingAreas
 from vntts.theme import set_style_flag
 
 StoryAreaRecognizer = Callable[

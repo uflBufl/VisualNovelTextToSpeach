@@ -14,7 +14,7 @@ from vntts.diagnostics import DiagnosticSnapshot
 from vntts.ocr.regions import CaptureRegionNeedsCalibration, DialogRegion
 from vntts.ocr.result import OCRResult
 from vntts.ocr.timeout import OCRPreviewCancelled
-from vntts.reading.ui.areas import ReadingAreas
+from vntts.reading.areas import ReadingAreas
 from vntts.settings import AppSettings
 
 

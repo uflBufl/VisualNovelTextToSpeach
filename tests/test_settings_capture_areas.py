@@ -14,7 +14,7 @@ from vntts.app import TrayApplication  # noqa: E402
 from vntts.configuration_apply import EDIT_READING_AREAS  # noqa: E402
 from vntts.ocr.regions import DialogRegion, save_dialog_region  # noqa: E402
 from vntts.profiles import GameProfileStore  # noqa: E402
-from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
+from vntts.reading.areas import ReadingAreas  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
 from vntts.settings_ui.dialog import SettingsDialog  # noqa: E402
 
@@ -142,8 +142,8 @@ class SettingsCaptureAreasTest(unittest.TestCase):
         self.assertEqual(
             dialog.area_edits,
             {
-                ("screen", None): (screen.dialogue, screen.scene),
-                ("window", "other game"): (game.dialogue, game.scene),
+                ("screen", None): screen,
+                ("window", "other game"): game,
             },
         )
 

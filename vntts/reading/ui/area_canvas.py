@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
 
 from vntts.ocr.regions import DialogRegion
 from vntts.qt_images import pixmap_from_pil
-from vntts.reading.ui.areas import ReadingAreas
+from vntts.reading.areas import ReadingAreas
 
 _DIALOGUE = QColor("#76e3f7")
 _SCENE = QColor("#ffd28a")

@@ -2386,7 +2386,7 @@ def _onboarding_test_story(
 def _onboarding_story(state: str) -> QWidget:
     from vntts.ocr.regions import DialogRegion
     from vntts.onboarding_ui import OnboardingWizard
-    from vntts.reading.ui.areas import ReadingAreas
+    from vntts.reading.areas import ReadingAreas
     from vntts.settings import AppSettings
 
     first_run = state.startswith("first-run-")

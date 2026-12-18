@@ -86,12 +86,13 @@ from vntts.onboarding import (
     capture_timed_out,
     is_diagnostic_results,
 )
+from vntts.reading.areas import ReadingAreas
 from vntts.reading.auto_advance_policy import (
     AUTO_ADVANCE_LABEL,
     auto_advance_control_state,
     auto_advance_next_step,
 )
-from vntts.reading.ui.areas import ReadingAreas, ReadingAreasSummary
+from vntts.reading.ui.areas import ReadingAreasSummary
 from vntts.reading.ui.install import ReadingModelInstall
 from vntts.release_backends import POCKET_18M_MODEL, speech_model_selection
 from vntts.section_button import SectionButton

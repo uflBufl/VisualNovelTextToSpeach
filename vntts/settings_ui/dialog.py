@@ -35,7 +35,6 @@ from vntts.capture.targets import list_windows
 from vntts.capture.ui.picker import GameWindowPicker
 from vntts.configuration_apply import EDIT_READING_AREAS
 from vntts.data_folder_ui import DataFolderPanel
-from vntts.durable_settings import CaptureAreaEdits
 from vntts.game_pack import game_pack_component_paths
 from vntts.hotkey_ui import HotkeyRecorder, hotkey_recording_errors
 from vntts.inline_notice import NoticeFrame
@@ -44,13 +43,14 @@ from vntts.model_picker_ui import InstalledModelPicker
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.ui.language import OcrLanguagePicker
 from vntts.pregeneration.jobs.voices import resolve_pregeneration_settings
+from vntts.reading.areas import CaptureAreaEdits, ReadingAreas
 from vntts.reading.auto_advance_policy import (
     AUTO_ADVANCE_LABEL,
     auto_advance_control_state,
     auto_advance_key_labels,
     auto_advance_next_step,
 )
-from vntts.reading.ui.areas import ReadingAreas, ReadingAreasSummary
+from vntts.reading.ui.areas import ReadingAreasSummary
 from vntts.release_backends import speech_model_selection
 from vntts.section_button import SectionButton
 from vntts.settings import (
@@ -100,7 +100,7 @@ class SettingsDialog(QDialog):
         self.model_setup = model_setup or ModelSetup.for_standalone_editor()
         self.dialogue_region = dialogue_region
         self.story_region = story_region
-        self._area_drafts: dict[tuple[str, str | None], ReadingAreas] = {}
+        self.area_edits: CaptureAreaEdits = {}
         self._initialize_settings(settings)
         window_layout = self._build_capture_controls(settings)
         self._build_engine_controls(settings)
@@ -465,22 +465,15 @@ class SettingsDialog(QDialog):
             self.capture_mode.currentData(), self.game_window.selected_text()
         )
 
-    @property
-    def area_edits(self) -> CaptureAreaEdits:
-        return {
-            key: (areas.dialogue, areas.scene)
-            for key, areas in self._area_drafts.items()
-        }
-
     def scene_enabled(self) -> bool:
-        edited = self._area_drafts.get(self.area_target())
+        edited = self.area_edits.get(self.area_target())
         return (
             edited.enabled if edited else self.original_settings.discover_text_layouts
         )
 
     def capture_areas(self) -> tuple[DialogRegion | None, DialogRegion | None]:
         target = self.area_target()
-        if edited := self._area_drafts.get(target):
+        if edited := self.area_edits.get(target):
             return edited.dialogue, edited.scene
         if target == capture_target_identity(
             self.original_settings.capture_mode,
@@ -496,7 +489,7 @@ class SettingsDialog(QDialog):
         )
 
     def select_draft_areas(self, areas: ReadingAreas) -> None:
-        self._area_drafts[self.area_target()] = areas
+        self.area_edits[self.area_target()] = areas
         self.update_capture_controls()
 
     def _build_capture_form(

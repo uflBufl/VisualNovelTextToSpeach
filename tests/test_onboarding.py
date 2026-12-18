@@ -51,7 +51,7 @@ from vntts.ocr.regions import DialogRegion  # noqa: E402
 from vntts.onboarding import DiagnosticResult, OnboardingDiagnostics  # noqa: E402
 from vntts.onboarding_ui import OnboardingWizard, ReadingTestPhase  # noqa: E402
 from vntts.profiles import GameProfile, GameProfileStore  # noqa: E402
-from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
+from vntts.reading.areas import ReadingAreas  # noqa: E402
 from vntts.settings import (  # noqa: E402
     AppSettings,
     content_path_setting_names,

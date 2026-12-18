@@ -45,7 +45,7 @@ from vntts.diagnostics import DiagnosticSnapshot  # noqa: E402
 from vntts.diagnostics_ui import DiagnosticsDialog  # noqa: E402
 from vntts.ocr.regions import DialogRegion  # noqa: E402
 from vntts.ocr.result import OCRResult  # noqa: E402
-from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
+from vntts.reading.areas import ReadingAreas  # noqa: E402
 
 
 class CalibrationCaptureTest(unittest.TestCase):

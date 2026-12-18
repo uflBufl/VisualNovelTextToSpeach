@@ -20,7 +20,7 @@ from vntts.calibration import (
 from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
 from vntts.capture.window import WindowGeometry
 from vntts.ocr.regions import CaptureRegionNeedsCalibration
-from vntts.reading.ui.areas import ReadingAreas
+from vntts.reading.areas import ReadingAreas
 from vntts.settings import is_reverse1999_window
 
 if TYPE_CHECKING:

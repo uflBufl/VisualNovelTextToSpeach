@@ -1,6 +1,4 @@
-"""Reading area selection and the shared, screenshot-free setup summary."""
-
-from dataclasses import dataclass, replace
+"""Shared, screenshot-free reading area summary."""
 
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPaintEvent, QPen, QResizeEvent
@@ -15,29 +13,7 @@ from PySide6.QtWidgets import (
 
 from vntts.action_icons import set_action_icon
 from vntts.ocr.regions import DialogRegion
-
-
-@dataclass(frozen=True)
-class ReadingAreas:
-    dialogue: DialogRegion
-    scene: DialogRegion | None
-    enabled: bool
-
-    def with_scene_enabled(
-        self, enabled: bool, suggested_scene: DialogRegion | None = None
-    ) -> "ReadingAreas":
-        if not enabled:
-            return replace(self, enabled=False)
-        # Suggest a scene below common menu bars, including top-aligned dialogue.
-        scene = self.scene or suggested_scene or DialogRegion(0.04, 0.15, 0.92, 0.80)
-        return ReadingAreas(self.dialogue, scene, True).fit_scene_to_dialogue()
-
-    def fit_scene_to_dialogue(self) -> "ReadingAreas":
-        """Expand a saved scene only when needed after a dialogue-only edit."""
-        scene, inner = self.scene, self.dialogue
-        if not scene or scene.contains(inner):
-            return self
-        return replace(self, scene=scene.enclosing(inner))
+from vntts.reading.areas import ReadingAreas
 
 
 class _AreaMap(QWidget):

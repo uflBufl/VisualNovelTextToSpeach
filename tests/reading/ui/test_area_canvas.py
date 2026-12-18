@@ -9,8 +9,8 @@ from PySide6.QtTest import QSignalSpy, QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QSpinBox  # noqa: E402
 
 from vntts.ocr.regions import DialogRegion, default_dialog_region  # noqa: E402
+from vntts.reading.areas import ReadingAreas  # noqa: E402
 from vntts.reading.ui.area_canvas import ReadingAreaCanvas  # noqa: E402
-from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
 
 
 class ReadingAreaCanvasTest(unittest.TestCase):

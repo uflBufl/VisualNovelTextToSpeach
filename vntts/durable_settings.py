@@ -16,6 +16,7 @@ from vntts.ocr.regions import (
     save_story_region,
 )
 from vntts.profiles import GameProfileStore, profiles_schema_version
+from vntts.reading.areas import CaptureAreaEdits, ReadingAreas
 from vntts.reading.auto_advance_policy import auto_advance_control_state
 from vntts.settings import (
     AppSettings,
@@ -37,11 +38,6 @@ if TYPE_CHECKING:
     from vntts.application_lifecycle import ApplicationLifecycle
     from vntts.configuration_apply import _Controller
     from vntts.support import RuntimeSupportLog
-
-
-type CaptureAreaEdits = dict[
-    tuple[str, str | None], tuple[DialogRegion, DialogRegion | None]
-]
 
 
 _MISSING = object()
@@ -286,8 +282,20 @@ class DurableSettingsMixin:
                         continue
                     if current[name] != saved_value and values[name] == current[name]:
                         values[name] = saved_value
+            target = capture_target_identity(
+                values["capture_mode"], values["game_window_title"]
+            )
+            edits = dict(area_edits or {})
+            edited_active = edits.pop(target, None)
+            if edited_active is not None:
+                values["discover_text_layouts"] = edited_active.enabled
             values = preference_values(values)
             saved_settings = AppSettings.from_mapping(values)
+            active_areas = edited_active
+            if active_areas is None and dialog_region is not None:
+                active_areas = ReadingAreas(
+                    dialog_region, story_region, saved_settings.discover_text_layouts
+                )
             previous = self._last_saved_settings or self.settings
             try:
                 settings_before, settings_revision = _capture_snapshot(
@@ -303,16 +311,9 @@ class DurableSettingsMixin:
                 )
             rollback: list[_CaptureRollback] = []
             try:
-                target = capture_target_identity(
-                    saved_settings.capture_mode, saved_settings.game_window_title
-                )
                 old_target = capture_target_identity(
                     previous.capture_mode, previous.game_window_title
                 )
-                edits = dict(area_edits or {})
-                edited_active = edits.pop(target, None)
-                if edited_active is not None:
-                    dialog_region, story_region = edited_active
                 if old_target != target:
                     key = _target_key(*old_target)
                     if key:
@@ -326,9 +327,11 @@ class DurableSettingsMixin:
                             history.pop(key, None)
                         _replace_capture_document(path, snapshot, history, rollback)
                     if previous.active_profile_id and old_target in edits:
+                        # The switch archives this profile's updated areas below.
+                        # A second history write would discard its manual OCR split.
                         self._save_setup_capture_regions(
                             previous,
-                            *edits[old_target],
+                            edits.pop(old_target),
                             rollback=rollback,
                             replace_story=True,
                         )
@@ -336,7 +339,7 @@ class DurableSettingsMixin:
                         previous,
                         saved_settings,
                         rollback,
-                        restore=dialog_region is None
+                        restore=active_areas is None
                         and saved_settings.active_profile_id is None,
                     )
                     if completed:
@@ -348,25 +351,24 @@ class DurableSettingsMixin:
                     history_path = _area_history_path()
                     snapshot = _capture_snapshot(history_path)
                     history = dict(snapshot[0])
-                    for (mode, title), (dialogue, wide) in edits.items():
+                    for (mode, title), areas in edits.items():
                         key = _target_key(mode, title)
                         prior = history.get(key)
                         entry = {
-                            **dialogue.to_json(),
+                            **areas.dialogue.to_json(),
                             "coordinate_space": CAPTURE_COORDINATE_SPACE,
                             "completed": mode == "screen"
                             or isinstance(prior, dict)
                             and prior.get("completed") is True,
                         }
-                        if wide is not None:
-                            entry["story_region"] = wide.to_json()
+                        if areas.scene is not None:
+                            entry["story_region"] = areas.scene.to_json()
                         history[key] = entry
                     _replace_capture_document(history_path, snapshot, history, rollback)
-                if dialog_region is not None:
+                if active_areas is not None:
                     self._save_setup_capture_regions(
                         candidate,
-                        dialog_region,
-                        story_region,
+                        active_areas,
                         rollback=rollback,
                         replace_story=edited_active is not None,
                     )
@@ -493,12 +495,12 @@ class DurableSettingsMixin:
     def _save_setup_capture_regions(
         self,
         settings: AppSettings,
-        dialog_region: DialogRegion,
-        story_region: DialogRegion | None,
+        areas: ReadingAreas,
         *,
         rollback: list[_CaptureRollback] | None = None,
         replace_story: bool = False,
     ) -> None:
+        dialog_region, story_region = areas.dialogue, areas.scene
         if story_region is not None and not story_region.contains(dialog_region):
             raise ValueError("The scene area must include the entire dialogue box")
         profile_id = settings.active_profile_id
@@ -535,9 +537,14 @@ class DurableSettingsMixin:
                 _capture_write(
                     self.profile_store.path,
                     profile_id,
-                    {"story_region": story_region.to_json() if story_region else None},
+                    {
+                        "story_region": story_region.to_json()
+                        if story_region
+                        else None,
+                        "discover_text_layouts": areas.enabled,
+                    },
                     lambda: self.profile_store.update_story_region(
-                        profile_id, story_region
+                        profile_id, story_region, enabled=areas.enabled
                     ),
                     rollback,
                 )

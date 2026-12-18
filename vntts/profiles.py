@@ -427,9 +427,20 @@ class GameProfileStore:
         return profile
 
     def update_story_region(
-        self, profile_id: str, region: DialogRegion | None
+        self,
+        profile_id: str,
+        region: DialogRegion | None,
+        *,
+        enabled: bool | None = None,
     ) -> GameProfile:
-        profile = replace(self._required(profile_id), story_region=region)
+        previous = self._required(profile_id)
+        profile = replace(
+            previous,
+            story_region=region,
+            discover_text_layouts=previous.discover_text_layouts
+            if enabled is None
+            else enabled,
+        )
         self._commit_profiles(self._replaced(profile))
         return profile
 

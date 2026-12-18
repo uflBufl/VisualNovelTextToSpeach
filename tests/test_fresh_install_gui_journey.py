@@ -50,8 +50,8 @@ from vntts.pregeneration.jobs.voices import (  # noqa: E402
     VoicePlanStore,
 )
 from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog  # noqa: E402
+from vntts.reading.areas import ReadingAreas  # noqa: E402
 from vntts.reading.content.discovery import discover_prepared_audio  # noqa: E402
-from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
 from vntts.settings import AppSettings, load_app_settings  # noqa: E402
 from vntts.speech.backends.pocket.model import PocketPublicAssetsStatus  # noqa: E402
 from vntts.voices import CharacterVoiceRegistry, application_voice_library  # noqa: E402

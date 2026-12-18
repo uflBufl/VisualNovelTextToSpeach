@@ -2,7 +2,6 @@
 
 ## Settings
 
-- [ ] Preserve the scene text toggle with edited areas when leaving an active profile before Save. Reopen that profile and verify both its saved bounds and its enabled state, including rollback on write failure.
 - [ ] Check XTTS consent when a configured model disappears from the installed list. Keep the saved choice and verify that any blocking error has a reachable control on each supported platform.
 
 ## Anecdote playback

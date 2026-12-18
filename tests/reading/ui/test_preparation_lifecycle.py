@@ -26,7 +26,7 @@ from vntts.app import TrayApplication  # noqa: E402
 from vntts.game_pack import import_game_pack  # noqa: E402
 from vntts.ocr.regions import DialogRegion  # noqa: E402
 from vntts.pregeneration.state import PreparationStage, PreparationState  # noqa: E402
-from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
+from vntts.reading.areas import ReadingAreas  # noqa: E402
 from vntts.settings import AppSettings, load_app_settings  # noqa: E402
 
 

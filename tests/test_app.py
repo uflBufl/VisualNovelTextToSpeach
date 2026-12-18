@@ -127,11 +127,11 @@ from vntts.pregeneration.ui.audition import VoiceAuditionPanel  # noqa: E402
 from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog  # noqa: E402
 from vntts.pregeneration.ui.failures import PreparationFailuresPanel  # noqa: E402
 from vntts.profiles import GameProfileStore  # noqa: E402
+from vntts.reading.areas import ReadingAreas  # noqa: E402
 from vntts.reading.live import LiveDialogReader, ScreenObservation  # noqa: E402
 from vntts.reading.sequence.status import SequenceUnavailableReason  # noqa: E402
 from vntts.reading.status import RuntimeControlState  # noqa: E402
 from vntts.reading.tracking import SpeechChunk  # noqa: E402
-from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
 from vntts.reading.ui.preparation import reading_pack_identity  # noqa: E402
 from vntts.reading.ui.scope import StoryMatchPrompt  # noqa: E402
 from vntts.reading.ui.setup import _CaptureRequest  # noqa: E402
@@ -10770,6 +10770,76 @@ class TrayApplicationTest(unittest.TestCase):
         stop.assert_not_called()
         self.assertEqual(tray.settings.game_window_title, "Original")
         self.assertIn("updating", tray.status_action.text())
+
+    def test_settings_keeps_scene_choice_on_profile_left_before_save(self):
+        from vntts.profiles import resolve_story_region
+        from vntts.profiles_ui import GameProfilesDialog
+
+        root = Path(os.environ["VNTTS_SETTINGS_FILE"]).parent
+        dialogue = DialogRegion(0.1, 0.6, 0.8, 0.3)
+        scene = DialogRegion(0, 0.2, 1, 0.8)
+        split = OCRRegions(
+            speaker=DialogRegion(0.1, 0.61, 0.3, 0.07),
+            dialogue=DialogRegion(0.1, 0.7, 0.8, 0.2),
+        )
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                settings = AppSettings(
+                    capture_mode="window",
+                    game_window_title="Game",
+                    discover_text_layouts=not enabled,
+                    onboarding_completed=True,
+                )
+                store = GameProfileStore(root / f"profiles-{enabled}.json")
+                profile = store.create(
+                    "Game",
+                    settings,
+                    region=dialogue,
+                    ocr_regions=split,
+                    story_region=DialogRegion(0, 0, 1, 1),
+                )
+                tray = TrayApplication(
+                    self.application,
+                    profile.apply(settings),
+                    controller_factory=Mock(return_value=Mock()),
+                    profile_store=store,
+                )
+                dialog = tray._create_settings_dialog()
+                dialog.select_draft_areas(ReadingAreas(dialogue, scene, enabled))
+                dialog.capture_mode.setCurrentIndex(
+                    dialog.capture_mode.findData("screen")
+                )
+                dialog.select_draft_areas(ReadingAreas(dialogue, scene, not enabled))
+                dialog.validate_and_accept()
+                self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+                with patch.object(tray, "_start_configuration_apply"):
+                    tray._accept_settings(dialog, dialog.area_edits)
+                selected = tray.settings
+                self.assertIsNone(selected.active_profile_id)
+                self.assertEqual(
+                    load_app_settings(
+                        tray._settings_path, environment={}
+                    ).discover_text_layouts,
+                    not enabled,
+                )
+
+                reopened = GameProfileStore.load(store.path)
+                profiles = GameProfilesDialog(selected, reopened)
+                self.addCleanup(delete_dialog, profiles)
+                profiles.use_profile()
+                restored = profiles.settings()
+                self.assertEqual(restored.active_profile_id, profile.id)
+                self.assertEqual(resolve_story_region(restored, reopened), scene)
+                self.assertEqual(reopened.get(profile.id).ocr_regions, split)
+                self.assertEqual(restored.discover_text_layouts, enabled)
+                # Returning via window selection also reuses the saved OCR split.
+                tray._save_capture_selection(
+                    selected.updated(capture_mode="window", game_window_title="Game")
+                )
+                self.assertEqual(
+                    load_ocr_regions(os.environ["VNTTS_DIALOG_REGION_FILE"]), split
+                )
+                tray.shutdown()
 
     def test_window_choice_preserves_old_profile_and_clears_global_story_binding(self):
         from vntts.ocr.regions import save_story_region

@@ -18,7 +18,7 @@ from vntts.capture.window import WindowGeometry, WindowInfo  # noqa: E402
 from vntts.configuration_apply import ConfigurationApplyMixin  # noqa: E402
 from vntts.ocr.regions import DialogRegion  # noqa: E402
 from vntts.ocr.result import OCRResult  # noqa: E402
-from vntts.reading.ui.areas import ReadingAreas  # noqa: E402
+from vntts.reading.areas import ReadingAreas  # noqa: E402
 from vntts.reading.ui.calibration import ReadingCalibration  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
 from vntts.settings_ui.dialog import SettingsDialog  # noqa: E402
@@ -292,6 +292,9 @@ class SettingsAreaWorkflowTest(unittest.TestCase):
         watchdog.stop()
         if errors:
             raise errors[0]
-        self.assertEqual(dialog.area_edits, {("screen", None): dialog.capture_areas()})
+        self.assertEqual(
+            dialog.area_edits,
+            {("screen", None): ReadingAreas(*dialog.capture_areas(), True)},
+        )
         owner._accept_settings.assert_called_once_with(dialog, dialog.area_edits)
         owner.show_error.assert_not_called()

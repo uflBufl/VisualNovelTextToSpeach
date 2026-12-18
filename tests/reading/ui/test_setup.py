@@ -8,7 +8,7 @@ from tests.qt_task_fixtures import ManualThreadPool
 from tests.reading.ui.test_preparation_lifecycle import ReadingTrayTestCase
 from vntts.app import TrayApplication
 from vntts.ocr.regions import DialogRegion
-from vntts.reading.ui.areas import ReadingAreas
+from vntts.reading.areas import ReadingAreas
 from vntts.settings import AppSettings, preserve_loaded_runtime_settings
 
 
