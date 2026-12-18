@@ -1,0 +1,397 @@
+import json
+import unittest
+from collections import Counter
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from vntts_artifacts import write_story_index_document
+
+from vntts.map_content import include_map_content
+from vntts.pregeneration.jobs.setup import (
+    PregenerationJobStore,
+    _is_outdated_reverse1999_index,
+    inspect_story_index,
+)
+
+MAP_DIALOGUE = "json_chapter_map_element_dialog"
+DIALOGUE_STEP = "json_dialog_step"
+FRAGMENT = "json_chapter_map_fragment"
+
+
+def _chapter(chapter_id, title_key, kind):
+    row = [None] * 10
+    row[0], row[1], row[9] = chapter_id, title_key, kind
+    return row
+
+
+def _episode(episode_id, *, opening=None, continuation=None, legacy=None):
+    row = [None] * (46 if legacy else 10)
+    row[0], row[7], row[9] = episode_id, opening, continuation
+    if legacy:
+        row[45] = legacy
+    return row
+
+
+def _marker(marker_id, episode_id, *, action=None, parameter=None, fragment=None):
+    row = [None] * 26
+    row[0], row[1] = marker_id, episode_id
+    row[11], row[12] = action, parameter
+    row[15], row[18], row[25] = f"marker_{marker_id}", f"action_{marker_id}", fragment
+    return row
+
+
+def _collection(collection_id, title, kind, order):
+    return dict(collection_id=collection_id, title=title, kind=kind, order=order)
+
+
+def _line(source, chapter, sequence, text, *, collection=None, voiced=False):
+    line = dict(
+        record_type="line",
+        line_id=f"reverse1999:{source}:{chapter}:{sequence}",
+        source=source,
+        source_kind="story" if collection else "structured_dialogue",
+        story_group=f"{source}:{chapter}",
+        chapter=str(chapter),
+        sequence=sequence,
+        speaker="Ada",
+        voice_character="Ada",
+        text=text,
+        speakable=True,
+        audio_status="unchecked" if voiced else "no_audio",
+        source_audio_status="available" if voiced else "absent",
+    )
+    if collection:
+        line.update(
+            collection_id=collection["collection_id"],
+            collection_kind=collection["kind"],
+        )
+    return line
+
+
+class MapContentImportTest(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.index = root / "story-index.jsonl"
+        self.configs = root / "configs"
+
+    def _write_index(self, lines, collections=()):
+        metadata = dict(
+            record_type="metadata",
+            game="Reverse: 1999",
+            language="en",
+            line_count=len(lines),
+            speakable_count=sum(line["speakable"] for line in lines),
+            source_kind_counts=Counter(line["source_kind"] for line in lines),
+            audio_status_counts=Counter(line["audio_status"] for line in lines),
+        )
+        if collections:
+            metadata["collections"] = list(collections)
+        self.index.write_text(
+            "".join(json.dumps(row) + "\n" for row in (metadata, *lines)),
+            encoding="utf-8",
+        )
+
+    def _import(self, language, tables):
+        with patch("vntts.map_content._load_tables", return_value=(language, tables)):
+            include_map_content(self.index, self.configs)
+        metadata, *lines = map(json.loads, self.index.read_bytes().splitlines())
+        return metadata, lines
+
+    def test_flat_catalog_keeps_selectable_chapters_with_or_without_notes(self):
+        language = {"area": "The Pier", "text": "The gate is still open."}
+        for with_note in (False, True):
+            with self.subTest(with_note=with_note):
+                write_story_index_document(
+                    self.index,
+                    {"game": "Reverse: 1999", "language": "en"},
+                    [
+                        dict(
+                            _line("json_story_step_101", 101, 1, "Welcome home."),
+                            kind="dialogue",
+                            line_id="original",
+                        )
+                    ],
+                )
+                tables = {
+                    "json_chapter": [[8, "area"]],
+                    "json_explore_story": [[8, 41, None, None, None, None, "text"]],
+                }
+                self._import(language, tables if with_note else {})
+                self.assertFalse(_is_outdated_reverse1999_index(self.index))
+                content = inspect_story_index(self.index)
+                ids = {s.selection_id for s in content.selections}
+                expected = {"chapter:101"}
+                if with_note:
+                    expected.add("reverse1999:exploration:8:map:note")
+                self.assertEqual(ids, expected)
+                store = PregenerationJobStore(self.index.parent / "jobs")
+                job = store.create_or_resume(content, ("chapter:101",))
+                self.assertEqual(job.selected_line_ids, ("original",))
+                selected = store.selected_content(job)
+                self.assertEqual(
+                    [s.selection_id for s in selected.selections], ["chapter:101"]
+                )
+
+    def test_fragment_parent_follows_opening_and_legacy_continuation_assets(self):
+        harbor = _collection("main:harbor", "The Harbor", "main_story", 1)
+        train = _collection("main:train", "The Train", "main_story", 2)
+        story = [
+            _line("json_story_step_12001", 12001, 1, "We are here.", collection=harbor),
+            _line("json_story_step_12002", 12002, 1, "Let's go.", collection=train),
+        ]
+        self._write_index(story, (harbor, train))
+        language = {
+            "harbor_body": "Ships must dock before sunset.",
+            "train_body": "Repairs continue after midnight.",
+        }
+        tables = {
+            "json_chapter": [_chapter(1, "same_chapter", 1)],
+            "json_chapter_map": [[101, 1], [102, 1]],
+            "json_episode": [
+                _episode(101, opening=12001),
+                _episode(102, opening=12001, legacy=103),
+                _episode(103, opening=99999, continuation=12002),
+            ],
+            "json_chapter_map_element": [
+                _marker(201, 101, fragment=301),
+                _marker(202, 102, fragment=302),
+            ],
+            FRAGMENT: [
+                [301, None, None, 3, "harbor_body"],
+                [302, None, None, 3, "train_body"],
+            ],
+        }
+
+        metadata, lines = self._import(language, tables)
+
+        self.assertEqual(lines[: len(story)], story)
+        self.assertEqual(metadata["collections"], [harbor, train])
+        self.assertEqual(
+            [
+                (line["map_marker_id"], line["collection_id"], line["collection_kind"])
+                for line in lines[len(story) :]
+            ],
+            [(201, "main:harbor", "main_story"), (202, "main:train", "main_story")],
+        )
+
+    def test_event_and_exploration_notes_get_clean_ordered_text_and_collections(self):
+        original = _line(MAP_DIALOGUE, 41, 1, "An unrelated conversation.")
+        self._write_index([original])
+        language = {
+            "event_name": "<b>The Harbor Fair</b>",
+            "marker_201": "Morning news",
+            "action_201": "Read the newspaper",
+            "exploration_name": "Northern Pier",
+            "gazette_title": "  <b>Harbor   Gazette</b>  ",
+            "gazette_body": "<line-height=135%><i>Sa\u200blt &amp; iron.</i></line-height=135%><br/>The ferry<space=5>stopped at ████."
+            "{p}{img}<Ferry> Passengers waited until dawn.",
+            "exploration_title": "Dock Rules",
+            "exploration_body": "Dock Rules{p}{p}Ring the bell on arrival.",
+        }
+        tables = {
+            "json_chapter": [
+                _chapter(7, "event_name", 2),
+                _chapter(8, "exploration_name", 1),
+            ],
+            "json_chapter_map": [[101, 7]],
+            "json_episode": [_episode(101, opening=99999)],
+            "json_chapter_map_element": [
+                _marker(201, 101, fragment=3701),
+                _marker(202, 101, action=3701, parameter=3701),
+            ],
+            FRAGMENT: [[3701, "gazette_title", None, 101, "gazette_body"]],
+            "json_explore_story": [
+                [8, 303, "exploration_title", None, None, None, "exploration_body"],
+            ],
+        }
+
+        metadata, (unchanged, *notes) = self._import(language, tables)
+
+        event = "reverse1999:event:chapter:7"
+        exploration = "reverse1999:exploration:8"
+        self.assertEqual(unchanged, original)
+        self.assertEqual(
+            metadata["collections"],
+            [
+                _collection(event, "The Harbor Fair", "event", 7),
+                _collection(exploration, "Northern Pier", "exploration", 8),
+            ],
+        )
+        self.assertEqual(
+            [
+                (
+                    row["collection_id"],
+                    row["map_marker_id"],
+                    row["sequence"],
+                    row["text"],
+                )
+                for row in notes
+            ],
+            [
+                (event, 201, 0, "Harbor Gazette"),
+                (event, 201, 1, "Salt & iron. The ferry stopped at ..."),
+                (event, 201, 2, "<Ferry> Passengers waited until dawn."),
+                (exploration, 303, 1, "Dock Rules"),
+                (exploration, 303, 2, "Ring the bell on arrival."),
+            ],
+        )
+        self.assertEqual(notes[0]["map_marker_title"], "Morning news")
+        self.assertIn(
+            ["Morning news", "Read the newspaper"], metadata["map_panel_labels"]
+        )
+        self.assertEqual(notes[0]["episode_title"], "Harbor Gazette")
+        self.assertEqual(notes[1]["previous_text"], "Harbor Gazette")
+        self.assertEqual(notes[1]["next_text"], "<Ferry> Passengers waited until dawn.")
+        self.assertEqual(
+            metadata["source_kind_counts"],
+            {"structured_dialogue": 1, "map_note": len(notes)},
+        )
+        self.assertEqual(metadata["line_count"], 1 + len(notes))
+        self.assertEqual(metadata["speakable_count"], metadata["line_count"])
+        self.assertEqual(metadata["audio_status_counts"], {"no_audio": 1 + len(notes)})
+
+        first_import = self.index.read_bytes()
+        with patch("vntts.map_content._load_tables") as load_tables:
+            include_map_content(self.index, self.configs)
+        load_tables.assert_not_called()
+        self.assertEqual(self.index.read_bytes(), first_import)
+
+    def test_dialogue_reuses_line_ids_and_leaves_voiced_and_service_rows_unassigned(
+        self,
+    ):
+        direct = _line(MAP_DIALOGUE, 41, 1, "The gate is still open.")
+        linked = _line(DIALOGUE_STEP, 93, 9301, "Head to the ferry.")
+        voiced_direct = _line(MAP_DIALOGUE, 41, 2, "Wait here.", voiced=True)
+        voiced_linked = _line(DIALOGUE_STEP, 93, 9302, "Follow me.", voiced=True)
+        non_speakable = dict(_line(MAP_DIALOGUE, 41, 3, "..."), speakable=False)
+        service = _line(DIALOGUE_STEP, 93, 9303, "Select a destination.")
+        dialog_id_as_group = _line(DIALOGUE_STEP, 82, 8201, "An unrelated line.")
+        lines = [
+            direct,
+            voiced_direct,
+            non_speakable,
+            linked,
+            voiced_linked,
+            service,
+            dialog_id_as_group,
+        ]
+        self._write_index(lines)
+        language = {
+            "event_name": "The Harbor Fair",
+            "marker_201": "At the Gate",
+            "marker_202": " <b>At the Ferry</b> ",
+        }
+        tables = {
+            "json_chapter": [_chapter(7, "event_name", 2)],
+            "json_chapter_map": [[101, 7]],
+            "json_chapter_map_element": [
+                _marker(201, 101, action=4, parameter=41),
+                _marker(202, 101, action=18, parameter=82),
+            ],
+            "json_dialog": [[82, 93]],
+            "json_dialog_group": [[93, "dialog_group"]],
+            DIALOGUE_STEP: [[93, 9301, 1], [93, 9302, 2], [93, 9303, 3], [82, 8201, 1]],
+        }
+
+        metadata, updated = self._import(language, tables)
+
+        self.assertEqual(metadata["line_count"], len(lines))
+        self.assertEqual(
+            [row["line_id"] for row in updated], [row["line_id"] for row in lines]
+        )
+        for original, row in zip(lines, updated, strict=True):
+            with self.subTest(line=row["line_id"]):
+                if original != linked:
+                    self.assertEqual(row, original)
+                    continue
+                marker, title = 202, "At the Ferry"
+                self.assertEqual(
+                    row,
+                    dict(
+                        original,
+                        chapter=f"map:dialogue:{original['source']}:{original['chapter']}",
+                        collection_id="reverse1999:event:chapter:7",
+                        collection_title="The Harbor Fair",
+                        collection_kind="event",
+                        collection_order=7,
+                        map_marker_id=marker,
+                        map_content_kind="dialogue",
+                        story_title=title,
+                        episode_title=title,
+                    ),
+                )
+
+    def test_illustrated_card_is_a_silent_screen_guard_not_a_generation_item(self):
+        self._write_index([])
+        language = {
+            "name": "The Port",
+            "marker_201": "A parcel",
+            "action_201": "Read it",
+            "heading": "Letter from home",
+            "other_heading": "Handbook",
+            "body": "This standard card stays silent.",
+        }
+        tables = {
+            "json_chapter": [_chapter(1, "name", 1)],
+            "json_chapter_map": [[101, 1]],
+            "json_chapter_map_element": [
+                _marker(201, 101, action=1, fragment=701),
+                _marker(202, 101, action=2, fragment=702),
+            ],
+            FRAGMENT: [
+                [701, "heading", "picture", 1, "body"],
+                [702, "other_heading", "picture", 0, "body"],
+            ],
+        }
+        metadata, lines = self._import(language, tables)
+        self.assertEqual(lines, [])
+        self.assertNotIn("collections", metadata)
+        self.assertEqual(
+            metadata["map_panel_labels"],
+            [["A parcel", "Read it"], ["Letter from home", ""], ["Handbook", ""]],
+        )
+        self.assertNotIn(language["body"], self.index.read_text())
+
+    def test_event_nodes_and_special_chapter_turns_only_include_linked_speech(self):
+        self._write_index([])
+        language = {
+            "theme": "Winter Seminar",
+            "title": "Library",
+            "body": "The book was returned this morning.",
+            "label": "Ada",
+            "reply": "Meet me at the library.",
+            "chapter": "Poems",
+            "verse": "We had barely reached the shore.",
+        }
+
+        def node(key, action, target):
+            return [key, 8, "title", None, None, None, None, None, None, action, target]
+
+        tables = {
+            "json_college_story_theme": [[8, "theme"]],
+            "json_college_story_node": [
+                node(1, "imageText1#1", 30),
+                node(2, "fragment", 40),
+                node(3, "avg", 31),
+            ],
+            "json_college_story_dialog": [
+                [30, 1, None, None, "label", "reply", 1],
+                [30, 2, None, None, "label", "reply", 3],
+                [31, 1, None, None, "label", "reply", 1],
+            ],
+            FRAGMENT: [[40, "title", None, 5, "body"]],
+            "json_chapter": [_chapter(4, "chapter", 1)],
+            "json_chapter_map": [[100, 4]],
+            "json_chapter_map_element": [_marker(5, 100, action=4001)],
+            "json_sonnet_dialog": [[5, 1, "verse"], [6, 1, "verse"]],
+        }
+        _, lines = self._import(language, tables)
+        self.assertEqual(
+            [(r["collection_title"], r["speaker"], r["text"]) for r in lines],
+            [
+                ("Winter Seminar", "Narrator", "Library"),
+                ("Winter Seminar", "Narrator", language["body"]),
+                ("Winter Seminar", "Ada", language["reply"]),
+            ],
+        )

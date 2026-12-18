@@ -198,8 +198,8 @@ class GenerationProgressPanel(QWidget):
             )
         self.story_readiness.setAccessibleName("Audio availability by story")
         self.story_readiness.setAccessibleDescription(
-            "Story totals cover selected chapters. Use Left and Right to collapse "
-            "or expand a story and inspect its chapters."
+            "Story totals cover selected items. Use Left and Right to collapse "
+            "or expand a story."
         )
         self.story_readiness.setSelectionMode(
             QAbstractItemView.SelectionMode.NoSelection
@@ -447,6 +447,14 @@ class GenerationProgressPanel(QWidget):
         if not selections:
             return
 
+        chapters_only = all(
+            selection.is_stage for selection in selections if selection.parent_story_id
+        )
+        group_detail = (
+            "Readiness covers only the selected chapters. Expand to inspect each chapter."
+            if chapters_only
+            else "Expand to see readiness for each selected item."
+        )
         complete = 0
         for selection in selections:
             item = self._story_items[selection.selection_id]
@@ -460,20 +468,18 @@ class GenerationProgressPanel(QWidget):
                 parent,
                 len(line_ids),
                 readiness.counts(line_ids) if reported else None,
-                "Readiness covers only the selected chapters. Expand to inspect each chapter.",
+                group_detail,
             )
         heading = "Reading availability"
         if reported:
-            chapters = sum(
-                selection.parent_story_id is not None for selection in selections
-            )
+            chapters = sum(selection.is_stage for selection in selections)
             total = len(selections)
             if chapters == total:
                 unit = "chapter" if total == 1 else "chapters"
-            elif not chapters:
-                unit = "story" if total == 1 else "stories"
+            elif any(selection.is_map_content for selection in selections) or chapters:
+                unit = "selection" if total == 1 else "selections"
             else:
-                unit = "selections"
+                unit = "story" if total == 1 else "stories"
             heading = f"{complete} of {total} {unit} ready"
         self.story_readiness_label.setText(heading)
         if self.read_hint.isHidden():

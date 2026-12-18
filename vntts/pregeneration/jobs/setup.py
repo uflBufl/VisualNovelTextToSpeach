@@ -53,13 +53,17 @@ if TYPE_CHECKING:
     from vntts.reading.content.catalog import ReadingCatalog
 
 job_schema_version = 1
-story_catalog_schema_version = 16
+story_catalog_schema_version = 17
 story_catalog_minimum_bytes = 8 * 1024 * 1024
+_MAP_CONTENT_TITLES = {"note": "Map notes", "dialogue": "Map conversations"}
 # ponytail: assumes 12 text chars/sec and PCM16 mono 24 kHz; upgrade with measured
 # durations and the selected backend's output format if storage estimates matter.
 ROUGH_SPEECH_CHARACTERS_PER_SECOND = 12
 PCM16_MONO_24KHZ_BYTES_PER_SECOND = 48_000
 PathInput = str | os.PathLike[str]
+type _StoryGroup = tuple[
+    str, str, str, int, tuple[StoryIndexRecord, ...], str | None, str | None
+]
 
 
 class PregenerationSetupError(RuntimeError):
@@ -93,6 +97,20 @@ class StorySelection:
     character_names: tuple[str, ...] = ()
     parent_story_id: str | None = None
     parent_story_title: str | None = None
+
+    @property
+    def is_map_content(self) -> bool:
+        return self.parent_story_id is not None and self.selection_id.startswith(
+            f"{self.parent_story_id}:map:"
+        )
+
+    @property
+    def is_stage(self) -> bool:
+        return (
+            self.parent_story_id is not None
+            and self.selection_id != self.parent_story_id
+            and not self.is_map_content
+        )
 
 
 @dataclass(frozen=True)
@@ -1568,6 +1586,7 @@ def _story_selections(
     completion_contract = (
         raw_completion_contract if isinstance(raw_completion_contract, str) else None
     )
+    groups: list[_StoryGroup] = []
     if document.collections:
         origin = metadata.get("selection_origin")
         origin_selection_ids = (
@@ -1576,33 +1595,58 @@ def _story_selections(
             else frozenset()
         )
         records_by_collection: dict[str | None, list[StoryIndexRecord]] = {}
+        map_records: dict[tuple[str | None, str], list[StoryIndexRecord]] = {}
         for record in document.records:
-            records_by_collection.setdefault(record.collection_id, []).append(record)
-        groups = [
-            group
-            for collection in document.collections
-            for group in _collection_stage_groups(
-                collection.collection_id,
-                collection.title,
-                collection.kind,
-                collection.order,
-                tuple(records_by_collection.get(collection.collection_id, ())),
-                force_stages=any(
-                    f"{collection.collection_id}:stage:{record.chapter}"
-                    in origin_selection_ids
-                    for record in records_by_collection.get(
-                        collection.collection_id, ()
+            map_kind = getattr(record, "document", {}).get("map_content_kind")
+            if isinstance(map_kind, str) and map_kind in _MAP_CONTENT_TITLES:
+                map_records.setdefault((record.collection_id, map_kind), []).append(
+                    record
+                )
+            else:
+                records_by_collection.setdefault(record.collection_id, []).append(
+                    record
+                )
+        for collection in document.collections:
+            collection_id = collection.collection_id
+            records = tuple(records_by_collection.get(collection_id, ()))
+            supplements = [
+                (
+                    f"{collection_id}:map:{map_kind}",
+                    f"{collection.title} - {label}",
+                    collection.kind,
+                    collection.order,
+                    tuple(map_rows),
+                    collection_id,
+                    collection.title,
+                )
+                for map_kind, label in _MAP_CONTENT_TITLES.items()
+                if (map_rows := map_records.get((collection_id, map_kind)))
+            ]
+            if records:
+                groups.extend(
+                    _collection_stage_groups(
+                        collection_id,
+                        collection.title,
+                        collection.kind,
+                        collection.order,
+                        records,
+                        force_stages=bool(origin_selection_ids)
+                        and any(
+                            f"{collection_id}:stage:{record.chapter}"
+                            in origin_selection_ids
+                            for record in records
+                        ),
+                        grouped=bool(supplements),
                     )
                 )
-                if origin_selection_ids
-                else False,
-            )
-        ]
-    else:
+            groups.extend(supplements)
+    if not document.collections or metadata.get("group_uncollected_by_chapter"):
         records_by_chapter: dict[str, list[StoryIndexRecord]] = {}
         for record in document.records:
+            if document.collections and record.collection_id is not None:
+                continue
             records_by_chapter.setdefault(record.chapter, []).append(record)
-        groups = [
+        groups.extend(
             (
                 f"chapter:{chapter}",
                 f"Chapter {chapter}",
@@ -1615,7 +1659,7 @@ def _story_selections(
             for order, (chapter, records) in enumerate(
                 sorted(records_by_chapter.items())
             )
-        ]
+        )
     return tuple(
         _selection_from_records(
             selection_id,
@@ -1641,11 +1685,18 @@ def _collection_stage_groups(
     records: tuple[StoryIndexRecord, ...],
     *,
     force_stages: bool = False,
-) -> tuple[
-    tuple[str, str, str, int, tuple[StoryIndexRecord, ...], str | None, str | None],
-    ...,
-]:
+    grouped: bool = False,
+) -> tuple[_StoryGroup, ...]:
     """Split a collection only when its source story-step IDs prove stages."""
+    whole_story = (
+        collection_id,
+        title,
+        kind,
+        order,
+        records,
+        collection_id if grouped else None,
+        title if grouped else None,
+    )
     chapters = {
         chapter
         for record in records
@@ -1656,7 +1707,7 @@ def _collection_stage_groups(
     for record in records:
         chapter = getattr(record, "chapter", None)
         if not isinstance(chapter, str) or not chapter.strip():
-            return ((collection_id, title, kind, order, records, None, None),)
+            return (whole_story,)
         episode_start = getattr(record, "document", {}).get("episode_start_chapter")
         if (
             isinstance(episode_start, str)
@@ -1669,9 +1720,9 @@ def _collection_stage_groups(
         if not stage_order or stage_order[-1] != chapter:
             stage_order.append(chapter)
     if len(by_chapter) < 2 and not force_stages:
-        return ((collection_id, title, kind, order, records, None, None),)
+        return (whole_story,)
     if len(stage_order) != len(by_chapter):
-        return ((collection_id, title, kind, order, records, None, None),)
+        return (whole_story,)
     stage_label = "Episode" if kind in {"main_story", "main-story"} else "Stage"
     return tuple(
         (
@@ -1698,6 +1749,7 @@ def _is_outdated_reverse1999_index(path: Path) -> bool:
         isinstance(metadata, dict)
         and metadata.get("game") == "Reverse: 1999"
         and not metadata.get("collections")
+        and not metadata.get("map_content_version")
     )
 
 
@@ -1754,11 +1806,9 @@ def _selection_from_records(
             dict.fromkeys(
                 episode_title.strip()
                 for record in records
+                for field in ("episode_title", "map_marker_title")
                 if isinstance(
-                    episode_title := getattr(record, "document", {}).get(
-                        "episode_title"
-                    ),
-                    str,
+                    episode_title := getattr(record, "document", {}).get(field), str
                 )
                 and episode_title.strip()
             )

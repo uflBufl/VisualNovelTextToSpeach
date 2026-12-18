@@ -256,7 +256,11 @@ def story_title(selection: StorySelection, *, grouped: bool = False) -> str:
     stage = selection.title
     if selection.parent_story_title is not None:
         stage = stage.removeprefix(f"{selection.parent_story_title} - ")
+        if selection.selection_id == selection.parent_story_id:
+            stage = "Story"
     title = stage if grouped else selection.title
+    if selection.is_map_content:
+        return title
     known_titles = {stage.casefold(), selection.title.casefold()}
     episodes = []
     for episode in selection.episode_titles:

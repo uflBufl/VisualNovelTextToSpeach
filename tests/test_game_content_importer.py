@@ -759,7 +759,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                 path.write_bytes(b"x")
             importer = Reverse1999GameImporter(output_root=root)
             saved = {
-                "version": 3,
+                "version": 4,
                 "source_audio_completeness_policy": SOURCE_AUDIO_COMPLETENESS_POLICY,
                 "story_index": importer._file_signature(story),
                 "inputs": {
@@ -768,7 +768,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
             }
             self.assertFalse(importer._saved_story_inputs_changed(story, saved))
             for outdated in (
-                saved | {"version": 2},
+                saved | {"version": 3},
                 saved | {"source_audio_completeness_policy": "old-policy"},
             ):
                 self.assertTrue(importer._saved_story_inputs_changed(story, outdated))
@@ -1474,6 +1474,9 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                 run.assert_not_called()
 
     def test_narrator_upgrade_reuses_previously_imported_custom_installation(self):
+        self.enterContext(
+            patch("vntts.map_content._load_tables", return_value=({}, {}))
+        )
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             streaming_assets = root / "custom-drive" / "game" / "StreamingAssets"
@@ -1551,7 +1554,51 @@ class Reverse1999GameImporterTest(unittest.TestCase):
             with patch.object(restarted, "_run", side_effect=reimport):
                 self.assertIn("Centurion", restarted.narrator_characters())
 
+    def test_automatic_import_uses_same_split_roots_for_extractor_and_map(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        resources = root / "story"
+        configs = root / "data" / "configs"
+        audio = root / "sounds" / "en"
+        (resources / "bundles").mkdir(parents=True)
+        (configs / "language").mkdir(parents=True)
+        (configs / "datacfg_1.dat").touch()
+        (configs / "language/json_language_en.json.dat").touch()
+        audio.mkdir(parents=True)
+        (audio / "hero.bnk").touch()
+        importer = Reverse1999GameImporter(output_root=root / "import")
+
+        def finish(arguments, cancel):
+            for flag, path in (
+                ("--resource-root", resources),
+                ("--config-directory", configs),
+                ("--game-audio-directory", audio),
+            ):
+                self.assertEqual(arguments[arguments.index(flag) + 1], str(path))
+            write_content(importer.output_root / "reverse1999")
+
+        with (
+            patch.object(
+                importer_module, "find_game_resource_root", return_value=resources
+            ),
+            patch.object(
+                importer_module, "find_game_config_directory", return_value=configs
+            ),
+            patch.object(
+                importer_module, "find_game_audio_directory", return_value=audio
+            ),
+            patch.object(importer, "_run", side_effect=finish),
+            patch("vntts.map_content._load_tables", return_value=({}, {})) as load,
+        ):
+            content = importer.import_installed()
+        load.assert_called_once_with(configs)
+        self.assertEqual(importer._previous_installation(), (resources, configs, audio))
+        metadata = load_story_index_document(content.story_index).metadata
+        self.assertEqual(metadata["map_content_version"], 1)
+
     def test_explicit_and_automatic_imports_remember_validated_roots(self):
+        self.enterContext(
+            patch("vntts.map_content._load_tables", return_value=({}, {}))
+        )
         for explicit in (False, True):
             with self.subTest(explicit=explicit), TemporaryDirectory() as directory:
                 root = Path(directory).resolve()

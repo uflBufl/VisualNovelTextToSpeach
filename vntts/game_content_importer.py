@@ -24,11 +24,17 @@ from typing import TYPE_CHECKING, Protocol, TypeAlias
 
 from durable_file import atomic_write_json
 from r1999extractor import STORY_TEXT_POLICY, index_checksums
+from r1999extractor.reverse1999_config import (
+    Reverse1999ConfigError,
+    find_game_config_directory,
+)
+from r1999extractor.reverse1999_voice_import import find_game_audio_directory
 from r1999extractor.source_audio_policy import (
     SOURCE_AUDIO_COMPLETENESS_POLICY,
     apply_main_story_source_audio_policy,
     has_full_main_story_source_audio,
 )
+from r1999extractor.story_index import find_game_resource_root
 from vntts_artifacts.story_index import (
     StoryIndexDocument,
     StoryIndexError,
@@ -60,6 +66,7 @@ from vntts.document_identity import (
 )
 from vntts.game_audio_decoder import Cancellation, ProgressCallback, ensure_game_decoder
 from vntts.json_types import decode_json
+from vntts.map_content import include_map_content
 from vntts.path_safety import (
     contained_regular_file,
     open_regular_text,
@@ -369,6 +376,14 @@ class Reverse1999GameImporter:
                 if installation_root is not None
                 else self._previous_installation()
             )
+            if roots is None and self._configured_command is None:
+                # The extractor can discover the story, config and audio in
+                # separate resource trees. Share its choices with the map pass.
+                resources = find_game_resource_root()
+                configs = find_game_config_directory()
+                audio = find_game_audio_directory()
+                if resources and configs and audio:
+                    roots = resources, configs, audio
             if roots is not None:
                 resource_root, config_directory, audio_directory = roots
                 arguments.extend(("--resource-root", str(resource_root)))
@@ -386,7 +401,7 @@ class Reverse1999GameImporter:
                     reason="no usable saved source; auto-discovery required",
                 )
         story_index, result = self._replace_story_catalog(
-            arguments, cancel_event, progress
+            arguments, cancel_event, progress, roots=roots
         )
         if roots is None:
             roots = self._previous_installation()
@@ -401,6 +416,8 @@ class Reverse1999GameImporter:
         arguments: Sequence[str],
         cancel_event: Cancellation | None,
         progress: Callable[[SourceAudioProgress], None] | None = None,
+        *,
+        roots: InstallationRoots | None = None,
     ) -> tuple[Path, GameContent]:
         """Run the extractor as one rollback-safe story-catalog replacement."""
         story_index = self.output_root / "reverse1999" / "story-index.jsonl"
@@ -437,6 +454,21 @@ class Reverse1999GameImporter:
                 raise GameContentImportError(
                     "The game importer finished without producing story content."
                 )
+            roots = roots or self._previous_installation()
+            if roots is not None:
+                with self._stage("map-content"):
+                    try:
+                        include_map_content(story_index, roots[1])
+                    except (
+                        Reverse1999ConfigError,
+                        OSError,
+                        ValueError,
+                        KeyError,
+                        TypeError,
+                    ) as error:
+                        raise GameContentImportError(
+                            f"Unable to import map text: {error}"
+                        ) from error
             self._index_reference_durations(story_index.parent, cancel_event, progress)
             catalog_progress(0, 0)
             with self._stage("story-catalog-validation"):
@@ -519,6 +551,12 @@ class Reverse1999GameImporter:
             roots = self._previous_installation()
             if roots is None:
                 return False
+            if (
+                metadata.get("game") == "Reverse: 1999"
+                and metadata.get("source_kind_counts")
+                and not metadata.get("map_content_version")
+            ):
+                return True
             try:
                 paths = self._story_input_paths(story_index, roots)
                 changed = any(
@@ -545,7 +583,7 @@ class Reverse1999GameImporter:
             inputs = saved.get("inputs")
             if (
                 type(saved.get("version")) is not int
-                or saved.get("version") != 3
+                or saved.get("version") != 4
                 or saved.get("source_audio_completeness_policy")
                 != SOURCE_AUDIO_COMPLETENESS_POLICY
                 or not isinstance(inputs, dict)
@@ -607,7 +645,7 @@ class Reverse1999GameImporter:
             atomic_write_json(
                 story_index.parent / "source-inputs.json",
                 {
-                    "version": 3,
+                    "version": 4,
                     "source_audio_completeness_policy": SOURCE_AUDIO_COMPLETENESS_POLICY,
                     "story_index": self._file_signature(story_index),
                     "inputs": inputs,

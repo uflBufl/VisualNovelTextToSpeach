@@ -37,6 +37,9 @@ from vntts.pregeneration.ui.selection import (
 )
 from vntts.theme import set_style_flag
 
+_IS_STAGE_ROLE = Qt.ItemDataRole.UserRole + 7
+_STORY_CHECK_HINT = "Check a story to select its contents, or check individual items."
+
 
 class StorySelectionPanel(WrappingPanel):
     selectionChanged = Signal()
@@ -216,10 +219,9 @@ class StorySelectionPanel(WrappingPanel):
         )
         self.stories.setIndentation(18)
         self.stories.setAlternatingRowColors(True)
-        self.stories.setAccessibleName("Stories, stages, and chapters")
+        self.stories.setAccessibleName("Stories and their contents")
         self.stories.setAccessibleDescription(
-            "Check a story to select all its episodes, or check individual episodes. "
-            "Space toggles the focused checkbox."
+            f"{_STORY_CHECK_HINT} Space toggles the focused checkbox."
         )
         self.stories.update_minimum_height()
         self.stories.itemChanged.connect(self._story_item_changed)
@@ -279,7 +281,7 @@ class StorySelectionPanel(WrappingPanel):
         story_filters.addWidget(self.status_filter)
         self.expand_stories_button = QPushButton("Expand all")
         set_action_icon(self.expand_stories_button, "expand")
-        self.expand_stories_button.setToolTip("Show every story and stage")
+        self.expand_stories_button.setToolTip("Show every story and its contents")
         self.expand_stories_button.clicked.connect(self._toggle_story_expansion)
         story_filters.addWidget(self.expand_stories_button)
         self.filter_status = QLabel()
@@ -501,12 +503,13 @@ class StorySelectionPanel(WrappingPanel):
                         )
                         story_parent.setToolTip(
                             0,
-                            "Check to select all episodes, including those hidden by filters.",
+                            "Check to select all items in this story, including those hidden by filters.",
                         )
                         story_parents[parent_key] = story_parent
                     parent = story_parent
                 item = QTreeWidgetItem()
-                item.setText(0, story_title(selection, grouped=True))
+                grouped_title = story_title(selection, grouped=True)
+                item.setText(0, grouped_title)
                 item.setData(0, Qt.ItemDataRole.UserRole, selection.selection_id)
                 item.setData(
                     0,
@@ -514,6 +517,7 @@ class StorySelectionPanel(WrappingPanel):
                     " ".join(
                         (
                             selection.title,
+                            grouped_title,
                             *selection.character_names,
                             *selection.playback_speakers,
                             *selection.episode_titles,
@@ -521,6 +525,7 @@ class StorySelectionPanel(WrappingPanel):
                     ).casefold(),
                 )
                 item.setData(0, Qt.ItemDataRole.UserRole + 3, selection.kind)
+                item.setData(0, _IS_STAGE_ROLE, selection.is_stage)
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                 item.setCheckState(
                     0,
@@ -581,7 +586,7 @@ class StorySelectionPanel(WrappingPanel):
             )
             with QSignalBlocker(self.stories):
                 for child in self.stories.story_descendants(item):
-                    # Only an explicit whole-story check includes filtered episodes.
+                    # Only an explicit whole-story check includes hidden items.
                     if item.parent() is not None or not child.isHidden():
                         child.setCheckState(0, state)
         self.selectionChanged.emit()
@@ -632,7 +637,7 @@ class StorySelectionPanel(WrappingPanel):
         self.expand_stories_button.setText("Collapse all" if expanded else "Expand all")
         set_action_icon(self.expand_stories_button, "shrink" if expanded else "expand")
         self.expand_stories_button.setToolTip(
-            "Show only story types" if expanded else "Show every story and stage"
+            "Show only story types" if expanded else "Show every story and its contents"
         )
 
     def _toggle_story_expansion(self) -> None:
@@ -674,7 +679,7 @@ class StorySelectionPanel(WrappingPanel):
         if filter_key != self._story_filter_key:
             self._filtered_story_group_expansion.clear()
             self._story_filter_key = filter_key
-        shown = selected = hidden_selected = selected_episodes = 0
+        shown = selected = hidden_selected = selected_episodes = selected_nested = 0
         episode_count = 0
 
         def update_group(
@@ -735,7 +740,8 @@ class StorySelectionPanel(WrappingPanel):
                 selected += checked
                 parent = item.parent()
                 if checked and parent is not None and parent.parent() is not None:
-                    selected_episodes += 1
+                    selected_nested += 1
+                    selected_episodes += bool(item.data(0, _IS_STAGE_ROLE))
                 hidden_selected += checked and not visible
             for kind, group in self._story_groups.items():
                 for row in range(group.childCount()):
@@ -743,14 +749,22 @@ class StorySelectionPanel(WrappingPanel):
                     assert child is not None
                     parent_id = child.data(0, Qt.ItemDataRole.UserRole + 6)
                     if isinstance(parent_id, str):
-                        checked_episodes = update_group(
-                            child,
-                            self.stories.story_descendants(child),
-                            f"story:{kind}:{parent_id}",
-                            "episodes",
+                        leaves = self.stories.story_descendants(child)
+                        episodes_only = all(
+                            leaf.data(0, _IS_STAGE_ROLE) for leaf in leaves
                         )
-                        if checked_episodes and checked_episodes == selected:
-                            episode_count = child.childCount()
+                        checked_items = update_group(
+                            child,
+                            leaves,
+                            f"story:{kind}:{parent_id}",
+                            "episodes" if episodes_only else "items",
+                        )
+                        if (
+                            episodes_only
+                            and checked_items
+                            and checked_items == selected
+                        ):
+                            episode_count = len(leaves)
                 update_group(
                     group,
                     self.stories.story_descendants(group),
@@ -773,11 +787,12 @@ class StorySelectionPanel(WrappingPanel):
         self.no_matching_stories.setVisible(no_matches)
         self.clear_filters.setVisible(no_matches and not loading)
         if not selected:
-            summary = "Check a story to select all its episodes, or check individual episodes."
+            summary = _STORY_CHECK_HINT
         elif episode_count > 1:
             summary = f"{selected} of {episode_count} episodes selected"
-        elif selected_episodes:
-            summary = f"{selected} {'episodes' if selected_episodes == selected else 'items'} selected"
+        elif selected_nested:
+            unit = "episode" if selected_episodes == selected else "item"
+            summary = f"{selected} {unit if selected == 1 else unit + 's'} selected"
         else:
             summary = f"{selected} selected"
         self.filter_status.setText(
@@ -785,7 +800,7 @@ class StorySelectionPanel(WrappingPanel):
         )
         if selected_episodes and selected_episodes == selected:
             hidden_unit = "episode is" if hidden_selected == 1 else "episodes are"
-        elif selected_episodes:
+        elif selected_nested:
             hidden_unit = "item is" if hidden_selected == 1 else "items are"
         else:
             hidden_unit = "story is" if hidden_selected == 1 else "stories are"
@@ -813,7 +828,9 @@ def _story_type_order(kind: str) -> int:
         "chapter": 0,
         "anecdote": 1,
         "character_story": 2,
-    }.get(kind.replace("-", "_"), 3)
+        "event": 3,
+        "exploration": 4,
+    }.get(kind.replace("-", "_"), 5)
 
 
 def _story_type_label(kind: str) -> str:
@@ -822,4 +839,6 @@ def _story_type_label(kind: str) -> str:
         "chapter": "Chapters",
         "anecdote": "Anecdotes",
         "character_story": "Character stories",
+        "event": "Events",
+        "exploration": "Exploration",
     }.get(kind.replace("-", "_"), "Other stories")
