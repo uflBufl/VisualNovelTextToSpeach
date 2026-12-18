@@ -7411,7 +7411,7 @@ class TrayApplicationTest(unittest.TestCase):
             delete_dialog(dialog)
 
     def test_settings_defer_model_cards_until_needed_and_preserve_consent(self):
-        from vntts.model_download_ui import ModelCatalogPanel
+        from vntts.speech.ui.catalog import ModelCatalogPanel
 
         dialog = SettingsDialog(AppSettings(xtts_terms_accepted=True))
         self.addCleanup(delete_dialog, dialog)

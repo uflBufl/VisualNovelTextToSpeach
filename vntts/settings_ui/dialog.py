@@ -38,7 +38,7 @@ from vntts.data_folder_ui import DataFolderPanel
 from vntts.game_pack import game_pack_component_paths
 from vntts.hotkey_ui import HotkeyRecorder, hotkey_recording_errors
 from vntts.inline_notice import NoticeFrame
-from vntts.model_download_ui import ModelCatalogPanel, ModelSetup
+from vntts.model_download_ui import ModelSetup
 from vntts.model_picker_ui import InstalledModelPicker
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.ui.language import OcrLanguagePicker
@@ -66,6 +66,7 @@ from vntts.settings_ui.models import SpeechModels
 from vntts.settings_ui.navigation import SettingsNavigation
 from vntts.settings_ui.validation import settings_errors
 from vntts.speech.presentation import reading_policy_label
+from vntts.speech.ui.catalog import ModelCatalogPanel
 from vntts.theme import add_section_heading, heading_label
 from vntts.ui_text import add_composite_form_row as _add_composite_form_row
 from vntts.ui_text import make_text_copyable

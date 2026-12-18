@@ -23,7 +23,7 @@ from tests.qt_task_fixtures import (  # noqa: E402
     flush_deferred_deletes,
 )
 from tests.story_fixtures import write_story_index  # noqa: E402
-from vntts.model_download_ui import ModelSetup, ReadingModelDialog  # noqa: E402
+from vntts.model_download_ui import ModelSetup  # noqa: E402
 from vntts.model_picker_ui import InstalledModelPicker, ModelPickerRow  # noqa: E402
 from vntts.ocr.regions import DialogRegion  # noqa: E402
 from vntts.onboarding_ui import OnboardingWizard  # noqa: E402
@@ -35,6 +35,7 @@ from vntts.pregeneration.jobs.setup import (  # noqa: E402
 from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog  # noqa: E402
 from vntts.reading.areas import ReadingAreas  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
+from vntts.speech.ui.catalog import ReadingModelDialog  # noqa: E402
 from vntts.voice_library import VoiceLibrary  # noqa: E402
 
 

@@ -34,10 +34,8 @@ from vntts.model_download_ui import (  # noqa: E402
     POCKET_CLONING,
     POCKET_CLONING_CHOICES,
     QWEN_BACKEND,
-    ModelCatalogPanel,
     ModelDownloadPanel,
     ModelSetup,
-    ReadingModelDialog,
 )
 from vntts.pocket_setup_ui import PocketSetupControl  # noqa: E402
 from vntts.release_backends import (  # noqa: E402
@@ -55,6 +53,7 @@ from vntts.speech.catalog import (  # noqa: E402
     SpeechModelThroughput,
 )
 from vntts.speech.errors import TTSConfigurationError  # noqa: E402
+from vntts.speech.ui.catalog import ModelCatalogPanel, ReadingModelDialog  # noqa: E402
 from vntts.ui_text import make_text_copyable  # noqa: E402
 
 
@@ -1542,6 +1541,32 @@ class ModelDownloadUITest(unittest.TestCase):
         requested.assert_called_once_with()
         self.assertIsNone(setup._catalog_dialog)
 
+    def test_standalone_catalog_reuses_open_window_and_closes_on_shutdown(self):
+        setup = self.make_setup()
+        with patch("vntts.speech.catalog.speech_catalog_entries", return_value={}):
+            setup.open_catalog()
+            first = setup._catalog_dialog
+            self.assertTrue(first.isVisible())
+            self.assertIs(first.findChild(ModelCatalogPanel).setup, setup)
+            setup.open_catalog()
+            self.assertIs(setup._catalog_dialog, first)
+
+            closed = destruction_threads(first)
+            first.close()
+            self.assertIsNone(setup._catalog_dialog)
+            setup.open_catalog()
+            second = setup._catalog_dialog
+            flush_deferred_deletes()
+            self.assertEqual(closed, [get_ident()])
+            self.assertIs(setup._catalog_dialog, second)
+            self.assertTrue(second.isVisible())
+
+            closed = destruction_threads(second)
+            setup.shutdown()
+            flush_deferred_deletes()
+            self.assertIsNone(setup._catalog_dialog)
+            self.assertEqual(closed, [get_ident()])
+
     def test_catalogue_cards_reflow_without_losing_options_or_details(self):
         setup = self.make_setup()
         owner = self.make_owner()
@@ -1940,7 +1965,7 @@ class ModelDownloadUITest(unittest.TestCase):
             ),
             patch("vntts.speech.catalog.moss_cpp_requested", return_value=False),
             patch(
-                "vntts.model_download_ui.psutil.virtual_memory",
+                "vntts.speech.ui.catalog.psutil.virtual_memory",
                 return_value=SimpleNamespace(total=8 * 1024**3),
             ),
             patch.object(setup, "is_ready_for_use", return_value=False),
