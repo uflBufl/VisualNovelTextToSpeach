@@ -34,7 +34,6 @@ from vntts.model_download_ui import (  # noqa: E402
     POCKET_CLONING,
     POCKET_CLONING_CHOICES,
     QWEN_BACKEND,
-    ModelDownloadPanel,
     ModelSetup,
 )
 from vntts.pocket_setup_ui import PocketSetupControl  # noqa: E402
@@ -54,6 +53,7 @@ from vntts.speech.catalog import (  # noqa: E402
 )
 from vntts.speech.errors import TTSConfigurationError  # noqa: E402
 from vntts.speech.ui.catalog import ModelCatalogPanel, ReadingModelDialog  # noqa: E402
+from vntts.speech.ui.download import ModelDownloadPanel  # noqa: E402
 from vntts.ui_text import make_text_copyable  # noqa: E402
 
 

@@ -22,11 +22,11 @@ from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from vntts.huggingface_assets import AssetProgress  # noqa: E402
 from vntts.model_download_ui import (  # noqa: E402
     POCKET_CLONING,
-    ModelDownloadPanel,
     ModelSetup,
 )
 from vntts.pocket_setup_ui import HubSignInPanel  # noqa: E402
 from vntts.speech.errors import TTSConfigurationError  # noqa: E402
+from vntts.speech.ui.download import ModelDownloadPanel  # noqa: E402
 
 
 class PocketCloningPanelTest(unittest.TestCase):

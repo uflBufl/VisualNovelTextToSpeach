@@ -2,9 +2,10 @@
 
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import (
     SIGNAL,
@@ -15,17 +16,11 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
     QDialog,
-    QDialogButtonBox,
-    QFormLayout,
-    QHBoxLayout,
     QLabel,
     QLayout,
-    QProgressBar,
     QPushButton,
-    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -87,6 +82,15 @@ from vntts.speech.backends.qwen.model import (
 )
 from vntts.speech.errors import TTSConfigurationError
 from vntts.speech.runtime.preparation import check_runtime_cancelled
+from vntts.speech.ui.progress import (
+    ModelDownloadState,
+    ModelKind,
+    ModelOperation,
+    PreparationSnapshot,
+)
+
+if TYPE_CHECKING:
+    from vntts.speech.ui.download import ModelDownloadDialog
 
 QWEN_BACKEND = "qwen-tts"
 POCKET_BACKEND = "pocket-tts"
@@ -148,29 +152,6 @@ class ModelCatalogState:
     issue: str
     account: HubAccountStatus
     can_change_account: bool
-
-
-@dataclass(frozen=True)
-class ModelDownloadState:
-    title: str
-    detail: str = ""
-    percent: int | None = None
-    busy: bool = False
-    action: str = ""
-    size: SnapshotSize | None = None
-    progress_caption: str = ""
-    progress_amount: str = ""
-    ready: bool = False
-
-
-def _format_bytes(value: int) -> str:
-    if value >= 1024**3:
-        return f"{value / 1024**3:.1f} GiB"
-    if value >= 1024**2:
-        return f"{value / 1024**2:.0f} MiB"
-    if value >= 1024:
-        return f"{value / 1024:.0f} KiB"
-    return f"{value} B"
 
 
 class ModelSetup(QObject):
@@ -237,14 +218,14 @@ class ModelSetup(QObject):
         self._snapshot: SnapshotSize | None = None
         self._checked = False
         self._ready = False
-        self._operation: str | None = None
+        self._operation: ModelOperation | None = None
         self._issue = ""
         self._closing = False
         self._cancel = Event()
         self._last_activity: AssetProgress | None = None
         self._activity_owner: ModelActivity | None = None
         self._dismissed_owners: dict[str, ModelActivity | None] = {}
-        self._dialog: QDialog | None = None
+        self._dialog: ModelDownloadDialog | None = None
         self._cloning_panel: PocketCloningPanel | None = None
         self._temporary_dialog = False
         self._hub_sign_in_dialog: QDialog | None = None
@@ -868,30 +849,24 @@ class ModelSetup(QObject):
             self._ready = self._checked = False
             self._snapshot = None
         if self._dialog is None:
-            dialog = QDialog()
-            dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-            dialog.setWindowTitle(MODEL_NAMES.get(self.backend, "Models"))
-            dialog.setWindowModality(
-                Qt.WindowModality.NonModal
-                if temporary
-                else Qt.WindowModality.ApplicationModal
-            )
-            dialog.setMinimumWidth(440)
-            layout = QVBoxLayout(dialog)
-            layout.addWidget(ModelDownloadPanel(self, dialog))
+            from vntts.speech.ui.download import ModelDownloadDialog
+
+            dialog = ModelDownloadDialog(self, temporary=temporary)
             self._dialog = dialog
             self._temporary_dialog = temporary
             dialog.finished.connect(self._dialog_closed)
-        elif not temporary:
-            if self._temporary_dialog:
-                self._dialog.hide()
-                self._dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
+            cloning = dialog.panel.cloning
+            cloning.runner.activeChanged.connect(self._cloning_active_changed)
+            cloning.settled.connect(self._cloning_settled)
+        elif not temporary and self._temporary_dialog:
+            self._dialog.promote()
             self._temporary_dialog = False
         if not temporary:
             self.check()
-        self._dialog.setWindowTitle(MODEL_NAMES.get(self.backend, "Models"))
-        self._dialog.show()
-        self._dialog.raise_()
+        self._dialog.present(MODEL_NAMES.get(self.backend, "Models"))
+
+    def is_cloning(self, panel: PocketCloningPanel) -> bool:
+        return self._cloning_panel is panel
 
     def _dialog_closed(self) -> None:
         self._download_requested = False
@@ -932,11 +907,9 @@ class ModelSetup(QObject):
             if self._ready:
                 self._complete_pending()
             elif self._dialog is not None and self._cloning_panel is None:
-                panel = self._dialog.findChild(ModelDownloadPanel)
-                if panel is not None:
-                    self._cloning_panel = panel.cloning
-                    self._cloning_panel.model_name = POCKET_CLONING_MODELS[self.backend]
-                    self._cloning_panel.start()
+                self._cloning_panel = self._dialog.panel.cloning
+                self._cloning_panel.model_name = POCKET_CLONING_MODELS[self.backend]
+                self._cloning_panel.start()
             return
         if self._operation == "download":
             self.cancel_download()
@@ -1327,351 +1300,48 @@ class ModelSetup(QObject):
         ):
             self._reset_configured_model()
 
-    def state(self) -> ModelDownloadState:
+    def _model_kind(self) -> ModelKind:
         if not self.models and not self._supports_backend(self.backend):
-            return ModelDownloadState(
-                "No speech models are included in this application package."
-            )
-        if self.backend in POCKET_MODELS and self._repair_reason and not self._ready:
-            if self._operation == "download":
-                state = self._state()
-                state = replace(
-                    state, detail=f"{self._repair_reason}\n{state.detail}".strip()
-                )
-            else:
-                state = ModelDownloadState(
-                    "Pocket TTS runtime needs repair",
-                    f"{self._repair_reason}\n{self._issue}".strip(),
-                    action="Retry repair" if self._issue else "Repair Pocket TTS",
-                )
-        else:
-            state = self._state()
-        state = replace(state, size=self._snapshot)
-        if self._ready and self._pending is not None:
-            state = replace(state, action="Use model")
-        if self._notice:
-            state = replace(state, detail=f"{state.detail}\n{self._notice}".strip())
-        return state
-
-    def _state(self) -> ModelDownloadState:
-        if self._operation == "remove":
-            return ModelDownloadState("Removing model files", busy=True)
+            return "unavailable"
+        if self.backend in POCKET_MODELS:
+            return "pocket"
         if self.backend in POCKET_CLONING_MODELS:
-            return ModelDownloadState(
-                "Voice cloning is ready"
-                if self._ready
-                else "Clone voices from a reference recording",
-                ""
-                if self._ready
-                else "Requires access to the original Pocket model on Hugging Face.",
-                action="" if self._ready else "Prepare voice cloning",
-            )
-        activity = get_model_activity(self.backend)
-        if self._operation == "download" and self._cancel.is_set():
-            return ModelDownloadState(
-                "Stopping runtime repair"
-                if self._repair_reason
-                else "Stopping download",
-                busy=True,
-            )
-        if activity is not None:
-            state = self._activity_state(activity)
-            if self._operation == "download":
-                return replace(
-                    state,
-                    title="Downloading model files"
-                    if activity.phase == "resolving"
-                    else state.title,
-                    action="Cancel repair"
-                    if self._repair_reason
-                    else "Cancel download",
-                )
-            return state
-        if self._operation == "download":
-            return ModelDownloadState(
-                "Preparing Pocket TTS runtime"
-                if self._repair_reason
-                else "Preparing download",
-                busy=True,
-                action="Cancel repair" if self._repair_reason else "Cancel download",
-            )
-        if self._operation == "check":
-            return ModelDownloadState("Checking model files", busy=True)
-        size = self._snapshot
-        if self._ready:
-            return ModelDownloadState(
-                "Ready to use",
-                action="Repair Pocket TTS" if self.backend in POCKET_MODELS else "",
-                ready=True,
-            )
-        remaining = size.remaining_bytes if size is not None else None
-        caption = f"{_format_bytes(remaining)} to download" if remaining else ""
-        detail = ""
-        if self.backend in POCKET_MODELS and caption:
-            detail = "Model files only. The runtime may need a separate download."
-        if self._issue:
-            detail = f"{detail}\n{self._issue}".strip()
-        if not self._checked:
-            return ModelDownloadState(
-                "Model files", detail, action="Check size", progress_caption=caption
-            )
-        if self.backend == MOSS_BACKEND and not moss_cpp_requested(
-            self._legacy_model_names.get(self.backend)
-        ):
-            return ModelDownloadState(
-                "MOSS-TTS setup required",
-                detail,
-                action="Download model",
-                progress_caption=caption,
-            )
+            return "cloning"
         if self.backend == MOSS_BACKEND:
-            detail = f"{detail}\nMissing or damaged files will be downloaded.".strip()
-            if size is None or size.remaining_bytes is None:
-                detail += " Download size is unavailable."
+            return (
+                "openmoss"
+                if moss_cpp_requested(self._legacy_model_names.get(self.backend))
+                else "moss"
+            )
+        return "standard"
+
+    def state(self) -> ModelDownloadState:
+        kind = self._model_kind()
+        activity = get_model_activity(self.backend)
+        runtime_issue = ""
+        if (
+            kind == "openmoss"
+            and self._checked
+            and not self._ready
+            and not self._operation
+            and activity is None
+        ):
             try:
                 moss_cpp_paths(self._legacy_model_names.get(self.backend))
             except (OSError, TTSConfigurationError) as error:
-                detail = f"{detail}\n{error}".strip()
-            return ModelDownloadState(
-                "OpenMOSS setup required",
-                detail,
-                action="Prepare OpenMOSS",
-                progress_caption=caption,
-            )
-        if (
-            size is not None
-            and size.total_files
-            and size.cached_files == size.total_files
-        ):
-            return ModelDownloadState(
-                "Speech runtime required", detail, action="Prepare runtime"
-            )
-        action = (
-            "Download model"
-            if size and size.remaining_bytes is not None
-            else "Download without size estimate"
-        )
-        return ModelDownloadState(
-            "Model download required", detail, action=action, progress_caption=caption
-        )
+                runtime_issue = str(error)
 
-    @staticmethod
-    def _activity_state(activity: AssetProgress) -> ModelDownloadState:
-        if activity.phase == "loading":
-            return ModelDownloadState("Loading model into memory", busy=True)
-        if activity.phase == "verifying":
-            return ModelDownloadState("Verifying downloaded files", busy=True)
-        if activity.phase not in {"downloading", "runtime"}:
-            return ModelDownloadState("Checking model files", busy=True)
-        title = (
-            "Preparing speech runtime"
-            if activity.phase == "runtime"
-            else "Downloading model files"
-        )
-        detail = activity.asset if activity.phase == "runtime" else ""
-        if activity.model_bytes is not None:
-            done, total = activity.model_bytes
-            return ModelDownloadState(
-                title,
-                detail,
-                percent=round(done * 100 / total),
-                busy=True,
-                progress_amount=f"{_format_bytes(done)} / {_format_bytes(total)}",
-                progress_caption=f"{_format_bytes(total - done)} left",
-            )
-        if activity.percent is not None:
-            return ModelDownloadState(title, detail, activity.percent, True)
-        if activity.completed_bytes is not None and activity.total_bytes:
-            done, total = activity.completed_bytes, activity.total_bytes
-            remaining = max(0, total - done)
-            return ModelDownloadState(
-                title,
-                detail,
-                percent=min(100, round(done * 100 / total)),
-                busy=True,
-                progress_amount=f"File: {_format_bytes(done)} / {_format_bytes(total)}",
-                progress_caption=f"{_format_bytes(remaining)} left",
-            )
-        files = ""
-        if activity.completed_files is not None and activity.total_files:
-            files = f"{activity.completed_files} / {activity.total_files} files"
-        return ModelDownloadState(
-            title,
-            detail,
-            busy=True,
-            progress_amount=(
-                f"{_format_bytes(activity.completed_bytes)} transferred"
-                if activity.completed_bytes is not None
-                else ""
-            ),
-            progress_caption=files,
-        )
-
-
-class ModelDownloadPanel(QWidget):
-    def __init__(self, setup: ModelSetup, parent: QDialog) -> None:
-        super().__init__(parent)
-        self.setup = setup
-        self._previous: ModelDownloadState | None = None
-        self.phase_label = QLabel(wordWrap=True)
-        font = self.phase_label.font()
-        font.setBold(True)
-        self.phase_label.setFont(font)
-        self.phase_label.setTextFormat(Qt.TextFormat.PlainText)
-        self.phase_label.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-        )
-        self.detail = QLabel(wordWrap=True)
-        self.detail.setTextFormat(Qt.TextFormat.PlainText)
-        self.detail.setMinimumWidth(0)
-        self.detail.setSizePolicy(
-            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum
-        )
-        self.progress = QProgressBar()
-        self.progress.setAccessibleName("Model download progress")
-        self.progress_caption = QLabel(wordWrap=True)
-        self.progress_caption.setTextFormat(Qt.TextFormat.PlainText)
-        self.progress_amount = QLabel(wordWrap=True)
-        self.progress_amount.setTextFormat(Qt.TextFormat.PlainText)
-        self.progress_labels = QWidget()
-        labels = QHBoxLayout(self.progress_labels)
-        labels.setContentsMargins(0, 0, 0, 0)
-        labels.addWidget(self.progress_amount, 1)
-        labels.addWidget(self.progress_caption, 1)
-        self.transfer_fields = QWidget()
-        self.transfer_form = QFormLayout(self.transfer_fields)
-        self.transfer_form.setContentsMargins(0, 0, 0, 0)
-        self.transfer_form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
-        self.transfer_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        self.transfer_form.setHorizontalSpacing(16)
-        self.transfer_form.setVerticalSpacing(4)
-        self.total_size = QLabel()
-        self.cached_size = QLabel()
-        self.cached_size_label = QLabel("On disk")
-        self.transfer_form.addRow("Model size", self.total_size)
-        self.transfer_form.addRow(self.cached_size_label, self.cached_size)
-        for value in (self.total_size, self.cached_size):
-            caption = self.transfer_form.labelForField(value)
-            assert isinstance(caption, QLabel)
-            caption.setForegroundRole(QPalette.ColorRole.PlaceholderText)
-        self.cloning = PocketCloningPanel(self, status=self.phase_label)
-        self.cloning.progressChanged.connect(self.refresh)
-        self.cloning.runner.activeChanged.connect(setup._cloning_active_changed)
-        self.cloning.settled.connect(setup._cloning_settled)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        buttons.rejected.connect(parent.close)
-        self.close_button = buttons.button(QDialogButtonBox.StandardButton.Close)
-        self.close_button.setAutoDefault(False)
-        self.button = buttons.addButton("", QDialogButtonBox.ButtonRole.ActionRole)
-        self.button.setAutoDefault(False)
-        self.button.clicked.connect(
-            lambda: parent.close() if setup._operation == "download" else setup.action()
-        )
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
-        layout.addWidget(self.phase_label)
-        layout.addWidget(self.progress)
-        layout.addWidget(self.progress_labels)
-        layout.addWidget(self.transfer_fields)
-        layout.addWidget(self.detail)
-        layout.addWidget(self.cloning)
-        layout.addWidget(buttons)
-        self.setup.changed.connect(self.refresh)
-        self.refresh()
-
-    def refresh(self) -> None:
-        showing_cloning = self.setup._cloning_panel is self.cloning
-        self.cloning.setVisible(showing_cloning)
-        self.close_button.setText(
-            "Cancel" if showing_cloning and self.cloning.active else "Close"
-        )
-        if showing_cloning:
-            self.detail.hide()
-            activity = self.cloning.activity
-            state = (
-                self.setup._activity_state(activity)
-                if activity is not None
-                and activity.phase not in {"ready", "authorization"}
-                else ModelDownloadState("")
-            )
-            if activity is not None:
-                self.phase_label.setText(
-                    state.title if activity.phase == "downloading" else activity.asset
-                )
-            self._refresh_progress(state)
-            self.transfer_fields.hide()
-            self.button.hide()
-            self._previous = None
-        else:
-            state = self.setup.state()
-            if state == self._previous:
-                return
-            self._previous = state
-            self.close_button.setVisible(
-                self.setup._operation != "download" or not state.action
-            )
-            self.phase_label.setText(state.title)
-            self.detail.setText(state.detail)
-            self.detail.setVisible(bool(state.detail))
-            self._refresh_progress(state)
-            self._refresh_transfer_fields(state)
-            self.button.setText(state.action)
-            self.button.setVisible(bool(state.action))
-            self.button.setDefault(bool(state.action) and not state.busy)
-        self.updateGeometry()
-        # Word-wrapped status changes can increase the dialog's required height.
-        window = self.window()
-        window_layout = window.layout()
-        if window.isVisible() and window_layout is not None:
-            window_layout.activate()
-            required = window_layout.totalHeightForWidth(window.width())
-            if required > window.height():
-                window.resize(window.width(), required)
-
-    def _refresh_progress(self, state: ModelDownloadState) -> None:
-        self.progress_caption.setText(state.progress_caption)
-        self.progress_caption.setAlignment(
-            (Qt.AlignmentFlag.AlignRight if state.busy else Qt.AlignmentFlag.AlignLeft)
-            | Qt.AlignmentFlag.AlignVCenter
-        )
-        self.progress_caption.setVisible(bool(state.progress_caption))
-        self.progress_amount.setText(state.progress_amount)
-        self.progress_amount.setVisible(bool(state.progress_amount))
-        self.progress_labels.setVisible(
-            bool(state.progress_amount or state.progress_caption)
-        )
-        self.progress.setAccessibleDescription(
-            " ".join(filter(None, (state.progress_amount, state.progress_caption)))
-        )
-        self.progress.setRange(0, 0 if state.percent is None else 100)
-        if state.percent is not None:
-            self.progress.setValue(state.percent)
-        self.progress.setTextVisible(False)
-        self.progress.setVisible(state.busy)
-
-    def _refresh_transfer_fields(self, state: ModelDownloadState) -> None:
-        if state.busy:
-            self.transfer_fields.hide()
-            return
-        size = state.size
-        total = size.total_bytes if size is not None else None
-        cached = size.cached_bytes if size is not None else None
-        if state.ready:
-            cached = cached if cached is not None else total
-            total = None
-        elif total == cached or (
-            size is not None and size.remaining_bytes == total and not cached
-        ):
-            total = None
-        fields = (
-            (self.total_size, _format_bytes(total) if total is not None else ""),
-            (
-                self.cached_size,
-                _format_bytes(cached) if cached else "",
-            ),
-        )
-        for label, value in fields:
-            label.setText(value)
-            self.transfer_form.setRowVisible(label, bool(value))
-        self.transfer_fields.setVisible(any(value for _, value in fields))
+        return PreparationSnapshot(
+            kind=kind,
+            operation=self._operation,
+            activity=activity,
+            size=self._snapshot,
+            checked=self._checked,
+            ready=self._ready,
+            pending=self._pending is not None,
+            cancelled=self._cancel.is_set(),
+            issue=self._issue,
+            notice=self._notice,
+            repair_reason=self._repair_reason,
+            runtime_issue=runtime_issue,
+        ).presentation()
