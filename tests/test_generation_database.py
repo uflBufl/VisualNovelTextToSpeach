@@ -653,6 +653,39 @@ class GenerationDatabaseTest(unittest.TestCase):
                     connection.execute("SELECT revision FROM run").fetchone(), (1,)
                 )
 
+    def test_related_snapshot_borrows_only_whole_matching_rows(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "generation-state.sqlite3"
+            original = state()
+            original["items"]["deleted"] = item("deleted")
+            database.write_state(path, original)
+            seed, expected = database.read_state_for_item_update(path)
+            source = state()
+            source["items"]["two"]["provenance"]["configured"][0] = 1
+            source["items"]["added"] = item("added")
+            source["synthesis_controls"] = {}
+            source["language"] = "fr"
+            database.write_state(path, source)
+            with patch.object(
+                database, "_decode_item", wraps=database._decode_item
+            ) as decode:
+                result = expected.read_related_snapshot(
+                    path.read_bytes(), seed["items"]
+                )
+            self.assertEqual(result, source)
+            self.assertIs(result["items"]["one"], seed["items"]["one"])
+            self.assertIs(
+                type(result["items"]["two"]["provenance"]["configured"][0]), int
+            )
+            self.assertCountEqual(
+                [call.args[0][0] for call in decode.call_args_list], ["two", "added"]
+            )
+            with closing(sqlite3.connect(path)) as connection:
+                connection.execute("UPDATE items SET attempts=4 WHERE queue_id='one'")
+                connection.commit()
+            with self.assertRaisesRegex(ValueError, "index differs"):
+                expected.read_related_snapshot(path.read_bytes(), seed["items"])
+
     def test_staged_write_verifies_exact_seed_records_and_decodes_only_changes(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "generation-state.sqlite3"

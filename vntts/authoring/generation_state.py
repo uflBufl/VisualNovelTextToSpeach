@@ -542,6 +542,8 @@ class ValidatedGenerationSeed:
 
     state: StateObject
     expected: generation_database.ExpectedItemWrite
+    queue: VoiceGenerationQueue
+    queue_sha256: str
     queue_by_id: QueueById
 
     @property
@@ -560,45 +562,53 @@ class ValidatedGenerationSeed:
             state, path.parent, queue, queue_sha256, validate_files=False
         )
         assert by_id is not None
-        return cls(state, expected, by_id)
+        return cls(state, expected, queue, queue_sha256, by_id)
+
+    def load_source(self, path: Path) -> tuple[StateObject, str]:
+        """Check the source against the same queue, borrowing only exact rows."""
+        payload = read_generation_state_payload(path)
+        try:
+            state = self.expected.read_related_snapshot(payload, self.items)
+        except ValueError as error:
+            raise BulkGenerationError(
+                f"Unable to read generation state {path}: {error}"
+            ) from error
+        with generation_database.measure_generation_phase("state-validation"):
+            _validate_state_header(state, self.queue, self.queue_sha256)
+            self._validate_related_items(path.parent, state)
+        return state, hashlib.sha256(payload).hexdigest()
 
     def validate_commit(self, path: Path, replacements: StateItems) -> StateObject:
         try:
             committed = self.expected.verify_staged(path, replacements)
         except (OSError, ValueError) as error:
             raise BulkGenerationError(str(error)) from error
-        # The database comparison binds metadata, controls and unchanged rows.
-        # Links and rules involving other rows still need a fresh check.
+        # verify_staged also bound the run metadata and synthesis controls.
         with generation_database.measure_generation_phase("state-validation"):
-            locations = RecordingPaths(path.parent)
-            for key, item in committed.items():
+            state = {**self.state, "items": self.items | committed}
+            self._validate_related_items(path.parent, state)
+            return state
+
+    def _validate_related_items(self, output: Path, state: StateObject) -> None:
+        # Only the two private snapshot readers above can share seed objects.
+        # Recording locations and cross-row rules depend on the complete tree.
+        locations = RecordingPaths(output)
+        seed_items = self.items
+        for key, item in cast(StateItems, state["items"]).items():
+            if item is not seed_items.get(key):
                 _validate_state_item(
                     key, item, locations, self.queue_by_id, validate_files=False
                 )
-            validate_recording_locations(
-                path.parent,
-                (
-                    (key, item)
-                    for key, item in self.items.items()
-                    if key not in committed
-                ),
-            )
-            state = {**self.state, "items": self.items | committed}
-            _validate_state_relationships(state, self.queue_by_id)
-            return state
+            elif item.get("status") in ("approved", "generated"):
+                _validate_success_location(item, key, output, locations)
+        _validate_state_relationships(state, self.queue_by_id)
 
 
-@generation_database.measure_generation_phase("state-validation")
-def _validate_state_document(
+def _validate_state_header(
     state: StateObject,
-    output_directory: Path,
-    queue: VoiceGenerationQueue | GenerationQueueIndex | None,
+    queue: VoiceGenerationQueue | None,
     queue_sha256: str | None,
-    *,
-    selected_line_ids: frozenset[str] | None = None,
-    validate_files: bool = True,
-    validated_recordings: ValidatedRecordings | None = None,
-) -> QueueById | None:
+) -> dict[str, object]:
     schema_pair = (state.get("schema"), state.get("schema_version"))
     if type(state.get("schema_version")) is not int or schema_pair != (
         STATE_SCHEMA,
@@ -612,6 +622,25 @@ def _validate_state_document(
             "Generation queue changed; use a new output directory"
         )
     _required_sha256(state.get("queue_sha256"), "Generation state queue_sha256")
+    _validate_state_metadata(state, queue)
+    state_items = state.get("items")
+    if not isinstance(state_items, dict):
+        raise BulkGenerationError("Generation state items must be an object")
+    _validate_synthesis_controls(state)
+    return state_items
+
+
+@generation_database.measure_generation_phase("state-validation")
+def _validate_state_document(
+    state: StateObject,
+    output_directory: Path,
+    queue: VoiceGenerationQueue | GenerationQueueIndex | None,
+    queue_sha256: str | None,
+    *,
+    selected_line_ids: frozenset[str] | None = None,
+    validate_files: bool = True,
+    validated_recordings: ValidatedRecordings | None = None,
+) -> QueueById | None:
     if isinstance(queue, GenerationQueueIndex):
         queue_by_id: QueueById | None = queue.by_id
         queue = queue.queue
@@ -619,11 +648,7 @@ def _validate_state_document(
         queue_by_id = (
             None if queue is None else {item.queue_id: item for item in queue.items}
         )
-    _validate_state_metadata(state, queue)
-    state_items = state.get("items")
-    if not isinstance(state_items, dict):
-        raise BulkGenerationError("Generation state items must be an object")
-    _validate_synthesis_controls(state)
+    state_items = _validate_state_header(state, queue, queue_sha256)
     locations = RecordingPaths(output_directory)
     for queue_id, result in state_items.items():
         item = None if queue_by_id is None else queue_by_id.get(queue_id)

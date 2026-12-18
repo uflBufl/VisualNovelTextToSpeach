@@ -87,8 +87,6 @@ from vntts.authoring.generation_manifest import (
 from vntts.authoring.generation_state import (
     ValidatedGenerationSeed,
     generation_state_sha256,
-    generation_state_snapshot,
-    load_generation_state_from_snapshot,
     load_stable_generation_queue,
     read_generation_state_document,
     validate_generation_state_snapshot,
@@ -951,9 +949,7 @@ def _stage_resume_workspace(
     carry_forward, authority_sources = _carry_forward_review_outcomes(
         carry_forward_from,
         staging,
-        queue,
         target_seed=target_seed,
-        queue_sha256=queue_sha256,
         import_id=source.import_id,
         voice_config=voice_config,
         run_config=run_config,
@@ -1773,8 +1769,7 @@ def _select_carry_forward_outcomes(
 
 def _load_carry_forward_source(
     source_workspace: str | Path,
-    target_queue: VoiceGenerationQueue,
-    target_queue_sha256: str,
+    target_seed: ValidatedGenerationSeed,
     *,
     import_id: str,
     run_config: JsonDocument,
@@ -1800,7 +1795,7 @@ def _load_carry_forward_source(
     source_queue_sha256 = workspace_queue_sha256(
         source_document, error_type=AuthoringWorkbenchError
     )
-    if source_queue_sha256 != target_queue_sha256:
+    if source_queue_sha256 != target_seed.queue_sha256:
         raise AuthoringWorkbenchError(
             "Carry-forward source and target queues are not byte-identical"
         )
@@ -1810,16 +1805,7 @@ def _load_carry_forward_source(
     source_output = source_directory / "generated-audio"
     source_state_path = source_output / "generation-state.sqlite3"
     try:
-        state, source_state_sha256, _payload = generation_state_snapshot(
-            source_state_path
-        )
-        load_generation_state_from_snapshot(
-            source_state_path,
-            target_queue,
-            source_queue_sha256,
-            state_document=state,
-            validate_files=False,
-        )
+        state, source_state_sha256 = target_seed.load_source(source_state_path)
         if (
             generation_state_sha256(
                 source_state_path, error_type=AuthoringWorkbenchError
@@ -1840,14 +1826,14 @@ def _load_carry_forward_source(
     return _CarryForwardSource(
         source_directory,
         source_document,
-        target_queue,
+        target_seed.queue,
         source_queue_sha256,
         load_workspace_voice_routing(
             source_directory, source_document, error_type=AuthoringWorkbenchError
         ),
         source_output,
         source_run_config_normalized,
-        _state_items(state),
+        cast(GenerationStateItems, state["items"]),
         source_state_path,
         source_state_sha256,
     )
@@ -1919,7 +1905,6 @@ def _carry_forward_routing(
 
 def _carry_forward_reviewed_items(
     staging: Path,
-    target_queue: VoiceGenerationQueue,
     source: _CarryForwardSource,
     target_items: GenerationStateItems,
     target_seed_items: GenerationStateItems,
@@ -1935,7 +1920,7 @@ def _carry_forward_reviewed_items(
     )
     if selection.characters:
         staged.seed(target_seed_items)
-    for queue_item in target_queue.items if selection.characters else ():
+    for queue_item in source.queue.items if selection.characters else ():
         result = source_items.get(queue_item.queue_id)
         if result is None or not _terminal_review_outcome(result):
             continue
@@ -2167,13 +2152,12 @@ def _validate_failed_carry_forward_source(
 def _carry_forward_failed_items(
     source: _CarryForwardSource,
     target_items: GenerationStateItems,
-    target_queue: VoiceGenerationQueue,
+    queue_by_id: Mapping[str, VoiceGenerationQueueItem],
     selection: _CarryForwardSelection,
     authority_by_queue_id: Mapping[str, OfflineFallbackAuthority],
 ) -> list[JsonDocument]:
     if not selection.failed_queue_ids:
         return []
-    queue_by_id = {item.queue_id: item for item in target_queue.items}
     carried = []
     for queue_id in selection.failed_queue_ids:
         failed = _validate_failed_carry_forward_source(
@@ -2310,10 +2294,8 @@ def _carry_forward_document(
 def _carry_forward_review_outcomes(
     source_workspace: str | Path | None,
     staging: Path,
-    target_queue: VoiceGenerationQueue,
     *,
     target_seed: ValidatedGenerationSeed | None,
-    queue_sha256: str,
     import_id: str,
     voice_config: JsonDocument | None,
     run_config: JsonDocument,
@@ -2341,8 +2323,7 @@ def _carry_forward_review_outcomes(
         )
     source = _load_carry_forward_source(
         source_workspace,
-        target_queue,
-        queue_sha256,
+        target_seed,
         import_id=import_id,
         run_config=run_config,
         failure_reference_binding=failure_reference_binding,
@@ -2363,7 +2344,6 @@ def _carry_forward_review_outcomes(
     replacements: GenerationStateItems = {}
     carried, snapshots = _carry_forward_reviewed_items(
         staging,
-        target_queue,
         source,
         replacements,
         seed_items,
@@ -2374,7 +2354,7 @@ def _carry_forward_review_outcomes(
         _carry_forward_failed_items(
             source,
             replacements,
-            target_queue,
+            target_seed.queue_by_id,
             selection,
             authority_by_queue_id,
         )

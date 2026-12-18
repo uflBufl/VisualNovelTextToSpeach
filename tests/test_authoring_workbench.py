@@ -3128,19 +3128,20 @@ class AuthoringWorkbenchTest(unittest.TestCase):
             fixture, imported, source = create_carry_source_workspace(root)
             review_workspace_item(source.directory, fixture["queue_id"], "approved")
             state_path = source.directory / "generated-audio/generation-state.sqlite3"
-            validate = workspace_creation_module.load_generation_state_from_snapshot
+            capture = generation_database.snapshot_file
 
-            def commit_after_capture(path, *args, state_document, **kwargs):
-                state = generation_database.read_state(path)
-                state["external_change"] = True
-                replace_generation_state(path, state)
-                self.assertNotIn("external_change", state_document)
-                return validate(path, *args, state_document=state_document, **kwargs)
+            def commit_after_capture(path):
+                payload = capture(path)
+                if path == state_path:
+                    state = generation_database.read_state(path)
+                    state["external_change"] = True
+                    replace_generation_state(path, state)
+                return payload
 
             with (
                 patch.object(
-                    workspace_creation_module,
-                    "load_generation_state_from_snapshot",
+                    generation_database,
+                    "snapshot_file",
                     side_effect=commit_after_capture,
                 ),
                 self.assertRaisesRegex(

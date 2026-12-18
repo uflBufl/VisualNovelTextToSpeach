@@ -984,7 +984,26 @@ def _failed_queue_items(connection: sqlite3.Connection) -> Iterator[tuple[str, b
         yield queue_id, failure == "cancelled"
 
 
-@measure_generation_phase("database-snapshot-read")
+@contextmanager
+def _snapshot_connection(payload: bytes) -> Iterator[sqlite3.Connection]:
+    if len(payload) < 100 or not payload.startswith(b"SQLite format 3\x00"):
+        raise ValueError("Invalid generation database snapshot header")
+    try:
+        with (
+            measure_generation_phase("database-snapshot-read"),
+            closing(sqlite3.connect(":memory:")) as connection,
+        ):
+            connection.deserialize(payload)
+            connection.execute("PRAGMA trusted_schema=OFF")
+            connection.execute("PRAGMA query_only=ON")
+            _verify(connection, snapshot=True)
+            yield connection
+    except sqlite3.Error as error:
+        raise ValueError(
+            f"Unable to read generation database snapshot: {error}"
+        ) from error
+
+
 def read_snapshot(
     payload: bytes,
     *,
@@ -992,23 +1011,12 @@ def read_snapshot(
     allowed_queue_ids: frozenset[str] | None = None,
 ) -> dict[str, object]:
     """Decode an immutable byte snapshot used by review authority checks."""
-    if len(payload) < 100 or not payload.startswith(b"SQLite format 3\x00"):
-        raise ValueError("Invalid generation database snapshot header")
-    try:
-        with closing(sqlite3.connect(":memory:")) as connection:
-            connection.deserialize(payload)
-            connection.execute("PRAGMA trusted_schema=OFF")
-            connection.execute("PRAGMA query_only=ON")
-            _verify(connection, snapshot=True)
-            return _read(
-                connection,
-                selected_queue_ids=selected_queue_ids,
-                allowed_queue_ids=allowed_queue_ids,
-            )
-    except sqlite3.Error as error:
-        raise ValueError(
-            f"Unable to read generation database snapshot: {error}"
-        ) from error
+    with _snapshot_connection(payload) as connection:
+        return _read(
+            connection,
+            selected_queue_ids=selected_queue_ids,
+            allowed_queue_ids=allowed_queue_ids,
+        )
 
 
 def snapshot_file(path: Path) -> bytes:
@@ -1329,6 +1337,25 @@ class ExpectedItemWrite:
             for key, item in changes.items()
         }
         return ExpectedItemWrite(self.run, self.controls, self.rows | updates)
+
+    def read_related_snapshot(
+        self, payload: bytes, seed_items: dict[str, dict[str, object]]
+    ) -> dict[str, object]:
+        """Borrow unchanged rows from the private seed for a read-only transfer."""
+        with _snapshot_connection(payload) as connection:
+            state = _read_metadata(connection)
+            items = {}
+            for row in connection.execute(f"SELECT {_ITEM_COLUMNS} FROM items"):
+                key = row[0]
+                # Compare both the indexes and the original JSON. Decoded values
+                # alone cannot distinguish e.g. a boolean from an integer.
+                if self.rows.get(key) == row:
+                    items[key] = seed_items[key]
+                else:
+                    _check_progress_status(row[3], row[4])
+                    items[key] = _decode_item(row)
+            state["items"] = items
+            return state
 
     def verify_staged(
         self, path: Path, changes: dict[str, dict[str, object]]

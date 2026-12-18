@@ -125,6 +125,65 @@ class ResumeTransferTest(unittest.TestCase):
             carry_forward_characters=("Rhiannon",),
         ).directory
 
+    def test_source_validates_only_changed_rows_but_rechecks_all_locations(self):
+        load = creation._load_carry_forward_source
+
+        def check_source(*args, **kwargs):
+            with (
+                patch.object(
+                    generation_state,
+                    "_validate_synthesis_identity",
+                    wraps=generation_state._validate_synthesis_identity,
+                ) as synthesis,
+                patch.object(
+                    generation_state,
+                    "_validate_success_location",
+                    wraps=generation_state._validate_success_location,
+                ) as locations,
+            ):
+                source = load(*args, **kwargs)
+            self.assertEqual(
+                [call.args[1] for call in synthesis.call_args_list], [self.key]
+            )
+            self.assertCountEqual(
+                [(call.args[1], call.args[2]) for call in locations.call_args_list],
+                [(key, source.output) for key in self.state["items"]],
+            )
+            return source
+
+        with patch.object(
+            creation, "_load_carry_forward_source", side_effect=check_source
+        ) as captured:
+            output = self.resume()
+        captured.assert_called_once()
+        state = generation_database.read_state(_database(output))
+        (other,) = self.state["items"].keys() - {self.key}
+        self.assertEqual(state["items"][other], self.other)
+        self.assertEqual(state["items"][self.key]["status"], "approved")
+
+    def test_source_checks_unselected_json_types_even_when_values_compare_equal(self):
+        self.assertIs(self.other["prompt_applied"], False)
+        self.other["prompt_applied"] = 0
+        replace_generation_state(_database(self.source), self.state)
+        with self.assertRaisesRegex(AuthoringWorkbenchError, "prompt_applied"):
+            self.resume()
+        self.assertEqual(list(self.destination.iterdir()), [])
+
+    def test_source_checks_its_own_metadata_controls_and_ledger(self):
+        for field, value, error in (
+            ("language", "other", "language does not match"),
+            ("queue_sha256", "0" * 64, "Generation queue changed"),
+            ("synthesis_controls", {"a" * 64: {}}, "control set must be a list"),
+            ("reviewed_waveform_publication", {}, "publication authority"),
+        ):
+            with self.subTest(field=field):
+                replace_generation_state(
+                    _database(self.source), {**self.state, field: value}
+                )
+                with self.assertRaisesRegex(AuthoringWorkbenchError, error):
+                    self.resume()
+                self.assertEqual(list(self.destination.iterdir()), [])
+
     def test_seed_and_shared_source_reads_keep_independent_publication_checks(self):
         other_path = self.other["path"]
         self.other["path"] = self.selected["path"]
