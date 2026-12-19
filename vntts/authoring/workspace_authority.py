@@ -189,7 +189,9 @@ def _load_workspace_scoped(workspace_directory: str | Path) -> WorkspaceLoad:
 @publication_errors(AuthoringWorkbenchError)
 def load_workspace_transfer_inputs(
     directory: Path,
-) -> tuple[WorkspaceDocument, str, bytes, AuthoritySnapshot]:
+) -> tuple[
+    WorkspaceDocument, str, bytes, AuthoritySnapshot, CheckedWorkspaceVoices | None
+]:
     """Bind the base inputs. State extensions require the later recording audit."""
     document, digest, payload = _load_json_snapshot(
         directory / "workspace.json", "authoring workspace"
@@ -206,9 +208,9 @@ def load_workspace_transfer_inputs(
         _read_bound_bytes(queue_path, queue_digest, "Workspace immutable queue"),
         queue_digest,
     )
-    _validate_workspace_input_config(directory, workspace, snapshot)
+    voices = _validate_workspace_input_config(directory, workspace, snapshot)
     _validate_workspace_config_identity(workspace, match, import_id, narrator, config)
-    return workspace, digest, payload, queue
+    return workspace, digest, payload, queue, voices
 
 
 def _load_workspace_identity(
@@ -525,12 +527,6 @@ def validate_workspace_state_extensions(
             "validate_reviewed_waveform_publication_workspace",
             False,
         ),
-        (
-            "reviewed_rejection_live_fallback",
-            "vntts.authoring.reviewed_rejection_fallback",
-            "validate_reviewed_rejection_fallback_workspace",
-            False,
-        ),
     )
     for field, module_name, validator_name, pass_state in extensions:
         _validate_optional_workspace_extension(
@@ -541,6 +537,14 @@ def validate_workspace_state_extensions(
             module_name,
             validator_name,
             pass_state=pass_state,
+        )
+    if workspace.get("reviewed_rejection_live_fallback") is not None:
+        from vntts.authoring.reviewed_rejection_fallback import (
+            validate_reviewed_rejection_fallback_workspace,
+        )
+
+        validate_reviewed_rejection_fallback_workspace(
+            directory, workspace, voices=voices
         )
 
 
@@ -716,12 +720,36 @@ def validate_workspace_provenance_extensions(
 ) -> None:
     """Read back the staged state once, independent of all source captures."""
     _validate_workspace_carry_forward(directory, workspace)
-    _validate_workspace_input_config(directory, workspace, import_snapshot)
+    voices = _validate_workspace_input_config(directory, workspace, import_snapshot)
     with shared_workspace_state_reads(fresh=True):
         _, persisted, _, _ = _stable_workspace_state(directory, workspace, "staged")
         validate_workspace_state_extensions(
-            directory, workspace, persisted, recordings_audited=True
+            directory, workspace, persisted, recordings_audited=True, voices=voices
         )
+        _verify_extension_voices(workspace, voices)
+
+
+def extension_uses_voice_catalog(workspace: WorkspaceDocument) -> bool:
+    return (
+        workspace.get("reviewed_rejection_live_fallback") is not None
+        or workspace.get("config_rebase") is not None
+    )
+
+
+def _verify_extension_voices(
+    workspace: WorkspaceDocument, voices: CheckedWorkspaceVoices | None
+) -> None:
+    # A standalone audit has no later pre-display or source check. A dirty
+    # memory mapping can change contents without invalidating the stat signature.
+    if voices is not None and extension_uses_voice_catalog(workspace):
+        voices.assert_current()
+
+
+def load_existing_workspace(directory: Path) -> WorkspaceDocument:
+    """Recheck a previously published destination independently of the source."""
+    _, workspace, voices = _load_workspace(directory)
+    _verify_extension_voices(workspace, voices)
+    return workspace
 
 
 def _validate_workspace_carry_forward(
@@ -1322,7 +1350,7 @@ def _validate_workspace_input_config(
     story = workspace.get("story_index")
     if story is not None:
         _validate_story_input(directory, story, import_snapshot)
-    voices = _validate_voice_input(directory, workspace, import_snapshot)
+    voices = load_workspace_voice_catalog(directory, workspace, import_snapshot)
     repair = _validate_workspace_failure_reference_binding(directory, workspace)
     if repair is None:
         return voices
@@ -1361,11 +1389,12 @@ def _validate_story_input(
         raise AuthoringWorkbenchError("Workspace story provenance claim was modified")
 
 
-def _validate_voice_input(
+def load_workspace_voice_catalog(
     directory: Path,
-    workspace: WorkspaceDocument,
-    import_snapshot: ImportSnapshot,
+    workspace: Mapping[str, object],
+    import_snapshot: ImportSnapshot | None = None,
 ) -> CheckedWorkspaceVoices | None:
+    """Bind the base catalog alone, before any repair overrides are applied."""
     voice = workspace.get("voice_manifest")
     if voice is None:
         return None
@@ -1385,19 +1414,24 @@ def _validate_voice_input(
         for value in controls
     ):
         raise AuthoringWorkbenchError("Workspace voice controls are malformed")
-    legacy_digest = _legacy_input_digest(import_snapshot, "voice_manifest")
-    matches_legacy = legacy_digest == voice["sha256"] if legacy_digest else None
-    if (
-        voice["legacy_sha256_at_import"] != legacy_digest
-        or voice["matches_legacy"] != matches_legacy
-    ):
-        raise AuthoringWorkbenchError("Workspace voice provenance claim was modified")
+    if import_snapshot is not None:
+        legacy_digest = _legacy_input_digest(import_snapshot, "voice_manifest")
+        matches_legacy = legacy_digest == voice["sha256"] if legacy_digest else None
+        if (
+            voice["legacy_sha256_at_import"] != legacy_digest
+            or voice["matches_legacy"] != matches_legacy
+        ):
+            raise AuthoringWorkbenchError(
+                "Workspace voice provenance claim was modified"
+            )
     manifest_path = contained_regular_file(
         directory,
         voice["path"],
         "Voice manifest snapshot",
         error_type=AuthoringWorkbenchError,
     )
+    if manifest_path != directory.resolve() / voice["path"]:
+        raise AuthoringWorkbenchError("Workspace voice manifest path was redirected")
     digest = _require_sha256(voice["sha256"], "Voice manifest snapshot SHA-256")
     checked = [
         VoiceControl(
@@ -1427,6 +1461,10 @@ def _validate_voice_input(
         reference = contained_regular_file(
             directory, relative, "Voice reference", error_type=AuthoringWorkbenchError
         )
+        if reference != manifest_path.parent / name:
+            raise AuthoringWorkbenchError(
+                "Workspace voice reference path was redirected"
+            )
         signature = reusable_file_signature(reference)
         reference_digest = sha256_file(reference)
         references[reference] = reference_digest
@@ -1542,9 +1580,10 @@ def load_workspace_authority(
     workspace_directory: str | Path,
 ) -> tuple[Path, WorkspaceDocument, str]:
     """Load one fully validated workspace from an exact document snapshot."""
-    directory, workspace, digest, _ = _load_workspace_snapshot(
+    directory, workspace, digest, voices = _load_workspace_snapshot(
         workspace_directory, "authority"
     )
+    _verify_extension_voices(workspace, voices)
     return directory, workspace, digest
 
 
@@ -2141,8 +2180,11 @@ __all__ = [
     "_workspace_failure_repair_policy",
     "_workspace_run_config_with_policy",
     "_workspace_title",
+    "extension_uses_voice_catalog",
+    "load_existing_workspace",
     "load_workspace_authority",
     "load_workspace_transfer_inputs",
+    "load_workspace_voice_catalog",
     "requires_stable_workspace_state",
     "validate_workspace_state_extensions",
     "validate_workspace_provenance_extensions",

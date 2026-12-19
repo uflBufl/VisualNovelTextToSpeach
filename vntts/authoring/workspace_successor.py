@@ -34,6 +34,7 @@ from vntts.authoring.workspace_state import (
     share_workspace_generation_state,
     shared_workspace_state_reads,
 )
+from vntts.authoring.workspace_voice_runtime import CheckedWorkspaceVoices
 from vntts.document_identity import file_sha256
 
 
@@ -50,11 +51,14 @@ class SuccessorBase:
     state: dict[str, object]
     state_payload: bytes
     state_sha256: str
+    voices: CheckedWorkspaceVoices | None
 
     @classmethod
     def load(cls, workspace: str | Path, label: str) -> SuccessorBase:
         directory = Path(workspace).expanduser().resolve()
-        document, digest, payload, queue = load_workspace_transfer_inputs(directory)
+        document, digest, payload, queue, voices = load_workspace_transfer_inputs(
+            directory
+        )
         state = load_workspace_transfer_state(
             directory, queue, label, error_type=AuthoringWorkbenchError
         )
@@ -65,7 +69,7 @@ class SuccessorBase:
                 raise AuthoringWorkbenchError("Workspace queue is unsafe")
         except OSError as error:
             raise AuthoringWorkbenchError(str(error)) from error
-        return cls(directory, document, digest, payload, queue.payload, *state)
+        return cls(directory, document, digest, payload, queue.payload, *state, voices)
 
     @property
     def queue_sha256(self) -> str:
@@ -103,7 +107,11 @@ class SuccessorBase:
                 inactive=True,
             )
             validate_workspace_state_extensions(
-                self.directory, self.document, self.state, recordings_audited=True
+                self.directory,
+                self.document,
+                self.state,
+                recordings_audited=True,
+                voices=self.voices,
             )
 
     def existing_result(
@@ -125,6 +133,8 @@ class SuccessorBase:
             _, existing, _ = load_workspace_authority(destination)
         if existing.get(field) != batch:
             raise AuthoringWorkbenchError(f"{label} destination conflicts")
+        if self.voices is not None:
+            self.voices.assert_current()
         for name, digest in (
             ("workspace.json", self.workspace_sha256),
             ("queue.jsonl", self.queue_sha256),

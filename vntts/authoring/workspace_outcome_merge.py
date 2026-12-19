@@ -32,7 +32,11 @@ from vntts.authoring.workbench_contracts import (
     AuthoringWorkbenchError,
     WorkspaceCreationResult,
 )
-from vntts.authoring.workspace_authority import _load_workspace, _required_text
+from vntts.authoring.workspace_authority import (
+    _required_text,
+    extension_uses_voice_catalog,
+    load_existing_workspace,
+)
 from vntts.authoring.workspace_config import (
     workspace_id_for_config,
     workspace_successor_config_fingerprint,
@@ -297,6 +301,10 @@ def _stage_outcome_merge_sources(
         # recordings are written, directly from the capture used for validation.
         source.audit_recordings(destinations, "Outcome merge WAV")
         staged.snapshots.extend(source.control_snapshots())
+        # Only the base input tree is copied. Other catalogs used as evidence
+        # must still be checked under their own publication leases.
+        if source.voices is not None and extension_uses_voice_catalog(source.document):
+            staged.snapshots.extend(source.voices.control_bindings().items())
         records[workspace_id] = {
             "workspace_id": workspace_id,
             "config_fingerprint": source.document["config_fingerprint"],
@@ -371,7 +379,7 @@ def _commit_staged_outcome_merge(
     held_leases: Sequence[GenerationLease],
 ) -> WorkspaceCreationResult:
     if destination.exists():
-        _directory, existing, _ = _load_workspace(destination)
+        existing = load_existing_workspace(destination)
         if existing.get("outcome_merge") != outcome_merge:
             raise AuthoringWorkbenchError(
                 "Outcome merge destination conflicts with another source set"
@@ -381,7 +389,7 @@ def _commit_staged_outcome_merge(
         _rename_directory_no_replace(staging, destination)
     except (AtomicPublicationError, OSError, FinalGamePackError) as error:
         if destination.exists():
-            _directory, existing, _ = _load_workspace(destination)
+            existing = load_existing_workspace(destination)
             if existing.get("outcome_merge") == outcome_merge:
                 for lease in held_leases:
                     lease.mark_committed()

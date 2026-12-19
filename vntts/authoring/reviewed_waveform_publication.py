@@ -32,17 +32,16 @@ from vntts.authoring.workbench import (
     safe_workspace_relative_path,
 )
 from vntts.authoring.workspace_config import (
-    selected_voice_manifest_path,
     workspace_id_for_config,
     workspace_successor_config_fingerprint,
 )
 from vntts.authoring.workspace_foundation import load_generation_state_proof
 from vntts.authoring.workspace_state import load_stable_workspace_generation_state
 from vntts.authoring.workspace_successor import SuccessorBase, validate_staged_successor
+from vntts.authoring.workspace_voice_runtime import CheckedWorkspaceVoices
 from vntts.directory_publication import staged_directory
 from vntts.document_identity import file_sha256
 from vntts.path_safety import contained_no_replace_destination
-from vntts.voices import load_voice_manifest
 
 _file_sha256 = partial(file_sha256, error_type=AuthoringWorkbenchError)
 
@@ -60,14 +59,10 @@ def create_reviewed_waveform_publication_workspace(
             "Reviewed-waveform publication base is already migrated"
         )
     queue_by_id = {item.queue_id: item for item in base.queue.items}
-    voice_path = selected_voice_manifest_path(
-        base_directory, base_document, error_type=AuthoringWorkbenchError
-    )
-    if voice_path is None:
+    if base.voices is None:
         raise AuthoringWorkbenchError(
             "Reviewed-waveform publication requires a selected voice manifest"
         )
-    voice_sha256 = _file_sha256(voice_path)
     story_binding = base_document.get("story_index")
     if not isinstance(story_binding, dict):
         raise AuthoringWorkbenchError(
@@ -84,7 +79,7 @@ def create_reviewed_waveform_publication_workspace(
     ):
         raise AuthoringWorkbenchError("Selected story index changed")
     narrator = cast(str, base_document["narrator_character"])
-    narrator_reference_sha256s = _character_reference_sha256s(voice_path, narrator)
+    narrator_reference_sha256s = _character_reference_sha256s(base.voices, narrator)
     ledgers = _approved_waveform_ledgers(base.items, queue_by_id)
     if not ledgers:
         raise AuthoringWorkbenchError(
@@ -103,7 +98,7 @@ def create_reviewed_waveform_publication_workspace(
         "base_state_sha256": base.state_sha256,
         "queue_sha256": base.queue_sha256,
         "selected_story_index_sha256": story_sha256,
-        "selected_voice_manifest_sha256": voice_sha256,
+        "selected_voice_manifest_sha256": base.voices.manifest.sha256,
         "narrator_character": narrator,
         "narrator_reference_sha256s": narrator_reference_sha256s,
         "items": ledgers,
@@ -326,15 +321,13 @@ def _validate_reviewed_waveform_state(
             )
 
 
-def _character_reference_sha256s(voice_path: Path, character: str) -> list[str]:
-    try:
-        _document, entries = load_voice_manifest(voice_path)
-    except Exception as error:
-        raise AuthoringWorkbenchError(str(error)) from error
+def _character_reference_sha256s(
+    voices: CheckedWorkspaceVoices, character: str
+) -> list[str]:
     normalized = normalize_character_name(character)
     matches = [
         entry
-        for entry in entries
+        for entry in voices.manifest.entries
         if normalized
         in {
             normalize_character_name(entry.character),
@@ -345,19 +338,10 @@ def _character_reference_sha256s(voice_path: Path, character: str) -> list[str]:
         raise AuthoringWorkbenchError(
             f"Selected narrator {character!r} is not unique in the voice manifest"
         )
-    digests = []
-    for relative in matches[0].references:
-        reference = contained_workspace_path(
-            voice_path.parent,
-            safe_workspace_relative_path(relative, "Narrator voice reference"),
-            "Narrator voice reference",
-        )
-        if not reference.is_file():
-            raise AuthoringWorkbenchError("Narrator voice reference is unavailable")
-        digests.append(_file_sha256(reference))
+    digests = voices.reference_sha256s(matches[0])
     if not digests:
         raise AuthoringWorkbenchError("Selected narrator has no voice references")
-    return sorted(set(digests))
+    return digests
 
 
 def _state_items(state: Mapping[str, object]) -> dict[str, dict[str, object]]:

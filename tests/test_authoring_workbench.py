@@ -2929,6 +2929,13 @@ class AuthoringWorkbenchTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             _, _, source = create_carry_source_workspace(Path(directory))
             workspace = json.loads((source.directory / "workspace.json").read_text())
+            captured = {}
+            controls_for = workspace_creation_module._workspace_generation_controls
+
+            def capture(*args):
+                captured.update(controls_for(*args))
+                return captured
+
             with (
                 patch(
                     "vntts.authoring.workspace_config.sha256_file", wraps=sha256_file
@@ -2941,15 +2948,27 @@ class AuthoringWorkbenchTest(unittest.TestCase):
                 patch("vntts.voices.validate_voice_manifest", validate),
                 patch.object(
                     workspace_creation_module,
-                    "snapshot_generation_control_files",
-                    wraps=bulk_generation_module.snapshot_generation_control_files,
-                ) as capture,
+                    "_workspace_generation_controls",
+                    side_effect=capture,
+                ),
+                patch.object(
+                    workspace_creation_module,
+                    "canonical_document_sha256",
+                    wraps=canonical_document_sha256,
+                ) as fingerprint,
             ):
                 workspace_creation_module._workspace_generation_provenance(
                     source.directory, workspace
                 )
             validate.assert_called_once()
-            controls = capture.call_args.args[0]
+            snapshots = bulk_generation_module.snapshot_generation_control_files(
+                captured
+            )
+            self.assertEqual(
+                fingerprint.call_args.args[0]["controls"],
+                [{"role": row["role"], "sha256": row["sha256"]} for row in snapshots],
+            )
+            controls = captured
             narrator = controls["narrator_selection:" + workspace["narrator_character"]]
             self.assertIn(
                 narrator,

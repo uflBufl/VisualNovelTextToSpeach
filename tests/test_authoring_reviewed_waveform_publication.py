@@ -15,6 +15,7 @@ from vntts import generation_database, path_safety
 from vntts.authoring import reviewed_waveform_publication as publication_module
 from vntts.authoring.bulk_generation import BulkGenerationError, load_generation_state
 from vntts.authoring.game_pack import publish_final_game_pack
+from vntts.authoring.generation_review import review_generation_item
 from vntts.authoring.reviewed_rejection_fallback import (
     create_reviewed_rejection_fallback_workspace,
 )
@@ -23,9 +24,11 @@ from vntts.authoring.reviewed_waveform_publication import (
 )
 from vntts.authoring.workbench import (
     AuthoringWorkbenchError,
+    create_resume_workspace,
     load_workspace_authority,
 )
 from vntts.authoring.workspace_state import shared_workspace_state_reads
+from vntts.document_identity import sha256_file
 
 
 def _shared_recording_fixture(root):
@@ -69,9 +72,14 @@ class ReviewedWaveformPublicationTests(unittest.TestCase):
                 acquire = path_safety.open_regular_candidate
                 publish = publication_module.publish_single_base_successor
                 prepared, rechecked, staged = [], [], []
+                source_catalog, staged_catalog = [], []
 
                 def track(path, flags):
-                    if Path(path) in expected:
+                    if Path(path).is_relative_to(base / "inputs/voice"):
+                        source_catalog.append(Path(path).name)
+                    elif Path(path).parent.name == "voice":
+                        staged_catalog.append(Path(path).name)
+                    elif Path(path) in expected:
                         opened = rechecked if final.called else prepared
                         opened.append(Path(path))
                     elif (
@@ -86,6 +94,14 @@ class ReviewedWaveformPublicationTests(unittest.TestCase):
 
                 with (
                     patch.object(path_safety, "open_regular_candidate", track),
+                    patch(
+                        "vntts.authoring.workspace_authority.reusable_file_signature",
+                        return_value=(1,) * 6,
+                    ),
+                    patch(
+                        "vntts.authoring.workbench_contracts.reusable_file_signature",
+                        return_value=(1,) * 6,
+                    ),
                     patch.object(
                         publication_module,
                         "publish_single_base_successor",
@@ -96,6 +112,12 @@ class ReviewedWaveformPublicationTests(unittest.TestCase):
                         base, root / "workspaces"
                     )
                 final.assert_called_once()
+                catalog = [path.name for path in (base / "inputs/voice").iterdir()]
+                # Read, copy, and verify under the publication lease.
+                self.assertCountEqual(source_catalog, catalog * 3)
+                self.assertCountEqual(
+                    staged_catalog, catalog * (2 if after_rejection else 1)
+                )
                 self.assertCountEqual(rechecked, expected)
                 self.assertCountEqual(prepared, expected)
                 self.assertCountEqual(
@@ -114,6 +136,38 @@ class ReviewedWaveformPublicationTests(unittest.TestCase):
                 for path in expected:
                     copied = result.directory / path.relative_to(base)
                     self.assertEqual(copied.read_bytes(), path.read_bytes())
+
+    def test_legacy_narrator_alias_uses_distinct_sorted_reference_hashes(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        fixture, imported, source = create_carry_source_workspace(root)
+        manifest = source.directory / "inputs/voice/manifest.json"
+        document = json.loads(manifest.read_text())
+        document.pop("version")
+        document["voices"][0]["aliases"] = ["Storyteller"]
+        legacy = manifest.with_name("legacy.json")
+        legacy.write_text(json.dumps(document))
+        base = create_resume_workspace(
+            imported,
+            root / "legacy-workspaces",
+            story_index=fixture["job"]["story_index"],
+            voice_manifest=legacy,
+            narrator_character="Storyteller",
+        ).directory
+        review_generation_item(
+            base / "generated-audio/generation-state.sqlite3",
+            fixture["queue_id"],
+            "approved",
+        )
+        published = create_reviewed_waveform_publication_workspace(
+            base, root / "published"
+        ).directory
+        workspace = load_workspace_authority(published)[1]
+        batch = workspace["reviewed_waveform_publication"]
+        self.assertEqual(batch["selected_voice_manifest_sha256"], sha256_file(legacy))
+        self.assertEqual(
+            batch["narrator_reference_sha256s"],
+            sorted(sha256_file(path) for path in legacy.parent.glob("*.wav")),
+        )
 
     def test_checks_metrics_of_each_row_sharing_a_recording(self):
         for section, field, message in (
@@ -205,6 +259,7 @@ class ReviewedWaveformPublicationTests(unittest.TestCase):
             ("partial", "partial generation artifact"),
             ("database", "state changed"),
             ("queue", "queue.jsonl changed"),
+            ("reference", "Voice reference snapshot was modified"),
         ):
             with self.subTest(change=change), TemporaryDirectory() as directory:
                 root = Path(directory).resolve()
@@ -223,6 +278,8 @@ class ReviewedWaveformPublicationTests(unittest.TestCase):
                             replace_generation_state(database, state)
                         elif change == "queue":
                             (base / "queue.jsonl").write_bytes(b"changed")
+                        elif change == "reference":
+                            (base / "inputs/voice/rhiannon.wav").write_bytes(b"changed")
                         elif change == "lease":
                             (database.parent / ".generation-lease.json").write_text(
                                 "{}"

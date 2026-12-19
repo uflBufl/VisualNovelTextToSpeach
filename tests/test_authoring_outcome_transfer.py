@@ -20,6 +20,9 @@ from tests.symlink_support import symlink_or_skip
 from vntts import generation_database, path_safety
 from vntts.authoring import bulk_generation, generation_state, workspace_authority
 from vntts.authoring import workspace_creation as creation
+from vntts.authoring.reviewed_rejection_fallback import (
+    create_reviewed_rejection_fallback_workspace,
+)
 from vntts.authoring.workbench import (
     AuthoringWorkbenchError,
     create_resume_workspace,
@@ -514,9 +517,10 @@ class MergedResumeTest(unittest.TestCase):
             [call.args[0] for call in reads.call_args_list].count(self.database), 1
         )
         # Audit and stage together, then independently verify at publication.
-        self.assertEqual(
-            [Path(call.args[0]) for call in opens.call_args_list].count(audio), 2
-        )
+        opened = [Path(call.args[0]) for call in opens.call_args_list]
+        self.assertEqual(opened.count(audio), 2)
+        for path in (self.source / "inputs/voice").iterdir():
+            self.assertEqual(opened.count(path), 2, path.name)
         result = generation_database.read_state(_database(output))["items"][self.key]
         self.assertEqual(result["carry_forward"]["mode"], "full-outcome")
         self.assertEqual(result["outcome_merge"], self.row["outcome_merge"])
@@ -748,6 +752,29 @@ class OutcomeTransferTest(unittest.TestCase):
             merge_reconciled_workspace_outcomes(
                 base, sources, selection, self.destination
             )
+        self.assertFalse(list(self.destination.iterdir()))
+
+    def test_merge_binds_the_rejection_catalog_of_a_secondary_source(self):
+        fixture, base, repair, _ = create_outcome_merge_repair(self.root)
+        review_workspace_item(repair.directory, fixture["queue_id"], "rejected")
+        source = create_reviewed_rejection_fallback_workspace(
+            repair.directory, self.root / "fallback"
+        ).directory
+        reference = source / "inputs/voice/rhiannon.wav"
+        acquire = path_safety.open_regular_candidate
+        lease = _database(source).parent / ".generation-lease.json"
+
+        def swap(path, flags):
+            if Path(path) == base.directory / "workspace.json" and lease.exists():
+                reference.write_bytes(b"changed")
+            return acquire(path, flags)
+
+        with (
+            patch.object(path_safety, "open_regular_candidate", swap),
+            self.assertRaisesRegex(AuthoringWorkbenchError, "changed before"),
+        ):
+            merge_workspace_outcomes(base.directory, (source,), self.destination)
+        self.assertEqual(reference.read_bytes(), b"changed")
         self.assertFalse(list(self.destination.iterdir()))
 
     def test_source_queue_change_after_capture_aborts_publication(self):

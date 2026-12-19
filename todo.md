@@ -15,10 +15,10 @@
 
 ## Stories generation performance
 
+- [ ] For explicit local model paths, derive the tree digest from one `_control_directory_files` inventory per snapshot. Compare bytes read and fingerprints for a large model in CLI startup and carry-forward provenance. Preserve independent checks across engine startup and verify changes during enumeration, empty trees, Unicode and file replacement.
+- [ ] Reuse the checked voice manifest and reference hashes in `known_role_reuse` selection, including the selected role's subset of `_reference_records`. Keep workspace, unresolved authority and output checks separate. Compare file opens in preflight, publication and repeat with `AuthoringKnownRoleReuseTest`. Verify queue overrides, changed inputs and published bundle identity.
 - [ ] On Windows, profile repeated SQLite opens during selected generation. Only retain a connection if an in-place restore can be detected even when file size, mtime and the SQLite header are unchanged. Verify with a replaced cancellation record.
 - [ ] At the next shared queue library update, expose a byte or stream loader using its existing parser. Replace the temporary file in `load_generation_queue_snapshot` and verify equivalent queue identity and malformed-input errors.
-- [ ] Start with `reviewed_rejection_fallback`. Compare Workbench file opens before and after `create_reviewed_rejection_fallback_workspace`. Reuse the checked manifest and reference hashes there and in `reviewed_waveform_publication` and `known_role_reuse`. Preserve legacy narrator rules, strict queue ID overrides and independent publication checks. Compare ledger identities and test changed inputs.
-- [ ] For local model directories, measure duplicate reads in `sha256_control_path` and `_control_directory_files` within one snapshot. Derive the tree digest from a single inventory where safe. Preserve the check across engine startup and verify changes during enumeration, empty trees, Unicode and file replacement.
 
 ## Live Reading OCR
 

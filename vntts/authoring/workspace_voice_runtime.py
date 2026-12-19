@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 
-from vntts_artifacts.voice_manifest import VoiceManifestError
+from vntts_artifacts.voice_manifest import VoiceManifestEntry, VoiceManifestError
 
 from vntts.authoring.failure_reference_binding_records import (
     FailureReferenceBindingError,
@@ -200,6 +200,17 @@ class CheckedWorkspaceVoices:
     def registry(self) -> CharacterVoiceRegistry:
         return _workspace_registry(self.manifest, self.references)
 
+    @property
+    def versioned_manifest(self) -> GenerationVoiceManifest:
+        # Display and historical narrator selection also accept unversioned catalogs.
+        if self.manifest.document.get("version") is None:
+            raise VoiceManifestError("Voice manifest requires version 2")
+        return self.manifest
+
+    def reference_sha256s(self, entry: VoiceManifestEntry) -> list[str]:
+        root = self.manifest.path.parent
+        return sorted({self.references[root / name] for name in entry.references})
+
     @cached_property
     def routing(self) -> WorkspaceVoiceRouting:
         return project_voice_routing(
@@ -249,10 +260,7 @@ def project_voice_routing(
             )
             references: dict[Path, str] = {}
         elif isinstance(snapshot, CheckedWorkspaceVoices):
-            manifest = snapshot.manifest
-            # Input validation accepts older unversioned catalogs for display.
-            if manifest.document.get("version") is None:
-                raise VoiceManifestError("Voice manifest requires version 2")
+            manifest = snapshot.versioned_manifest
             registry = snapshot.registry
             references = snapshot.references
         else:

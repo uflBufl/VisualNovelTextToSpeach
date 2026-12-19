@@ -15,10 +15,11 @@ import vntts.authoring.reviewed_rejection_fallback as rejection
 from tests.audio.output_fixtures import FakeAudioOutput
 from tests.authoring_fixtures import (
     create_audio_event_projection_fixture,
+    create_carry_source_workspace,
     create_test_workspace,
 )
 from tests.generation_state_fixtures import replace_generation_state
-from vntts import generation_database
+from vntts import generation_database, path_safety
 from vntts.audio.playback import PlaybackStatus, PreparedPlayback, outcome_for_prepared
 from vntts.authoring.authority import canonical_document_sha256
 from vntts.authoring.bulk_generation import BulkGenerationError, load_generation_state
@@ -29,7 +30,12 @@ from vntts.authoring.reviewed_rejection_fallback import (
     _validated_rejection_batch,
     create_reviewed_rejection_fallback_workspace,
 )
-from vntts.authoring.workbench import AuthoringWorkbenchError
+from vntts.authoring.workbench import (
+    AuthoringWorkbenchError,
+    load_workbench_projection_data,
+    review_workspace_item,
+)
+from vntts.authoring.workspace_authority import load_workspace_voice_catalog
 from vntts.authoring.workspace_state import (
     load_stable_workspace_generation_state,
     shared_workspace_state_reads,
@@ -146,6 +152,125 @@ class ReviewedRejectionFallbackTests(unittest.TestCase):
         self.assertIsInstance(route, LiveFallbackRoute)
         self.assertEqual(route.decision.schema_version, 7)
         live.prepare_playback.assert_called_once_with("Rhiannon", queue_item.text)
+
+    def test_projection_reads_catalog_once_then_verifies_before_display(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        fixture, _, source = create_carry_source_workspace(
+            root, queue_voice_override="Alternate"
+        )
+        review_workspace_item(source.directory, fixture["queue_id"], "rejected")
+        target = create_reviewed_rejection_fallback_workspace(
+            source.directory, root / "published"
+        ).directory
+        acquire = path_safety.open_regular_candidate
+        for directory in (source.directory, target):
+            folder = directory / "inputs/voice"
+            files = list(folder.iterdir())
+            opened = []
+
+            def track(path, flags):
+                if Path(path).is_relative_to(folder):
+                    opened.append(Path(path))
+                return acquire(path, flags)
+
+            with (
+                self.subTest(directory=directory.name),
+                patch.object(path_safety, "open_regular_candidate", track),
+                patch(
+                    "vntts.authoring.workspace_authority.reusable_file_signature",
+                    return_value=(1,) * 6,
+                ),
+                patch(
+                    "vntts.authoring.workbench_contracts.reusable_file_signature",
+                    return_value=(1,) * 6,
+                ),
+            ):
+                projection = load_workbench_projection_data(directory)
+                self.assertCountEqual(opened, files)
+                opened.clear()
+                projection.verify_voice_controls()
+                self.assertCountEqual(opened, files)
+        batch = projection.workspace["reviewed_rejection_live_fallback"]
+        row = batch["items"][0]
+        self.assertEqual(row["synthesis_character"], "Alternate")
+        reference = target / "inputs/voice/rhiannon-2.wav"
+        self.assertEqual(row["route_reference_sha256s"], [sha256_file(reference)])
+        reference.write_bytes(b"edited")
+        with self.assertRaisesRegex(AuthoringWorkbenchError, "reference"):
+            projection.verify_voice_controls()
+
+    def test_rejection_routes_require_version_and_exact_queue_membership(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        _, _, source = create_carry_source_workspace(root, queue_voice_override="Alt")
+        base = source.directory
+        workspace = json.loads((base / "workspace.json").read_text())
+        voices = load_workspace_voice_catalog(base, workspace)
+        with self.assertRaisesRegex(AuthoringWorkbenchError, "absent from the queue"):
+            rejection._rejection_routes(voices, {})
+        path = voices.manifest.path
+        document = json.loads(path.read_text())
+        document.pop("version")
+        path.write_text(json.dumps(document))
+        workspace["voice_manifest"]["sha256"] = sha256_file(path)
+        legacy = load_workspace_voice_catalog(base, workspace)
+        with self.assertRaisesRegex(AuthoringWorkbenchError, "requires version 2"):
+            rejection._rejection_routes(legacy, {})
+
+    def test_validator_binds_catalog_to_the_exact_workspace_and_current_files(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        base, _ = self._base(root / "source")
+        target = create_reviewed_rejection_fallback_workspace(
+            base, root / "published"
+        ).directory
+        workspace = json.loads((target / "workspace.json").read_text())
+        checked = load_workspace_voice_catalog(target, workspace)
+        validate = rejection.validate_reviewed_rejection_fallback_workspace
+        validate(target, workspace)
+        other = {**workspace, "voice_manifest": None}
+        with self.assertRaisesRegex(AuthoringWorkbenchError, "voice manifest"):
+            validate(target, other, voices=checked)
+        foreign = load_workspace_voice_catalog(base, workspace)
+        (target / "inputs/voice/rhiannon.wav").write_bytes(b"modified")
+        for voices in (None, checked, foreign):
+            with self.assertRaisesRegex(AuthoringWorkbenchError, "voice|Voice"):
+                validate(target, workspace, voices=voices)
+
+    def test_staged_and_reopened_catalog_changes_cannot_hide_behind_same_stat(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        base, _ = self._base(root / "source")
+        destination = root / "published"
+        capture = rejection._validate_rejection_authority_snapshots
+
+        def change_reference(directory, batch):
+            proof = capture(directory, batch)
+            path = directory / "inputs/voice/rhiannon.wav"
+            original = path.read_bytes()
+            path.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+            return proof
+
+        for existing in (False, True):
+            if existing:
+                create_reviewed_rejection_fallback_workspace(base, destination)
+            with (
+                self.subTest(existing=existing),
+                patch.object(
+                    rejection,
+                    "_validate_rejection_authority_snapshots",
+                    change_reference,
+                ),
+                patch(
+                    "vntts.authoring.workspace_authority.reusable_file_signature",
+                    return_value=(1,) * 6,
+                ),
+                patch(
+                    "vntts.authoring.workbench_contracts.reusable_file_signature",
+                    return_value=(1,) * 6,
+                ),
+                self.assertRaisesRegex(AuthoringWorkbenchError, "reference snapshot"),
+            ):
+                create_reviewed_rejection_fallback_workspace(base, destination)
+            if not existing:
+                self.assertFalse(list(destination.iterdir()))
 
     def test_existing_fallback_rechecks_source_wav_after_shared_read(self):
         with TemporaryDirectory() as directory:

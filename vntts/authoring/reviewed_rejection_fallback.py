@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -10,7 +10,7 @@ from typing import Literal, TypedDict
 
 from durable_file import atomic_write_json
 from vntts_artifacts.voice_generation_queue import VoiceGenerationQueueItem
-from vntts_artifacts.voice_manifest import VoiceManifestEntry, normalize_character_name
+from vntts_artifacts.voice_manifest import normalize_character_name
 
 from vntts.authoring.authority import (
     AuthoringAuthorityError,
@@ -41,18 +41,18 @@ from vntts.authoring.workbench import (
     require_workspace_sha256,
     safe_workspace_relative_path,
 )
+from vntts.authoring.workspace_authority import load_workspace_voice_catalog
 from vntts.authoring.workspace_config import (
-    selected_voice_manifest_path,
     workspace_id_for_config,
     workspace_successor_config_fingerprint,
 )
 from vntts.authoring.workspace_state import load_stable_workspace_generation_state
 from vntts.authoring.workspace_successor import SuccessorBase, validate_staged_successor
+from vntts.authoring.workspace_voice_runtime import CheckedWorkspaceVoices
 from vntts.directory_publication import staged_directory
-from vntts.document_identity import sha256_file
 from vntts.json_types import has_schema_version
 from vntts.path_safety import contained_no_replace_destination
-from vntts.voices import load_voice_manifest, synthesis_character_for_line
+from vntts.voices import synthesis_character_for_line
 
 SCHEMA = "vntts.authoring-reviewed-rejection-live-fallback-batch"
 SCHEMA_VERSION = 1
@@ -136,19 +136,11 @@ def _select_rejection_fallback(base_workspace: str | Path) -> _RejectionSelectio
     state_items = base.items
     import_id, narrator_character = _workspace_creation_fields(base_document)
     queue_by_id = {item.queue_id: item for item in base.queue.items}
-    voice_path = selected_voice_manifest_path(
-        base.directory, base_document, error_type=AuthoringWorkbenchError
-    )
-    if voice_path is None:
+    if base.voices is None:
         raise AuthoringWorkbenchError(
             "Reviewed-rejection fallback requires a selected voice manifest"
         )
-    voice_sha256 = sha256_file(voice_path)
-    try:
-        overrides, voice_entries = _rejection_voice_overrides(voice_path, queue_by_id)
-    except (OSError, TypeError, ValueError) as error:
-        raise AuthoringWorkbenchError(str(error)) from error
-    reference_sha256s = _voice_reference_sha256s(voice_path, voice_entries)
+    overrides, reference_sha256s = _rejection_routes(base.voices, queue_by_id)
 
     ledgers: list[_RejectionLedger] = []
     for queue_id, base_result in sorted(state_items.items()):
@@ -165,7 +157,7 @@ def _select_rejection_fallback(base_workspace: str | Path) -> _RejectionSelectio
         base,
         import_id,
         narrator_character,
-        voice_sha256,
+        base.voices.manifest.sha256,
         ledgers,
     )
 
@@ -339,7 +331,10 @@ def _mutate_rejection_state(
 
 
 def validate_reviewed_rejection_fallback_workspace(
-    directory: str | Path, workspace: Mapping[str, object]
+    directory: str | Path,
+    workspace: Mapping[str, object],
+    *,
+    voices: CheckedWorkspaceVoices | None = None,
 ) -> None:
     """Validate the self-contained rejected-result route batch."""
     batch = workspace.get("reviewed_rejection_live_fallback")
@@ -356,22 +351,14 @@ def validate_reviewed_rejection_fallback_workspace(
     )
     if state["queue_sha256"] != batch["queue_sha256"]:
         raise AuthoringWorkbenchError("Reviewed-rejection queue changed")
-    manifest_path = selected_voice_manifest_path(
-        root, workspace, error_type=AuthoringWorkbenchError
-    )
-    if (
-        manifest_path is None
-        or sha256_file(manifest_path) != batch["voice_manifest_sha256"]
-    ):
+    if voices is None or voices.directory != root or voices.workspace is not workspace:
+        voices = load_workspace_voice_catalog(root, workspace)
+    else:
+        voices.assert_current(final=False)
+    if voices is None or voices.manifest.sha256 != batch["voice_manifest_sha256"]:
         raise AuthoringWorkbenchError("Reviewed-rejection voice manifest changed")
     queue_by_id = {item.queue_id: item for item in queue.items}
-    try:
-        overrides, voice_entries = _rejection_voice_overrides(
-            manifest_path, queue_by_id
-        )
-    except (OSError, TypeError, ValueError) as error:
-        raise AuthoringWorkbenchError(str(error)) from error
-    reference_sha256s = _voice_reference_sha256s(manifest_path, voice_entries)
+    overrides, reference_sha256s = _rejection_routes(voices, queue_by_id)
     base_items = _generation_state_items(base_state)
     state_items = _generation_state_items(state)
     expected = _expected_rejection_queue_ids(base_items)
@@ -584,34 +571,23 @@ def _validate_rejection_state(
             )
 
 
-def _voice_reference_sha256s(
-    voice_path: Path, entries: Sequence[VoiceManifestEntry]
-) -> dict[str, list[str]]:
+def _rejection_routes(
+    voices: CheckedWorkspaceVoices, queue_by_id: Mapping[str, VoiceGenerationQueueItem]
+) -> tuple[dict[str, str], dict[str, list[str]]]:
+    # Historical evidence is bound to the selected catalog, without later repairs.
+    try:
+        manifest = voices.versioned_manifest
+        overrides = queue_voice_overrides_from_manifest(
+            manifest.document, queue_ids=queue_by_id, voices=manifest.entries
+        )
+    except (TypeError, ValueError) as error:
+        raise AuthoringWorkbenchError(str(error)) from error
     result = {}
-    for entry in entries:
-        digests = []
-        for relative in entry.references:
-            source = contained_workspace_path(
-                voice_path.parent,
-                safe_workspace_relative_path(relative, "Voice reference"),
-                "Voice reference",
-            )
-            if not source.is_file():
-                raise AuthoringWorkbenchError("Voice reference is unavailable")
-            digests.append(sha256_file(source))
+    for entry in manifest.entries:
+        digests = voices.reference_sha256s(entry)
         for name in (entry.character, *entry.aliases):
-            result[normalize_character_name(name)] = sorted(set(digests))
-    return result
-
-
-def _rejection_voice_overrides(
-    voice_path: Path, queue_by_id: Mapping[str, VoiceGenerationQueueItem]
-) -> tuple[Mapping[str, str], Sequence[VoiceManifestEntry]]:
-    voice_document, voice_entries = load_voice_manifest(voice_path, allow_legacy=False)
-    overrides = queue_voice_overrides_from_manifest(
-        voice_document, queue_ids=queue_by_id, voices=voice_entries
-    )
-    return overrides, voice_entries
+            result[normalize_character_name(name)] = digests
+    return overrides, result
 
 
 def _manifest_route(

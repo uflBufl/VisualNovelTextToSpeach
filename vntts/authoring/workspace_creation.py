@@ -137,7 +137,6 @@ from vntts.authoring.workspace_authority import (
     _load_bound_workspace_queue,
     _load_json,
     _load_json_snapshot,
-    _load_workspace,
     _load_workspace_snapshot,
     _require_sha256,
     _required_text,
@@ -153,6 +152,7 @@ from vntts.authoring.workspace_authority import (
     _workspace_failure_repair_policy,
     _workspace_run_config_with_policy,
     _workspace_title,
+    load_existing_workspace,
     load_workspace_transfer_inputs,
     requires_stable_workspace_state,
 )
@@ -1111,7 +1111,7 @@ def _publish_failure_reference_staging(
     leases: Sequence[GenerationLease],
 ) -> WorkspaceCreationResult:
     if destination.exists():
-        _directory, existing, _ = _load_workspace(destination)
+        existing = load_existing_workspace(destination)
         if existing.get("failure_reference_binding") != binding_config:
             raise AuthoringWorkbenchError(
                 "Failure-reference destination conflicts with another binding"
@@ -1121,7 +1121,7 @@ def _publish_failure_reference_staging(
         _rename_directory_no_replace(staging, destination)
     except (AtomicPublicationError, OSError, FinalGamePackError) as error:
         if destination.exists():
-            _directory, existing, _ = _load_workspace(destination)
+            existing = load_existing_workspace(destination)
             if existing.get("failure_reference_binding") == binding_config:
                 for lease in leases:
                     lease.mark_committed()
@@ -1383,7 +1383,7 @@ def _verify_audio_event_publication_sources(
 def _existing_audio_event_workspace(
     destination: Path, config: JsonDocument
 ) -> WorkspaceCreationResult:
-    _directory, existing, _ = _load_workspace(destination)
+    existing = load_existing_workspace(destination)
     if existing.get("audio_event_composition") != config:
         raise AuthoringWorkbenchError(
             "Audio-event destination conflicts with another composition"
@@ -1726,7 +1726,7 @@ def _load_carry_forward_source(
     selection: _CarryForwardSelection,
 ) -> _CarryForwardSource:
     source_directory = Path(source_workspace).expanduser().resolve()
-    source_document, workspace_sha256, workspace_payload, queue = (
+    source_document, workspace_sha256, workspace_payload, queue, voices = (
         load_workspace_transfer_inputs(source_directory)
     )
     source_metadata = _json_document(source_document.get("source"), "Workspace source")
@@ -1766,6 +1766,8 @@ def _load_carry_forward_source(
         raise AuthoringWorkbenchError(
             "Carry-forward source has an active generation attempt"
         )
+    if voices is None:
+        raise AuthoringWorkbenchError("Workspace has no voice manifest snapshot")
     base = SuccessorBase(
         source_directory,
         source_document,
@@ -1776,14 +1778,9 @@ def _load_carry_forward_source(
         state,
         state_payload,
         source_state_sha256,
+        voices,
     )
-    return _CarryForwardSource(
-        base,
-        load_workspace_voice_routing(
-            source_directory, source_document, error_type=AuthoringWorkbenchError
-        ),
-        source_run_config_normalized,
-    )
+    return _CarryForwardSource(base, voices.routing, source_run_config_normalized)
 
 
 def _stage_offline_fallback_authorities(
@@ -2463,10 +2460,6 @@ def _workspace_generation_provenance(
         queue, registry, narrator_voice, missing_voice_policy, backend, model_name=model
     )
     controls = _workspace_generation_controls(routing, model, narrator, narrator_voice)
-    try:
-        snapshots = snapshot_generation_control_files(controls)
-    except BulkGenerationError as error:
-        raise AuthoringWorkbenchError(str(error)) from error
     synthesis_configuration = _workspace_synthesis_configuration(
         missing_voice_policy,
         failure_repair_policy,
@@ -2498,8 +2491,8 @@ def _workspace_generation_provenance(
             ),
             **synthesis_configuration,
             "controls": [
-                {"role": value["role"], "sha256": value["sha256"]}
-                for value in snapshots
+                {"role": role, "sha256": digest}
+                for role, (_path, digest) in sorted(controls.items())
             ],
         }
     )
@@ -2512,8 +2505,8 @@ def _workspace_generation_controls(
     narrator: str,
     narrator_voice: CharacterVoice | None,
 ) -> GenerationControls:
-    # The independent control snapshot below must match the exact inputs used
-    # to select routes, even if a file changed after the workspace was read.
+    # Bind the fingerprint to the catalog that selected the routes. Publication
+    # independently rechecks source and target voice files in _verify_selected_sources.
     manifest = routing.manifest
     controls: GenerationControls = {"voice_manifest": (manifest.path, manifest.sha256)}
     references = {
@@ -2549,10 +2542,13 @@ def _workspace_generation_controls(
     model_path = Path(model).expanduser()
     if model_path.exists():
         model_path = model_path.resolve()
-        controls["model_artifact"] = (
-            model_path,
-            sha256_control_path(model_path),
-        )
+        # A local model is outside the checked workspace catalog.
+        try:
+            artifact = (model_path, sha256_control_path(model_path))
+            snapshot_generation_control_files({"model_artifact": artifact})
+        except BulkGenerationError as error:
+            raise AuthoringWorkbenchError(str(error)) from error
+        controls["model_artifact"] = artifact
     return controls
 
 
@@ -2641,7 +2637,7 @@ def _validate_existing_workspace(
     import_sha256: str,
     source_fingerprint: str,
 ) -> None:
-    _directory, workspace, _ = _load_workspace(destination)
+    workspace = load_existing_workspace(destination)
     source = workspace.get("source")
     expected = {
         "kind": "legacy-import",
