@@ -21,7 +21,6 @@ from vntts.cleanup import cleanup_on_exit
 from vntts.controller import AppController
 from vntts.dialog_capture import format_runtime_error
 from vntts.durable_settings import remembered_capture_areas, remembered_game_content
-from vntts.model_download_ui import POCKET_BACKEND
 from vntts.ocr.regions import CaptureRegionNeedsCalibration
 from vntts.onboarding_ui import OnboardingWizard, ReadingTestPhase
 from vntts.reading.ui.preparation import preparation_audio_identity
@@ -39,6 +38,7 @@ from vntts.settings import (
     content_path_setting_names,
     user_preferences,
 )
+from vntts.speech.model_choices import POCKET_BACKEND
 
 if TYPE_CHECKING:
     from vntts.app import TrayApplication

@@ -115,10 +115,7 @@ from vntts.hotkeys import validate_hotkey_assignments
 from vntts.macos import configure_macos_launch_at_login
 from vntts.macos_hotkeys import MacOSHotkeys
 from vntts.macos_ui import MacOSPermissionsDialog
-from vntts.model_download_ui import (
-    POCKET_BACKEND,
-    ModelSetup,
-)
+from vntts.model_download_ui import ModelSetup
 from vntts.ocr.assets import RecognitionFilesUnavailable
 from vntts.ocr.corrections import OCRCorrectionStore
 from vntts.ocr.regions import (
@@ -182,6 +179,7 @@ from vntts.speaker_mapping_ui import SpeakerMappingController
 from vntts.speech.backends.moss.cpp_installation import MossCppInstallRequired
 from vntts.speech.backends.moss.runtime import RetainedMossRuntime
 from vntts.speech.errors import SpeechRuntimeError
+from vntts.speech.model_choices import POCKET_BACKEND
 from vntts.speech.presentation import (
     playback_status_label,
     speech_runtime_label,

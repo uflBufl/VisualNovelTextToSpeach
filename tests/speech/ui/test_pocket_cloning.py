@@ -19,10 +19,8 @@ from tests.error_logging_fixtures import isolated_application_error_log  # noqa:
 from tests.pocket_model_fixtures import pocket_model_readiness  # noqa: E402
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from vntts.huggingface_assets import AssetProgress  # noqa: E402
-from vntts.model_download_ui import (  # noqa: E402
-    POCKET_CLONING,
-    ModelSetup,
-)
+from vntts.model_download_ui import ModelSetup  # noqa: E402
+from vntts.speech.model_choices import POCKET_CLONING  # noqa: E402
 from vntts.speech.ui.download import ModelDownloadPanel  # noqa: E402
 
 

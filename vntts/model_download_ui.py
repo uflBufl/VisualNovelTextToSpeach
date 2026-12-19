@@ -3,7 +3,6 @@
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
 from threading import Event
 from typing import TYPE_CHECKING
 
@@ -27,29 +26,25 @@ from vntts.model_activity import (
     get_model_activity_snapshot,
     model_activities,
 )
-from vntts.model_assets import ModelAssetManager
-from vntts.model_catalog_assets import managed_model_removable
-from vntts.release_backends import (
-    FISH_4BIT_CHOICE,
-    FISH_GGUF_CHOICES,
-    POCKET_18M_MODEL,
-    SPEECH_MODEL_LABELS,
-    packaged_speech_backend_available,
-    speech_model_choice,
-    speech_model_selection,
-)
-from vntts.settings import AppSettings
+from vntts.release_backends import speech_model_choice
+from vntts.speech import catalog, model_readiness
 from vntts.speech.backends.moss import cpp_installation
-from vntts.speech.backends.pocket import model as pocket_model
 from vntts.speech.backends.qwen import model as qwen_model
-from vntts.speech.errors import TTSConfigurationError
-from vntts.speech.model_operations import (
-    COQUI_BACKEND,
+from vntts.speech.model_choices import (
+    CONFIGURED_MODELS,
+    FISH_CHOICES,
+    MANAGED_MODELS,
+    MODEL_NAMES,
     MOSS_BACKEND,
     POCKET_BACKEND,
+    POCKET_CLONING_CHOICES,
+    POCKET_CLONING_MODELS,
+    POCKET_MODELS,
     QWEN_BACKEND,
-    ModelFiles,
+    configured_selection,
+    setup_choice,
 )
+from vntts.speech.model_operations import ModelFiles
 from vntts.speech.ui.hub_account import HubAccount
 from vntts.speech.ui.model_request import ModelRequest
 from vntts.speech.ui.progress import (
@@ -60,57 +55,9 @@ from vntts.speech.ui.progress import (
 )
 
 if TYPE_CHECKING:
+    from vntts.settings import AppSettings
     from vntts.speech.ui.download import ModelDownloadDialog
     from vntts.speech.ui.pocket_cloning import CloningResult, PocketCloning
-
-POCKET_CLONING = "pocket-voice-cloning"
-POCKET_CLONING_CHOICES = {
-    POCKET_BACKEND: POCKET_CLONING,
-    POCKET_18M_MODEL: "pocket-18m-voice-cloning",
-}
-POCKET_MODELS = tuple(POCKET_CLONING_CHOICES)
-POCKET_CLONING_MODELS = {
-    clone: speech_model_selection(choice)[1]
-    for choice, clone in POCKET_CLONING_CHOICES.items()
-}
-FISH_CHOICES = ("fish-s2-pro", FISH_4BIT_CHOICE, *FISH_GGUF_CHOICES)
-MODEL_NAMES = {
-    POCKET_BACKEND: "Pocket TTS built-in voices",
-    POCKET_CLONING: "Pocket TTS voice cloning",
-    POCKET_18M_MODEL: "Pocket TTS 18M built-in voices",
-    POCKET_CLONING_CHOICES[POCKET_18M_MODEL]: "Pocket TTS 18M voice cloning",
-    QWEN_BACKEND: "Qwen3-TTS",
-    MOSS_BACKEND: "OpenMOSS (configured model)",
-    COQUI_BACKEND: "XTTS (configured model)",
-    "chatterbox-nano": "Chatterbox Nano",
-    "zonos3-mini": "ZONOS3-Mini",
-    **{choice: SPEECH_MODEL_LABELS[choice] for choice in FISH_CHOICES},
-}
-
-
-def _setup_choice(backend: str, model_name: str | None) -> str:
-    if backend == "fish-s2-pro":
-        from vntts.speech.backends.fish.model import fish_runtime_source
-
-        model_name = fish_runtime_source(model_name)
-    return speech_model_choice(backend, model_name)
-
-
-def _configured_selection(
-    backend: str, model_name: str | None
-) -> tuple[str, str | None]:
-    engine, default_model = speech_model_selection(backend)
-    if backend in FISH_GGUF_CHOICES:
-        return engine, default_model
-    return engine, model_name if model_name is not None else default_model
-
-
-def moss_cpp_assets_ready(model_name: str | None = None) -> bool:
-    try:
-        cpp_installation.moss_cpp_paths(model_name)
-    except OSError, TTSConfigurationError:
-        return False
-    return True
 
 
 @dataclass(frozen=True)
@@ -150,21 +97,12 @@ class ModelSetup(QObject):
             if sys.platform == "win32"
             else (qwen_model.QWEN_MODEL, qwen_model.QWEN_REVISION)
         )
-        environment = ModelAssetManager().huggingface_environment()
         self.source = source
         self.revision = revision
-        self.cache_dir = Path(
-            environment.get("HF_HUB_CACHE")
-            or environment.get("HUGGINGFACE_HUB_CACHE")
-            or Path(environment["HF_HOME"]) / "hub"
-        ).expanduser()
+        self.cache_dir = catalog.hub_cache()
         self.runner = LatestTaskRunner(self)
         self.runner.finished.connect(self._finished)
-        self.models = {
-            backend: MODEL_NAMES[backend]
-            for backend in (*POCKET_MODELS, QWEN_BACKEND)
-            if packaged_speech_backend_available(backend)
-        }
+        self.models = model_readiness.available_managed_models()
         self._configured_sources: dict[str, str | None] = {}
         self._configured_backend: str | None = None
         self._repair_reason = ""
@@ -243,7 +181,7 @@ class ModelSetup(QObject):
 
     def _model_files(self) -> ModelFiles:
         choice = self.backend
-        engine, model = _configured_selection(
+        engine, model = configured_selection(
             choice, self._configured_sources.get(choice)
         )
         return ModelFiles(
@@ -260,9 +198,7 @@ class ModelSetup(QObject):
         if self.backend in POCKET_CLONING_MODELS:
             if self._cloning is None:
                 self._checked = True
-                self._ready = pocket_model.pocket_model_ready(
-                    POCKET_CLONING_MODELS[self.backend]
-                )
+                self._ready = self.is_ready_for_use(self.backend)
                 self.changed.emit()
             return
         if self.backend in POCKET_MODELS and self._repair_reason:
@@ -315,37 +251,20 @@ class ModelSetup(QObject):
         self.changed.emit()
 
     def _supports_backend(self, backend: str | None) -> bool:
-        if backend == "fish-s2-pro":
-            # The generic engine key doubles as the MLX 8-bit picker entry.
-            return packaged_speech_backend_available(FISH_4BIT_CHOICE)
-        return (
-            backend in self.models
-            or backend in POCKET_CLONING_MODELS
-            and POCKET_BACKEND in self.models
-            or (
-                backend
-                in {
-                    MOSS_BACKEND,
-                    COQUI_BACKEND,
-                    "chatterbox-nano",
-                    "zonos3-mini",
-                    *FISH_CHOICES,
-                }
-                and (backend == self._configured_backend or backend in FISH_CHOICES)
-                and packaged_speech_backend_available(backend)
-            )
+        return model_readiness.supports_backend(
+            backend, models=self.models, configured_backend=self._configured_backend
         )
 
     def ready_model_entries(
         self, settings: AppSettings | None = None
     ) -> dict[str, tuple[str, str | None]]:
         """Keep the exact model source that passed the local readiness check."""
-        from vntts.speech.catalog import speech_catalog_entries
-
         return {
-            backend: (label, model_name)
-            for backend, (label, model_name) in speech_catalog_entries(settings).items()
-            if self.is_ready_for_use(backend, model_name=model_name)
+            choice: (label, model_name)
+            for choice, (label, model_name) in catalog.speech_catalog_entries(
+                settings
+            ).items()
+            if self.is_ready_for_use(choice, model_name=model_name)
         }
 
     def ready_models(self, settings: AppSettings | None = None) -> dict[str, str]:
@@ -397,13 +316,9 @@ class ModelSetup(QObject):
             self.open_hub_sign_in(owner)
 
     def is_removable(self, backend: str, model_name: str | None) -> bool:
-        if backend in {*POCKET_MODELS, QWEN_BACKEND}:
-            return managed_model_removable(
-                backend, self.cache_dir, model_name=model_name
-            )
-        from vntts.speech.catalog import configured_speech_removable
-
-        return configured_speech_removable(backend, model_name)
+        return model_readiness.is_removable(
+            backend, model_name, cache_dir=self.cache_dir
+        )
 
     def pocket_cloning_ready(self, model_name: str | None) -> bool:
         choice = speech_model_choice(POCKET_BACKEND, model_name)
@@ -412,45 +327,21 @@ class ModelSetup(QObject):
     def is_ready_for_use(
         self, backend: str | None, *, model_name: str | None = None
     ) -> bool:
-        if backend in {POCKET_BACKEND, "fish-s2-pro"}:
-            backend = _setup_choice(backend, model_name)
-        if backend in POCKET_CLONING_MODELS:
-            return POCKET_BACKEND in self.models and pocket_model.pocket_model_ready(
-                POCKET_CLONING_MODELS[backend]
-            )
-        if backend in {*POCKET_MODELS, QWEN_BACKEND} and backend not in self.models:
-            return False
-        if backend in POCKET_MODELS:
-            if self._pocket_repair_required or (
-                self._repair_reason and not self._repair_verified
-            ):
-                return False
-            return pocket_model.pocket_public_assets_status(
-                speech_model_selection(backend)[1]
-            ).ready
-        if backend == QWEN_BACKEND:
-            return qwen_model.qwen_assets_status(cache_dir=self.cache_dir).ready
-        if backend is None:
-            return False
-        from vntts.speech.catalog import configured_speech_ready
-
-        engine, model = _configured_selection(backend, model_name)
-        return configured_speech_ready(engine, model)
+        return model_readiness.is_ready_for_use(
+            backend,
+            model_name=model_name,
+            models=self.models,
+            cache_dir=self.cache_dir,
+            pocket_repair_required=bool(
+                self._pocket_repair_required
+                or (self._repair_reason and not self._repair_verified)
+            ),
+        )
 
     def _model_ready(self, backend: str | None) -> bool:
         if backend in POCKET_MODELS and self._repair_reason:
             return self._repair_verified
-        if (
-            backend
-            in {
-                MOSS_BACKEND,
-                COQUI_BACKEND,
-                "chatterbox-nano",
-                "zonos3-mini",
-                *FISH_CHOICES,
-            }
-            and backend == self._configured_backend
-        ):
+        if backend in CONFIGURED_MODELS and backend == self._configured_backend:
             # Configured setup is requested after a worker found missing or invalid
             # assets; only its completed, verified download admits continuation.
             return self.backend == backend and self._ready
@@ -475,11 +366,9 @@ class ModelSetup(QObject):
     ) -> None:
         if self._closing or (owner is not None and not isValid(owner)):
             return
-        if backend in {POCKET_BACKEND, "fish-s2-pro"}:
-            backend = _setup_choice(backend, model_name)
-        if backend is not None and not packaged_speech_backend_available(
-            POCKET_BACKEND if backend in POCKET_CLONING_MODELS else backend
-        ):
+        if backend is not None:
+            backend = setup_choice(backend, model_name)
+        if backend is not None and not model_readiness.included_in_package(backend):
             if on_cancel is not None:
                 on_cancel()
             self._notice = f"{MODEL_NAMES.get(backend, backend)} is not included in this application package."
@@ -528,13 +417,7 @@ class ModelSetup(QObject):
                 on_cancel()
             self.open_dialog()
             return
-        if configured_model and backend in {
-            MOSS_BACKEND,
-            COQUI_BACKEND,
-            "chatterbox-nano",
-            "zonos3-mini",
-            *FISH_CHOICES,
-        }:
+        if configured_model and backend in CONFIGURED_MODELS:
             if self._operation == "download":
                 if on_cancel is not None:
                     on_cancel()
@@ -647,13 +530,7 @@ class ModelSetup(QObject):
             return
         self._configured_backend = None
         self.select_backend(next(iter(self.models), POCKET_BACKEND), check=False)
-        if self.backend in {
-            MOSS_BACKEND,
-            COQUI_BACKEND,
-            "chatterbox-nano",
-            "zonos3-mini",
-            *FISH_CHOICES,
-        }:
+        if self.backend in CONFIGURED_MODELS:
             self._discard_check()
             self.backend = POCKET_BACKEND
             self._snapshot = None
@@ -684,7 +561,7 @@ class ModelSetup(QObject):
         if self._closing:
             return
         if backend is not None:
-            self.select_backend(_setup_choice(backend, None))
+            self.select_backend(setup_choice(backend, None))
         if not temporary and self._ready and not self._model_ready(self.backend):
             self._ready = self._checked = False
             self._snapshot = None
@@ -856,11 +733,11 @@ class ModelSetup(QObject):
             self._issue = ""
 
     def download_backend(self, backend: str, model_name: str | None = None) -> None:
-        backend = _setup_choice(backend, model_name)
+        backend = setup_choice(backend, model_name)
         if self._operation in {"download", "remove"} or self._pending is not None:
             self.open_dialog()
             return
-        if backend not in {*POCKET_MODELS, QWEN_BACKEND}:
+        if backend not in MANAGED_MODELS:
             self._configure_model(backend, model_name)
         self.select_backend(backend, check=False)
         if self.backend != backend:
@@ -888,7 +765,7 @@ class ModelSetup(QObject):
             or self._pending is not None
         ):
             return
-        if backend not in {*POCKET_MODELS, QWEN_BACKEND}:
+        if backend not in MANAGED_MODELS:
             self._configure_model(backend, model_name)
         self.select_backend(backend, check=False)
         if self.backend != backend:
@@ -980,13 +857,7 @@ class ModelSetup(QObject):
                     self.check()
                     self.models_changed.emit()
                     return
-            if self.backend in {
-                MOSS_BACKEND,
-                COQUI_BACKEND,
-                "chatterbox-nano",
-                "zonos3-mini",
-                *FISH_CHOICES,
-            }:
+            if self.backend in CONFIGURED_MODELS:
                 self._ready = operation == "download"
             else:
                 self._ready = self._model_ready(self.backend)
@@ -1074,12 +945,9 @@ class ModelSetup(QObject):
             and not self._operation
             and activity is None
         ):
-            try:
-                cpp_installation.moss_cpp_paths(
-                    self._configured_sources.get(self.backend)
-                )
-            except (OSError, TTSConfigurationError) as error:
-                runtime_issue = str(error)
+            runtime_issue = model_readiness.moss_runtime_issue(
+                self._configured_sources.get(self.backend)
+            )
 
         return PreparationSnapshot(
             kind=kind,

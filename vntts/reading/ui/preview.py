@@ -15,13 +15,13 @@ from vntts.audio.observer import observe_playback_start
 from vntts.capture.screenshot import ScreenCaptureError
 from vntts.capture.window import WindowInfo
 from vntts.dialog_capture import format_runtime_error
-from vntts.model_download_ui import POCKET_BACKEND
 from vntts.ocr.assets import RecognitionFilesUnavailable
 from vntts.ocr.regions import DialogRegion
 from vntts.onboarding import capture_timed_out
 from vntts.onboarding_ui import ReadingTestPhase
 from vntts.settings import AppSettings
 from vntts.speech.errors import SpeechRuntimeError
+from vntts.speech.model_choices import POCKET_BACKEND
 from vntts.speech.presentation import playback_labels
 
 if TYPE_CHECKING:

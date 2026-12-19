@@ -27,15 +27,7 @@ from tests.qt_task_fixtures import (  # noqa: E402
 )
 from vntts.huggingface_assets import AssetProgress, SnapshotSize  # noqa: E402
 from vntts.model_activity import begin_model_activity  # noqa: E402
-from vntts.model_download_ui import (  # noqa: E402
-    COQUI_BACKEND,
-    MOSS_BACKEND,
-    POCKET_BACKEND,
-    POCKET_CLONING,
-    POCKET_CLONING_CHOICES,
-    QWEN_BACKEND,
-    ModelSetup,
-)
+from vntts.model_download_ui import ModelSetup  # noqa: E402
 from vntts.release_backends import (  # noqa: E402
     POCKET_18M_MODEL,
     SPEECH_MODEL_LABELS,
@@ -51,6 +43,14 @@ from vntts.speech.catalog import (  # noqa: E402
     SpeechModelThroughput,
 )
 from vntts.speech.errors import TTSConfigurationError  # noqa: E402
+from vntts.speech.model_choices import (  # noqa: E402
+    COQUI_BACKEND,
+    MOSS_BACKEND,
+    POCKET_BACKEND,
+    POCKET_CLONING,
+    POCKET_CLONING_CHOICES,
+    QWEN_BACKEND,
+)
 from vntts.speech.ui.catalog import ModelCatalogPanel, ReadingModelDialog  # noqa: E402
 from vntts.speech.ui.download import ModelDownloadPanel  # noqa: E402
 from vntts.speech.ui.pocket_setup import PocketSetupControl  # noqa: E402
@@ -77,7 +77,7 @@ class ModelDownloadUITest(unittest.TestCase):
         )
         self.enterContext(
             patch(
-                "vntts.model_download_ui.packaged_speech_backend_available",
+                "vntts.speech.model_readiness.packaged_speech_backend_available",
                 side_effect=lambda backend: backend in SPEECH_MODEL_LABELS,
             )
         )
@@ -1456,7 +1456,8 @@ class ModelDownloadUITest(unittest.TestCase):
             ),
             patch.object(setup, "is_ready_for_use", return_value=True),
             patch(
-                "vntts.model_download_ui.managed_model_removable", return_value=False
+                "vntts.speech.model_readiness.managed_model_removable",
+                return_value=False,
             ),
             patch(
                 "vntts.speech.catalog.configured_speech_removable", return_value=False
@@ -1560,7 +1561,8 @@ class ModelDownloadUITest(unittest.TestCase):
                 ),
             ),
             patch(
-                "vntts.model_download_ui.managed_model_removable", return_value=False
+                "vntts.speech.model_readiness.managed_model_removable",
+                return_value=False,
             ),
         ):
             dialog = ReadingModelDialog(setup, AppSettings(), owner)
@@ -1589,7 +1591,8 @@ class ModelDownloadUITest(unittest.TestCase):
             ),
             patch.object(setup, "is_ready_for_use", return_value=True),
             patch(
-                "vntts.model_download_ui.managed_model_removable", return_value=False
+                "vntts.speech.model_readiness.managed_model_removable",
+                return_value=False,
             ),
         ):
             dialog = ReadingModelDialog(setup, AppSettings(), owner)
@@ -1617,7 +1620,7 @@ class ModelDownloadUITest(unittest.TestCase):
                 "vntts.speech.catalog.configured_speech_removable", return_value=False
             ),
             patch(
-                "vntts.model_download_ui.packaged_speech_backend_available",
+                "vntts.speech.model_readiness.packaged_speech_backend_available",
                 return_value=True,
             ),
         ):
@@ -1856,7 +1859,7 @@ class ModelDownloadUITest(unittest.TestCase):
             ),
             patch("platform.machine", return_value="AMD64"),
             patch(
-                "vntts.model_download_ui.packaged_speech_backend_available",
+                "vntts.speech.model_readiness.packaged_speech_backend_available",
                 packaged_speech_backend_available,
             ),
             patch(
@@ -1998,7 +2001,8 @@ class ModelDownloadUITest(unittest.TestCase):
                 ),
             ),
             patch(
-                "vntts.model_download_ui.managed_model_removable", return_value=False
+                "vntts.speech.model_readiness.managed_model_removable",
+                return_value=False,
             ),
         ):
             panel = ModelCatalogPanel(setup, owner)
@@ -2131,7 +2135,8 @@ class ModelDownloadUITest(unittest.TestCase):
                 setup, "is_ready_for_use", side_effect=lambda key, **_: key in installed
             ),
             patch(
-                "vntts.model_download_ui.managed_model_removable", return_value=False
+                "vntts.speech.model_readiness.managed_model_removable",
+                return_value=False,
             ),
             patch(
                 "vntts.speech.catalog.configured_speech_removable", return_value=False
@@ -2262,7 +2267,8 @@ class ModelDownloadUITest(unittest.TestCase):
                 side_effect=lambda backend, **_: backend in installed,
             ),
             patch(
-                "vntts.model_download_ui.managed_model_removable", return_value=False
+                "vntts.speech.model_readiness.managed_model_removable",
+                return_value=False,
             ),
             patch(
                 "vntts.speech.catalog.configured_speech_removable", return_value=False
@@ -2306,7 +2312,10 @@ class ModelDownloadUITest(unittest.TestCase):
                 },
             ),
             patch.object(setup, "is_ready_for_use", return_value=True),
-            patch("vntts.model_download_ui.managed_model_removable", return_value=True),
+            patch(
+                "vntts.speech.model_readiness.managed_model_removable",
+                return_value=True,
+            ),
             patch.object(setup, "remove_backend") as remove,
             patch.object(
                 QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel
@@ -2333,7 +2342,10 @@ class ModelDownloadUITest(unittest.TestCase):
                 return_value={QWEN_BACKEND: ("Qwen", None)},
             ),
             patch.object(setup, "is_ready_for_use", return_value=False) as ready,
-            patch("vntts.model_download_ui.managed_model_removable", return_value=True),
+            patch(
+                "vntts.speech.model_readiness.managed_model_removable",
+                return_value=True,
+            ),
         ):
             panel = ModelCatalogPanel(setup, owner)
             self.assertTrue(panel._group_headings["Installed"].isHidden())
@@ -2380,7 +2392,8 @@ class ModelDownloadUITest(unittest.TestCase):
             ),
             patch.object(setup, "is_ready_for_use", return_value=False),
             patch(
-                "vntts.model_download_ui.managed_model_removable", return_value=False
+                "vntts.speech.model_readiness.managed_model_removable",
+                return_value=False,
             ),
         ):
             panel = ModelCatalogPanel(setup, owner)
@@ -2406,7 +2419,8 @@ class ModelDownloadUITest(unittest.TestCase):
             ),
             patch.object(setup, "is_ready_for_use", return_value=False),
             patch(
-                "vntts.model_download_ui.managed_model_removable", return_value=False
+                "vntts.speech.model_readiness.managed_model_removable",
+                return_value=False,
             ),
             patch.object(setup, "download_backend") as download,
         ):
@@ -2455,7 +2469,8 @@ class ModelDownloadUITest(unittest.TestCase):
                 side_effect=lambda backend, **_: backend in installed,
             ),
             patch(
-                "vntts.model_download_ui.managed_model_removable", return_value=False
+                "vntts.speech.model_readiness.managed_model_removable",
+                return_value=False,
             ),
             patch.object(setup, "download_backend") as download,
             patch.object(setup, "open_pocket_cloning") as clone,
@@ -2520,7 +2535,8 @@ class ModelDownloadUITest(unittest.TestCase):
                 side_effect=lambda **kw: installed.add(kw["model_name"]),
             ) as prepare,
             patch(
-                "vntts.model_download_ui.managed_model_removable", return_value=False
+                "vntts.speech.model_readiness.managed_model_removable",
+                return_value=False,
             ),
         ):
             panel = ModelCatalogPanel(setup, owner)
@@ -3113,7 +3129,7 @@ class ModelDownloadUITest(unittest.TestCase):
                             return_value=False,
                         ),
                         patch(
-                            "vntts.model_download_ui.packaged_speech_backend_available",
+                            "vntts.speech.model_readiness.packaged_speech_backend_available",
                             return_value=True,
                         ),
                         patch(
@@ -3180,7 +3196,7 @@ class ModelDownloadUITest(unittest.TestCase):
         setup = self.make_setup()
         with (
             patch(
-                "vntts.model_download_ui.packaged_speech_backend_available",
+                "vntts.speech.model_readiness.packaged_speech_backend_available",
                 return_value=True,
             ),
             patch("vntts.speech.catalog.remove_configured_speech") as remove,
@@ -3307,7 +3323,7 @@ class ModelDownloadUITest(unittest.TestCase):
 
     def test_package_without_qwen_hides_choice_and_rejects_preparation(self):
         with patch(
-            "vntts.model_download_ui.packaged_speech_backend_available",
+            "vntts.speech.model_readiness.packaged_speech_backend_available",
             side_effect=lambda backend: backend == POCKET_BACKEND,
         ):
             setup = self.make_setup()

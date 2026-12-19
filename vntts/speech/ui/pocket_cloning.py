@@ -12,7 +12,7 @@ from vntts.huggingface_assets import AssetProgress
 from vntts.release_backends import speech_model_choice
 from vntts.speech.backends.pocket import model as pocket_model
 from vntts.speech.backends.pocket.model import prepare_pocket_model
-from vntts.speech.model_operations import POCKET_BACKEND
+from vntts.speech.model_choices import POCKET_BACKEND
 from vntts.speech.ui.hub_sign_in import HubSignInPanel
 
 

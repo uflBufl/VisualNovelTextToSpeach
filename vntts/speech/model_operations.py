@@ -20,12 +20,13 @@ from vntts.speech.backends.moss import cpp_installation
 from vntts.speech.backends.pocket import model as pocket_model
 from vntts.speech.backends.qwen import model as qwen_model
 from vntts.speech.errors import TTSConfigurationError
+from vntts.speech.model_choices import (
+    COQUI_BACKEND,
+    MOSS_BACKEND,
+    POCKET_BACKEND,
+    QWEN_BACKEND,
+)
 from vntts.speech.runtime.preparation import check_runtime_cancelled
-
-QWEN_BACKEND = "qwen-tts"
-POCKET_BACKEND = "pocket-tts"
-MOSS_BACKEND = "moss-tts"
-COQUI_BACKEND = "coqui-xtts"
 
 type Progress = Callable[[AssetProgress], None]
 
