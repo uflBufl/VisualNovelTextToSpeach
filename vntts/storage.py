@@ -23,6 +23,7 @@ from vntts.path_safety import open_regular_text, read_regular_bytes
 from vntts.pregeneration.jobs.catalog import PreparationCatalog
 
 _REQUEST = "audio-cleanup.json"
+_ROLLBACK = "audio-cleanup-rollback.json"
 _JOBS = Path("pregeneration/jobs")
 _OBJECTS = _JOBS / "audio-store" / "objects"
 _RETIRED = Path(".retired-audio")
@@ -344,8 +345,15 @@ def inspect_storage(root: Path) -> StorageReport:
     )
 
 
+def cleanup_recovery_pending() -> bool:
+    return (data_folder_control_directory() / _ROLLBACK).exists(follow_symlinks=False)
+
+
 def cleanup_pending() -> bool:
-    return (data_folder_control_directory() / _REQUEST).is_file()
+    return (
+        cleanup_recovery_pending()
+        or (data_folder_control_directory() / _REQUEST).is_file()
+    )
 
 
 def scheduled_cleanup() -> dict[str, str]:
@@ -369,8 +377,73 @@ def schedule_cleanup(report: StorageReport, selected: set[str]) -> None:
     _write_record(_REQUEST, request)
 
 
+def _restore_staged(staged: dict[Path, Path]) -> None:
+    for source, target in reversed(staged.items()):
+        # A newer recording may already occupy the original path. Leave the old
+        # copy under "Unfinished cleanup" rather than replacing the new one.
+        if source.exists(follow_symlinks=False):
+            continue
+        target.rename(source)
+    (data_folder_control_directory() / _ROLLBACK).unlink()
+
+
+def _recover_cleanup(root: Path) -> None:
+    """Undo uncommitted moves only. A journal never authorizes deletion."""
+    record = _read_record(_ROLLBACK)
+    if not record or not _safe_directory(root, _RETIRED):
+        raise ValueError("Cannot recover the interrupted audio cleanup.")
+    caches = {
+        path.as_posix() for key, (_, _, path) in _CACHES.items() if key != "retired"
+    }
+    jobs = set()
+    staged = {}
+    for name, value in record.items():
+        if name not in caches:
+            match = re.fullmatch(
+                r"pregeneration/jobs/([a-f0-9]{24})/"
+                r"(?:generation-output-[a-f0-9]{16}|game-packs/pack-[a-f0-9]{24})",
+                name,
+            )
+            if not match:
+                raise ValueError("Invalid audio cleanup source.")
+            jobs.add(match[1])
+        token, _, identity = value.partition(":")
+        if not re.fullmatch("[a-f0-9]{32}", token):
+            raise ValueError("Invalid audio cleanup destination.")
+        source, target = root / name, root / _RETIRED / token
+        if not _safe_directory(root, source.parent.relative_to(root)):
+            raise ValueError("Audio cleanup source directory changed.")
+        try:
+            info = target.lstat()
+        except FileNotFoundError:
+            # The move never ran or a previous recovery already reversed it.
+            if not _safe_directory(root, Path(name)):
+                raise ValueError(
+                    "Both original and retired audio are unavailable."
+                ) from None
+            continue
+        if (
+            not _safe_directory(root, _RETIRED / token)
+            or identity != f"{info.st_dev}:{info.st_ino}"
+        ):
+            raise ValueError("Retired audio directory changed during cleanup.")
+        staged[source] = target
+    if (
+        jobs
+        and len(staged) == len(record)
+        and PreparationCatalog(root / _JOBS).audio_cleanup_committed(jobs)
+    ):
+        # Already committed. The remaining files are visible for explicit retry.
+        (data_folder_control_directory() / _ROLLBACK).unlink()
+        return
+    _restore_staged(staged)
+
+
 def apply_pending_cleanup() -> None:
     """Run once under the desktop storage lock, before any audio consumers start."""
+    if cleanup_recovery_pending():
+        _recover_cleanup(get_local_data_directory())
+        return
     if not cleanup_pending():
         return
     try:
@@ -393,23 +466,35 @@ def apply_pending_cleanup() -> None:
     retired.mkdir(exist_ok=True)
     if not _safe_directory(root, _RETIRED):
         raise ValueError("The audio cleanup folder is unavailable.")
+    moves = {
+        relative: uuid4().hex
+        for item in report.items
+        if item.key in selected and item.key != "retired"
+        for relative in item.paths
+    }
+    record = {}
+    for relative, token in moves.items():
+        if not _safe_directory(root, relative):
+            raise ValueError("Saved audio moved during cleanup.")
+        info = (root / relative).lstat()
+        record[relative.as_posix()] = f"{token}:{info.st_dev}:{info.st_ino}"
+    if record:
+        _write_record(_ROLLBACK, record)
     staged: dict[Path, Path] = {}
     try:
-        for item in report.items:
-            if item.key not in selected or item.key == "retired":
-                continue
-            for relative in item.paths:
-                if not _safe_directory(root, relative):
-                    raise ValueError("Saved audio moved during cleanup.")
-                source = root / relative
-                target = retired / uuid4().hex
-                source.rename(target)
-                staged[source] = target
+        for relative, token in moves.items():
+            source, target = root / relative, retired / token
+            if not _safe_directory(root, relative):
+                raise ValueError("Saved audio moved during cleanup.")
+            source.rename(target)
+            staged[source] = target
         PreparationCatalog(root / _JOBS).mark_audio_cleared(selected - _CACHES.keys())
     except Exception:
-        for source, target in reversed(staged.items()):
-            target.rename(source)
+        if record:
+            _restore_staged(staged)
         raise
+    if record:
+        (data_folder_control_directory() / _ROLLBACK).unlink()
     if "retired" in selected:
         shutil.rmtree(retired)
     else:

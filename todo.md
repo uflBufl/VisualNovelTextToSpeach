@@ -1,5 +1,14 @@
 # TODO
 
+## Universal visual novel reading
+
+- [ ] Resolve each capture target, dialogue crop, speaker/text split and optional scene from one calibration snapshot. Use it for live and manual reads, diagnostics, previews and replay. Verify target changes, profile overrides, pixel edits and disabled scenes.
+- [ ] Isolate Reverse: 1999 extraction, voice references, layout rules and navigation behind game-specific providers. Verify basic CLI and desktop reading without the extractor and preserve explicit source authority and window checks for Reverse.
+- [ ] Give dialogue, captions and game-specific readers a shared observation contract. Keep layout rules out of speech scheduling and verify transitions, duplicate suppression and manual navigation.
+- [ ] Move recognition, content matching, audio routing and navigation state out of the controller into their respective owners. Verify cancellation, late results, pause, stop and replay for each move.
+- [ ] Give saved voice choices and capture settings a single recoverable commit per user action. Verify restart at interrupted writes and preserve headless decisions, existing SQLite state and portable packs.
+- [ ] Separate playback contracts from Stories generation and specialist authoring. Load preparation UI on demand. Check import boundaries, live fallback, published audio and packaged entry points.
+
 ## Map notes and conversations
 
 - [ ] In a live event with a choice or unsigned narration, verify that the player keeps control, only the narrator reads the unsigned lines, and ordinary dialogue resumes after leaving the map.

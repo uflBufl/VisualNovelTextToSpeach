@@ -2932,7 +2932,11 @@ def _run_desktop(
         )
         return 1
     from vntts.model_assets import ModelAssetManager
-    from vntts.storage import apply_pending_cleanup, cleanup_pending
+    from vntts.storage import (
+        apply_pending_cleanup,
+        cleanup_pending,
+        cleanup_recovery_pending,
+    )
 
     # The Hub SDK captures HF_HOME at first import, including its OAuth refresh files.
     ModelAssetManager().configure_huggingface_environment()
@@ -2942,6 +2946,8 @@ def _run_desktop(
         )
         if failure is not None:
             QMessageBox.warning(None, "Audio cleanup could not finish", str(failure))
+            if cleanup_recovery_pending():
+                return 1
     configure_application_error_log(get_local_data_directory() / "errors.log")
     from vntts.audio.ui.devices import initialize_audio_device_monitor
 

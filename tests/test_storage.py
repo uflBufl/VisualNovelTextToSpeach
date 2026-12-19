@@ -13,7 +13,7 @@ from tests.symlink_support import symlink_or_skip
 from vntts.application_directories import data_folder_control_directory
 from vntts.audio.store import SharedAudioStore
 from vntts.data_folder import data_folder_size, request_data_folder_move
-from vntts.pregeneration.jobs.catalog import PreparationCatalogError
+from vntts.pregeneration.jobs.catalog import PreparationCatalog, PreparationCatalogError
 from vntts.pregeneration.jobs.setup import PregenerationJobStore, inspect_story_index
 from vntts.storage import (
     apply_pending_cleanup,
@@ -109,6 +109,134 @@ class StorageTest(unittest.TestCase):
         for path in (voice, external, model, game, unrelated):
             self.assertEqual(path.read_bytes(), b"recording")
 
+    def prepare_story(self, jobs, story, content, selection_id, digit, combined=False):
+        job = jobs.create_or_resume(content, (selection_id,))
+        folder = self.jobs / job.job_id
+        source = folder / f"generation-input-{digit * 16}"
+        jobs.catalog.save_input(
+            job.job_id, {"identity": digit * 64, "queue_sha256": "a" * 64}, source
+        )
+        index = Path(jobs.selected_content(job).story_index).read_bytes()
+        self.write(source / "story-index.jsonl", index)
+        self.write(folder / f"generation-output-{digit * 16}" / "progress.json")
+        pack = folder / "game-packs" / f"pack-{digit * 24}"
+        self.write(
+            pack / "story/story-index.jsonl",
+            story.read_bytes() if combined else index,
+        )
+        self.write(
+            pack / "game-pack.json",
+            json.dumps(
+                {
+                    "vntts.self-service": {
+                        "identity": digit * 64,
+                        "job_id": job.job_id,
+                        "generation_input_identity": digit * 64,
+                    }
+                }
+            ).encode(),
+        )
+        return jobs.mark_prepared(job), pack
+
+    def test_restart_reconciles_retired_story_with_the_sqlite_commit(self):
+        story = write_story_index(self.root / "game-content")
+        content = inspect_story_index(story)
+        jobs = PregenerationJobStore(self.jobs)
+        job, pack = self.prepare_story(jobs, story, content, "main-1", "1")
+        output = self.jobs / job.job_id / ("generation-output-" + "1" * 16)
+        original = self.write(pack / "line.wav")
+        os.link(original, output / "line.wav")
+        mark_cleared = jobs.catalog.mark_audio_cleared
+
+        for committed in (False, True):
+            with self.subTest(committed=committed):
+
+                def interrupt(batch):
+                    if committed:
+                        mark_cleared(batch)
+                    raise SystemExit
+
+                schedule_cleanup(inspect_storage(self.root), {job.job_id})
+                with (
+                    patch.object(
+                        PreparationCatalog, "mark_audio_cleared", side_effect=interrupt
+                    ),
+                    self.assertRaises(SystemExit),
+                ):
+                    apply_pending_cleanup()
+                self.assertFalse(output.exists())
+                self.assertFalse(pack.exists())
+                self.assertTrue(cleanup_pending())
+                apply_pending_cleanup()
+                apply_pending_cleanup()
+                self.assertFalse(cleanup_pending())
+                reopened = PregenerationJobStore(self.jobs)
+                if committed:
+                    self.assertFalse(output.exists())
+                    self.assertFalse(pack.exists())
+                    self.assertFalse(reopened.published_packs(job))
+                    self.assertNotIn("main-1", reopened.story_statuses(content))
+                    self.assertEqual(
+                        [i.key for i in inspect_storage(self.root).items], ["retired"]
+                    )
+                else:
+                    self.assertTrue(original.samefile(output / "line.wav"))
+                    self.assertTrue(reopened.published_packs(job))
+                    self.assertEqual(
+                        reopened.story_statuses(content), {"main-1": "ready"}
+                    )
+
+    def test_interrupted_staging_and_recovery_preserve_newer_audio(self):
+        old = self.write(self.live / "old.wav", b"longer recording")
+        preview = self.write(self.previews / "preview.wav")
+        schedule_cleanup(inspect_storage(self.root), {"live", "previews"})
+        rename = Path.rename
+
+        def interrupt(path, destination):
+            if path == self.previews:
+                raise SystemExit
+            return rename(path, destination)
+
+        with patch.object(Path, "rename", interrupt), self.assertRaises(SystemExit):
+            apply_pending_cleanup()
+        self.assertFalse(old.exists())
+        self.assertTrue(preview.exists())
+        with (
+            patch.object(Path, "rename", side_effect=PermissionError),
+            self.assertRaises(PermissionError),
+        ):
+            apply_pending_cleanup()
+        self.assertTrue(cleanup_pending())
+        new = self.write(self.live / "new.wav")
+        apply_pending_cleanup()
+        self.assertFalse(cleanup_pending())
+        self.assertTrue(new.exists())
+        self.assertTrue(preview.exists())
+        self.assertFalse(old.exists())
+        self.assertEqual(
+            {row.key for row in inspect_storage(self.root).items},
+            {"retired", "live", "previews"},
+        )
+
+    def test_interrupted_cleanup_refuses_redirected_restore_paths(self):
+        self.write(self.previews / "preview.wav")
+        schedule_cleanup(inspect_storage(self.root), {"previews"})
+        with (
+            patch.object(
+                PreparationCatalog, "mark_audio_cleared", side_effect=SystemExit
+            ),
+            self.assertRaises(SystemExit),
+        ):
+            apply_pending_cleanup()
+        other = self.base / "other"
+        other.mkdir()
+        (self.root / "pregeneration").rename(self.base / "moved")
+        symlink_or_skip(self.root / "pregeneration", other, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "source directory changed"):
+            apply_pending_cleanup()
+        self.assertTrue(cleanup_pending())
+        self.assertFalse(list(other.iterdir()))
+
     def test_combined_pack_discloses_earlier_story_and_preserves_its_separate_copy(
         self,
     ):
@@ -116,37 +244,8 @@ class StorageTest(unittest.TestCase):
         content = inspect_story_index(story)
         jobs = PregenerationJobStore(self.jobs)
 
-        def prepare(selection_id, digit, combined):
-            job = jobs.create_or_resume(content, (selection_id,))
-            folder = self.jobs / job.job_id
-            source = folder / f"generation-input-{digit * 16}"
-            jobs.catalog.save_input(
-                job.job_id, {"identity": digit * 64, "queue_sha256": "a" * 64}, source
-            )
-            index = Path(jobs.selected_content(job).story_index).read_bytes()
-            self.write(source / "story-index.jsonl", index)
-            self.write(folder / f"generation-output-{digit * 16}" / "progress.json")
-            pack = folder / "game-packs" / f"pack-{digit * 24}"
-            self.write(
-                pack / "story/story-index.jsonl",
-                story.read_bytes() if combined else index,
-            )
-            self.write(
-                pack / "game-pack.json",
-                json.dumps(
-                    {
-                        "vntts.self-service": {
-                            "identity": digit * 64,
-                            "job_id": job.job_id,
-                            "generation_input_identity": digit * 64,
-                        }
-                    }
-                ).encode(),
-            )
-            return jobs.mark_prepared(job), pack
-
-        old, original = prepare("main-1", "1", False)
-        new, combined = prepare("rhiannon", "2", True)
+        old, original = self.prepare_story(jobs, story, content, "main-1", "1", False)
+        new, combined = self.prepare_story(jobs, story, content, "rhiannon", "2", True)
         saved = self.write(original / "line.wav")
         os.link(saved, combined / "copy.wav")
         report = inspect_storage(self.root)

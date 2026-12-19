@@ -367,6 +367,13 @@ class PreparationCatalog:
                 )
             ]
 
+    def audio_cleanup_committed(self, job_ids: set[str]) -> bool:
+        """Check the batch commit under the startup lock, recovering a hot journal."""
+        with self._connection(write=True, cleanup=True) as db:
+            assert db is not None
+            cleared = db.execute("SELECT job_id FROM jobs WHERE status='cleared'")
+            return job_ids.issubset(row[0] for row in cleared)
+
     def mark_audio_cleared(self, job_ids: set[str]) -> None:
         """Retain the selected chapters, original inputs and saved cast."""
         if job_ids:
