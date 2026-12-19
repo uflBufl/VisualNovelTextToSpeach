@@ -6,13 +6,19 @@ import hashlib
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from vntts_artifacts.voice_generation_queue import (
     VoiceGenerationQueue,
 )
 
 from vntts.authoring.generation_review import ReviewAuthority
-from vntts.path_safety import read_regular_bytes
+from vntts.content_revision import SourceSignature, reusable_file_signature
+from vntts.document_identity import sha256_file
+from vntts.path_safety import PathChecks, read_regular_bytes
+
+if TYPE_CHECKING:
+    from vntts.authoring.workspace_voice_runtime import CheckedWorkspaceVoices
 
 WORKSPACE_SCHEMA = "vntts.authoring-workspace"
 WORKSPACE_VERSION = 1
@@ -180,6 +186,32 @@ class WorkspaceVoice:
 
 
 @dataclass(frozen=True)
+class VoiceControl:
+    """Keep only the identity and digest needed for the pre-display check."""
+
+    path: Path
+    digest: str
+    signature: SourceSignature | None
+
+    def verify(self, paths: PathChecks, label: str, *, final: bool) -> None:
+        try:
+            if not paths.is_canonical(self.path):
+                raise AuthoringWorkbenchError(f"{label} is missing or unsafe")
+            if (
+                not final
+                and self.signature is not None
+                and reusable_file_signature(self.path) == self.signature
+            ):
+                return
+            if sha256_file(self.path) != self.digest:
+                raise AuthoringWorkbenchError(f"{label} was modified")
+        except OSError as error:
+            raise AuthoringWorkbenchError(
+                f"Unable to recheck {label}: {error}"
+            ) from error
+
+
+@dataclass(frozen=True)
 class WorkbenchProjectionData:
     """One internally consistent workbench refresh projection."""
 
@@ -190,12 +222,19 @@ class WorkbenchProjectionData:
     collection_selection: CollectionSelection
     history: tuple[ImmutableHistoryTimestamp, ...]
     voices: tuple[WorkspaceVoice, ...]
-    _voice_controls: tuple[tuple[Path, str], ...]
+    _voice_controls: tuple[VoiceControl, ...]
 
     def verify_voice_controls(self) -> None:
-        """Fail if a voice reference changed after the projection was built."""
-        for path, digest in self._voice_controls:
-            _read_bound_bytes(path, digest, "Voice reference snapshot")
+        """Check the selected files immediately before display."""
+        # A writer can modify an already dirty mmap page without a stat change.
+        verify_voice_controls(self._voice_controls, final=True)
+
+
+def verify_voice_controls(controls: tuple[VoiceControl, ...], *, final: bool) -> None:
+    paths = PathChecks()
+    for index, control in enumerate(controls):
+        label = "Voice manifest snapshot" if index == 0 else "Voice reference snapshot"
+        control.verify(paths, label, final=final)
 
 
 @dataclass(frozen=True)
@@ -205,6 +244,7 @@ class _WorkbenchProjectionRead:
     directory: Path
     workspace: dict[str, object]
     workspace_sha256: str
+    voices: CheckedWorkspaceVoices | None
     queue_path: Path
     queue: VoiceGenerationQueue
     output: Path

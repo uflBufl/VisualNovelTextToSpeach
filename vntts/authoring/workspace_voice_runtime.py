@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 
 from vntts_artifacts.voice_manifest import VoiceManifestError
@@ -17,6 +18,11 @@ from vntts.authoring.generation_manifest import GenerationVoiceManifest
 from vntts.authoring.source_reference_bindings import (
     SourceReferenceBindingError,
     queue_voice_overrides_from_manifest,
+)
+from vntts.authoring.workbench_contracts import (
+    AuthoringWorkbenchError,
+    VoiceControl,
+    verify_voice_controls,
 )
 from vntts.authoring.workspace_config import (
     WorkspaceVoiceSnapshot,
@@ -187,33 +193,49 @@ def load_workspace_voice_routing(
     return project_voice_routing(directory, workspace, snapshot, error_type=error_type)
 
 
-def workspace_voice_catalog(
-    snapshot: WorkspaceVoiceSnapshot, *, allow_legacy: bool
-) -> tuple[GenerationVoiceManifest, CharacterVoiceRegistry]:
-    """Build the catalog from the checked bytes, before adding repair voices."""
-    manifest = GenerationVoiceManifest.from_snapshot(
-        snapshot.path,
-        snapshot.payload,
-        snapshot.sha256,
-        strict_utf8=True,
-        allow_legacy=allow_legacy,
-    )
+@dataclass(frozen=True)
+class CheckedWorkspaceVoices:
+    """One workspace read owns the parsed catalog and any derived routes."""
+
+    directory: Path
+    workspace: Mapping[str, object]
+    manifest: GenerationVoiceManifest
+    references: dict[Path, str]
+    controls: tuple[VoiceControl, ...]
+
+    @cached_property
+    def registry(self) -> CharacterVoiceRegistry:
+        return _workspace_registry(self.manifest, self.references)
+
+    @cached_property
+    def routing(self) -> WorkspaceVoiceRouting:
+        return project_voice_routing(
+            self.directory, self.workspace, self, error_type=AuthoringWorkbenchError
+        )
+
+    def assert_current(self, *, final: bool = True) -> None:
+        verify_voice_controls(self.controls, final=final)
+
+
+def _workspace_registry(
+    manifest: GenerationVoiceManifest, references: dict[Path, str]
+) -> CharacterVoiceRegistry:
     registry = CharacterVoiceRegistry.from_validated_manifest(
         manifest.document, manifest.entries, manifest.path
     )
     if {
         ref for voice in registry.unique_voices() for ref in voice.references
-    } != snapshot.references.keys():
+    } != references.keys():
         raise VoiceManifestError(
             "Workspace voice control inventory does not match the manifest snapshot"
         )
-    return manifest, registry
+    return registry
 
 
 def project_voice_routing(
     directory: str | Path,
     workspace: Mapping[str, object],
-    snapshot: WorkspaceVoiceSnapshot | Path,
+    snapshot: WorkspaceVoiceSnapshot | CheckedWorkspaceVoices | Path,
     *,
     error_type: type[Exception] = ValueError,
 ) -> WorkspaceVoiceRouting:
@@ -230,9 +252,23 @@ def project_voice_routing(
                 manifest.document, manifest.entries, manifest.path
             )
             references: dict[Path, str] = {}
-        else:
-            manifest, registry = workspace_voice_catalog(snapshot, allow_legacy=False)
+        elif isinstance(snapshot, CheckedWorkspaceVoices):
+            manifest = snapshot.manifest
+            # Input validation accepts older unversioned catalogs for display.
+            if manifest.document.get("version") is None:
+                raise VoiceManifestError("Voice manifest requires version 2")
+            registry = snapshot.registry
             references = snapshot.references
+        else:
+            manifest = GenerationVoiceManifest.from_snapshot(
+                snapshot.path,
+                snapshot.payload,
+                snapshot.sha256,
+                strict_utf8=True,
+                allow_legacy=False,
+            )
+            references = snapshot.references
+            registry = _workspace_registry(manifest, references)
         overrides = queue_voice_overrides_from_manifest(
             manifest.document, voices=manifest.entries
         )
@@ -294,10 +330,10 @@ def _text_mapping(
 
 
 __all__ = [
+    "CheckedWorkspaceVoices",
     "FailureReferenceRuntimeBinding",
     "load_failure_reference_runtime_binding",
     "WorkspaceVoiceRouting",
     "load_workspace_voice_routing",
     "project_voice_routing",
-    "workspace_voice_catalog",
 ]

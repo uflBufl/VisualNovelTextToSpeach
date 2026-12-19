@@ -19,6 +19,7 @@ from vntts_artifacts.voice_generation_queue import (
 )
 
 import vntts.authoring.config_rebase as config_rebase_module
+import vntts.authoring.generation_manifest as generation_manifest
 import vntts.authoring.workspace_authority as workspace_authority
 import vntts.voices as voices
 from tests.authoring_fixtures import (
@@ -56,6 +57,7 @@ from vntts.authoring.reviewed_waveform_publication import (
 from vntts.authoring.workbench import (
     AuthoringWorkbenchError,
     create_resume_workspace,
+    load_workbench_projection_data,
     load_workspace_authority,
 )
 from vntts.authoring.workspace_state import (
@@ -1184,6 +1186,67 @@ class AuthoringConfigRebaseTest(unittest.TestCase):
             self.assertRaisesRegex(AuthoringWorkbenchError, "checksum mismatch"),
         ):
             load_workspace_authority(base)
+
+    def test_projection_reads_the_current_catalog_once_and_checks_the_archive_separately(
+        self,
+    ):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        _, source, target = _prepare(root)
+        rebased = rebase_workspace_config(source, target, root / "rebased").directory
+        acquire = path_safety.open_regular_candidate
+        for directory in (target, rebased):
+            current = directory / "inputs/voice"
+            archive = directory / "provenance/config-rebase/source-root/inputs/voice"
+            opened = []
+
+            def track(path, flags):
+                if Path(path).is_relative_to(current) or Path(path).is_relative_to(
+                    archive
+                ):
+                    opened.append(Path(path))
+                return acquire(path, flags)
+
+            with (
+                self.subTest(directory=directory.name),
+                patch.object(path_safety, "open_regular_candidate", track),
+                patch.object(
+                    generation_manifest,
+                    "validate_voice_manifest",
+                    wraps=generation_manifest.validate_voice_manifest,
+                ) as parse,
+                patch.object(
+                    voices.CharacterVoiceRegistry,
+                    "from_validated_manifest",
+                    wraps=voices.CharacterVoiceRegistry.from_validated_manifest,
+                ) as catalog,
+                patch(
+                    "vntts.authoring.workspace_authority.reusable_file_signature",
+                    return_value=(1,) * 6,
+                ),
+                patch(
+                    "vntts.authoring.workbench_contracts.reusable_file_signature",
+                    return_value=(1,) * 6,
+                ),
+            ):
+                projection = load_workbench_projection_data(directory)
+            parse.assert_called_once()
+            catalog.assert_called_once()
+            self.assertCountEqual(
+                opened,
+                [
+                    path
+                    for parent in (current, archive)
+                    for path in parent.rglob("*")
+                    if path.is_file()
+                ],
+            )
+            projection.verify_voice_controls()
+        archived = archive / "rhiannon.wav"
+        archived.write_bytes(b"edited")
+        with self.assertRaisesRegex(
+            AuthoringWorkbenchError, "voice reference snapshot was modified"
+        ):
+            load_workbench_projection_data(rebased)
 
     def test_rebase_reuses_only_freshly_audited_wav_digests(self):
         with TemporaryDirectory() as directory:

@@ -70,6 +70,7 @@ from vntts.authoring.workspace_state import (
     checked_workspace_queue,
 )
 from vntts.authoring.workspace_voice_runtime import (
+    CheckedWorkspaceVoices,
     FailureReferenceRuntimeBinding,
     WorkspaceVoiceRouting,
     project_voice_routing,
@@ -923,6 +924,7 @@ def validate_config_rebase_workspace(
     state: JsonObject | None = None,
     *,
     recordings_audited: bool = False,
+    voices: CheckedWorkspaceVoices | None = None,
 ) -> None:
     """Validate self-contained config-rebase authority and exact item projection."""
     ledger = _validated_rebase_ledger(workspace)
@@ -935,7 +937,12 @@ def validate_config_rebase_workspace(
         state = _load_audited_rebase_state(root)
         recordings_audited = True
     _validate_rebase_items(
-        root, workspace, ledger, state, recordings_audited=recordings_audited
+        root,
+        workspace,
+        ledger,
+        state,
+        recordings_audited=recordings_audited,
+        voices=voices,
     )
 
 
@@ -946,9 +953,15 @@ def _validate_rebase_items(
     state: JsonObject,
     *,
     recordings_audited: bool,
+    voices: CheckedWorkspaceVoices | None = None,
 ) -> None:
     context = _rebase_validation_context(
-        directory, workspace, ledger, state, recordings_audited=recordings_audited
+        directory,
+        workspace,
+        ledger,
+        state,
+        recordings_audited=recordings_audited,
+        voices=voices,
     )
     records = ledger.document.get("items")
     if not isinstance(records, list) or not records:
@@ -1042,6 +1055,7 @@ def _rebase_validation_context(
     state: JsonObject,
     *,
     recordings_audited: bool,
+    voices: CheckedWorkspaceVoices | None,
 ) -> _RebaseValidationContext:
     queue_path = directory / "queue.jsonl"
     checked_queue = checked_workspace_queue(directory, workspace, state)
@@ -1078,7 +1092,7 @@ def _rebase_validation_context(
     )
     _validate_rebase_additive_queue(ledger, checked_queue or queue_path, source_queue)
     references, retired_variants, known_role_reuse = _validate_rebase_voice_authority(
-        directory, workspace, source_root, source_document, ledger.document
+        directory, workspace, source_root, source_document, ledger.document, voices
     )
     source_items = _object(
         load_generation_state_proof(
@@ -1177,17 +1191,23 @@ def _validate_rebase_voice_authority(
     source_root: Path,
     source_document: Mapping[str, object],
     rebase: Mapping[str, object],
+    voices: CheckedWorkspaceVoices | None,
 ) -> tuple[set[str], Sequence[JsonObject], object]:
     source = _rebase_voice_snapshot(source_root, source_document)
-    target = _rebase_voice_snapshot(directory, workspace)
+    if (
+        voices is not None
+        and voices.directory == directory
+        and voices.workspace is workspace
+    ):
+        voices.assert_current(final=False)
+        routing = voices.routing
+    else:
+        routing = _rebase_voice_routing(directory, workspace)
     if (
         source.sha256 != rebase["source_voice_manifest_sha256"]
-        or target.sha256 != rebase["target_voice_manifest_sha256"]
+        or routing.manifest.sha256 != rebase["target_voice_manifest_sha256"]
     ):
         raise AuthoringWorkbenchError("Config rebase voice authority changed")
-    routing = project_voice_routing(
-        directory, workspace, target, error_type=AuthoringWorkbenchError
-    )
     retired_variants, known_role_reuse = _target_voice_rebase_controls(
         routing.manifest.document
     )

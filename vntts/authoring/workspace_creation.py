@@ -1005,7 +1005,7 @@ def create_failure_reference_workspace(
     workspaces_root: str | Path | None = None,
 ) -> WorkspaceCreationResult:
     """Create a successor that preserves state and adds one exact-ID overlay."""
-    base_directory, base_document, base_workspace_sha256 = _load_workspace_snapshot(
+    base_directory, base_document, base_workspace_sha256, _ = _load_workspace_snapshot(
         base_workspace, "failure-reference base"
     )
     _assert_failure_reference_workspace_base(base_document)
@@ -1151,7 +1151,7 @@ def _publish_failure_reference_staging(
     leases: Sequence[GenerationLease],
 ) -> WorkspaceCreationResult:
     if destination.exists():
-        _directory, existing = _load_workspace(destination)
+        _directory, existing, _ = _load_workspace(destination)
         if existing.get("failure_reference_binding") != binding_config:
             raise AuthoringWorkbenchError(
                 "Failure-reference destination conflicts with another binding"
@@ -1161,7 +1161,7 @@ def _publish_failure_reference_staging(
         _rename_directory_no_replace(staging, destination)
     except (AtomicPublicationError, OSError, FinalGamePackError) as error:
         if destination.exists():
-            _directory, existing = _load_workspace(destination)
+            _directory, existing, _ = _load_workspace(destination)
             if existing.get("failure_reference_binding") == binding_config:
                 for lease in leases:
                     lease.mark_committed()
@@ -1180,7 +1180,7 @@ def create_audio_event_composition_workspace(
     workspaces_root: str | Path | None = None,
 ) -> WorkspaceCreationResult:
     """Create a successor with one approved exact event WAV pending review."""
-    base_directory, base_document, base_workspace_sha256 = _load_workspace_snapshot(
+    base_directory, base_document, base_workspace_sha256, _ = _load_workspace_snapshot(
         base_workspace, "audio-event base"
     )
     _assert_audio_event_workspace_base(base_document)
@@ -1423,7 +1423,7 @@ def _verify_audio_event_publication_sources(
 def _existing_audio_event_workspace(
     destination: Path, config: JsonDocument
 ) -> WorkspaceCreationResult:
-    _directory, existing = _load_workspace(destination)
+    _directory, existing, _ = _load_workspace(destination)
     if existing.get("audio_event_composition") != config:
         raise AuthoringWorkbenchError(
             "Audio-event destination conflicts with another composition"
@@ -2691,7 +2691,7 @@ def _validate_existing_workspace(
     import_sha256: str,
     source_fingerprint: str,
 ) -> None:
-    _directory, workspace = _load_workspace(destination)
+    _directory, workspace, _ = _load_workspace(destination)
     source = workspace.get("source")
     expected = {
         "kind": "legacy-import",

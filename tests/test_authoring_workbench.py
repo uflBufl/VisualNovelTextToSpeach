@@ -1,5 +1,6 @@
 import hashlib
 import json
+import mmap
 import os
 import shutil
 import subprocess
@@ -1258,11 +1259,12 @@ class AuthoringWorkbenchTest(unittest.TestCase):
             with (
                 patch.object(
                     workspace_inspection_module,
-                    "load_workspace_authority",
+                    "_load_workspace_snapshot",
                     return_value=(
                         root,
                         workspace,
                         hashlib.sha256(workspace_payload).hexdigest(),
+                        None,
                     ),
                 ),
                 patch.object(
@@ -4926,7 +4928,7 @@ class AuthoringWorkbenchTest(unittest.TestCase):
                 )
                 + "\n"
             ).encode("utf-8")
-            original_load = workspace_inspection_module._load_workspace
+            original_load = workspace_authority_module._load_workspace
             changed = False
 
             def swap_after_workspace_validation(path):
@@ -4940,7 +4942,7 @@ class AuthoringWorkbenchTest(unittest.TestCase):
             try:
                 with (
                     patch(
-                        "vntts.authoring.workspace_inspection._load_workspace",
+                        "vntts.authoring.workspace_authority._load_workspace",
                         side_effect=swap_after_workspace_validation,
                     ),
                     self.assertRaisesRegex(
@@ -4958,6 +4960,141 @@ class AuthoringWorkbenchTest(unittest.TestCase):
             )
 
         self.assertEqual(restored.queue_ids, ())
+
+    def test_collection_selection_uses_one_workspace_for_scope_and_readiness(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        _, _, workspace = self.create_workspace(root)
+        with patch.object(
+            workspace_authority_module,
+            "_load_workspace",
+            wraps=workspace_authority_module._load_workspace,
+        ) as load:
+            selected = inspect_collection_selection(workspace.directory)
+        load.assert_called_once()
+        self.assertEqual(
+            selected,
+            workbench_module.load_workbench_projection_data(
+                workspace.directory
+            ).collection_selection,
+        )
+
+    def test_projection_rechecks_voice_files_after_authority_and_before_display(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        _, _, workspace = self.create_workspace(root)
+        directory = workspace.directory
+        load = workspace_authority_module._load_workspace
+        project = workbench_module.load_workbench_projection_data
+        database = directory / "generated-audio/generation-state.sqlite3"
+        state = generation_database.read_state(database)
+        state.update(active=None, items={})
+        replace_generation_state(database, state)
+        self.assertIn("--voice-manifest", generation_command(directory))
+        for name in ("manifest.json", "rhiannon.wav"):
+            path = directory / "inputs/voice" / name
+            original = path.read_bytes()
+            changed = original[:-1] + bytes([original[-1] ^ 1])
+
+            def swap():
+                info = path.stat()
+                path.write_bytes(changed)
+                os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+
+            def swap_after_load(*args):
+                result = load(*args)
+                swap()
+                return result
+
+            for reliable in (True, False):
+                with (
+                    self.subTest(name=name, reliable=reliable),
+                    nullcontext()
+                    if reliable
+                    else patch(
+                        "vntts.content_revision.can_reuse_stat", return_value=False
+                    ),
+                ):
+                    with (
+                        patch.object(
+                            workspace_authority_module,
+                            "_load_workspace",
+                            swap_after_load,
+                        ),
+                        self.assertRaisesRegex(
+                            AuthoringWorkbenchError, "snapshot was modified"
+                        ),
+                    ):
+                        project(directory)
+                    path.write_bytes(original)
+                    data = project(directory)
+                    swap()
+                    with self.assertRaisesRegex(
+                        AuthoringWorkbenchError, "snapshot was modified"
+                    ):
+                        data.verify_voice_controls()
+                    with self.assertRaisesRegex(
+                        AuthoringWorkbenchError,
+                        "voice (manifest snapshot|control inventory) was modified",
+                    ):
+                        generation_command(directory)
+                    path.write_bytes(original)
+                    project(directory).verify_voice_controls()
+
+    def test_voice_verification_detects_writes_to_an_already_dirty_mapping(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        _, _, workspace = self.create_workspace(root)
+        for name in ("manifest.json", "rhiannon.wav"):
+            path = workspace.directory / "inputs/voice" / name
+            with (
+                self.subTest(name=name),
+                path.open("r+b") as stream,
+                mmap.mmap(stream.fileno(), 0) as mapping,
+            ):
+                # Subsequent stores to an already dirty page can leave all file
+                # identity fields unchanged until the mapping is flushed.
+                mapping[0] = mapping[0]
+                data = workbench_module.load_workbench_projection_data(
+                    workspace.directory
+                )
+                mapping[1] ^= 1
+                try:
+                    with self.assertRaisesRegex(
+                        AuthoringWorkbenchError, "snapshot was modified"
+                    ):
+                        data.verify_voice_controls()
+                finally:
+                    mapping[1] ^= 1
+
+    def test_workspace_voice_display_keeps_legacy_rules_and_checks_selection(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        fixture, imported, workspace = self.create_workspace(root)
+        with self.assertRaisesRegex(
+            AuthoringWorkbenchError, "Configure the workspace voice"
+        ):
+            inspect_workspace(
+                workspace.directory, voice_manifest=fixture["job"]["voice_manifest"]
+            )
+        manifest = workspace.directory / "inputs/voice/manifest.json"
+        document = json.loads(manifest.read_text())
+        document.pop("version")
+        legacy = manifest.with_name("legacy.json")
+        legacy.write_text(json.dumps(document))
+        created = create_resume_workspace(
+            imported,
+            root / "legacy-workspaces",
+            story_index=fixture["job"]["story_index"],
+            voice_manifest=legacy,
+        )
+        self.assertEqual(
+            [
+                voice.character
+                for voice in workbench_module.workspace_voice_snapshot(
+                    created.directory
+                )
+            ],
+            [voice["character"] for voice in document["voices"]],
+        )
+        with self.assertRaisesRegex(AuthoringWorkbenchError, "requires version"):
+            inspect_workspace(created.directory)
 
     def test_immutable_history_timestamps_are_utc_and_chronological(self):
         with TemporaryDirectory() as directory:

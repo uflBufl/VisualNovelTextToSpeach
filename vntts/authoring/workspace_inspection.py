@@ -95,6 +95,7 @@ from vntts.authoring.workspace_authority import (
     _load_json_snapshot,
     _load_workspace,
     _load_workspace_identity,
+    _load_workspace_snapshot,
     _parse_history_timestamp,
     _require_sha256,
     _required_text,
@@ -103,11 +104,8 @@ from vntts.authoring.workspace_authority import (
     _within,
     _workspace_failure_repair_policy,
     _workspace_run_config_with_policy,
-    load_workspace_authority,
 )
 from vntts.authoring.workspace_config import (
-    WorkspaceVoiceSnapshot,
-    load_workspace_voice_snapshot,
     workspace_audio_event_spoken_projection_queue_ids,
     workspace_queue_sha256,
 )
@@ -122,9 +120,9 @@ from vntts.authoring.workspace_state import (
     shared_workspace_state_reads,
 )
 from vntts.authoring.workspace_voice_runtime import (
+    CheckedWorkspaceVoices,
     WorkspaceVoiceRouting,
     project_voice_routing,
-    workspace_voice_catalog,
 )
 from vntts.document_identity import canonical_document_sha256, sha256_file
 from vntts.json_types import has_schema_version
@@ -280,19 +278,23 @@ def inspect_workspace(
 
 
 def _inspection_voice_routing(
-    read: _WorkbenchProjectionRead, voice_manifest: str | Path | None = None
+    read: _WorkbenchProjectionRead,
+    voice_manifest: str | Path | None = None,
+    *,
+    for_display: bool = False,
 ) -> WorkspaceVoiceRouting | None:
-    snapshot = load_workspace_voice_snapshot(
-        read.directory,
-        read.workspace,
-        voice_manifest,
-        error_type=AuthoringWorkbenchError,
-    )
-    if snapshot is None:
+    voices = read.voices
+    if voices is None:
         return None
-    return project_voice_routing(
-        read.directory, read.workspace, snapshot, error_type=AuthoringWorkbenchError
-    )
+    if (
+        voice_manifest is not None
+        and Path(voice_manifest).expanduser().resolve() != voices.manifest.path
+    ):
+        raise AuthoringWorkbenchError(
+            "Configure the workspace voice snapshot before generation"
+        )
+    voices.assert_current(final=not for_display)
+    return voices.routing
 
 
 def _inspect_workspace_from_read(
@@ -946,14 +948,15 @@ def inspect_collection_selection(
     collection_ids: Iterable[str] | None = None,
 ) -> CollectionSelection:
     """Map declared story collections to exact immutable queue identities."""
-    directory, workspace = _load_workspace(workspace_directory)
-    document = _load_bound_story_document(directory, workspace)
-    queue = _load_bound_workspace_queue(directory, workspace)
+    read = _load_workbench_projection_read(workspace_directory)
     selected, record_keys, queue_ids = _collection_selection_scope(
-        document, queue, collection_ids
+        read.story, read.queue, collection_ids
     )
-    readiness = inspect_generation_readiness(
-        workspace_directory,
+    readiness = _inspect_generation_readiness_from_read(
+        read.workspace,
+        _inspection_voice_routing(read),
+        read.queue,
+        read.state,
         queue_ids=queue_ids,
     )
     return _collection_selection_from_scope(selected, record_keys, queue_ids, readiness)
@@ -1008,7 +1011,7 @@ def _collection_selection_from_scope(
 def list_workspace_collections(
     workspace_directory: str | Path,
 ) -> tuple[WorkspaceCollection, ...]:
-    directory, workspace = _load_workspace(workspace_directory)
+    directory, workspace, _ = _load_workspace(workspace_directory)
     document = _load_bound_story_document(directory, workspace)
     return _workspace_collections_from_document(document)
 
@@ -1031,15 +1034,13 @@ def workspace_voice_snapshot(
     workspace_directory: str | Path,
 ) -> tuple[WorkspaceVoice, ...]:
     """Load exact hash-bound voice tokens without trusting cached resolved paths."""
-    directory, workspace = _load_workspace(workspace_directory)
-    snapshot = load_workspace_voice_snapshot(
-        directory, workspace, error_type=AuthoringWorkbenchError
-    )
-    if snapshot is None:
+    _, _, voices = _load_workspace(workspace_directory)
+    if voices is None:
         return ()
+    voices.assert_current()
     try:
         # Legacy workspaces can still display their stored voices.
-        _, registry = workspace_voice_catalog(snapshot, allow_legacy=True)
+        registry = voices.registry
     except VoiceManifestError as error:
         raise AuthoringWorkbenchError(
             f"Workspace voice manifest snapshot is invalid: {error}"
@@ -1082,7 +1083,7 @@ def immutable_history_timestamps(
     workspace_directory: str | Path,
 ) -> tuple[ImmutableHistoryTimestamp, ...]:
     """Return friendly timestamps from immutable source and workspace records."""
-    directory, workspace = _load_workspace(workspace_directory)
+    directory, workspace, _ = _load_workspace(workspace_directory)
     return _immutable_history_timestamps_from_read(directory, workspace)
 
 
@@ -1148,8 +1149,8 @@ def _load_workbench_projection_read_scoped(
     *,
     load_projection_details: bool,
 ) -> _WorkbenchProjectionRead:
-    directory, workspace, workspace_sha256 = load_workspace_authority(
-        workspace_directory
+    directory, workspace, workspace_sha256, voices = _load_workspace_snapshot(
+        workspace_directory, "authority"
     )
     queue_path = _within(
         directory, _safe_relative(workspace["queue"], "Queue"), "Queue"
@@ -1205,6 +1206,7 @@ def _load_workbench_projection_read_scoped(
         directory=directory,
         workspace=workspace,
         workspace_sha256=workspace_sha256,
+        voices=voices,
         queue_path=queue_path,
         queue=queue,
         output=output,
@@ -1224,7 +1226,7 @@ def load_workbench_projection_data(
 ) -> WorkbenchProjectionData:
     """Build one full UI projection from one bounded authority read."""
     read = _load_workbench_projection_read(workspace_directory)
-    routing = _inspection_voice_routing(read)
+    routing = _inspection_voice_routing(read, for_display=True)
     summary = _inspect_workspace_from_read(
         read,
         routing,
@@ -1273,7 +1275,7 @@ def load_workbench_projection_data(
         collection_selection=collection_selection,
         history=history,
         voices=() if routing is None else _workspace_voices(routing.catalog),
-        _voice_controls=() if routing is None else tuple(routing.references.items()),
+        _voice_controls=() if read.voices is None else read.voices.controls,
     )
 
 
@@ -1564,16 +1566,13 @@ def generation_control_bindings(
     failure_repair_policy: object = None,
     audio_event_spoken_projection_queue_ids: Iterable[object] | None = None,
 ) -> dict[Path, str]:
-    directory, workspace = _load_workspace(workspace_directory)
-    snapshot = load_workspace_voice_snapshot(
-        directory, workspace, error_type=AuthoringWorkbenchError
-    )
+    directory, workspace, voices = _load_workspace(workspace_directory)
     snapshot = _validate_generation_paths(
         directory,
         queue=queue,
         output=output,
         voice_manifest=voice_manifest,
-        snapshot=snapshot,
+        snapshot=voices,
     )
     policy = _missing_voice_policy(missing_voice_policy)
     repair_policy = _failure_repair_policy(failure_repair_policy)
@@ -1594,7 +1593,8 @@ def generation_control_bindings(
         raise AuthoringWorkbenchError(
             "Narrator selection differs from workspace config"
         )
-    bindings = {snapshot.path: snapshot.sha256, **snapshot.references}
+    snapshot.assert_current()
+    bindings = {snapshot.manifest.path: snapshot.manifest.sha256, **snapshot.references}
     runtime_binding = _failure_reference_runtime_binding(directory, workspace)
     if runtime_binding is not None:
         bindings.update(runtime_binding.controls)
@@ -1607,13 +1607,16 @@ def _validate_generation_paths(
     queue: str | Path,
     output: str | Path,
     voice_manifest: str | Path,
-    snapshot: WorkspaceVoiceSnapshot | None,
-) -> WorkspaceVoiceSnapshot:
+    snapshot: CheckedWorkspaceVoices | None,
+) -> CheckedWorkspaceVoices:
     if Path(queue).expanduser().resolve() != (directory / "queue.jsonl").resolve():
         raise AuthoringWorkbenchError("Generation queue differs from workspace config")
     if Path(output).expanduser().resolve() != (directory / "generated-audio").resolve():
         raise AuthoringWorkbenchError("Generation output differs from workspace config")
-    if snapshot is None or Path(voice_manifest).expanduser().resolve() != snapshot.path:
+    if (
+        snapshot is None
+        or Path(voice_manifest).expanduser().resolve() != snapshot.manifest.path
+    ):
         raise AuthoringWorkbenchError(
             "Generation voice manifest differs from workspace config"
         )
@@ -1657,7 +1660,7 @@ def _generation_projection_ids(values: Iterable[object] | None) -> tuple[str, ..
 
 
 def generation_output_identity(workspace_directory: str | Path) -> dict[str, str | int]:
-    directory, _workspace = _load_workspace(workspace_directory)
+    directory, _workspace, _ = _load_workspace(workspace_directory)
     output = directory / "generated-audio"
     metadata = output.stat(follow_symlinks=False)
     return {

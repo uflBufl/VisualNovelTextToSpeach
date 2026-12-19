@@ -9,7 +9,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from re import Match
-from typing import Protocol, TypeAlias, cast
+from typing import TypeAlias, cast
 
 from vntts_artifacts.voice_generation_queue import VoiceGenerationQueue
 from vntts_artifacts.voice_manifest import VoiceManifestError
@@ -39,6 +39,7 @@ from vntts.authoring.failure_repair import (
     FailureRepairPolicy,
     FailureRepairPolicyError,
 )
+from vntts.authoring.generation_manifest import GenerationVoiceManifest
 from vntts.authoring.generation_state import (
     StateItems,
     generation_state_sha256,
@@ -69,6 +70,7 @@ from vntts.authoring.workbench_contracts import (
     WORKSPACE_SCHEMA,
     WORKSPACE_VERSION,
     AuthoringWorkbenchError,
+    VoiceControl,
     _read_bound_bytes,
 )
 from vntts.authoring.workspace_config import (
@@ -79,6 +81,7 @@ from vntts.authoring.workspace_config import (
 )
 from vntts.authoring.workspace_foundation import (
     contained_path,
+    contained_regular_file,
     load_json_object,
     load_json_object_snapshot,
     require_sha256,
@@ -91,6 +94,7 @@ from vntts.authoring.workspace_state import (
     share_workspace_generation_state,
     shared_workspace_state_reads,
 )
+from vntts.authoring.workspace_voice_runtime import CheckedWorkspaceVoices
 from vntts.content_revision import SourceSignature, reusable_file_signature
 from vntts.document_identity import sha256_file
 from vntts.json_types import (
@@ -99,17 +103,12 @@ from vntts.json_types import (
 from vntts.json_types import (
     is_json_object as _is_json_document,
 )
-from vntts.voices import load_voice_manifest
 
 WorkspaceDocument: TypeAlias = JsonDocument
 ImportSnapshot: TypeAlias = JsonDocument
 GenerationState: TypeAlias = JsonDocument
-WorkspaceLoad: TypeAlias = tuple[Path, WorkspaceDocument]
+WorkspaceLoad: TypeAlias = tuple[Path, WorkspaceDocument, CheckedWorkspaceVoices | None]
 CarryForwardAuthorities: TypeAlias = Mapping[str, OfflineFallbackAuthority]
-
-
-class _VoiceManifestEntry(Protocol):
-    references: Sequence[str | Path]
 
 
 def _json_document(value: object, message: str) -> JsonDocument:
@@ -156,12 +155,12 @@ def _load_workspace_scoped(workspace_directory: str | Path) -> WorkspaceLoad:
     narrator, run_config, queue_digest = _validate_workspace_layout(
         directory, workspace, snapshot, expected_import_id, expected_seed
     )
-    _validate_workspace_input_config(directory, workspace, snapshot)
+    voices = _validate_workspace_input_config(directory, workspace, snapshot)
     state, state_sha256, queue_signature = _load_workspace_validation_state(
         directory, workspace
     )
     validate_workspace_state_extensions(
-        directory, workspace, state, recordings_audited=state is not None
+        directory, workspace, state, recordings_audited=state is not None, voices=voices
     )
     _validate_workspace_config_identity(
         workspace, match, expected_import_id, narrator, run_config
@@ -184,7 +183,7 @@ def _load_workspace_scoped(workspace_directory: str | Path) -> WorkspaceLoad:
         != state_sha256
     ):
         raise AuthoringWorkbenchError("Workspace generation state changed while loaded")
-    return directory, workspace
+    return directory, workspace, voices
 
 
 @publication_errors(AuthoringWorkbenchError)
@@ -475,6 +474,7 @@ def validate_workspace_state_extensions(
     state: GenerationState | None,
     *,
     recordings_audited: bool = False,
+    voices: CheckedWorkspaceVoices | None = None,
 ) -> None:
     """Check all provenance overlays against the current workspace state."""
     _validate_workspace_offline_fallback_state(directory, workspace, state=state)
@@ -488,7 +488,11 @@ def validate_workspace_state_extensions(
         from vntts.authoring.config_rebase import validate_config_rebase_workspace
 
         validate_config_rebase_workspace(
-            directory, workspace, state, recordings_audited=recordings_audited
+            directory,
+            workspace,
+            state,
+            recordings_audited=recordings_audited,
+            voices=voices,
         )
     extensions = (
         (
@@ -1314,14 +1318,13 @@ def _load_workspace_generation_state(
 
 def _validate_workspace_input_config(
     directory: Path, workspace: WorkspaceDocument, import_snapshot: ImportSnapshot
-) -> None:
+) -> CheckedWorkspaceVoices | None:
     story = workspace.get("story_index")
     if story is not None:
         _validate_story_input(directory, story, import_snapshot)
-    voice = workspace.get("voice_manifest")
-    if voice is not None:
-        _validate_voice_input(directory, voice, import_snapshot)
+    voices = _validate_voice_input(directory, workspace, import_snapshot)
     _validate_workspace_failure_reference_binding(directory, workspace)
+    return voices
 
 
 def _validate_story_input(
@@ -1355,8 +1358,11 @@ def _validate_story_input(
 
 
 def _validate_voice_input(
-    directory: Path, voice: object, import_snapshot: ImportSnapshot
-) -> None:
+    directory: Path, workspace: WorkspaceDocument, import_snapshot: ImportSnapshot
+) -> CheckedWorkspaceVoices | None:
+    voice = workspace.get("voice_manifest")
+    if voice is None:
+        return None
     if not isinstance(voice, dict) or set(voice) != {
         "path",
         "sha256",
@@ -1380,38 +1386,46 @@ def _validate_voice_input(
         or voice["matches_legacy"] != matches_legacy
     ):
         raise AuthoringWorkbenchError("Workspace voice provenance claim was modified")
-    manifest_path = directory / "inputs" / "voice" / "manifest.json"
-    if not manifest_path.is_file() or sha256_file(manifest_path) != _require_sha256(
-        voice["sha256"], "Voice manifest snapshot SHA-256"
-    ):
-        raise AuthoringWorkbenchError("Workspace voice manifest snapshot was modified")
+    manifest_path = contained_regular_file(
+        directory,
+        voice["path"],
+        "Voice manifest snapshot",
+        error_type=AuthoringWorkbenchError,
+    )
+    digest = _require_sha256(voice["sha256"], "Voice manifest snapshot SHA-256")
+    checked = [
+        VoiceControl(manifest_path, digest, reusable_file_signature(manifest_path))
+    ]
+    payload = _read_bound_bytes(
+        manifest_path, digest, "Workspace voice manifest snapshot"
+    )
     try:
-        _document, entries = load_voice_manifest(manifest_path)
+        manifest = GenerationVoiceManifest.from_snapshot(
+            manifest_path, payload, digest, strict_utf8=True
+        )
     except VoiceManifestError as error:
         raise AuthoringWorkbenchError(str(error)) from error
-    if controls != _voice_control_inventory(directory, entries):
+    # The inventory is ordered by the first use of each reference, including
+    # when multiple characters share a recording.
+    references: dict[Path, str] = {}
+    inventory = []
+    for name in dict.fromkeys(
+        ref for entry in manifest.entries for ref in entry.references
+    ):
+        relative = Path("inputs/voice") / _safe_relative(name, "Voice reference")
+        reference = contained_regular_file(
+            directory, relative, "Voice reference", error_type=AuthoringWorkbenchError
+        )
+        signature = reusable_file_signature(reference)
+        reference_digest = sha256_file(reference)
+        references[reference] = reference_digest
+        checked.append(VoiceControl(reference, reference_digest, signature))
+        inventory.append({"path": relative.as_posix(), "sha256": reference_digest})
+    if controls != inventory:
         raise AuthoringWorkbenchError("Workspace voice control inventory was modified")
-
-
-def _voice_control_inventory(
-    directory: Path, entries: Sequence[_VoiceManifestEntry]
-) -> list[JsonDocument]:
-    controls: list[JsonDocument] = []
-    seen = set()
-    for entry in entries:
-        for value in entry.references:
-            relative = _safe_relative(value, "Voice reference")
-            control_path = (Path("inputs") / "voice" / relative).as_posix()
-            if control_path in seen:
-                continue
-            seen.add(control_path)
-            reference = _within(directory, Path(control_path), "Voice reference")
-            if not reference.is_file():
-                raise AuthoringWorkbenchError(
-                    "Workspace voice reference snapshot is missing"
-                )
-            controls.append({"path": control_path, "sha256": sha256_file(reference)})
-    return controls
+    return CheckedWorkspaceVoices(
+        directory, workspace, manifest, references, tuple(checked)
+    )
 
 
 def _validate_workspace_failure_reference_binding(
@@ -1573,24 +1587,27 @@ def _stable_workspace_state(
 @publication_errors(AuthoringWorkbenchError)
 def _load_workspace_snapshot(
     workspace_directory: str | Path, label: str
-) -> tuple[Path, WorkspaceDocument, str]:
+) -> tuple[Path, WorkspaceDocument, str, CheckedWorkspaceVoices | None]:
     candidate = Path(workspace_directory).expanduser().resolve()
     document, digest, _payload = _load_json_snapshot(
         candidate / "workspace.json", f"outcome merge {label} workspace"
     )
-    directory, validated = _load_workspace(candidate)
+    directory, validated, voices = _load_workspace(candidate)
     if document != validated or sha256_file(directory / "workspace.json") != digest:
         raise AuthoringWorkbenchError(
             f"Outcome merge {label} workspace changed while it was loaded"
         )
-    return directory, document, digest
+    return directory, validated, digest, voices
 
 
 def load_workspace_authority(
     workspace_directory: str | Path,
 ) -> tuple[Path, WorkspaceDocument, str]:
     """Load one fully validated workspace from an exact document snapshot."""
-    return _load_workspace_snapshot(workspace_directory, "authority")
+    directory, workspace, digest, _ = _load_workspace_snapshot(
+        workspace_directory, "authority"
+    )
+    return directory, workspace, digest
 
 
 def _validate_workspace_outcome_merge(

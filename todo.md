@@ -24,8 +24,9 @@
 
 - [ ] On Windows, profile repeated SQLite opens during selected generation. Only retain a connection if an in-place restore can be detected even when file size, mtime and the SQLite header are unchanged. Verify with a replaced cancellation record.
 - [ ] At the next shared queue library update, expose a byte or stream loader using its existing parser. Replace the temporary file in `load_generation_queue_snapshot` and verify equivalent queue identity and malformed-input errors.
-- [ ] Reuse the verified voice manifest, typed catalog and reference hashes across `_validate_voice_input`, `_validate_rebase_voice_authority` and `_inspection_voice_routing` during one workbench refresh. Check plain and rebased stories, a file swap before display and independent checks at publication and generation.
+- [ ] Resolve the output root once per review list with `ContainedPaths`. Check a changed parent link between rows and compare review items and timings on saved Fish and MOSS recordings.
 - [ ] Reuse the checked manifest and reference hashes in `reviewed_waveform_publication`, `reviewed_rejection_fallback` and `known_role_reuse`. Preserve the legacy narrator rules, strict queue ID overrides and independent publication checks. Compare ledger identities and test changed inputs.
+- [ ] Reuse the validated repair binding document and selected WAV digests during a workbench refresh. Trace `create_failure_reference_workspace` with a decided audit, preserve queue overrides and test swapped repair files before display, generation and publication.
 - [ ] For local model directories, measure duplicate reads in `sha256_control_path` and `_control_directory_files` within one snapshot. Derive the tree digest from a single inventory where safe. Preserve the check across engine startup and verify changes during enumeration, empty trees, Unicode and file replacement.
 
 ## Live Reading OCR

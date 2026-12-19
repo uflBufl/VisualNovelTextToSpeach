@@ -153,7 +153,7 @@ def review_workspace_item(
         state_path = summary.state
         queue_path = summary.queue
     else:
-        directory, workspace = _load_workspace(workspace_directory)
+        directory, workspace, _ = _load_workspace(workspace_directory)
         queue_path = _within(
             directory,
             _safe_relative(workspace["queue"], "Queue"),
@@ -234,7 +234,7 @@ def failure_reference_runtime_binding(
     workspace_directory: str | Path,
 ) -> FailureReferenceRuntimeBinding | None:
     """Return exact synthetic voices and controls for one bound successor."""
-    directory, workspace = _load_workspace(workspace_directory)
+    directory, workspace, _ = _load_workspace(workspace_directory)
     return _failure_reference_runtime_binding(directory, workspace)
 
 

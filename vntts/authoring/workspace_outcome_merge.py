@@ -374,7 +374,7 @@ def _commit_staged_outcome_merge(
     held_leases: Sequence[GenerationLease],
 ) -> WorkspaceCreationResult:
     if destination.exists():
-        _directory, existing = _load_workspace(destination)
+        _directory, existing, _ = _load_workspace(destination)
         if existing.get("outcome_merge") != outcome_merge:
             raise AuthoringWorkbenchError(
                 "Outcome merge destination conflicts with another source set"
@@ -384,7 +384,7 @@ def _commit_staged_outcome_merge(
         _rename_directory_no_replace(staging, destination)
     except (AtomicPublicationError, OSError, FinalGamePackError) as error:
         if destination.exists():
-            _directory, existing = _load_workspace(destination)
+            _directory, existing, _ = _load_workspace(destination)
             if existing.get("outcome_merge") == outcome_merge:
                 for lease in held_leases:
                     lease.mark_committed()
