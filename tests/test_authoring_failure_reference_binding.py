@@ -1,4 +1,5 @@
 import json
+import os
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
@@ -11,7 +12,8 @@ from tests.authoring_fixtures import create_failed_reference_workspace, tree_has
 from tests.bulk_generation_fixtures import SyntheticRenderer
 from tests.generation_state_fixtures import replace_generation_state
 from tests.symlink_support import symlink_or_skip
-from vntts import generation_database
+from vntts import generation_database, path_safety
+from vntts.authoring import cli_generation, workspace_inspection
 from vntts.authoring import (
     failure_reference_audit as failure_audit_module,
 )
@@ -46,6 +48,7 @@ from vntts.authoring.workbench import (
     generation_control_bindings,
     inspect_generation_readiness,
     inspect_workspace,
+    load_workbench_projection_data,
     review_workspace_item,
 )
 from vntts.authoring.workspace_successor import validate_staged_successor
@@ -143,6 +146,207 @@ class FailureReferenceBindingTest(unittest.TestCase):
             audit, group["group_id"], candidate["candidate_id"]
         )
         return audit, workspace, queue_id, group, candidate, decisions
+
+    def create_repair(self, root):
+        audit, workspace, queue_id, *_ = self.create_decided_audit(root)
+        binding = root / "binding"
+        publish_failure_reference_binding(audit, binding)
+        successor = create_failure_reference_workspace(
+            workspace, binding, root / "successors"
+        ).directory
+        runtime = failure_reference_runtime_binding(successor)
+        return successor, queue_id, runtime
+
+    def test_refresh_and_child_share_one_binding_read_per_operation(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        directory, queue_id, runtime = self.create_repair(root)
+        command = generation_command(directory, queue_ids=(queue_id,), retries=0)
+        arguments = cli_generation.create_generation_parser().parse_args(command[3:])
+        acquire = path_safety.open_regular_candidate
+        opens = []
+
+        def track(path, flags):
+            if Path(path) in runtime.controls:
+                opens.append(Path(path))
+            return acquire(path, flags)
+
+        with (
+            patch.object(path_safety, "open_regular_candidate", track),
+            patch(
+                "vntts.authoring.failure_reference_binding_records.reusable_file_signature",
+                return_value=(1,) * 6,
+            ),
+            patch(
+                "vntts.authoring.workbench_contracts.reusable_file_signature",
+                return_value=(1,) * 6,
+            ),
+        ):
+            projection = load_workbench_projection_data(directory)
+            self.assertCountEqual(opens, runtime.controls.keys())
+            opens.clear()
+            projection.verify_voice_controls()
+            self.assertCountEqual(opens, runtime.controls.keys())
+            opens.clear()
+
+            class BeforeSynthesis(Exception):
+                pass
+
+            def stop_before_synthesis(_name, registry, *args, **kwargs):
+                self.assertEqual(
+                    registry.resolve(runtime.queue_voice_overrides[queue_id]),
+                    runtime.voices[0],
+                )
+                raise BeforeSynthesis
+
+            with (
+                patch.object(
+                    workspace_inspection,
+                    "_load_workspace",
+                    wraps=workspace_inspection._load_workspace,
+                ) as load,
+                self.assertRaises(BeforeSynthesis),
+            ):
+                cli_generation.run_generation(
+                    arguments, backend_factory=stop_before_synthesis
+                )
+            load.assert_called_once()
+            self.assertCountEqual(opens, list(runtime.controls) * 2)
+
+    def test_child_rejects_replaced_output_before_starting_the_backend(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        directory, queue_id, _ = self.create_repair(root)
+        arguments = cli_generation.create_generation_parser().parse_args(
+            generation_command(directory, queue_ids=(queue_id,), retries=0)[3:]
+        )
+        load = workspace_inspection._load_workspace
+        output = directory / "generated-audio"
+        preserved = root / "preserved"
+        for use_link in (False, True):
+
+            def swap_output(*args, **kwargs):
+                result = load(*args, **kwargs)
+                output.rename(preserved)
+                if use_link:
+                    symlink_or_skip(output, preserved, target_is_directory=True)
+                else:
+                    output.mkdir()
+                return result
+
+            with (
+                self.subTest(use_link=use_link),
+                patch.object(workspace_inspection, "_load_workspace", swap_output),
+                patch.object(cli_generation, "create_backend") as factory,
+                self.assertRaisesRegex(cli_generation.BulkGenerationError, "output"),
+            ):
+                cli_generation.run_generation(arguments)
+            factory.assert_not_called()
+            if use_link:
+                output.unlink()
+            else:
+                output.rmdir()
+            preserved.rename(output)
+
+    def test_repair_binding_preserves_exact_bytes_before_successor_copy(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        audit, workspace, *_ = self.create_decided_audit(root)
+        binding = root / "binding"
+        publish_failure_reference_binding(audit, binding)
+        copy = workspace_creation_module._copy_workspace_tree_snapshot
+
+        def reformat_then_copy(source, target, snapshots):
+            if source == binding:
+                path = binding / "binding.json"
+                path.write_bytes(path.read_bytes() + b"\n")
+            copy(source, target, snapshots)
+
+        with (
+            patch.object(
+                workspace_creation_module,
+                "_copy_workspace_tree_snapshot",
+                reformat_then_copy,
+            ),
+            self.assertRaisesRegex(
+                AuthoringWorkbenchError, "binding snapshot was modified"
+            ),
+        ):
+            create_failure_reference_workspace(workspace, binding, root / "successors")
+        self.assertEqual(list((root / "successors").iterdir()), [])
+
+    def test_repair_files_are_rechecked_before_display_and_child_startup(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        directory, queue_id, runtime = self.create_repair(root)
+        arguments = cli_generation.create_generation_parser().parse_args(
+            generation_command(directory, queue_ids=(queue_id,), retries=0)[3:]
+        )
+        prepare = cli_generation._generation_control_files
+        for path in runtime.controls:
+            original = path.read_bytes()
+            info = path.stat()
+
+            def swap():
+                path.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+                os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+
+            def swap_during_setup(*args, **kwargs):
+                result = prepare(*args, **kwargs)
+                swap()
+                return result
+
+            with self.subTest(path=path.name):
+                projection = load_workbench_projection_data(directory)
+                swap()
+                with self.assertRaisesRegex(
+                    AuthoringWorkbenchError, "snapshot was modified"
+                ):
+                    projection.verify_voice_controls()
+                path.write_bytes(original)
+                with (
+                    patch.object(
+                        cli_generation, "_generation_control_files", swap_during_setup
+                    ),
+                    patch.object(cli_generation, "create_backend") as factory,
+                    self.assertRaisesRegex(
+                        cli_generation.BulkGenerationError, "snapshot was modified"
+                    ),
+                ):
+                    cli_generation.run_generation(arguments)
+                factory.assert_not_called()
+                path.write_bytes(original)
+                load_workbench_projection_data(directory).verify_voice_controls()
+
+    def test_successor_rechecks_staged_repair_after_source_verification(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        audit, workspace, *_ = self.create_decided_audit(root)
+        binding = root / "binding"
+        publish_failure_reference_binding(audit, binding)
+        document = load_failure_reference_binding_document(binding)
+        verify = workspace_creation_module._assert_failure_reference_sources_unchanged
+        output = root / "successors"
+        for relative in ("binding.json", document["groups"][0]["reference"]):
+
+            def swap_staged(snapshots):
+                verify(snapshots)
+                (staging,) = output.glob(".reference-binding-staging-*")
+                (staging / "inputs/failure-reference-binding" / relative).write_bytes(
+                    b"edited"
+                )
+
+            with (
+                self.subTest(relative=relative),
+                patch.object(
+                    workspace_creation_module,
+                    "_assert_failure_reference_sources_unchanged",
+                    swap_staged,
+                ),
+                self.assertRaisesRegex(
+                    AuthoringWorkbenchError, "snapshot was modified"
+                ),
+            ):
+                create_failure_reference_workspace(workspace, binding, output)
+            self.assertEqual(list(output.iterdir()), [])
+        self.assertTrue(
+            create_failure_reference_workspace(workspace, binding, output).created
+        )
 
     def test_output_symlinks_are_refused_before_and_during_resolution(self):
         with TemporaryDirectory() as directory:

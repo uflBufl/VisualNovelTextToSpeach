@@ -808,7 +808,7 @@ class AuthoringConfigRebaseTest(unittest.TestCase):
                 self.assertEqual(routing.overrides[queue_id], "Repair voice")
                 self.assertEqual(
                     routing.registry.resolve(routing.overrides[queue_id]).references,
-                    (root / "inputs/voice/rhiannon.wav",),
+                    (root / "inputs/failure-reference-binding/selected.wav",),
                 )
 
     def test_rebase_checks_each_voice_once_across_distinct_queue_items(self):

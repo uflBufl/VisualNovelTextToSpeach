@@ -13,6 +13,7 @@ from vntts.authoring.authority import (
     capture_authority_file,
 )
 from vntts.authoring.source_reference_bindings import queue_voice_overrides_sha256
+from vntts.content_revision import SourceSignature, reusable_file_signature
 from vntts.document_identity import (
     canonical_document_sha256,
     is_lowercase_sha256,
@@ -89,32 +90,71 @@ FailureReferenceBindingError.__module__ = "vntts.authoring.failure_reference_bin
 FailureReferenceBinding.__module__ = "vntts.authoring.failure_reference_binding"
 
 
+@dataclass(frozen=True)
+class SelectedReference:
+    group_id: str
+    character: str
+    relative: PurePosixPath
+    path: Path
+    sha256: str
+    signature: SourceSignature | None
+
+
+@dataclass(frozen=True)
+class FailureReferenceSnapshot:
+    """The exact binding document and its validated, ordered group selections."""
+
+    binding: FailureReferenceBinding
+    document: dict[str, object]
+    sha256: str
+    signature: SourceSignature | None
+    selections: tuple[SelectedReference, ...]
+    overrides: dict[str, str]
+
+    def inventory(self, prefix: Path) -> list[dict[str, str]]:
+        return [
+            {
+                "path": (prefix / item.relative).as_posix(),
+                "sha256": item.sha256,
+            }
+            for item in self.selections
+        ]
+
+
 def load_failure_reference_binding(directory: str | Path) -> FailureReferenceBinding:
     """Validate one self-contained selected-reference overlay."""
-    return _load_validated_binding(directory)[0]
+    return load_failure_reference_snapshot(directory).binding
 
 
-def _load_validated_binding(
-    directory: str | Path,
-) -> tuple[FailureReferenceBinding, dict[str, object]]:
+def load_failure_reference_snapshot(
+    directory: str | Path, *, expected_sha256: str | None = None
+) -> FailureReferenceSnapshot:
+    """Bind the parsed bytes to the workspace hash or recheck an unbound input."""
     try:
-        resolved, document, snapshot = _load_binding_document(directory)
-        binding = _validate_binding_document(resolved, document)
-        assert_authority_snapshot(snapshot, "reference binding")
-    except AuthoringAuthorityError as error:
+        snapshot, signature = _load_binding_document(directory)
+        if expected_sha256 is not None and snapshot.sha256 != expected_sha256:
+            raise FailureReferenceBindingError(
+                "Workspace failure-reference binding snapshot was modified"
+            )
+        checked = _validate_binding_document(snapshot, signature)
+        if expected_sha256 is None:
+            assert_authority_snapshot(snapshot, "reference binding")
+    except (AuthoringAuthorityError, OSError) as error:
         raise FailureReferenceBindingError(str(error)) from error
-    return binding, document
+    return checked
 
 
 def _validate_binding_document(
-    directory: Path, document: dict[str, object]
-) -> FailureReferenceBinding:
+    snapshot: AuthoritySnapshot, signature: SourceSignature | None
+) -> FailureReferenceSnapshot:
+    directory = snapshot.path.parent
+    document = snapshot.json_document("reference binding document")
     binding_id, audit_id, decision_set_id, schema_version = _validate_binding_header(
         document
     )
     _validate_binding_authority(document.get("source_authority"))
     groups, overrides = _binding_inventory(document)
-    expected_overrides, case_count = _validate_binding_groups(
+    expected_overrides, selections = _validate_binding_groups(
         directory, groups, schema_version
     )
     if overrides != dict(sorted(expected_overrides.items())):
@@ -127,20 +167,23 @@ def _validate_binding_document(
         raise FailureReferenceBindingError(
             "Reference binding queue override checksum changed"
         )
-    return FailureReferenceBinding(
+    binding = FailureReferenceBinding(
         directory,
         binding_id,
         audit_id,
         decision_set_id,
         len(groups),
-        case_count,
+        len(expected_overrides),
         False,
+    )
+    return FailureReferenceSnapshot(
+        binding, document, snapshot.sha256, signature, selections, expected_overrides
     )
 
 
 def _load_binding_document(
     directory: str | Path,
-) -> tuple[Path, dict[str, object], AuthoritySnapshot]:
+) -> tuple[AuthoritySnapshot, SourceSignature | None]:
     argument = Path(directory).expanduser()
     if argument.is_symlink():
         raise FailureReferenceBindingError(
@@ -150,8 +193,8 @@ def _load_binding_document(
     path = resolved / "binding.json"
     if path.is_symlink():
         raise FailureReferenceBindingError("Reference binding must not be a symlink")
-    snapshot = capture_authority_file(path, "reference binding", root=resolved)
-    return resolved, snapshot.json_document("reference binding document"), snapshot
+    signature = reusable_file_signature(path)
+    return capture_authority_file(path, "reference binding", root=resolved), signature
 
 
 def _validate_binding_header(
@@ -221,21 +264,26 @@ def _binding_inventory(
 
 def _validate_binding_groups(
     directory: Path, groups: list[object], schema_version: int
-) -> tuple[dict[str, str], int]:
+) -> tuple[dict[str, str], tuple[SelectedReference, ...]]:
     seen_groups: set[str] = set()
     seen_queue_ids: set[str] = set()
     expected_overrides: dict[str, str] = {}
     voices: set[str] = set()
+    selections = []
+    checked: dict[Path, SelectedReference] = {}
     for raw_group in groups:
         group = _binding_group(raw_group, schema_version)
-        voice = _validate_group_identity(group, seen_groups, voices)
-        digest = _validate_group_reference(directory, group)
+        group_id, voice = _validate_group_identity(group, seen_groups, voices)
+        selection = _validate_group_reference(
+            directory, group, group_id, voice, checked
+        )
+        selections.append(selection)
         if "selection_authority" in group:
             _validate_selection_authority(
-                group["selection_authority"], selected_reference_sha256=digest
+                group["selection_authority"], selected_reference_sha256=selection.sha256
             )
         _validate_group_cases(group["cases"], voice, seen_queue_ids, expected_overrides)
-    return expected_overrides, len(seen_queue_ids)
+    return expected_overrides, tuple(selections)
 
 
 def _binding_group(group: object, schema_version: int) -> dict[object, object]:
@@ -249,7 +297,7 @@ def _binding_group(group: object, schema_version: int) -> dict[object, object]:
 
 def _validate_group_identity(
     group: dict[object, object], seen_groups: set[str], voices: set[str]
-) -> str:
+) -> tuple[str, str]:
     group_id = _sha256(group["group_id"], "Reference binding group ID")
     if group_id in seen_groups:
         raise FailureReferenceBindingError("Reference binding group is duplicated")
@@ -262,17 +310,33 @@ def _validate_group_identity(
     _text(group["control_character"], "Audited control character")
     _text(group["speaker"], "Audited speaker")
     _text(group["candidate_id"], "Reference binding candidate")
-    return voice
+    return group_id, voice
 
 
-def _validate_group_reference(directory: Path, group: dict[object, object]) -> str:
+def _validate_group_reference(
+    directory: Path,
+    group: dict[object, object],
+    group_id: str,
+    voice: str,
+    checked: dict[Path, SelectedReference],
+) -> SelectedReference:
     _safe_relative(group["source_reference"], "Audited source reference")
     relative = _safe_relative(group["reference"], "Selected reference")
     reference = _contained_regular_file(directory, relative, "selected reference")
     digest = _sha256(group["reference_sha256"], "Selected reference SHA-256")
-    if sha256_file(reference) != digest:
+    previous = checked.get(reference)
+    if previous is None:
+        signature = reusable_file_signature(reference)
+        observed = sha256_file(reference)
+    else:
+        signature, observed = previous.signature, previous.sha256
+    if observed != digest:
         raise FailureReferenceBindingError("Selected reference changed")
-    return digest
+    selected = SelectedReference(
+        group_id, voice, relative, reference, digest, signature
+    )
+    checked[reference] = selected
+    return selected
 
 
 def _validate_group_cases(
@@ -405,7 +469,7 @@ def _validate_selection_authority(
 
 def load_failure_reference_binding_document(directory: str | Path) -> dict[str, object]:
     """Return a validated binding document for runtime control construction."""
-    return _load_validated_binding(directory)[1]
+    return load_failure_reference_snapshot(directory).document
 
 
 def _contained_regular_file(
@@ -443,6 +507,8 @@ __all__ = [
     "FAILURE_REFERENCE_BINDING_VERSION",
     "FailureReferenceBinding",
     "FailureReferenceBindingError",
+    "FailureReferenceSnapshot",
     "load_failure_reference_binding",
     "load_failure_reference_binding_document",
+    "load_failure_reference_snapshot",
 ]

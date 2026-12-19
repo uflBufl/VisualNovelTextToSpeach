@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 import socket
+import stat
 import sys
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -110,7 +111,6 @@ from vntts.authoring.workspace_config import (
     workspace_queue_sha256,
 )
 from vntts.authoring.workspace_creation import (
-    _failure_reference_runtime_binding,
     _optional_text,
     _workspace_missing_voice_policy,
     default_workspaces_root,
@@ -1566,6 +1566,38 @@ def generation_control_bindings(
     failure_repair_policy: object = None,
     audio_event_spoken_projection_queue_ids: Iterable[object] | None = None,
 ) -> dict[Path, str]:
+    snapshot = load_generation_workspace_voices(
+        workspace_directory,
+        queue=queue,
+        output=output,
+        voice_manifest=voice_manifest,
+        backend=backend,
+        model=model,
+        generation_profile=generation_profile,
+        narrator_character=narrator_character,
+        missing_voice_policy=missing_voice_policy,
+        failure_repair_policy=failure_repair_policy,
+        audio_event_spoken_projection_queue_ids=audio_event_spoken_projection_queue_ids,
+    )
+    snapshot.assert_current()
+    return snapshot.control_bindings()
+
+
+def load_generation_workspace_voices(
+    workspace_directory: str | Path,
+    *,
+    queue: str | Path,
+    output: str | Path,
+    voice_manifest: str | Path,
+    backend: str,
+    model: str | None,
+    generation_profile: str | None,
+    narrator_character: str,
+    missing_voice_policy: object = None,
+    failure_repair_policy: object = None,
+    audio_event_spoken_projection_queue_ids: Iterable[object] | None = None,
+) -> CheckedWorkspaceVoices:
+    """Bind the CLI configuration and voice inputs to a single workspace read."""
     directory, workspace, voices = _load_workspace(workspace_directory)
     snapshot = _validate_generation_paths(
         directory,
@@ -1593,12 +1625,7 @@ def generation_control_bindings(
         raise AuthoringWorkbenchError(
             "Narrator selection differs from workspace config"
         )
-    snapshot.assert_current()
-    bindings = {snapshot.manifest.path: snapshot.manifest.sha256, **snapshot.references}
-    runtime_binding = _failure_reference_runtime_binding(directory, workspace)
-    if runtime_binding is not None:
-        bindings.update(runtime_binding.controls)
-    return bindings
+    return snapshot
 
 
 def _validate_generation_paths(
@@ -1609,9 +1636,9 @@ def _validate_generation_paths(
     voice_manifest: str | Path,
     snapshot: CheckedWorkspaceVoices | None,
 ) -> CheckedWorkspaceVoices:
-    if Path(queue).expanduser().resolve() != (directory / "queue.jsonl").resolve():
+    if Path(queue).expanduser().resolve() != directory / "queue.jsonl":
         raise AuthoringWorkbenchError("Generation queue differs from workspace config")
-    if Path(output).expanduser().resolve() != (directory / "generated-audio").resolve():
+    if Path(output).expanduser().resolve() != directory / "generated-audio":
         raise AuthoringWorkbenchError("Generation output differs from workspace config")
     if (
         snapshot is None
@@ -1661,8 +1688,14 @@ def _generation_projection_ids(values: Iterable[object] | None) -> tuple[str, ..
 
 def generation_output_identity(workspace_directory: str | Path) -> dict[str, str | int]:
     directory, _workspace, _ = _load_workspace(workspace_directory)
+    return workspace_output_identity(directory)
+
+
+def workspace_output_identity(directory: Path) -> dict[str, str | int]:
     output = directory / "generated-audio"
     metadata = output.stat(follow_symlinks=False)
+    if not stat.S_ISDIR(metadata.st_mode) or output.resolve() != output:
+        raise AuthoringWorkbenchError("Workspace generated-audio directory is unsafe")
     return {
         "path": str(output),
         "device": metadata.st_dev,

@@ -21,6 +21,7 @@ from vntts.authoring.bulk_generation import (
     FishBatchPrefetch,
     GenerationProgressEvent,
     GenerationQueueSnapshot,
+    _assert_workspace_output_identity,
     audio_event_spoken_projection,
     fish_generation_text,
     is_spoken_queue_item,
@@ -72,7 +73,10 @@ from vntts.voices import (
 )
 
 if TYPE_CHECKING:
-    from vntts.authoring.workbench import FailureReferenceRuntimeBinding
+    from vntts.authoring.workspace_voice_runtime import (
+        CheckedWorkspaceVoices,
+        FailureReferenceRuntimeBinding,
+    )
 
 COMMANDS = frozenset(
     {
@@ -331,61 +335,39 @@ def _load_stable_voice_registry(
     return registry, manifest
 
 
-def _workspace_generation_controls(
+def _workspace_generation_inputs(
     arguments: argparse.Namespace,
     missing_policy: MissingVoicePolicy,
     repair_policy: FailureRepairPolicy,
     voice_manifest: Path,
     projection_ids: tuple[object, ...],
-) -> tuple[dict[Path, str] | None, dict[str, str | int] | None]:
-    if arguments.workspace is None:
-        return None, None
-    from vntts.authoring.workbench import (
-        AuthoringWorkbenchError,
-        generation_control_bindings,
-        generation_output_identity,
+) -> tuple[CheckedWorkspaceVoices, dict[str, str | int]]:
+    from vntts.authoring.workbench_contracts import AuthoringWorkbenchError
+    from vntts.authoring.workspace_inspection import (
+        load_generation_workspace_voices,
+        workspace_output_identity,
     )
 
     try:
-        return (
-            generation_control_bindings(
-                arguments.workspace,
-                queue=arguments.queue,
-                output=arguments.output,
-                voice_manifest=voice_manifest,
-                backend=arguments.backend,
-                model=arguments.model,
-                generation_profile=arguments.generation_profile,
-                narrator_character=arguments.narrator_character,
-                missing_voice_policy=missing_policy,
-                failure_repair_policy=repair_policy,
-                audio_event_spoken_projection_queue_ids=projection_ids,
-            ),
-            generation_output_identity(arguments.workspace),
+        identity = workspace_output_identity(
+            Path(arguments.workspace).expanduser().resolve()
         )
-    except AuthoringWorkbenchError as error:
+        voices = load_generation_workspace_voices(
+            arguments.workspace,
+            queue=arguments.queue,
+            output=arguments.output,
+            voice_manifest=voice_manifest,
+            backend=arguments.backend,
+            model=arguments.model,
+            generation_profile=arguments.generation_profile,
+            narrator_character=arguments.narrator_character,
+            missing_voice_policy=missing_policy,
+            failure_repair_policy=repair_policy,
+            audio_event_spoken_projection_queue_ids=projection_ids,
+        )
+        return voices, identity
+    except (AuthoringWorkbenchError, OSError) as error:
         raise BulkGenerationError(str(error)) from error
-
-
-def _generation_voices(
-    arguments: argparse.Namespace,
-    voice_manifest: Path,
-) -> tuple[
-    CharacterVoiceRegistry,
-    GenerationVoiceManifest,
-    FailureReferenceRuntimeBinding | None,
-]:
-    registry, manifest = _load_stable_voice_registry(voice_manifest)
-    runtime_binding = None
-    if arguments.workspace is not None:
-        from vntts.authoring.workbench import failure_reference_runtime_binding
-
-        runtime_binding = failure_reference_runtime_binding(arguments.workspace)
-    if runtime_binding is not None:
-        registry = CharacterVoiceRegistry(
-            (*registry.unique_voices(), *runtime_binding.voices)
-        )
-    return registry, manifest, runtime_binding
 
 
 def _queue_voice_overrides(
@@ -427,16 +409,18 @@ def _add_voice_reference_controls(
                 reference.lstat()
             except FileNotFoundError:
                 continue
-        reference_sha256 = (
-            retained_references.digest(reference)
-            if retained_references is not None
-            else file_sha256(reference, error_type=BulkGenerationError)
-        )
-        if (
-            expected_workspace_controls is not None
-            and expected_workspace_controls.get(reference) != reference_sha256
-        ):
-            raise BulkGenerationError(f"Workspace voice reference changed: {reference}")
+            reference_sha256 = (
+                retained_references.digest(reference)
+                if retained_references is not None
+                else file_sha256(reference, error_type=BulkGenerationError)
+            )
+        else:
+            # Workspace inputs are rechecked together immediately before startup.
+            if reference not in expected_workspace_controls:
+                raise BulkGenerationError(
+                    f"Workspace voice reference changed: {reference}"
+                )
+            reference_sha256 = expected_workspace_controls[reference]
         control_files[f"voice_reference:{index:04d}"] = (reference, reference_sha256)
         checksums[reference] = reference_sha256
     if retained_references is not None:
@@ -454,7 +438,7 @@ def _add_runtime_binding_controls(
 ) -> None:
     if runtime_binding is None:
         return
-    binding_path = (runtime_binding.directory / "binding.json").resolve()
+    binding_path = runtime_binding.directory / "binding.json"
     control_files["failure_reference_binding"] = (
         binding_path,
         runtime_binding.controls[binding_path],
@@ -479,20 +463,13 @@ def _generation_control_files(
     manifest: GenerationVoiceManifest,
     retained_references: RetainedVoiceReferences | None,
 ) -> tuple[dict[str, tuple[Path, str]], dict[Path, str]]:
-    if (
-        expected_workspace_controls is not None
-        and expected_workspace_controls.get(manifest.path) != manifest.sha256
-    ):
-        raise BulkGenerationError(
-            "Workspace voice manifest changed before backend construction"
-        )
     control_files = {"voice_manifest": (manifest.path, manifest.sha256)}
     reference_checksums = _add_voice_reference_controls(
         control_files, registry, expected_workspace_controls, retained_references
     )
     _add_runtime_binding_controls(control_files, runtime_binding)
     if expected_workspace_controls is not None:
-        observed_paths = {Path(value[0]).resolve() for value in control_files.values()}
+        observed_paths = {path for path, _ in control_files.values()}
         if observed_paths != set(expected_workspace_controls):
             raise BulkGenerationError(
                 "Workspace voice control inventory differs from the manifest"
@@ -607,6 +584,7 @@ def _run_bulk_generation(
     snapshot: GenerationQueueSnapshot,
     manifest: GenerationVoiceManifest,
     fresh_output: bool,
+    workspace_voices: CheckedWorkspaceVoices | None = None,
     retained_references: RetainedVoiceReferences | None = None,
 ) -> BulkGenerationResult:
     ready = partial(
@@ -643,6 +621,17 @@ def _run_bulk_generation(
     )
     with cache_context as cache_directory:
         Path(cache_directory).mkdir(parents=True, exist_ok=True)
+        if workspace_voices is not None:
+            from vntts.authoring.workbench_contracts import AuthoringWorkbenchError
+
+            try:
+                workspace_voices.assert_current()
+            except AuthoringWorkbenchError as error:
+                raise BulkGenerationError(str(error)) from error
+            snapshot.assert_current()
+            _assert_workspace_output_identity(
+                arguments.output, workspace_output_identity
+            )
         backend = backend_factory(
             arguments.backend,
             registry,
@@ -763,10 +752,24 @@ def run_generation(
     repair_policy = failure_repair_policy(arguments)
     projection_ids = tuple(arguments.audio_event_spoken_projection_queue_ids or ())
     voice_manifest = arguments.voice_manifest.expanduser().resolve()
-    expected_controls, workspace_output_identity = _workspace_generation_controls(
-        arguments, missing_policy, repair_policy, voice_manifest, projection_ids
-    )
-    registry, manifest, runtime_binding = _generation_voices(arguments, voice_manifest)
+    workspace_voices = None
+    workspace_output_identity = None
+    runtime_binding = None
+    expected_controls = None
+    if arguments.workspace is None:
+        registry, manifest = _load_stable_voice_registry(voice_manifest)
+    else:
+        workspace_voices, workspace_output_identity = _workspace_generation_inputs(
+            arguments, missing_policy, repair_policy, voice_manifest, projection_ids
+        )
+        manifest = workspace_voices.manifest
+        registry = workspace_voices.registry
+        runtime_binding = workspace_voices.failure_binding
+        if runtime_binding is not None:
+            registry = CharacterVoiceRegistry(
+                (*registry.unique_voices(), *runtime_binding.voices)
+            )
+        expected_controls = workspace_voices.control_bindings()
     queue_overrides = _queue_voice_overrides(manifest, snapshot.index, runtime_binding)
     control_files, reference_checksums = _generation_control_files(
         arguments,
@@ -810,6 +813,7 @@ def run_generation(
         fish_prefetch,
         snapshot=snapshot,
         manifest=manifest,
+        workspace_voices=workspace_voices,
         fresh_output=saved_sha256 is None,
         retained_references=retained_references,
     )

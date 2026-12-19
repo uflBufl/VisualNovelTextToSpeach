@@ -192,11 +192,12 @@ class VoiceControl:
     path: Path
     digest: str
     signature: SourceSignature | None
+    label: str = "Voice reference snapshot"
 
-    def verify(self, paths: PathChecks, label: str, *, final: bool) -> None:
+    def verify(self, paths: PathChecks, *, final: bool) -> None:
         try:
             if not paths.is_canonical(self.path):
-                raise AuthoringWorkbenchError(f"{label} is missing or unsafe")
+                raise AuthoringWorkbenchError(f"{self.label} is missing or unsafe")
             if (
                 not final
                 and self.signature is not None
@@ -204,10 +205,10 @@ class VoiceControl:
             ):
                 return
             if sha256_file(self.path) != self.digest:
-                raise AuthoringWorkbenchError(f"{label} was modified")
+                raise AuthoringWorkbenchError(f"{self.label} was modified")
         except OSError as error:
             raise AuthoringWorkbenchError(
-                f"Unable to recheck {label}: {error}"
+                f"Unable to recheck {self.label}: {error}"
             ) from error
 
 
@@ -232,9 +233,8 @@ class WorkbenchProjectionData:
 
 def verify_voice_controls(controls: tuple[VoiceControl, ...], *, final: bool) -> None:
     paths = PathChecks()
-    for index, control in enumerate(controls):
-        label = "Voice manifest snapshot" if index == 0 else "Voice reference snapshot"
-        control.verify(paths, label, final=final)
+    for control in controls:
+        control.verify(paths, final=final)
 
 
 @dataclass(frozen=True)

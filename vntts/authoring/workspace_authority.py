@@ -6,6 +6,7 @@ import importlib
 import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from re import Match
@@ -25,11 +26,7 @@ from vntts.authoring.bulk_generation import (
     JsonDocument,
     load_generation_state,
 )
-from vntts.authoring.failure_reference_binding_records import (
-    FailureReferenceBindingError,
-    load_failure_reference_binding,
-    load_failure_reference_binding_document,
-)
+from vntts.authoring.failure_reference_binding_records import FailureReferenceSnapshot
 from vntts.authoring.failure_repair import (
     BOUNDED_SEED_RETRY,
     INLINE_PAUSE_MARKER,
@@ -94,7 +91,10 @@ from vntts.authoring.workspace_state import (
     share_workspace_generation_state,
     shared_workspace_state_reads,
 )
-from vntts.authoring.workspace_voice_runtime import CheckedWorkspaceVoices
+from vntts.authoring.workspace_voice_runtime import (
+    CheckedWorkspaceVoices,
+    load_workspace_failure_reference_snapshot,
+)
 from vntts.content_revision import SourceSignature, reusable_file_signature
 from vntts.document_identity import sha256_file
 from vntts.json_types import (
@@ -1323,8 +1323,12 @@ def _validate_workspace_input_config(
     if story is not None:
         _validate_story_input(directory, story, import_snapshot)
     voices = _validate_voice_input(directory, workspace, import_snapshot)
-    _validate_workspace_failure_reference_binding(directory, workspace)
-    return voices
+    repair = _validate_workspace_failure_reference_binding(directory, workspace)
+    if repair is None:
+        return voices
+    # A repair must have matched the base manifest before it can extend it.
+    assert voices is not None
+    return replace(voices, repair=repair)
 
 
 def _validate_story_input(
@@ -1358,7 +1362,9 @@ def _validate_story_input(
 
 
 def _validate_voice_input(
-    directory: Path, workspace: WorkspaceDocument, import_snapshot: ImportSnapshot
+    directory: Path,
+    workspace: WorkspaceDocument,
+    import_snapshot: ImportSnapshot,
 ) -> CheckedWorkspaceVoices | None:
     voice = workspace.get("voice_manifest")
     if voice is None:
@@ -1394,7 +1400,12 @@ def _validate_voice_input(
     )
     digest = _require_sha256(voice["sha256"], "Voice manifest snapshot SHA-256")
     checked = [
-        VoiceControl(manifest_path, digest, reusable_file_signature(manifest_path))
+        VoiceControl(
+            manifest_path,
+            digest,
+            reusable_file_signature(manifest_path),
+            "Voice manifest snapshot",
+        )
     ]
     payload = _read_bound_bytes(
         manifest_path, digest, "Workspace voice manifest snapshot"
@@ -1430,32 +1441,10 @@ def _validate_voice_input(
 
 def _validate_workspace_failure_reference_binding(
     directory: Path, workspace: WorkspaceDocument
-) -> None:
-    config_value = workspace.get("failure_reference_binding")
-    if config_value is None:
-        return
-    config = _json_document(
-        config_value, "Workspace failure-reference binding is malformed"
-    )
-    binding_path = _validate_failure_reference_binding_config(directory, config)
-    try:
-        binding = load_failure_reference_binding(binding_path.parent)
-        document = load_failure_reference_binding_document(binding.directory)
-    except FailureReferenceBindingError as error:
-        raise AuthoringWorkbenchError(str(error)) from error
-    if binding.binding_id != config["binding_id"]:
-        raise AuthoringWorkbenchError(
-            "Workspace failure-reference binding identity was modified"
-        )
-    _validate_failure_reference_binding_source(workspace, document)
-    expected_controls = _failure_reference_control_inventory(directory, document)
-    if config.get("controls") != expected_controls:
-        raise AuthoringWorkbenchError(
-            "Workspace failure-reference control inventory was modified"
-        )
-
-
-def _validate_failure_reference_binding_config(directory: Path, config: object) -> Path:
+) -> FailureReferenceSnapshot | None:
+    config = workspace.get("failure_reference_binding")
+    if config is None:
+        return None
     fields = {
         "path",
         "sha256",
@@ -1469,16 +1458,7 @@ def _validate_failure_reference_binding_config(directory: Path, config: object) 
         raise AuthoringWorkbenchError(
             "Workspace failure-reference binding is malformed"
         )
-    if config["path"] != "inputs/failure-reference-binding/binding.json":
-        raise AuthoringWorkbenchError(
-            "Workspace failure-reference binding path was modified"
-        )
-    for field in (
-        "sha256",
-        "binding_id",
-        "base_workspace_sha256",
-        "base_state_sha256",
-    ):
+    for field in ("binding_id", "base_workspace_sha256", "base_state_sha256"):
         _require_sha256(config[field], f"Failure-reference {field}")
     base_workspace_id = config.get("base_workspace_id")
     if not isinstance(base_workspace_id, str) or not re.fullmatch(
@@ -1487,20 +1467,12 @@ def _validate_failure_reference_binding_config(directory: Path, config: object) 
         raise AuthoringWorkbenchError(
             "Workspace failure-reference base identity is malformed"
         )
-    binding_path = _within(
-        directory,
-        _safe_relative(config["path"], "Failure-reference binding"),
-        "Failure-reference binding",
+    repair = load_workspace_failure_reference_snapshot(
+        directory, workspace, error_type=AuthoringWorkbenchError
     )
-    if (
-        binding_path.is_symlink()
-        or not binding_path.is_file()
-        or sha256_file(binding_path) != config["sha256"]
-    ):
-        raise AuthoringWorkbenchError(
-            "Workspace failure-reference binding snapshot was modified"
-        )
-    return binding_path
+    assert repair is not None
+    _validate_failure_reference_binding_source(workspace, repair.document)
+    return repair
 
 
 def _validate_failure_reference_binding_source(
@@ -1527,40 +1499,6 @@ def _validate_failure_reference_binding_source(
         raise AuthoringWorkbenchError(
             "Workspace failure-reference binding controls differ from its workspace"
         )
-
-
-def _failure_reference_control_inventory(
-    directory: Path, document: JsonDocument
-) -> list[JsonDocument]:
-    expected_controls: list[JsonDocument] = []
-    groups = document.get("groups")
-    if not isinstance(groups, list):
-        raise AuthoringWorkbenchError("Failure-reference binding groups are malformed")
-    for group_value in groups:
-        group = _json_document(
-            group_value, "Failure-reference binding group is malformed"
-        )
-        relative = (
-            Path("inputs")
-            / "failure-reference-binding"
-            / _safe_relative(group["reference"], "Selected reference")
-        )
-        control_path = _within(directory, relative, "Selected reference")
-        if (
-            control_path.is_symlink()
-            or not control_path.is_file()
-            or sha256_file(control_path) != group["reference_sha256"]
-        ):
-            raise AuthoringWorkbenchError(
-                "Workspace selected-reference snapshot was modified"
-            )
-        expected_controls.append(
-            {
-                "path": relative.as_posix(),
-                "sha256": group["reference_sha256"],
-            }
-        )
-    return expected_controls
 
 
 def _stable_workspace_state(

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -12,7 +11,8 @@ from vntts_artifacts.voice_manifest import VoiceManifestError
 
 from vntts.authoring.failure_reference_binding_records import (
     FailureReferenceBindingError,
-    load_failure_reference_binding_document,
+    FailureReferenceSnapshot,
+    load_failure_reference_snapshot,
 )
 from vntts.authoring.generation_manifest import GenerationVoiceManifest
 from vntts.authoring.source_reference_bindings import (
@@ -29,9 +29,8 @@ from vntts.authoring.workspace_config import (
     load_workspace_voice_snapshot,
 )
 from vntts.authoring.workspace_foundation import (
-    contained_path,
-    read_regular_file,
-    safe_relative_path,
+    contained_regular_file,
+    require_sha256,
 )
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
@@ -49,99 +48,61 @@ class FailureReferenceRuntimeBinding:
 FailureReferenceRuntimeBinding.__module__ = "vntts.authoring.workbench"
 
 
-def load_failure_reference_runtime_binding(
+def load_workspace_failure_reference_snapshot(
     directory: str | Path,
     workspace: Mapping[str, object],
     *,
     error_type: type[Exception] = ValueError,
-) -> FailureReferenceRuntimeBinding | None:
-    """Load the exact synthetic voices bound to failed queue items."""
+) -> FailureReferenceSnapshot | None:
     config = workspace.get("failure_reference_binding")
     if config is None:
         return None
     if not isinstance(config, dict):
         raise error_type("Failure-reference binding is malformed")
-    binding_path = contained_path(
+    if config.get("path") != "inputs/failure-reference-binding/binding.json":
+        raise error_type("Workspace failure-reference binding path was modified")
+    binding_path = contained_regular_file(
         directory,
-        safe_relative_path(
-            config["path"], "Failure-reference binding", error_type=error_type
-        ),
+        config.get("path"),
         "Failure-reference binding",
         error_type=error_type,
     )
     try:
-        document = load_failure_reference_binding_document(binding_path.parent)
-    except FailureReferenceBindingError as error:
-        raise error_type(str(error)) from error
-    controls = {
-        binding_path: _text(
-            config.get("sha256"),
-            "Failure-reference binding SHA-256",
-            error_type=error_type,
-        )
-    }
-    voices = []
-    groups = _object_list(
-        document.get("groups"), "Failure-reference groups", error_type=error_type
-    )
-    config_controls = _object_list(
-        config.get("controls"), "Selected references", error_type=error_type
-    )
-    for group, control in zip(groups, config_controls, strict=True):
-        reference = contained_path(
-            directory,
-            safe_relative_path(
-                _text(
-                    control.get("path"),
-                    "Selected reference path",
-                    error_type=error_type,
-                ),
-                "Selected reference",
+        snapshot = load_failure_reference_snapshot(
+            binding_path.parent,
+            expected_sha256=require_sha256(
+                config.get("sha256"),
+                "Failure-reference binding SHA-256",
                 error_type=error_type,
             ),
-            "Selected reference",
-            error_type=error_type,
         )
-        reference_sha256 = _text(
-            control.get("sha256"),
-            "Selected reference SHA-256",
-            error_type=error_type,
+    except FailureReferenceBindingError as error:
+        raise error_type(str(error)) from error
+    if snapshot.binding.binding_id != config.get("binding_id"):
+        raise error_type("Workspace failure-reference binding identity was modified")
+    if config.get("controls") != snapshot.inventory(Path(config["path"]).parent):
+        raise error_type("Workspace failure-reference control inventory was modified")
+    return snapshot
+
+
+def project_failure_reference_binding(
+    snapshot: FailureReferenceSnapshot | None,
+) -> FailureReferenceRuntimeBinding | None:
+    if snapshot is None:
+        return None
+    directory = snapshot.binding.directory
+    controls = {directory / "binding.json": snapshot.sha256}
+    controls.update((item.path, item.sha256) for item in snapshot.selections)
+    voices = tuple(
+        CharacterVoice(
+            character=item.character,
+            speaker="failure-reference:" + item.group_id,
+            references=(item.path,),
         )
-        _read_bound_bytes(
-            reference,
-            reference_sha256,
-            "Selected reference",
-            error_type=error_type,
-        )
-        controls[reference] = reference_sha256
-        voices.append(
-            CharacterVoice(
-                character=_text(
-                    group.get("voice_character"),
-                    "Failure-reference voice character",
-                    error_type=error_type,
-                ),
-                speaker=(
-                    "failure-reference:"
-                    + _text(
-                        group.get("group_id"),
-                        "Failure-reference group ID",
-                        error_type=error_type,
-                    )
-                ),
-                references=(reference,),
-            )
-        )
+        for item in snapshot.selections
+    )
     return FailureReferenceRuntimeBinding(
-        binding_path.parent,
-        document,
-        tuple(voices),
-        _text_mapping(
-            document.get("queue_voice_overrides"),
-            "Failure-reference queue voice overrides",
-            error_type=error_type,
-        ),
-        controls,
+        directory, snapshot.document, voices, snapshot.overrides, controls
     )
 
 
@@ -201,7 +162,39 @@ class CheckedWorkspaceVoices:
     workspace: Mapping[str, object]
     manifest: GenerationVoiceManifest
     references: dict[Path, str]
-    controls: tuple[VoiceControl, ...]
+    catalog_controls: tuple[VoiceControl, ...]
+    repair: FailureReferenceSnapshot | None = None
+
+    @cached_property
+    def repair_controls(self) -> tuple[VoiceControl, ...]:
+        repair = self.repair
+        if repair is None:
+            return ()
+        return (
+            VoiceControl(
+                repair.binding.directory / "binding.json",
+                repair.sha256,
+                repair.signature,
+                "Failure-reference binding snapshot",
+            ),
+            *(
+                VoiceControl(
+                    item.path,
+                    item.sha256,
+                    item.signature,
+                    "Selected reference snapshot",
+                )
+                for item in {item.path: item for item in repair.selections}.values()
+            ),
+        )
+
+    @property
+    def controls(self) -> tuple[VoiceControl, ...]:
+        return self.catalog_controls + self.repair_controls
+
+    @cached_property
+    def failure_binding(self) -> FailureReferenceRuntimeBinding | None:
+        return project_failure_reference_binding(self.repair)
 
     @cached_property
     def registry(self) -> CharacterVoiceRegistry:
@@ -212,6 +205,9 @@ class CheckedWorkspaceVoices:
         return project_voice_routing(
             self.directory, self.workspace, self, error_type=AuthoringWorkbenchError
         )
+
+    def control_bindings(self) -> dict[Path, str]:
+        return {control.path: control.digest for control in self.controls}
 
     def assert_current(self, *, final: bool = True) -> None:
         verify_voice_controls(self.controls, final=final)
@@ -275,8 +271,14 @@ def project_voice_routing(
     except (SourceReferenceBindingError, VoiceManifestError, OSError) as error:
         raise error_type(f"Unable to load voice manifest: {error}") from error
     catalog = registry.unique_voices()
-    binding = load_failure_reference_runtime_binding(
-        directory, workspace, error_type=error_type
+    binding = (
+        snapshot.failure_binding
+        if isinstance(snapshot, CheckedWorkspaceVoices)
+        else project_failure_reference_binding(
+            load_workspace_failure_reference_snapshot(
+                directory, workspace, error_type=error_type
+            )
+        )
     )
     if binding is not None:
         try:
@@ -289,50 +291,10 @@ def project_voice_routing(
     )
 
 
-def _read_bound_bytes(
-    path: str | Path,
-    expected_sha256: str,
-    label: str,
-    *,
-    error_type: type[Exception],
-) -> bytes:
-    payload = read_regular_file(path, label, error_type=error_type)
-    if hashlib.sha256(payload).hexdigest() != expected_sha256:
-        raise error_type(f"{label} was modified")
-    return payload
-
-
-def _object_list(
-    value: object, label: str, *, error_type: type[Exception] = ValueError
-) -> list[dict[str, object]]:
-    if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
-        raise error_type(f"{label} are invalid")
-    return value
-
-
-def _text(
-    value: object, label: str, *, error_type: type[Exception] = ValueError
-) -> str:
-    if not isinstance(value, str) or not value:
-        raise error_type(f"{label} is invalid")
-    return value
-
-
-def _text_mapping(
-    value: object, label: str, *, error_type: type[Exception] = ValueError
-) -> dict[str, str]:
-    if not isinstance(value, dict) or any(
-        not isinstance(key, str) or not isinstance(item, str)
-        for key, item in value.items()
-    ):
-        raise error_type(f"{label} are invalid")
-    return value
-
-
 __all__ = [
     "CheckedWorkspaceVoices",
     "FailureReferenceRuntimeBinding",
-    "load_failure_reference_runtime_binding",
+    "load_workspace_failure_reference_snapshot",
     "WorkspaceVoiceRouting",
     "load_workspace_voice_routing",
     "project_voice_routing",

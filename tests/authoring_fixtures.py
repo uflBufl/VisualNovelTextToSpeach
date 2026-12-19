@@ -48,6 +48,11 @@ from vntts.authoring.cohort_review import (
     build_cohort_review_plan,
     write_cohort_review_plan,
 )
+from vntts.authoring.failure_reference_binding_records import (
+    FAILURE_REFERENCE_BINDING_SCHEMA,
+    FAILURE_REFERENCE_BINDING_VERSION,
+    load_failure_reference_snapshot,
+)
 from vntts.authoring.generation_fallback import authorize_live_fallback
 from vntts.authoring.legacy_import import import_legacy_job
 from vntts.authoring.missing_voice_policy import NARRATOR_ROLES, MissingVoicePolicy
@@ -775,18 +780,68 @@ def assert_single_voice_route_load(
     case: TestCase, queue_id: str, *workspaces: tuple[Path, dict[str, object]]
 ) -> Iterator[None]:
     """Exercise a repair override on both sides of one route selection."""
-    binding = {
-        "groups": [{"group_id": "repair", "voice_character": "Repair voice"}],
-        "queue_voice_overrides": {queue_id: "Repair voice"},
-    }
-    reference = "inputs/voice/rhiannon.wav"
+    overrides = {queue_id: "Repair voice"}
+    prefix = Path("inputs/failure-reference-binding")
     with ExitStack() as stack:
         for root, workspace in workspaces:
+            selected = root / prefix / "selected.wav"
+            selected.parent.mkdir()
+            selected.write_bytes((root / "inputs/voice/rhiannon.wav").read_bytes())
+            digest = sha256_file(selected)
+            identity = {
+                "schema": FAILURE_REFERENCE_BINDING_SCHEMA,
+                "schema_version": FAILURE_REFERENCE_BINDING_VERSION,
+                "audit_id": "1" * 64,
+                "decision_set_id": "2" * 64,
+                "source_authority": {
+                    "workspace_id": workspace["workspace_id"],
+                    "workspace_sha256": sha256_file(root / "workspace.json"),
+                    "queue_sha256": sha256_file(root / "queue.jsonl"),
+                    "state_sha256": sha256_file(
+                        root / "generated-audio/generation-state.sqlite3"
+                    ),
+                    "voice_manifest_sha256": sha256_file(
+                        root / "inputs/voice/manifest.json"
+                    ),
+                    "audit_sha256": "3" * 64,
+                    "blind_key_sha256": "4" * 64,
+                    "decisions_sha256": "5" * 64,
+                },
+                "groups": [
+                    {
+                        "group_id": "a" * 64,
+                        "synthesis_voice_character": "Rhiannon",
+                        "control_character": "Rhiannon",
+                        "speaker": "Rhiannon",
+                        "candidate_id": "selected",
+                        "voice_character": overrides[queue_id],
+                        "reference": selected.name,
+                        "reference_sha256": digest,
+                        "source_reference": "rhiannon.wav",
+                        "cases": [{"queue_id": queue_id, "failure_sha256": "b" * 64}],
+                    }
+                ],
+                "queue_voice_overrides": overrides,
+                "queue_voice_overrides_sha256": queue_voice_overrides_sha256(overrides),
+            }
+            binding_id = canonical_document_sha256(identity)
+            path = root / prefix / "binding.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        **identity,
+                        "binding_id": binding_id,
+                        "published_at": "2026-01-01T00:00:00+00:00",
+                    }
+                ),
+                encoding="utf-8",
+            )
             config = {
-                "path": "inputs/repair/binding.json",
-                "sha256": canonical_document_sha256(binding),
+                "path": path.relative_to(root).as_posix(),
+                "sha256": sha256_file(path),
+                "binding_id": binding_id,
                 "controls": [
-                    {"path": reference, "sha256": sha256_file(root / reference)}
+                    {"path": selected.relative_to(root).as_posix(), "sha256": digest}
                 ],
             }
             stack.enter_context(patch.dict(workspace, failure_reference_binding=config))
@@ -797,8 +852,8 @@ def assert_single_voice_route_load(
             ) as manifests,
             patch("vntts.voices.validate_voice_manifest", manifests),
             patch(
-                "vntts.authoring.workspace_voice_runtime.load_failure_reference_binding_document",
-                return_value=binding,
+                "vntts.authoring.workspace_voice_runtime.load_failure_reference_snapshot",
+                wraps=load_failure_reference_snapshot,
             ) as bindings,
         ):
             yield
@@ -811,7 +866,7 @@ def assert_single_voice_route_load(
     )
     case.assertCountEqual(
         [call.args[0] for call in bindings.call_args_list],
-        [root / "inputs/repair" for root, _ in workspaces],
+        [root / prefix for root, _ in workspaces],
     )
 
 

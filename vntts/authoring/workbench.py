@@ -32,6 +32,7 @@ from vntts.authoring.workbench_contracts import (
     WorkspaceCreationResult,
     WorkspaceSummary,
     WorkspaceVoice,
+    verify_voice_controls,
 )
 from vntts.authoring.workspace_authority import (
     _load_json,
@@ -47,7 +48,6 @@ from vntts.authoring.workspace_config import (
     workspace_config_fingerprint,
 )
 from vntts.authoring.workspace_creation import (
-    _failure_reference_runtime_binding,
     _read_file_bytes,
     create_audio_event_composition_workspace,
     create_failure_reference_workspace,
@@ -234,8 +234,11 @@ def failure_reference_runtime_binding(
     workspace_directory: str | Path,
 ) -> FailureReferenceRuntimeBinding | None:
     """Return exact synthetic voices and controls for one bound successor."""
-    directory, workspace, _ = _load_workspace(workspace_directory)
-    return _failure_reference_runtime_binding(directory, workspace)
+    _, _, voices = _load_workspace(workspace_directory)
+    if voices is None:
+        return None
+    verify_voice_controls(voices.repair_controls, final=True)
+    return voices.failure_binding
 
 
 _terminal_review_outcome = is_terminal_review_outcome

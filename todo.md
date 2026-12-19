@@ -21,8 +21,7 @@
 
 - [ ] On Windows, profile repeated SQLite opens during selected generation. Only retain a connection if an in-place restore can be detected even when file size, mtime and the SQLite header are unchanged. Verify with a replaced cancellation record.
 - [ ] At the next shared queue library update, expose a byte or stream loader using its existing parser. Replace the temporary file in `load_generation_queue_snapshot` and verify equivalent queue identity and malformed-input errors.
-- [ ] Reuse the checked manifest and reference hashes in `reviewed_waveform_publication`, `reviewed_rejection_fallback` and `known_role_reuse`. Preserve the legacy narrator rules, strict queue ID overrides and independent publication checks. Compare ledger identities and test changed inputs.
-- [ ] Reuse the validated repair binding document and selected WAV digests during a workbench refresh. Trace `create_failure_reference_workspace` with a decided audit, preserve queue overrides and test swapped repair files before display, generation and publication.
+- [ ] Start with `reviewed_rejection_fallback`. Compare Workbench file opens before and after `create_reviewed_rejection_fallback_workspace`. Reuse the checked manifest and reference hashes there and in `reviewed_waveform_publication` and `known_role_reuse`. Preserve legacy narrator rules, strict queue ID overrides and independent publication checks. Compare ledger identities and test changed inputs.
 - [ ] For local model directories, measure duplicate reads in `sha256_control_path` and `_control_directory_files` within one snapshot. Derive the tree digest from a single inventory where safe. Preserve the check across engine startup and verify changes during enumeration, empty trees, Unicode and file replacement.
 
 ## Live Reading OCR
@@ -209,6 +208,8 @@ Evidence: `vntts-support (31).zip` and diagnostic session
 ## Investigate intermittent macOS Qt test crash
 
 For a new Darwin SIGSEGV, keep the full failure bundle and native report. On the failing revision run `uv run python -m scripts.reduce_unittest_crash <bundle>` to narrow the order. Reproduce the same native stack and establish a deterministic lifetime regression before changing runtime ownership.
+
+- [ ] Reproduce the Stories reopening SIGSEGV at `test_installed_stories_survive_unavailable_preparation_after_reopening` in the Darwin remainder shard. Match `SignalManager::retrieveMetaObject` during `Sbk_QTimer_Init` in `GameSourceController`. Vary deferred deletion and GC between import, index selection and reopening. The captured prefix and full order also pass, so isolate the preceding owner before changing timer lifetime.
 
 - [ ] If the Stories menu SIGSEGV recurs with Qt-created actions, capture the order, native stack and wrapper type at the first failure. Bisect the audition retry, failed automatic update and index choice during discovery with worker-thread GC after each test. Distinguish the failing call from the former `Sbk_QAction_Init` stack before changing lifetime handling.
 

@@ -56,10 +56,9 @@ from vntts.authoring.bulk_generation import (
     inspect_generated_wav as inspect_generated_wav,
 )
 from vntts.authoring.failure_reference_binding_records import (
-    FailureReferenceBinding,
     FailureReferenceBindingError,
-    load_failure_reference_binding,
-    load_failure_reference_binding_document,
+    FailureReferenceSnapshot,
+    load_failure_reference_snapshot,
 )
 from vntts.authoring.failure_repair import (
     BOUNDED_SEED_RETRY,
@@ -134,8 +133,10 @@ from vntts.authoring.workbench_contracts import (
     WORKSPACE_SCHEMA,
     WORKSPACE_VERSION,
     AuthoringWorkbenchError,
+    VoiceControl,
     WorkspaceCreationResult,
     _read_bound_bytes,
+    verify_voice_controls,
 )
 from vntts.authoring.workspace_authority import (
     GenerationState,
@@ -181,9 +182,7 @@ from vntts.authoring.workspace_state import (
 )
 from vntts.authoring.workspace_successor import SuccessorBase
 from vntts.authoring.workspace_voice_runtime import (
-    FailureReferenceRuntimeBinding,
     WorkspaceVoiceRouting,
-    load_failure_reference_runtime_binding,
     load_workspace_voice_routing,
 )
 from vntts.document_identity import canonical_document_sha256, file_sha256, sha256_file
@@ -715,17 +714,6 @@ def _publish_resume_workspace(
     return WorkspaceCreationResult(destination, True)
 
 
-def _failure_reference_workspace_binding(
-    binding_directory: str | Path,
-) -> tuple[FailureReferenceBinding, JsonDocument]:
-    try:
-        binding = load_failure_reference_binding(binding_directory)
-        document = load_failure_reference_binding_document(binding.directory)
-    except FailureReferenceBindingError as error:
-        raise AuthoringWorkbenchError(str(error)) from error
-    return binding, document
-
-
 def _assert_failure_reference_workspace_base(base_document: WorkspaceDocument) -> None:
     if base_document.get("failure_reference_binding") is not None:
         raise AuthoringWorkbenchError(
@@ -825,19 +813,15 @@ def _assert_failure_reference_binding_items(
 def _failure_reference_workspace_document(
     root: Path,
     base: WorkspaceDocument,
-    binding: FailureReferenceBinding,
-    document: JsonDocument,
-    target: Path,
-    binding_path: Path,
+    repair: FailureReferenceSnapshot,
     workspace_sha256: str,
     state_sha256: str,
 ) -> tuple[JsonDocument, Path, WorkspaceDocument]:
-    controls = _failure_reference_controls(document, target)
     config: JsonDocument = {
         "path": "inputs/failure-reference-binding/binding.json",
-        "sha256": sha256_file(binding_path),
-        "binding_id": binding.binding_id,
-        "controls": controls,
+        "sha256": repair.sha256,
+        "binding_id": repair.binding.binding_id,
+        "controls": repair.inventory(Path("inputs/failure-reference-binding")),
         "base_workspace_id": _required_text(base.get("workspace_id"), "Workspace ID"),
         "base_workspace_sha256": workspace_sha256,
         "base_state_sha256": state_sha256,
@@ -868,28 +852,6 @@ def _failure_reference_workspace_document(
         error_type=AuthoringWorkbenchError,
     )
     return config, destination, workspace
-
-
-def _failure_reference_controls(
-    document: JsonDocument, target: Path
-) -> list[JsonDocument]:
-    controls: list[JsonDocument] = []
-    groups = document.get("groups")
-    if not isinstance(groups, list):
-        raise AuthoringWorkbenchError("Failure-reference binding groups are malformed")
-    for group_value in groups:
-        group = _json_document(group_value, "Failure-reference binding group")
-        relative = _safe_relative(group["reference"], "Selected reference")
-        _within(target, relative, "Selected reference")
-        controls.append(
-            {
-                "path": (
-                    Path("inputs") / "failure-reference-binding" / relative
-                ).as_posix(),
-                "sha256": group["reference_sha256"],
-            }
-        )
-    return controls
 
 
 def _stage_resume_workspace(
@@ -1013,12 +975,15 @@ def create_failure_reference_workspace(
         base_directory, base_document, "failure-reference base"
     )
     _assert_failure_reference_generation_available(state)
-    binding, binding_document = _failure_reference_workspace_binding(binding_directory)
+    try:
+        repair = load_failure_reference_snapshot(binding_directory)
+    except FailureReferenceBindingError as error:
+        raise AuthoringWorkbenchError(str(error)) from error
     queue_sha256 = cast(str, state["queue_sha256"])
     _assert_failure_reference_binding_authority(
-        base_document, binding_document, queue_sha256
+        base_document, repair.document, queue_sha256
     )
-    _assert_failure_reference_binding_items(queue, state, binding_document)
+    _assert_failure_reference_binding_items(queue, state, repair.document)
 
     root = Path(workspaces_root or default_workspaces_root()).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
@@ -1031,8 +996,7 @@ def create_failure_reference_workspace(
         root,
         base_directory,
         base_document,
-        binding,
-        binding_document,
+        repair,
         queue_sha256,
         base_workspace_sha256,
         state_sha256,
@@ -1044,8 +1008,7 @@ def _publish_failure_reference_workspace(
     root: Path,
     base_directory: Path,
     base_document: WorkspaceDocument,
-    binding: FailureReferenceBinding,
-    binding_document: JsonDocument,
+    repair: FailureReferenceSnapshot,
     queue_sha256: str,
     base_workspace_sha256: str,
     state_sha256: str,
@@ -1060,23 +1023,25 @@ def _publish_failure_reference_workspace(
             ) as leases,
             staged_directory(root, prefix=".reference-binding-staging-") as staging,
         ):
-            binding_config, destination = _stage_failure_reference_workspace(
-                staging,
-                root,
-                base_directory,
-                base_document,
-                binding,
-                binding_document,
-                base_workspace_sha256,
-                state_sha256,
-                base_snapshots,
-                binding_snapshots,
+            binding_config, destination, repair_controls = (
+                _stage_failure_reference_workspace(
+                    staging,
+                    root,
+                    base_directory,
+                    base_document,
+                    repair,
+                    base_workspace_sha256,
+                    state_sha256,
+                    base_snapshots,
+                    binding_snapshots,
+                )
             )
             _assert_failure_reference_sources_unchanged(
                 (*base_snapshots, *binding_snapshots)
             )
             for lease in leases:
                 lease.assert_owned()
+            verify_voice_controls(repair_controls, final=True)
             return _publish_failure_reference_staging(
                 staging, destination, binding_config, leases
             )
@@ -1089,13 +1054,12 @@ def _stage_failure_reference_workspace(
     root: Path,
     base_directory: Path,
     base_document: WorkspaceDocument,
-    binding: FailureReferenceBinding,
-    binding_document: JsonDocument,
+    repair: FailureReferenceSnapshot,
     base_workspace_sha256: str,
     state_sha256: str,
     base_snapshots: list[WorkspaceSnapshot],
     binding_snapshots: list[WorkspaceSnapshot],
-) -> tuple[JsonDocument, Path]:
+) -> tuple[JsonDocument, Path, tuple[VoiceControl, ...]]:
     if any((base_directory / "generated-audio").rglob("*.partial.wav")):
         raise AuthoringWorkbenchError(
             "Failure-reference base became active before publication"
@@ -1110,15 +1074,13 @@ def _stage_failure_reference_workspace(
         _read_file_bytes(base_directory / "queue.jsonl", "failure-reference base queue")
     )
     target_binding = staging / "inputs" / "failure-reference-binding"
-    _copy_workspace_tree_snapshot(binding.directory, target_binding, binding_snapshots)
-    binding_path = target_binding / "binding.json"
+    _copy_workspace_tree_snapshot(
+        repair.binding.directory, target_binding, binding_snapshots
+    )
     binding_config, destination, workspace = _failure_reference_workspace_document(
         root,
         base_document,
-        binding,
-        binding_document,
-        target_binding,
-        binding_path,
+        repair,
         base_workspace_sha256,
         state_sha256,
     )
@@ -1126,11 +1088,12 @@ def _stage_failure_reference_workspace(
     import_snapshot = _load_json(
         staging / "provenance/import.json", "failure-reference import snapshot"
     )
-    _validate_workspace_input_config(staging, workspace, import_snapshot)
+    voices = _validate_workspace_input_config(staging, workspace, import_snapshot)
+    assert voices is not None
     _validate_workspace_carry_forward(staging, workspace)
     _validate_workspace_offline_fallback_state(staging, workspace)
     _validate_workspace_outcome_merge(staging, workspace)
-    return binding_config, destination
+    return binding_config, destination, voices.repair_controls
 
 
 @publication_errors(AuthoringWorkbenchError)
@@ -1429,16 +1392,6 @@ def _existing_audio_event_workspace(
             "Audio-event destination conflicts with another composition"
         )
     return WorkspaceCreationResult(destination, False)
-
-
-def _failure_reference_runtime_binding(
-    directory: Path, workspace: WorkspaceDocument
-) -> FailureReferenceRuntimeBinding | None:
-    return load_failure_reference_runtime_binding(
-        directory,
-        workspace,
-        error_type=AuthoringWorkbenchError,
-    )
 
 
 def _assert_audio_event_workspace_base(base: WorkspaceDocument) -> None:
@@ -2893,7 +2846,6 @@ __all__ = [
     "_copy_carry_forward_failure_reference_binding",
     "_copy_input_snapshots",
     "_copy_workspace_tree_snapshot",
-    "_failure_reference_runtime_binding",
     "_install_extended_generation_queue",
     "_legacy_narrator",
     "_load_carry_forward_source",
