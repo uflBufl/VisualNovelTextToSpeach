@@ -295,7 +295,11 @@ from vntts.authoring.terminal_conflict_records import (
 from vntts.authoring.workspace_foundation import (
     load_json_object,
 )
-from vntts.content_revision import SourceSignature, reusable_file_signature
+from vntts.content_revision import (
+    SourceSignature,
+    can_reuse_stat,
+    reusable_file_signature,
+)
 from vntts.document_identity import file_sha256, sha256_file
 from vntts.generation_database import (
     GenerationBatch,
@@ -799,15 +803,9 @@ def sha256_control_path(path: str | Path) -> str:
             return file_sha256(path, error_type=OSError)
         if not path.is_dir():
             raise BulkGenerationError(f"Generation control does not exist: {path}")
-        digest = hashlib.sha256()
-        for candidate in sorted(path.rglob("*"), key=lambda value: value.as_posix()):
-            if not candidate.is_file():
-                continue
-            relative = candidate.relative_to(path).as_posix().encode("utf-8")
-            digest.update(len(relative).to_bytes(8, "big"))
-            digest.update(relative)
-            digest.update(bytes.fromhex(file_sha256(candidate, error_type=OSError)))
-        return digest.hexdigest()
+        return _control_directory_digest(
+            _control_directory_files(path, verify_stability=False)
+        )
     except BulkGenerationError:
         raise
     except OSError as error:
@@ -4411,6 +4409,7 @@ def _snapshot_control_files(
             )
         digest = file_digests.get(path)
         is_directory = False
+        directory_files: list[dict[str, str]] = []
         if capture_manifest and role == "voice_manifest" and path.is_file():
             try:
                 payload = read_regular_bytes(path)
@@ -4429,23 +4428,16 @@ def _snapshot_control_files(
             digest = reference.digest(path)
             file_digests[path] = digest
         elif digest is None:
-            try:
-                digest = sha256_control_path(path)
-            except OSError as error:
-                raise BulkGenerationError(
-                    f"Unable to read generation control {role!r} {path}: {error}"
-                ) from error
             is_directory = path.is_dir()
-            if not is_directory:
+            if is_directory:
+                directory_files = _control_directory_files(path)
+                digest = _control_directory_digest(directory_files)
+            else:
+                digest = sha256_control_path(path)
                 file_digests[path] = digest
         if expected is not None and digest != expected:
             raise BulkGenerationSourceChangedError(
                 f"Generation control {role!r} changed before the run started"
-            )
-        directory_files = _control_directory_files(path) if is_directory else []
-        if directory_files and _control_directory_digest(directory_files) != digest:
-            raise BulkGenerationSourceChangedError(
-                f"Generation control {role!r} changed while it was inventoried"
             )
         snapshots.append(
             {
@@ -4459,24 +4451,75 @@ def _snapshot_control_files(
     return snapshots, payload
 
 
-def _control_directory_files(path: Path) -> list[dict[str, str]]:
-    records: list[dict[str, str]] = []
+def _control_directory_files(
+    path: Path, *, verify_stability: bool = True
+) -> list[dict[str, str]]:
     try:
-        candidates = sorted(path.rglob("*"), key=lambda value: value.as_posix())
-        for candidate in candidates:
-            if not candidate.is_file():
-                continue
-            records.append(
-                {
-                    "path": candidate.relative_to(path).as_posix(),
-                    "sha256": file_sha256(candidate, error_type=OSError),
-                }
-            )
+        entries = _control_directory_entries(path)
+        records = [
+            {"path": name, "sha256": file_sha256(path / name, error_type=OSError)}
+            for name, metadata in entries.items()
+            if stat.S_ISREG(metadata.st_mode)
+        ]
+        if verify_stability:
+            _assert_control_directory_current(path, entries, records)
     except OSError as error:
         raise BulkGenerationError(
             f"Unable to inventory generation control directory {path}: {error}"
         ) from error
     return records
+
+
+def _control_directory_entries(path: Path) -> dict[str, os.stat_result]:
+    root = path.stat(follow_symlinks=False)
+    if not stat.S_ISDIR(root.st_mode):
+        raise BulkGenerationSourceChangedError(
+            f"Generation control {path} changed while it was inventoried"
+        )
+    entries = {".": root}
+    for candidate in sorted(path.rglob("*"), key=lambda value: value.as_posix()):
+        metadata = candidate.stat(follow_symlinks=False)
+        if stat.S_ISLNK(metadata.st_mode):
+            if not candidate.is_file():
+                continue
+            metadata = candidate.stat()
+        if stat.S_ISREG(metadata.st_mode) or stat.S_ISDIR(metadata.st_mode):
+            entries[candidate.relative_to(path).as_posix()] = metadata
+    return entries
+
+
+def _assert_control_directory_current(
+    path: Path, entries: dict[str, os.stat_result], records: list[dict[str, str]]
+) -> None:
+    # Recheck bytes if the filesystem lacks a reliable change time or the file
+    # can be redirected through a symlink.
+    for record in records:
+        name = record["path"]
+        candidate = path / name
+        if not can_reuse_stat(entries[name]) or candidate.is_symlink():
+            if file_sha256(candidate, error_type=OSError) != record["sha256"]:
+                raise BulkGenerationSourceChangedError(
+                    f"Generation control {candidate} changed while it was inventoried"
+                )
+    current = _control_directory_entries(path)
+    if current.keys() != entries.keys() or any(
+        _control_entry_stamp(metadata) != _control_entry_stamp(current[name])
+        for name, metadata in entries.items()
+    ):
+        raise BulkGenerationSourceChangedError(
+            f"Generation control {path} changed while it was inventoried"
+        )
+
+
+def _control_entry_stamp(metadata: os.stat_result) -> SourceSignature:
+    return (
+        metadata.st_dev,
+        metadata.st_ino,
+        metadata.st_mode,
+        metadata.st_size,
+        metadata.st_mtime_ns,
+        metadata.st_ctime_ns,
+    )
 
 
 def _stored_control(control: _GenerationControl) -> dict[str, object]:

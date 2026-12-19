@@ -45,7 +45,9 @@ from vntts.authoring.bulk_generation import (
     recover_unavailable_generation_audio,
     run_bulk_generation,
 )
+from vntts.authoring.cli import create_parser
 from vntts.authoring.cli import main as authoring_main
+from vntts.authoring.cli_generation import run_generation as run_cli_generation
 from vntts.authoring.failed_audio import read_failed_audio
 from vntts.authoring.failure_repair import FailureRepairPolicy
 from vntts.authoring.generation_failures import (
@@ -4032,6 +4034,57 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                 load_generation_state(result.state, queue)["synthesis_controls"],
                 state["synthesis_controls"],
             )
+
+    def test_cli_rechecks_local_model_directory_after_backend_start(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            queue = write_queue(
+                root / "queue.jsonl", [queue_item(character="Narrator")]
+            )
+            (root / "reference.wav").write_bytes(b"voice")
+            manifest = root / "voices.json"
+            manifest.write_text(
+                '{"voices":[{"character":"Narrator","speaker":"Narrator",'
+                '"references":["reference.wav"]}]}',
+                encoding="utf-8",
+            )
+            model = root / "model"
+            model.mkdir()
+            weights = model / "weights.bin"
+            weights.write_bytes(b"AAAA")
+            stat_before = weights.stat()
+            replacement = root / "replacement.bin"
+            replacement.write_bytes(b"BBBB")
+            os.utime(replacement, ns=(stat_before.st_atime_ns, stat_before.st_mtime_ns))
+            arguments = create_parser().parse_args(
+                [
+                    "generate",
+                    "--backend",
+                    "moss-tts",
+                    "--model",
+                    str(model),
+                    "--queue",
+                    str(queue),
+                    "--voice-manifest",
+                    str(manifest),
+                    "--output",
+                    str(root / "output"),
+                ]
+            )
+            renderer = SyntheticRenderer(diagnostics_backend="moss-tts")
+            renderer.name = "moss-tts"
+
+            def start(*_args, **_kwargs):
+                replacement.replace(weights)
+                return renderer
+
+            with self.assertRaisesRegex(
+                bulk_module.BulkGenerationSourceChangedError,
+                "'model_artifact' changed before",
+            ):
+                run_cli_generation(arguments, backend_factory=start)
+            self.assertFalse(renderer.requests)
+            self.assertFalse(generation_database.state_path(arguments.output).exists())
 
     def test_lease_takeover_is_detected_and_successor_lease_is_not_unlinked(self):
         with TemporaryDirectory() as directory:

@@ -2544,11 +2544,17 @@ def _workspace_generation_controls(
         model_path = model_path.resolve()
         # A local model is outside the checked workspace catalog.
         try:
-            artifact = (model_path, sha256_control_path(model_path))
-            snapshot_generation_control_files({"model_artifact": artifact})
+            artifact = (
+                model_path
+                if model_path.is_dir()
+                else (model_path, sha256_control_path(model_path))
+            )
+            snapshot = snapshot_generation_control_files({"model_artifact": artifact})[
+                0
+            ]
         except BulkGenerationError as error:
             raise AuthoringWorkbenchError(str(error)) from error
-        controls["model_artifact"] = artifact
+        controls["model_artifact"] = (model_path, snapshot["sha256"])
     return controls
 
 

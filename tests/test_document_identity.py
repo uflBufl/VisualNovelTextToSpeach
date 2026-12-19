@@ -211,7 +211,13 @@ class ChecksumAdmissionTest(unittest.TestCase):
             self.assertEqual(
                 bulk_generation.sha256_control_path(root), hashlib.sha256().hexdigest()
             )
-            self.assertEqual(bulk_generation._control_directory_files(root), [])
+            empty_digest = hashlib.sha256().hexdigest()
+            empty = bulk_generation.snapshot_generation_control_files(
+                {"model": (root, empty_digest)}
+            )[0]
+            self.assertEqual(empty["kind"], "directory")
+            self.assertEqual(empty["sha256"], empty_digest)
+            self.assertEqual(empty["files"], [])
             (root / "nested").mkdir()
             entries = {"config.json": b"{}", "nested/weights-é.bin": b"weights"}
             expected = hashlib.sha256()
@@ -229,12 +235,77 @@ class ChecksumAdmissionTest(unittest.TestCase):
                 bulk_generation.sha256_control_path(root), expected.hexdigest()
             )
             self.assertEqual(managed._tree_sha256(root), expected.hexdigest())
-            control = bulk_generation.snapshot_generation_control_files(
-                {"model": root}
-            )[0]
+            with (
+                patch.object(bulk_generation, "can_reuse_stat", return_value=True),
+                patch.object(
+                    bulk_generation, "file_sha256", wraps=bulk_generation.file_sha256
+                ) as read_file,
+            ):
+                control = bulk_generation.snapshot_generation_control_files(
+                    {"model": (root, expected.hexdigest())}
+                )[0]
+            self.assertEqual(
+                [call.args[0] for call in read_file.call_args_list],
+                [root / name for name in entries],
+            )
             self.assertEqual(control["files"], records)
             self.assertEqual(control["sha256"], expected.hexdigest())
             self.assertEqual(control["kind"], "directory")
+
+    def test_generation_control_snapshot_refuses_tree_membership_changes(self):
+        for change in ("add", "remove"):
+            with self.subTest(change=change), TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                weights = root / "weights.bin"
+                weights.write_bytes(b"weights")
+
+                def hash_and_change(path, *, error_type):
+                    digest = document_identity.file_sha256(path, error_type=error_type)
+                    if change == "add":
+                        (root / "added.bin").write_bytes(b"new")
+                    else:
+                        weights.unlink()
+                    return digest
+
+                with (
+                    patch.object(bulk_generation, "can_reuse_stat", return_value=True),
+                    patch.object(
+                        bulk_generation, "file_sha256", side_effect=hash_and_change
+                    ),
+                    self.assertRaisesRegex(
+                        bulk_generation.BulkGenerationSourceChangedError,
+                        "changed while it was inventoried",
+                    ),
+                ):
+                    bulk_generation.snapshot_generation_control_files({"model": root})
+
+    def test_generation_control_snapshot_compares_bytes_with_unreliable_ctime(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            weights = root / "weights.bin"
+            weights.write_bytes(b"AAAA")
+            stat_before = weights.stat()
+
+            def hash_and_change(path, *, error_type):
+                digest = document_identity.file_sha256(path, error_type=error_type)
+                weights.write_bytes(b"BBBB")
+                os.utime(weights, ns=(stat_before.st_atime_ns, stat_before.st_mtime_ns))
+                return digest
+
+            with (
+                patch.object(bulk_generation, "can_reuse_stat", return_value=False),
+                patch.object(
+                    bulk_generation, "file_sha256", side_effect=hash_and_change
+                ) as read_file,
+                self.assertRaisesRegex(
+                    bulk_generation.BulkGenerationSourceChangedError,
+                    "weights.bin changed while it was inventoried",
+                ),
+            ):
+                bulk_generation.snapshot_generation_control_files({"model": root})
+            self.assertEqual(
+                [call.args[0] for call in read_file.call_args_list], [weights, weights]
+            )
 
     def test_generation_control_symlinks_to_regular_files_remain_supported(self):
         with TemporaryDirectory() as directory:
