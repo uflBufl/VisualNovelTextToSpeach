@@ -724,10 +724,11 @@ class MainTest(unittest.TestCase):
             ocr_regions=None,
             result_resolver=None,
             frame_selector=None,
+            frame_observer=None,
             prefer_dialogue=True,
         )
 
-    def test_one_shot_routes_from_its_diagnostic_frame_not_previous_live_capture(self):
+    def test_one_shot_without_capture_evidence_does_not_reuse_diagnostics(self):
         from tests.test_dialog_capture import glyph_frame
         from vntts.reading.live import LiveDialogReader
 
@@ -753,9 +754,8 @@ class MainTest(unittest.TestCase):
         )
         controller._dialog_observed = Mock(return_value=False)
         self.assertFalse(controller._enqueue_dialog("Name", "new"))
-        self.assertIs(reader.observation_frame.image, fresh.image)
-        self.assertIs(reader.latest_frame, reader.observation_frame)
-        self.assertEqual(reader.pipeline_metrics.last_route_kind, "ocr")
+        self.assertIsNone(reader.observation_frame)
+        self.assertIs(reader.latest_frame, old)
 
     def test_cancelled_one_time_read_stays_pending_until_its_worker_drains(self):
         future = Future()

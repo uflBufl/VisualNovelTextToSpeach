@@ -897,7 +897,7 @@ class RuntimeLifecycleTest(unittest.TestCase):
             "live_reader": reader,
             "error_handler": controller.error_handler,
             "capture_target": controller.capture_target,
-            "speech_handler": controller._enqueue_dialog,
+            "observation_handler": controller._enqueue_dialog,
             "shutdown_requested": controller.shutdown_requested,
             "minimum_confidence": 80,
             "uncertain_frame_recorder": controller.uncertain_frame_recorder,

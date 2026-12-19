@@ -27,6 +27,11 @@ from vntts.dialog_capture import OCRUncertainError
 from vntts.numeric_values import optional_finite_number
 from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.documents import ReadingDocument
+from vntts.reading.observation import (
+    PLAIN_DIALOGUE,
+    ReadingObservation,
+    observation_for,
+)
 from vntts.reading.session import ReadingSession
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 from vntts.reading_diagnostics import retain_visual_wait_frames
@@ -684,7 +689,7 @@ class LiveDialogReader:
         self._screen_observation_serial = 0
         self._fully_observed_dialog: RecognizedDialog | None = None
         self._late_ocr_identity: SpeechChunk | None = None
-        self._layout_context = ("dialogue", "dialogue", True)
+        self._layout_context = PLAIN_DIALOGUE.routing_context
         self.reading_session: ReadingSession | None = None
         self.observation_uncertain = False
         self.observation_frame: Frame | None = None
@@ -696,14 +701,11 @@ class LiveDialogReader:
         self.routed_frame: Frame | None = None
         self.routed_frame_fingerprint: FrameFingerprint | None = None
 
-    def _observe_frame_layout_locked(self, frame: Frame) -> None:
-        context = (
-            getattr(frame, "layout_id", "dialogue"),
-            getattr(frame, "layout_kind", "dialogue"),
-            getattr(frame, "navigation_allowed", True),
-        )
+    def _observe_frame_layout_locked(self, frame: Frame) -> ReadingObservation:
+        screen = observation_for(frame)
+        context = screen.routing_context
         if context == self._layout_context:
-            return
+            return screen
         self._layout_context = context
         self._fully_observed_dialog = None
         self._late_ocr_identity = None
@@ -716,24 +718,11 @@ class LiveDialogReader:
         self.deferred_observation = None
         if self.pending_auto_advance_generation is None:
             self._cancel_auto_advance_locked()
+        return screen
 
     def _layout_navigation_allowed_locked(self) -> bool:
-        latest, routed = self.latest_frame, self.routed_frame
-        kind = getattr(latest, "layout_kind", "dialogue")
-        if kind == "anecdote" and (
-            getattr(latest, "continue_point", None) is None
-            or getattr(routed, "continue_point", None) is None
-            or getattr(latest, "silent_event_id", None)
-            != getattr(routed, "silent_event_id", None)
-        ):
-            return False
-        return bool(
-            getattr(latest, "navigation_allowed", True)
-            and getattr(routed, "navigation_allowed", True)
-            and kind in ("dialogue", "anecdote")
-            and getattr(routed, "layout_kind", "dialogue") == kind
-            and getattr(latest, "layout_id", "dialogue")
-            == getattr(routed, "layout_id", "dialogue")
+        return observation_for(self.latest_frame).can_advance_from(
+            observation_for(self.routed_frame)
         )
 
     def layout_navigation_allowed(self) -> bool:
@@ -742,12 +731,8 @@ class LiveDialogReader:
 
     def _frame_ocr_purpose(self) -> str | None:
         with self.state_lock:
-            kind = getattr(self.latest_frame, "layout_kind", "dialogue")
-            if kind == "pending":
-                return None
-            if kind in ("caption", "anecdote"):
-                return "layout-caption"
-        return self.ocr_purpose()
+            screen = observation_for(self.latest_frame)
+        return screen.ocr_purpose(self.ocr_purpose)
 
     @property
     def interval_seconds(self) -> float:
@@ -842,7 +827,7 @@ class LiveDialogReader:
                 "playback_voice": voice if has_audio else "",
                 "anecdote_active": (
                     not self.stop_event.is_set()
-                    and getattr(self.latest_frame, "layout_id", None) == "anecdote"
+                    and observation_for(self.latest_frame).anecdote_active
                 ),
                 "reading_notice": (
                     self.reading_notice[3]
@@ -1482,7 +1467,7 @@ class LiveDialogReader:
     ) -> bool:
         self.last_completed_chunk = None
         if self.reading_session is not None:
-            self.reading_session.clear_anecdote_playback()
+            self.reading_session.clear_playback()
         self._confirmed_advance_origin_generation = None
         self.output_interrupted_chunk = None
         chunk = self.current_chunk or next(iter(self.speech_futures.values()), None)
@@ -1902,6 +1887,46 @@ class LiveDialogReader:
         with self.state_lock:
             return self.pipeline_metrics
 
+    def observe_one_shot(self, frame: Frame | None) -> None:
+        """Publish the capture recognized by this read, even if diagnostics changed."""
+        if frame is None:
+            with self.state_lock:
+                if not self.is_running:
+                    self.observation_frame = None
+            return
+        _, captured_at = _frame_capture_evidence(frame)
+        self._publish_frame(frame, captured_at, one_shot=True)
+
+    def _publish_frame(
+        self, frame: Frame, captured_at: float | None, *, one_shot: bool
+    ) -> None:
+        fingerprint = self.frame_fingerprint(frame)
+        visible = bool(self.frame_presence(frame))
+        complete = bool(self.frame_completion(frame))
+        with self.pause_condition:
+            if one_shot and self.is_running:
+                return
+            self._observe_frame_layout_locked(frame)
+            self.latest_frame = frame
+            self.latest_frame_captured_at = captured_at
+            self.latest_frame_fingerprint = fingerprint
+            self.latest_frame_visible = visible
+            self.latest_frame_complete = complete
+            self.frame_version += 1
+            if one_shot:
+                self._record_ocr_completion(frame, self.frame_version, captured_at)
+                self._record_route_observation(
+                    frame, self.frame_version, captured_at, "ocr"
+                )
+                return
+            metrics = self.pipeline_metrics
+            self.pipeline_metrics = replace(
+                metrics,
+                captured_frames=metrics.captured_frames + 1,
+                last_capture_at=monotonic(),
+            )
+            self.pause_condition.notify_all()
+
     def _run_capture(self, stop_event: Event) -> None:
         policy = self.adaptive_policy_factory(
             base_interval=self.interval_seconds,
@@ -1926,24 +1951,8 @@ class LiveDialogReader:
             try:
                 captured_at = monotonic()
                 frame = self.capture_frame()
-                fingerprint = self.frame_fingerprint(frame)
-                visible = bool(self.frame_presence(frame))
-                complete = bool(self.frame_completion(frame))
+                self._publish_frame(frame, captured_at, one_shot=False)
                 with self.pause_condition:
-                    self._observe_frame_layout_locked(frame)
-                    self.latest_frame = frame
-                    self.latest_frame_captured_at = captured_at
-                    self.latest_frame_fingerprint = fingerprint
-                    self.latest_frame_visible = visible
-                    self.latest_frame_complete = complete
-                    self.frame_version += 1
-                    metrics = self.pipeline_metrics
-                    self.pipeline_metrics = replace(
-                        metrics,
-                        captured_frames=metrics.captured_frames + 1,
-                        last_capture_at=monotonic(),
-                    )
-                    self.pause_condition.notify_all()
                     # Keep this capture until OCR, admission and any key finish.
                     while (
                         self.processed_frame_version < self.frame_version
@@ -2188,24 +2197,18 @@ class LiveDialogReader:
                 complete = self.latest_frame_complete
                 recognition_version = self.frame_version
                 recognition_capture_at = self.latest_frame_captured_at
-                self._observe_frame_layout_locked(frame)
+                screen = self._observe_frame_layout_locked(frame)
                 retry = self._advance_retry
                 retry_observed = False
                 previous_tracker = tracker
-                if getattr(frame, "layout_kind", None) in (
-                    "dialogue",
-                    "caption",
-                    "anecdote",
-                ):
+                layout = screen.tracked_layout
+                if layout is not None:
                     if session is None:
                         session = ReadingSession(
                             tracker, self.tracker_factory, self.tracker_options
                         )
                         self.reading_session = session
-                    tracker = session.select(
-                        getattr(frame, "layout_id", "dialogue"),
-                        getattr(frame, "layout_kind", "dialogue"),
-                    )
+                    tracker = session.select(layout)
                 if tracker is not previous_tracker:
                     cached_canonical = None
                     self._set_generation(
@@ -2222,7 +2225,9 @@ class LiveDialogReader:
                             == self.active_generation
                         )
                     )
-                purpose = self._ocr_callback("reading-purpose", self._frame_ocr_purpose)
+                purpose = self._ocr_callback(
+                    "reading-purpose", screen.ocr_purpose, self.ocr_purpose
+                )
                 if purpose is None:
                     admission.observe(
                         tracker,
@@ -2320,7 +2325,7 @@ class LiveDialogReader:
                         "tracking-empty", tracker.observe, character or "Narrator", ""
                     )
                     self._update_dialog_ready(tracker, self.active_generation)
-                silent_id = getattr(frame, "silent_event_id", None)
+                silent_id = screen.silent_event_id
                 routed_observation = (
                     SilentDialogRoute(silent_id)
                     if silent_id
@@ -3306,8 +3311,8 @@ class LiveDialogReader:
                     # A short line can finish between two UI refreshes.
                     if completed and self.is_playback_current(chunk):
                         self.last_completed_chunk = chunk
-                        if chunk.anecdote and self.reading_session is not None:
-                            self.reading_session.finish_anecdote_part(chunk)
+                        if self.reading_session is not None:
+                            self.reading_session.finish_part(chunk)
                     self.current_chunk = None
                     self.current_chunk_pipeline_origins = None
             self.finish_audible_playback(chunk)
@@ -3376,14 +3381,15 @@ class LiveDialogReader:
             offset = self._explicit_generation_offset
             generation = tracker.generation + offset
             session = self.reading_session
-            anecdote = session is not None and session.layout_kind == "anecdote"
             if session is not None:
-                session.bind_generation(tracker, generation)
+                scheduled = session.bind_chunks(tracker, chunks, offset)
+            else:
+                scheduled = (
+                    replace(chunk, generation=chunk.generation + offset)
+                    for chunk in chunks
+                )
             self._set_generation(generation)
-        self._schedule(
-            replace(chunk, generation=chunk.generation + offset, anecdote=anecdote)
-            for chunk in chunks
-        )
+        self._schedule(scheduled)
         self._update_dialog_ready(tracker, generation)
 
     def _update_dialog_ready(
@@ -3492,28 +3498,20 @@ class LiveDialogReader:
             **details,
         )
 
-    def _anecdote_playback_ready_locked(self) -> bool:
-        if getattr(self.latest_frame, "layout_kind", None) != "anecdote":
-            return True
-        silent_id = getattr(self.latest_frame, "silent_event_id", None)
-        if silent_id is not None:
-            return (
-                self.reading_session is not None
-                and self.reading_session.tracker.silent_event_id == silent_id
-            )
-        return (
-            self.reading_session is not None
-            and self.reading_session.completed_anecdote(self.active_generation)
-            is not None
-        )
+    def _advance_ready_locked(self) -> bool:
+        screen = observation_for(self.latest_frame)
+        if not screen.can_advance_from(observation_for(self.routed_frame)):
+            return False
+        if self.reading_session is None:
+            return not screen.uses_click
+        return self.reading_session.playback_ready(screen, self.active_generation)
 
     def _maybe_auto_advance(self) -> None:
         with self.state_lock:
             generation = self.active_generation
             if (
                 self.auto_advance is None
-                or not self._layout_navigation_allowed_locked()
-                or not self._anecdote_playback_ready_locked()
+                or not self._advance_ready_locked()
                 or self.dialog_ready_generation != generation
                 or self.pending_auto_advance_generation is not None
                 or self.failed_auto_advance_generation == generation
@@ -3575,8 +3573,7 @@ class LiveDialogReader:
                     and timer_serial != self._auto_advance_timer_serial
                 )
                 or self.auto_advance is None
-                or not self._layout_navigation_allowed_locked()
-                or not self._anecdote_playback_ready_locked()
+                or not self._advance_ready_locked()
                 or self.dialog_ready_generation != generation
                 or self.pending_auto_advance_generation is not None
                 or self._advance_requested_generation is not None
@@ -3609,8 +3606,7 @@ class LiveDialogReader:
         if (
             self.auto_advance is None
             or generation != self.active_generation
-            or not self._layout_navigation_allowed_locked()
-            or not self._anecdote_playback_ready_locked()
+            or not self._advance_ready_locked()
             or self.failed_auto_advance_generation == generation
             or self.auto_advance_blocked_generation == generation
             or self.suppressed_generation == generation
@@ -3882,8 +3878,7 @@ class LiveDialogReader:
                         and self._advance_input_origin == "automatic"
                         and generation == self.active_generation
                         and self._click_recheck_generation != generation
-                        and getattr(self.latest_frame, "layout_kind", None)
-                        == "anecdote"
+                        and observation_for(self.latest_frame).uses_click
                     )
                     if recheck:
                         self._click_recheck_generation = generation
@@ -3919,7 +3914,7 @@ class LiveDialogReader:
                     attempt == 1
                     and dialog is not None
                     and self._advance_input_origin == "automatic"
-                    and getattr(self.latest_frame, "layout_kind", None) != "anecdote"
+                    and not observation_for(self.latest_frame).uses_click
                     and retry_callback is not None
                 ):
                     self._advance_retry = _AdvanceRetry(

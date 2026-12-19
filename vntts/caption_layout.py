@@ -28,20 +28,20 @@ def select_caption(
         return frame
     speaker = None
     candidates: tuple[TextBlock, ...]
+    pending_layout = "anecdote" if detection.anecdote else frame.layout_id
     if detection.anecdote:
-        frame = replace(frame, layout_id="anecdote", navigation_allowed=False)
         if detection.anecdote_covered and story_matcher is None:
-            return replace(frame, layout_kind="pending")
+            return frame.as_pending(pending_layout)
         if (
             detection.anecdote in ("confirmation", "ellipsis")
             and silent_event_id is None
         ):
-            return replace(frame, layout_kind="pending")
+            return frame.as_pending(pending_layout)
         body = detection.lines
         if detection.anecdote == "dialogue" and body:
             speaker, body = body[0], body[1:]
         if not body or (speaker and speaker.confidence < minimum_confidence):
-            return replace(frame, layout_kind="pending", navigation_allowed=False)
+            return frame.as_pending(pending_layout)
         candidates = (TextBlock(body),)
     else:
         dialogue = frame.dialogue_text_region
@@ -71,14 +71,14 @@ def select_caption(
         if not matches and not detection.anecdote:
             return frame
         if len(matches) != 1 or not matches[0][1].complete:
-            return replace(frame, layout_kind="pending", navigation_allowed=False)
+            return frame.as_pending(pending_layout)
         candidates = (matches[0][0],)
     if len(candidates) != 1:
-        return replace(frame, layout_kind="pending", navigation_allowed=False)
+        return frame.as_pending(pending_layout)
     candidate = candidates[0]
     confidence = min(line.confidence for line in candidate.lines)
     if confidence < minimum_confidence:
-        return replace(frame, layout_kind="pending", navigation_allowed=False)
+        return frame.as_pending(pending_layout)
     continue_point = None
     if detection.anecdote and not detection.anecdote_covered:
         # The last body row stays inside the active entry even when earlier

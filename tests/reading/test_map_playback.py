@@ -300,13 +300,23 @@ class MapPlaybackTest(unittest.TestCase):
             live_reader=self.reader,
             calibration_provider=self.controller._capture_calibration,
             frame_selector=self.controller._select_text_layout,
-            speech_handler=self.controller._enqueue_dialog,
+            observation_handler=self.controller._enqueue_dialog,
+            prefer_dialogue=False,
         )
         self.assertTrue(schedule())
-        request = executor.submit.call_args.kwargs
-        selected = request["frame_selector"](self.frame)
-        result = selected.recognized_result
-        self.assertTrue(request["speech_handler"](result.character, result.text))
+        read, *args = executor.submit.call_args.args
+
+        def capture(_directory, *, canonical_handler, **_kwargs):
+            canonical_handler(self.frame.canonical_image)
+            return self.frame.image, None
+
+        with patch("vntts.dialog_capture.capture_dialog", side_effect=capture):
+            read(*args, **executor.submit.call_args.kwargs)
+
+        observed = self.reader.observation_frame
+        self.assertEqual(observed.layout_id, "map")
+        self.assertEqual(observed.document.rows, self.note)
+        self.assertIsNone(observed.canonical_image)
         chunks = tuple(self.reader.accepted_chunks.values())
         self.assertEqual([c.line_id for c in chunks], [r.line_id for r in self.note])
         self.assertTrue(

@@ -1,6 +1,7 @@
 """History follows actual manual playback, independently of live capture."""
 
 import unittest
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -10,11 +11,13 @@ from PIL import Image
 
 from tests.reading.test_live import QueuedExecutor
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
+from vntts.capture.provenance import CaptureProvenance
 from vntts.controller import (
     AppController,
     PreparedLiveChunkRoutes,
     create_dialog_read_scheduler,
 )
+from vntts.diagnostics import DiagnosticSnapshot
 from vntts.generated_audio import (
     AudioRouteTrace,
     GeneratedAudioRoute,
@@ -80,7 +83,7 @@ class ManualPlaybackBackend:
 
 
 class OneShotHistoryTests(unittest.TestCase):
-    def controller(self, backend):
+    def controller(self, backend, *, frame_selector=None, prefer_dialogue=True):
         capture = ManualExecutor()
         speech = ManualExecutor()
         playback = ManualExecutor()
@@ -111,7 +114,9 @@ class OneShotHistoryTests(unittest.TestCase):
             Mock(),
             Path("captures"),
             live_reader=controller.live_reader,
-            speech_handler=controller._enqueue_dialog,
+            observation_handler=controller._enqueue_dialog,
+            frame_selector=frame_selector,
+            prefer_dialogue=prefer_dialogue,
             shutdown_requested=controller.shutdown_requested,
             error_handler=errors.append,
         )
@@ -128,6 +133,97 @@ class OneShotHistoryTests(unittest.TestCase):
             ),
         ):
             capture.run_next()
+
+    def test_one_shot_routes_its_own_capture_even_with_a_matching_old_diagnostic(self):
+        text = "The complete dialogue line is ready."
+        result = OCRResult("Marcus", text, 99, "test", 1)
+        canonical = Image.new("RGB", (400, 300))
+        dialogue = canonical.crop((0, 200, 400, 300))
+        caption = canonical.crop((50, 50, 350, 80))
+        provenance = CaptureProvenance(
+            capture_id="fresh-capture",
+            run_id=None,
+            started_monotonic=1,
+            completed_monotonic=2,
+            requested_window_title=None,
+            window_id=None,
+            window_title=None,
+            owner_pid=None,
+            window_bounds=None,
+            capture_bounds=None,
+            output_dimensions=dialogue.size,
+            success=True,
+        )
+
+        def capture_frame(_directory, *, canonical_handler, provenance_handler, **_):
+            canonical_handler(canonical)
+            provenance_handler(provenance)
+            return dialogue, None
+
+        for layout_kind in ("dialogue", "caption", "anecdote"):
+            with self.subTest(layout=layout_kind):
+                continue_point = (0.5, 0.2) if layout_kind == "anecdote" else None
+                selected_provenance = replace(
+                    provenance, output_dimensions=caption.size
+                )
+
+                def select_frame(frame, _calibration):
+                    self.assertIs(frame.canonical_image, canonical)
+                    return replace(
+                        frame,
+                        image=caption,
+                        provenance=selected_provenance,
+                        layout_id=layout_kind,
+                        layout_kind=layout_kind,
+                        recognized_result=result,
+                        continue_point=continue_point,
+                        navigation_allowed=continue_point is not None,
+                    )
+
+                selector = Mock(side_effect=select_frame)
+                controller, capture, _, _, errors, _ = self.controller(
+                    ManualPlaybackBackend(),
+                    frame_selector=selector,
+                    prefer_dialogue=layout_kind == "dialogue",
+                )
+                controller.last_diagnostic = DiagnosticSnapshot(
+                    Image.new("RGB", dialogue.size),
+                    character=result.character,
+                    text=text,
+                )
+                self.assertTrue(controller.read_once())
+                with (
+                    patch(
+                        "vntts.dialog_capture.capture_dialog",
+                        side_effect=capture_frame,
+                    ),
+                    patch(
+                        "vntts.dialog_capture.recognize_screenshot_result",
+                        return_value=result,
+                    ),
+                ):
+                    capture.run_next()
+
+                reader = controller.live_reader
+                observed = reader.observation_frame
+                self.assertIs(observed, reader.latest_frame)
+                self.assertEqual(observed.layout_kind, layout_kind)
+                self.assertEqual(observed.continue_point, continue_point)
+                self.assertIsNone(observed.canonical_image)
+                if layout_kind == "dialogue":
+                    selector.assert_not_called()
+                    self.assertIs(observed.image, dialogue)
+                    self.assertIs(observed.provenance, provenance)
+                else:
+                    selector.assert_called_once()
+                    self.assertIs(observed.image, caption)
+                    self.assertIs(observed.provenance, selected_provenance)
+                self.assertEqual(
+                    reader.pipeline_metrics.last_route_capture_id, provenance.capture_id
+                )
+                (chunk,) = reader.accepted_chunks.values()
+                self.assertEqual(chunk.anecdote, layout_kind == "anecdote")
+                self.assertEqual(errors, [])
 
     def test_manual_live_and_generated_reads_enter_history_only_at_playback_onset(self):
         text = "The complete dialogue line is ready."

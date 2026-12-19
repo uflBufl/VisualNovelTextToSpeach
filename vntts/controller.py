@@ -77,8 +77,6 @@ from vntts.dialog_capture import (
     OCRUncertainError,
     capture_live_frame,
     dialog_completion_cue_visible,
-    dialog_glyphs_visible,
-    fingerprint_dialog_frame,
     read_dialog_safely,
     recognize_live_frame,
     report_runtime_error,
@@ -567,7 +565,8 @@ def create_dialog_read_scheduler(
     shutdown_requested: Event | None = None,
     error_handler: Callable[[Exception], object] | None = None,
     capture_target: object | None = None,
-    speech_handler: Callable[..., object] | None = None,
+    speech_handler: Callable[[str, str], object] | None = None,
+    observation_handler: _DeliverDialog | None = None,
     minimum_confidence: float = default_minimum_ocr_confidence,
     uncertain_frame_recorder: object | None = None,
     diagnostic_handler: Callable[[DiagnosticSnapshot], object] | None = None,
@@ -583,14 +582,10 @@ def create_dialog_read_scheduler(
     | None = None,
     prefer_dialogue: bool = True,
 ) -> _ScheduledDialogRead:
-    def deliver(
-        character: str, text: str, selected: CapturedDialogFrame | None
-    ) -> object:
+    def deliver(character: str, text: str, frame: CapturedDialogFrame | None) -> object:
+        if observation_handler is not None:
+            return observation_handler(character, text, frame)
         if speech_handler is not None:
-            if selected and selected.document and selected.document.rows:
-                return speech_handler(character, text, document=selected.document)
-            if selected and selected.layout_kind == "anecdote":
-                return speech_handler(character, text, anecdote=True)
             return speech_handler(character, text)
         speak = getattr(voice_router, "speak")
         speak_dialog(
@@ -602,18 +597,18 @@ def create_dialog_read_scheduler(
     def submit(
         guarded_deliver: _DeliverDialog,
     ) -> _DialogReadFuture:
-        # Scope the selected layout to this capture, even if a cancelled job
-        # finishes after another read has been requested.
-        selected = None
+        frame = None
         calibration = (
             calibration_provider() if calibration_provider is not None else None
         )
 
-        def select(frame: CapturedDialogFrame) -> CapturedDialogFrame:
-            nonlocal selected
+        def select(captured: CapturedDialogFrame) -> CapturedDialogFrame:
             assert frame_selector is not None
-            selected = frame_selector(frame, calibration)
-            return selected
+            return frame_selector(captured, calibration)
+
+        def observe_frame(captured: CapturedDialogFrame) -> None:
+            nonlocal frame
+            frame = captured
 
         return executor.submit(
             read_dialog_safely,
@@ -622,7 +617,7 @@ def create_dialog_read_scheduler(
             error_handler=error_handler,
             capture_target=capture_target,
             speech_handler=lambda character, text: guarded_deliver(
-                character, text, selected
+                character, text, frame
             ),
             minimum_confidence=minimum_confidence,
             uncertain_frame_recorder=uncertain_frame_recorder,
@@ -636,6 +631,7 @@ def create_dialog_read_scheduler(
             ocr_regions=calibration.ocr_regions if calibration is not None else None,
             result_resolver=result_resolver,
             frame_selector=select if frame_selector is not None else None,
+            frame_observer=observe_frame if observation_handler is not None else None,
             prefer_dialogue=prefer_dialogue,
         )
 
@@ -2140,7 +2136,7 @@ class AppController:
         if isinstance(selected, CapturedDialogFrame):
             if not anecdotes:
                 return self._hold_document(selected) or selected
-            if selected.layout_id == "anecdote" and self.anecdote_script is None:
+            if selected.anecdote_active and self.anecdote_script is None:
                 self.anecdote_script = load_anecdote_script()
             return self._hold_anecdote_action(selected)
         return selected
@@ -2220,17 +2216,11 @@ class AppController:
         if previous is None:
             return None
         if (
-            frame.layout_kind != "anecdote"
-            and frame.layout_id not in ("anecdote", "map")
+            not frame.anecdote_active
+            and frame.layout_id != "map"
             and reader.hold_document()
         ):
-            return replace(
-                frame,
-                layout_id="anecdote" if previous.kind == "letter" else "map",
-                layout_kind="pending",
-                navigation_allowed=False,
-                continue_point=None,
-            )
+            return frame.as_pending("anecdote" if previous.kind == "letter" else "map")
         reader.dismiss_document()
         return None
 
@@ -2242,11 +2232,11 @@ class AppController:
             return frame
         if held := self._hold_document(frame):
             return held
-        if frame.layout_kind == "anecdote":
+        if frame.layout.anecdote:
             return frame
         with reader.state_lock:
             session = reader.reading_session
-            if session is None or session.layout_id != "anecdote":
+            if session is None or not session.reading_anecdote:
                 return frame
             previous = session.tracker.canonical_line_id
             known_action = (
@@ -2295,12 +2285,12 @@ class AppController:
             self._anecdote_notice(reader, generation, "interaction")
         if frame.layout_id == "anecdote":
             return frame
-        return self._pending_anecdote_frame(frame)
+        return frame.as_pending("anecdote")
 
     def _ordinary_story_resumed(self, frame: CapturedDialogFrame) -> bool:
         # A player can leave a choice without completing it. A blank frame,
         # elapsed time or readable button text alone cannot establish that.
-        if frame.layout_kind == "dialogue" and dialog_completion_cue_visible(frame):
+        if frame.uses_dialogue_region and dialog_completion_cue_visible(frame):
             return True
         result = frame.recognized_result
         if (
@@ -2318,16 +2308,6 @@ class AppController:
             line and line.line_id and not line.line_id.startswith(ANECDOTE_LINE_PREFIX)
         )
 
-    @staticmethod
-    def _pending_anecdote_frame(frame: CapturedDialogFrame) -> CapturedDialogFrame:
-        return replace(
-            frame,
-            layout_id="anecdote",
-            layout_kind="pending",
-            navigation_allowed=False,
-            recognized_result=None,
-        )
-
     def _map_text_enabled(self, enabled: bool | None = None) -> bool:
         return bool(
             (self.settings.read_map_content if enabled is None else enabled)
@@ -2341,14 +2321,7 @@ class AppController:
         if detection.anecdote or detection.dialogue_text_present:
             return None
         index = self.chapter_voice_preloader.map_text
-        pending = replace(
-            frame,
-            layout_kind="pending",
-            layout_id="map",
-            navigation_allowed=False,
-            continue_point=None,
-            recognized_result=None,
-        )
+        pending = frame.as_pending("map")
         reader = self.live_reader
         current = reader.open_document if isinstance(reader, LiveDialogReader) else None
         match = index.match(
@@ -2461,11 +2434,7 @@ class AppController:
             )
             if document is not None:
                 return replace(
-                    frame,
-                    layout_kind="pending",
-                    layout_id="anecdote",
-                    document=document,
-                    navigation_allowed=False,
+                    frame.as_pending("anecdote", document=document),
                     layout_detection_ms=(monotonic() - started) * 1000,
                 )
         if maps and (
@@ -5793,53 +5762,18 @@ class AppController:
         self,
         character: str,
         text: str,
-        *,
-        anecdote: bool = False,
-        document: ReadingDocument | None = None,
+        frame: CapturedDialogFrame | None = None,
     ) -> bool:
         if self.shutdown_requested.is_set():
             return False
         reader = self.live_reader
-        if document is not None:
+        if isinstance(reader, LiveDialogReader):
+            reader.observe_one_shot(frame)
+        if frame is not None and frame.document is not None and frame.document.rows:
             return isinstance(reader, LiveDialogReader) and reader.enqueue_document(
-                document
+                frame.document
             )
-        if isinstance(reader, LiveDialogReader) and not reader.is_running:
-            with self.diagnostic_lock:
-                snapshot = self.last_diagnostic
-            if (
-                snapshot is not None
-                and snapshot.image is not None
-                and (snapshot.character, snapshot.text) == (character, text)
-            ):
-                from vntts.capture.provenance import CaptureProvenance
-
-                provenance = snapshot.capture_provenance
-                frame = CapturedDialogFrame(
-                    snapshot.image,
-                    snapshot.capture_ms or 0,
-                    snapshot.ocr_regions,
-                    CaptureProvenance(**provenance)
-                    if isinstance(provenance, dict)
-                    else None,
-                )
-                captured_at = (
-                    frame.provenance.completed_monotonic if frame.provenance else None
-                )
-                with reader.state_lock:
-                    reader.latest_frame = frame
-                    reader.latest_frame_fingerprint = fingerprint_dialog_frame(frame)
-                    reader.latest_frame_visible = dialog_glyphs_visible(frame)
-                    reader.latest_frame_captured_at = captured_at
-                    reader.frame_version += 1
-                    reader._record_ocr_completion(
-                        frame, reader.frame_version, captured_at
-                    )
-                    reader._record_route_observation(
-                        frame, reader.frame_version, captured_at, "ocr"
-                    )
-            else:
-                reader.observation_frame = None
+        anecdote = frame is not None and frame.layout.anecdote
         canonical_character = self._canonical_observed_character(character, text)
         resolved_line = self._resolve_early_indexed_dialogue(canonical_character, text)
         if resolved_line is not None:
@@ -6265,7 +6199,7 @@ class AppController:
             session = reader.reading_session
             if (
                 session is None
-                or session.layout_id != "anecdote"
+                or not session.reading_anecdote
                 or generation != reader.active_generation
             ):
                 return False

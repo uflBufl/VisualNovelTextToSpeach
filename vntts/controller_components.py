@@ -936,7 +936,7 @@ class RuntimeLifecycleComponent:
             live_reader=controller.live_reader,
             error_handler=controller.error_handler,
             capture_target=target,
-            speech_handler=controller._enqueue_dialog,
+            observation_handler=controller._enqueue_dialog,
             shutdown_requested=controller.shutdown_requested,
             minimum_confidence=settings.ocr_minimum_confidence,
             uncertain_frame_recorder=controller.uncertain_frame_recorder,

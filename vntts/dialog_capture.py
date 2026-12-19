@@ -53,6 +53,7 @@ from vntts.ocr.review import UncertainFrameRecorder
 from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.ocr.worker import recognize_dialog_image_result
 from vntts.reading.documents import ReadingDocument
+from vntts.reading.observation import ReadingObservation, observation_for
 from vntts.speech.errors import AudioPlaybackError, TTSError
 from vntts.voices import VoiceManifestError
 
@@ -88,29 +89,38 @@ class TTSInitializationError(RuntimeError):
 
 
 @dataclass(frozen=True)
-class CapturedDialogFrame:
+class CapturedDialogFrame(ReadingObservation):
     image: Image.Image
     capture_ms: float
     ocr_regions: OCRRegions | None = None
     provenance: CaptureProvenance | None = None
     canonical_image: Image.Image | None = None
     capture_region: DialogRegion | None = None
-    layout_id: str = "dialogue"
-    layout_kind: str = "dialogue"
-    navigation_allowed: bool = True
     recognized_result: OCRResult | None = None
     layout_detection_ms: float = 0.0
-    continue_point: tuple[float, float] | None = None
-    silent_event_id: str | None = None
-    document: ReadingDocument | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(
             self,
             "ocr_regions",
             resolve_ocr_regions(self.image, self.ocr_regions)
-            if self.layout_kind == "dialogue"
+            if self.uses_dialogue_region
             else None,
+        )
+
+    def as_pending(
+        self, layout_id: str | None = None, *, document: ReadingDocument | None = None
+    ) -> "CapturedDialogFrame":
+        """Hold story reading without carrying over text or a previous input target."""
+        return replace(
+            self,
+            layout_id=self.layout_id if layout_id is None else layout_id,
+            layout_kind="pending",
+            navigation_allowed=False,
+            continue_point=None,
+            silent_event_id=None,
+            recognized_result=None,
+            document=document,
         )
 
     @property
@@ -303,7 +313,7 @@ def _frame_image(frame: object) -> Image.Image:
 
 def fingerprint_dialog_frame(frame: object) -> bytes:
     """Fingerprint bright dialogue glyphs while ignoring the animated backdrop."""
-    if getattr(frame, "layout_kind", "dialogue") != "dialogue":
+    if not observation_for(frame).uses_dialogue_region:
         result = getattr(frame, "recognized_result", None)
         text = (
             f"{result.character}\0{result.text}"
@@ -450,7 +460,7 @@ def dialog_glyphs_visible(frame: object) -> bool:
     while a mostly bright crop is treated as a popup or calibration failure
     rather than dialogue.
     """
-    if getattr(frame, "layout_kind", "dialogue") != "dialogue":
+    if not observation_for(frame).uses_dialogue_region:
         result = getattr(frame, "recognized_result", None)
         return isinstance(result, OCRResult) and bool(result.text.strip())
     grayscale = _frame_image(frame).convert("L")
@@ -513,14 +523,12 @@ def _dialog_completion_cue_pixels(frame: object) -> list[tuple[int, int]]:
 
 def dialog_completion_cue_visible(frame: object) -> bool:
     """Use the admitted entry on a sheet and the continue indicator for lower dialogue."""
-    if getattr(frame, "layout_kind", None) == "anecdote":
-        return bool(
-            getattr(frame, "navigation_allowed", False)
-            and getattr(frame, "continue_point", None) is not None
-        )
-    return getattr(frame, "navigation_allowed", True) and bool(
-        _dialog_completion_cue_pixels(frame)
-    )
+    screen = observation_for(frame)
+    if not screen.navigation_allowed:
+        return False
+    if screen.uses_click:
+        return screen.continue_point is not None
+    return screen.uses_dialogue_region and bool(_dialog_completion_cue_pixels(frame))
 
 
 def _without_continue_indicator(image: Image.Image) -> Image.Image:
@@ -592,9 +600,9 @@ def recognize_live_frame(
     dialogue_image = (
         regions.dialogue.crop(image) if isinstance(regions, OCRRegions) else image
     )
-    visual_ellipsis = getattr(
-        frame, "layout_kind", "dialogue"
-    ) == "dialogue" and detect_standalone_ellipsis_frame(
+    visual_ellipsis = observation_for(
+        frame
+    ).uses_dialogue_region and detect_standalone_ellipsis_frame(
         dialogue_image, dialogue_only=isinstance(regions, OCRRegions)
     )
     recognized_text = (
@@ -701,6 +709,7 @@ def analyze_dialog_snapshot(
     frame_selector: Callable[[CapturedDialogFrame], CapturedDialogFrame] | None = None,
     prefer_dialogue: bool = False,
     cancel: Event | None = None,
+    frame_observer: Callable[[CapturedDialogFrame], None] | None = None,
 ) -> tuple[Image.Image, Path | None, OCRResult]:
     region, ocr_regions = _capture_regions(region, ocr_regions)
     canonical: list[Image.Image] = []
@@ -715,7 +724,7 @@ def analyze_dialog_snapshot(
             cancel=cancel,
             canonical_handler=canonical.append if frame_selector is not None else None,
             provenance_handler=provenance.append
-            if frame_selector is not None
+            if frame_selector is not None or frame_observer is not None
             else None,
         )
         capture_ms = (clock() - capture_started) * 1000
@@ -725,6 +734,7 @@ def analyze_dialog_snapshot(
     ocr_started = clock()
     precomputed = None
     dialogue_error = None
+    selected = None
     if prefer_dialogue:
         try:
             precomputed = recognize_screenshot_result(
@@ -751,7 +761,7 @@ def analyze_dialog_snapshot(
                 capture_ms,
                 ocr_regions,
                 provenance=provenance[-1] if provenance else None,
-                canonical_image=canonical[-1] if canonical else None,
+                canonical_image=canonical.pop() if canonical else None,
                 capture_region=region,
             )
         )
@@ -764,6 +774,10 @@ def analyze_dialog_snapshot(
             precomputed = selected.recognized_result
         elif selected.layout_kind == "pending":
             precomputed = OCRResult("Narrator", "", 0, "layout-pending", 0)
+    if frame_observer is not None:
+        canonical.clear()
+        if selected is not None:
+            selected = replace(selected, canonical_image=None)
     if cancel is not None and cancel.is_set():
         raise OCRPreviewCancelled("OCR preview cancelled")
     if precomputed is None and dialogue_error is not None:
@@ -811,6 +825,18 @@ def analyze_dialog_snapshot(
         raise ShortDialogueModelRequired(
             f"Short dialogue recognition files are missing or damaged. {recognition_repair_hint()}"
         )
+    if frame_observer is not None:
+        frame_observer(
+            selected
+            if selected is not None
+            else CapturedDialogFrame(
+                image,
+                capture_ms,
+                ocr_regions,
+                provenance=provenance[-1] if provenance else None,
+                capture_region=region,
+            )
+        )
     return image, output, result
 
 
@@ -830,6 +856,8 @@ def read_dialog(
     result_resolver: Callable[[OCRResult], OCRResult] | None = None,
     frame_selector: Callable[[CapturedDialogFrame], CapturedDialogFrame] | None = None,
     prefer_dialogue: bool = True,
+    *,
+    frame_observer: Callable[[CapturedDialogFrame], None] | None = None,
 ) -> None:
     image, _output, result = analyze_dialog_snapshot(
         screenshot_directory,
@@ -845,6 +873,7 @@ def read_dialog(
         result_resolver=result_resolver,
         frame_selector=frame_selector,
         prefer_dialogue=prefer_dialogue,
+        frame_observer=frame_observer,
     )
     if result.text and not result.is_readable(minimum_confidence):
         error = OCRUncertainError(result, minimum_confidence)
@@ -891,6 +920,8 @@ def read_dialog_safely(
     result_resolver: Callable[[OCRResult], OCRResult] | None = None,
     frame_selector: Callable[[CapturedDialogFrame], CapturedDialogFrame] | None = None,
     prefer_dialogue: bool = True,
+    *,
+    frame_observer: Callable[[CapturedDialogFrame], None] | None = None,
 ) -> None:
     try:
         read_dialog(
@@ -909,6 +940,7 @@ def read_dialog_safely(
             result_resolver,
             frame_selector,
             prefer_dialogue,
+            frame_observer=frame_observer,
         )
     except Exception as error:
         (error_handler or report_runtime_error)(error)

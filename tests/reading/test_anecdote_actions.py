@@ -25,6 +25,7 @@ from vntts.reading.advance_click import ClickContinueResult
 from vntts.reading.anecdote_documents import visible_document
 from vntts.reading.documents import ReadingDocument
 from vntts.reading.live import LiveDialogReader
+from vntts.reading.observation import ReadingLayout
 from vntts.reading.session import ReadingSession
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 from vntts.settings import AppSettings
@@ -305,7 +306,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         self.reader.reading_session = ReadingSession(
             tracker, IncrementalDialogTracker, {}
         )
-        self.reader.reading_session.select("anecdote", "anecdote")
+        self.reader.reading_session.select(ReadingLayout("anecdote", "anecdote"))
         self.reader.active_generation = 1
         self.finish_entry(SpeechChunk(1, "Ada", "Look here.", line_id="line"))
         self.controller.anecdote_script = AnecdoteScript()
@@ -314,12 +315,12 @@ class AnecdoteActionsTest(unittest.TestCase):
 
     def finish_entry(self, chunk):
         session = self.reader.reading_session
-        session.clear_anecdote_playback()
+        session.clear_playback()
         self.reader.last_completed_chunk = chunk
         if chunk is not None:
             session.tracker.next_chunk_ordinal = 2
             session.bind_generation(session.tracker, chunk.generation)
-            session.finish_anecdote_part(replace(chunk, ordinal=1, anecdote=True))
+            session.finish_part(replace(chunk, ordinal=1, anecdote=True))
 
     def test_muted_action_waits_with_text_only_until_next_entry(self):
         self.controller.settings = self.controller.settings.updated(
@@ -641,6 +642,27 @@ class AnecdoteActionsTest(unittest.TestCase):
         self.assertTrue(self.announce.call_args.args[2]())
         self.controller._hold_anecdote_action(frame)
         self.assertFalse(self.playback.jobs)
+
+    def test_letter_hold_drops_unconfirmed_caption_and_input_evidence(self):
+        document = ReadingDocument("one", "Letter", "Dear Ada.")
+        self.controller._hold_anecdote_action(
+            self.frame.as_pending("anecdote", document=document)
+        )
+        caption = replace(
+            self.frame,
+            layout_id="lower",
+            layout_kind="caption",
+            recognized_result=OCRResult("Narrator", "Close", 1, "caption", 1),
+            continue_point=(0.5, 0.6),
+            silent_event_id="previous",
+        )
+        held = self.controller._hold_anecdote_action(caption)
+        self.assertEqual(held.layout, ReadingLayout("anecdote", "pending"))
+        self.assertIsNone(held.recognized_result)
+        self.assertIsNone(held.continue_point)
+        self.assertIsNone(held.silent_event_id)
+        self.assertFalse(held.navigation_allowed)
+        self.assertIs(self.reader.open_document, document)
 
     def test_closing_letter_stops_current_paragraph_and_does_not_advance(self):
         self.reader.interrupt_speech = Mock()

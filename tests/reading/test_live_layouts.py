@@ -62,11 +62,18 @@ class LiveLayoutsTest(unittest.TestCase):
         return "Narrator", frame.text
 
     def push(
-        self, text, *, kind="dialogue", allowed=None, complete=False, silent_id=None
+        self,
+        text,
+        *,
+        kind="dialogue",
+        layout_id=None,
+        allowed=None,
+        complete=False,
+        silent_id=None,
     ):
         frame = SimpleNamespace(
             text=text,
-            layout_id=kind,
+            layout_id=kind if layout_id is None else layout_id,
             layout_kind=kind,
             silent_event_id=silent_id,
             navigation_allowed=kind == "dialogue" if allowed is None else allowed,
@@ -486,6 +493,29 @@ class LiveLayoutsTest(unittest.TestCase):
             sorted({chunk.generation for chunk in chunks}),
         )
 
+    def test_same_id_layouts_preserve_dialogue_and_repeat_returning_captions(self):
+        self.reader.ocr_purpose = lambda: "legacy"
+        self.reader.recognize_frame = lambda frame: RecognizedDialog(
+            "Narrator", frame.text, "source:" + frame.text
+        )
+        dialogue = "The lower dialogue."
+        caption = "A temporary caption."
+
+        self.push(dialogue, layout_id="lower", complete=True)
+        self.push(caption, layout_id="lower", kind="caption")
+        self.assertFalse(self.reader.layout_navigation_allowed())
+        self.push(dialogue, layout_id="lower", complete=True)
+        self.assertTrue(self.reader.layout_navigation_allowed())
+        self.push(caption, layout_id="lower", kind="caption")
+
+        # Finishing playback frees a slot for the next queued utterance.
+        while self.speech.jobs or self.playback.jobs:
+            if self.speech.jobs:
+                self.speech.run_next().result()
+            if self.playback.jobs:
+                self.playback.run_next().result()
+        self.assertEqual(self.played, [dialogue, caption, caption])
+
     def test_returned_dialogue_rearms_unsent_key_after_fresh_completion(self):
         self.reader.ocr_purpose = lambda: "legacy"
         self.stable("The lower dialogue.", complete=True)
@@ -807,6 +837,39 @@ class LiveLayoutsTest(unittest.TestCase):
         self.assertIsNone(self.reader.routed_frame)
         self.assertIsNone(self.reader.dialog_ready_generation)
 
+    def test_late_caption_cannot_rebind_same_id_anecdote(self):
+        def recognize(frame):
+            with self.reader.state_lock:
+                self.reader.latest_frame = SimpleNamespace(
+                    layout_id=frame.layout_id,
+                    layout_kind="anecdote",
+                    navigation_allowed=True,
+                    continue_point=(0.52, 0.68),
+                )
+            return RecognizedDialog("Narrator", frame.text, "late-caption")
+
+        self.reader.recognize_frame = recognize
+        self.push("A late caption.", kind="caption", layout_id="lower", complete=True)
+        self.assertFalse(self.speech.jobs)
+        self.assertFalse(self.reader.layout_navigation_allowed())
+        self.assertIsNone(self.reader.routed_frame)
+        self.assertIsNone(self.reader.dialog_ready_generation)
+
+        self.reader.recognize_frame = lambda frame: RecognizedDialog(
+            "Narrator", frame.text, "current-anecdote"
+        )
+        self.push(
+            "The current anecdote.",
+            kind="anecdote",
+            layout_id="lower",
+            allowed=True,
+            complete=True,
+        )
+        self.assertTrue(self.reader.layout_navigation_allowed())
+        self.speech.run_next().result()
+        self.playback.run_next().result()
+        self.assertEqual(self.played, ["The current anecdote."])
+
     def test_source_identity_is_optional_and_scoped_to_caption_occurrence(self):
         self.reader.ocr_purpose = lambda: "legacy"
         self.reader.recognize_frame = lambda frame: RecognizedDialog(
@@ -842,6 +905,34 @@ class LiveLayoutsTest(unittest.TestCase):
             self.reader._dispatch_auto_advance(self.reader.active_generation)
             self.reader.auto_advance.assert_not_called()
             self.assertEqual(tuple(self.reader.accepted_chunks.values()), admitted)
+
+    def test_same_id_permission_change_revokes_delayed_key_until_fresh_ocr(self):
+        self.reader.ocr_purpose = lambda: "legacy"
+        self.reader.auto_advance = Mock(
+            return_value=AutoAdvanceAttempt(True, "dispatched")
+        )
+        scheduler = ManualTimerScheduler()
+        text = "The lower dialogue."
+        with patch("vntts.reading.live.Timer", side_effect=scheduler.create):
+            self.stable(text, complete=True)
+            self.speech.run_next().result()
+            self.playback.run_next().result()
+            self.push(text, complete=True)
+            (previous_timer,) = scheduler.pending("_run_auto_advance")
+
+            self.push(text, allowed=False, complete=True)
+            self.assertFalse(self.reader.layout_navigation_allowed())
+            previous_timer.function(*previous_timer.args)
+            self.reader.auto_advance.assert_not_called()
+
+            self.push(text, complete=True)
+            self.assertTrue(self.reader.layout_navigation_allowed())
+            previous_timer.function(*previous_timer.args)
+            self.reader.auto_advance.assert_not_called()
+            scheduler.fire_next("_run_auto_advance")
+            self.reader.auto_advance.assert_called_once_with()
+        self.assertEqual(self.played, [text])
+        self.assertFalse(self.speech.jobs)
 
     def test_navigation_requires_same_layout_and_explicit_permission(self):
         self.reader.latest_frame = SimpleNamespace(

@@ -1,11 +1,12 @@
-"""Replacement-reading state shared by dialogue and temporary captions."""
+"""Speech history, playback completion and advance ownership across layouts."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from copy import copy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from weakref import WeakKeyDictionary, WeakValueDictionary
 
 from vntts.dialog import ocr_texts_equivalent
+from vntts.reading.observation import ReadingLayout, ReadingObservation
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 
 
@@ -38,10 +39,8 @@ class ReadingSession:
         self.tracker = tracker
         self.tracker_factory = tracker_factory
         self.tracker_options = tracker_options
-        self.layout_id: str | None = None
-        self.layout_kind: str | None = None
-        self.trackers: dict[str, IncrementalDialogTracker] = {}
-        self.accepted_line_ids: dict[str, set[str]] = {}
+        self.layout: ReadingLayout | None = None
+        self.trackers: dict[ReadingLayout, IncrementalDialogTracker] = {}
         self.generation = tracker.generation
         self.restored_generation: int | None = None
         self.adjacent_tracker: IncrementalDialogTracker | None = None
@@ -52,25 +51,24 @@ class ReadingSession:
             WeakValueDictionary()
         )
 
-    def select(self, layout_id: str, layout_kind: str) -> IncrementalDialogTracker:
+    @property
+    def reading_anecdote(self) -> bool:
+        return self.layout is not None and self.layout.anecdote
+
+    def select(self, layout: ReadingLayout) -> IncrementalDialogTracker:
         self.generation = max(self.generation, self.tracker.generation)
-        if layout_id == self.layout_id:
+        if layout == self.layout:
             return self.tracker
-        if self.layout_id is None:
+        restored = layout in self.trackers
+        if self.layout is None:
             tracker = self.tracker
-            restored = False
-            self.accepted_line_ids[layout_id] = set(tracker.accepted_line_ids)
         else:
             # Anecdote entries use their full text to resolve speech roles.
-            if "anecdote" in (self.layout_kind, layout_kind):
-                self.adjacent_tracker = None
-            else:
-                self.adjacent_tracker = self.tracker
-            restored = (
-                layout_kind in ("dialogue", "anecdote") and layout_id in self.trackers
+            self.adjacent_tracker = (
+                None if self.reading_anecdote or layout.anecdote else self.tracker
             )
             tracker = (
-                self.trackers[layout_id]
+                self.trackers[layout]
                 if restored
                 else self.tracker_factory(**self.tracker_options)
             )
@@ -80,15 +78,11 @@ class ReadingSession:
             self.advance_states[tracker] = _TrackerAdvance(
                 tracker.generation, lease=lease
             )
-            if not restored:
-                self.accepted_line_ids[layout_id] = set()
-        self.layout_id = layout_id
-        self.layout_kind = layout_kind
+        self.layout = layout
         self.tracker = tracker
-        self.trackers[layout_id] = tracker
-        tracker.preserve_full_dialogue = layout_kind == "anecdote"
-        # Source identity belongs to this layout occurrence, not a global text set.
-        tracker.accepted_line_ids = self.accepted_line_ids[layout_id]
+        if layout.resumable:
+            self.trackers[layout] = tracker
+        tracker.preserve_full_dialogue = layout.anecdote
         self.restored_generation = tracker.generation if restored else None
         return tracker
 
@@ -116,9 +110,8 @@ class ReadingSession:
         occurrence.pending_history = copy(previous.pending_history)
         occurrence.accepted_line_ids = set(previous.accepted_line_ids)
         self.tracker = occurrence
-        assert self.layout_id is not None
-        self.trackers[self.layout_id] = occurrence
-        self.accepted_line_ids[self.layout_id] = occurrence.accepted_line_ids
+        if self.layout is not None and self.layout.resumable:
+            self.trackers[self.layout] = occurrence
         self.restored_generation = occurrence.generation
         self.adjacent_tracker = None
         return occurrence
@@ -141,18 +134,33 @@ class ReadingSession:
         state.live_generation = generation
         if state.lease.origin_generation is None:
             state.lease.origin_generation = generation
-        if self.layout_kind == "anecdote":
+        if self.reading_anecdote:
             # Restoring a tracker assigns a new generation to the same entry.
             # Playback already queued can still complete under an older one.
             self._anecdote_occurrences[generation] = state.lease
 
-    def clear_anecdote_playback(self) -> None:
+    def bind_chunks(
+        self,
+        tracker: IncrementalDialogTracker,
+        chunks: Iterable[SpeechChunk],
+        offset: int,
+    ) -> Iterable[SpeechChunk]:
+        self.bind_generation(tracker, tracker.generation + offset)
+        anecdote = self.reading_anecdote
+        return (
+            replace(chunk, generation=chunk.generation + offset, anecdote=anecdote)
+            for chunk in chunks
+        )
+
+    def clear_playback(self) -> None:
         for state in self.advance_states.values():
             state.lease.completed_part = None
             state.lease.played_ordinals.clear()
         self._anecdote_occurrences.clear()
 
-    def finish_anecdote_part(self, chunk: SpeechChunk) -> None:
+    def finish_part(self, chunk: SpeechChunk) -> None:
+        if not chunk.anecdote:
+            return
         # A manual replay only updates the UI. Output recovery retains the
         # original generation and ordinal even after a temporary layout.
         part = chunk.dialogue_part
@@ -169,7 +177,7 @@ class ReadingSession:
     ) -> SpeechChunk | None:
         state = self.advance_states.get(self.tracker)
         if (
-            self.layout_kind == "anecdote"
+            self.reading_anecdote
             and state is not None
             and state.generation == self.tracker.generation
             and state.live_generation == generation
@@ -178,6 +186,15 @@ class ReadingSession:
         ):
             return state.lease.completed_part
         return None
+
+    def playback_ready(self, screen: ReadingObservation, generation: int) -> bool:
+        if self.layout != screen.layout:
+            return False
+        if not self.reading_anecdote:
+            return True
+        if screen.silent_event_id is not None:
+            return self.tracker.silent_event_id == screen.silent_event_id
+        return self.completed_anecdote(generation) is not None
 
     def block_advance(self, generation: int, *, current: bool = False) -> None:
         if current:
