@@ -74,7 +74,6 @@ from vntts.game_narrator import (
 )
 from vntts.inline_notice import InlineNotice
 from vntts.model_download_ui import ModelSetup
-from vntts.pocket_setup_ui import PocketSetupControl
 from vntts.pregeneration.jobs.voices import (
     Cancellation,
     PregenerationVoiceError,
@@ -109,6 +108,7 @@ from vntts.section_button import FlatButton
 from vntts.settings import AppSettings
 from vntts.speech.backends.pocket import model as pocket_model
 from vntts.speech.presentation import engine_model_label, speech_model_label
+from vntts.speech.ui.pocket_setup import PocketSetupControl
 from vntts.theme import section_divider
 from vntts.tts_benchmark import create_backend
 from vntts.ui_text import make_text_copyable

@@ -24,7 +24,7 @@ class HubAccountTest(unittest.TestCase):
         self.enterContext(
             patch("vntts.async_ui.QThreadPool.globalInstance", return_value=self.pool)
         )
-        self.enterContext(patch("vntts.pocket_setup_ui.sign_in_to_hub"))
+        self.enterContext(patch("vntts.speech.ui.hub_sign_in.sign_in_to_hub"))
         self.enterContext(
             patch(
                 "vntts.speech.ui.hub_account.hub_account_status",
@@ -68,8 +68,8 @@ class HubAccountTest(unittest.TestCase):
         self.account.sign_in(self.owner)
         self.assertEqual(len(self.pool.tasks), 1)
         with (
-            patch("vntts.pocket_setup_ui.QDesktopServices.openUrl") as browser,
-            patch("vntts.pocket_setup_ui.copy_text") as copy,
+            patch("vntts.speech.ui.hub_sign_in.QDesktopServices.openUrl") as browser,
+            patch("vntts.speech.ui.hub_sign_in.copy_text") as copy,
         ):
             callbacks["authorize"]("https://huggingface.co/device", "EXPIRED", 60)
             self.pool.run_next()

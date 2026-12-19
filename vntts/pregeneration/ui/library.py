@@ -24,7 +24,6 @@ from vntts.game_source_menu import GameSourceMenu
 from vntts.inline_notice import InlineNotice
 from vntts.model_download_ui import ModelSetup
 from vntts.model_picker_ui import InstalledModelPicker, ModelPickerRow
-from vntts.pocket_setup_ui import PocketSetupControl
 from vntts.pregeneration.jobs.setup import GameContent, StorySelection
 from vntts.pregeneration.ui.selection import (
     LibrarySearch,
@@ -35,6 +34,7 @@ from vntts.pregeneration.ui.selection import (
     story_count_label,
     story_title,
 )
+from vntts.speech.ui.pocket_setup import PocketSetupControl
 from vntts.theme import set_style_flag
 
 _IS_STAGE_ROLE = Qt.ItemDataRole.UserRole + 7

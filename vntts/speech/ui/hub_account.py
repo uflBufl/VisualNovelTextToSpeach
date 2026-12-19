@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 
 from vntts.async_ui import LatestTaskRunner
 from vntts.huggingface_auth import HubAccountStatus, hub_account_status, sign_out_of_hub
-from vntts.pocket_setup_ui import HubSignInPanel
+from vntts.speech.ui.hub_sign_in import HubSignInPanel
 
 
 class HubSignInDialog(QDialog):

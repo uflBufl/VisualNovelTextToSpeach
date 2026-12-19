@@ -1,12 +1,12 @@
-"""Hugging Face browser sign-in and preparation of the original Pocket model."""
+"""Browser authorization shared by Hub sign-in and gated model downloads."""
 
+from collections.abc import Callable
 from math import ceil
 from threading import Event
 from time import monotonic
-from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QFontDatabase, QShowEvent
+from PySide6.QtGui import QDesktopServices, QFontDatabase
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -21,13 +21,8 @@ from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
 from vntts.huggingface_assets import AssetProgress
 from vntts.huggingface_auth import sign_in_to_hub
-from vntts.speech.backends.pocket import model as pocket_model
-from vntts.speech.backends.pocket.model import prepare_pocket_model
 from vntts.speech.errors import TTSConfigurationError
 from vntts.ui_text import copy_text
-
-if TYPE_CHECKING:
-    from vntts.model_download_ui import ModelSetup
 
 
 class _SetupSignals(QObject):
@@ -46,9 +41,9 @@ def _emit(signals: _SetupSignals, signal: str, *arguments: object) -> None:
 
 
 class HubSignInPanel(QWidget):
-    """Browser device authorization shared with Pocket model preparation."""
+    """Run device sign-in with a fresh set of callbacks for each attempt."""
 
-    supports_terms = False
+    terms_instructions = ""
     starting = Signal()
     settled = Signal(bool)
     progressChanged = Signal()
@@ -139,20 +134,20 @@ class HubSignInPanel(QWidget):
         signals.progress.connect(self._progress)
         signals.authorize.connect(self._authorize)
         self._signals = signals
-        self._start_worker(signals)
-
-    def _initial_activity(self) -> AssetProgress:
-        return AssetProgress("runtime", "Starting Hugging Face sign-in...")
-
-    def _start_worker(self, signals: _SetupSignals) -> None:
         self.runner.start(
-            sign_in_to_hub,
+            self._worker(),
             cancel_event=self.cancel_event,
             progress=lambda activity: _emit(signals, "progress", activity),
             authorize=lambda url, code, expires_in: _emit(
                 signals, "authorize", url, code, expires_in
             ),
         )
+
+    def _worker(self) -> Callable[..., None]:
+        return sign_in_to_hub
+
+    def _initial_activity(self) -> AssetProgress:
+        return AssetProgress("runtime", "Starting Hugging Face sign-in...")
 
     def _retry(self) -> None:
         if self._restart_pending:
@@ -194,7 +189,7 @@ class HubSignInPanel(QWidget):
             or self.cancel_event.is_set()
         ):
             return
-        if not code and not self.supports_terms:
+        if not code and not self.terms_instructions:
             return
         if code and code in self._copied_codes:
             return
@@ -224,7 +219,7 @@ class HubSignInPanel(QWidget):
         self.status.setText(
             "Sign in to Hugging Face in your browser."
             if self._code_value
-            else "Accept the original Pocket model terms in your browser, then continue."
+            else self.terms_instructions
         )
 
     def _clear_authorization(self) -> None:
@@ -314,114 +309,3 @@ class HubSignInPanel(QWidget):
         self.cancel_event.set()
         self._clear_authorization()
         self._show_progress(None)
-
-
-class PocketCloningPanel(HubSignInPanel):
-    supports_terms = True
-
-    def __init__(self, parent: QWidget, *, status: QLabel) -> None:
-        self.model_name: str | None = None
-        super().__init__(parent, status=status)
-
-    def _initial_activity(self) -> AssetProgress:
-        return AssetProgress("runtime", "Preparing the original Pocket model...")
-
-    def _start_worker(self, signals: _SetupSignals) -> None:
-        self.runner.start(
-            prepare_pocket_model,
-            model_name=self.model_name,
-            cancel_event=self.cancel_event,
-            continue_event=self.continue_event,
-            progress=lambda activity: _emit(signals, "progress", activity),
-            authorize=lambda url, code, expires_in: _emit(
-                signals, "authorize", url, code, expires_in
-            ),
-        )
-
-    def _complete(self, error: Exception | None) -> bool:
-        ready = error is None and pocket_model.pocket_model_ready(self.model_name)
-        if error is not None:
-            self.status.setText(f"Unable to prepare Pocket voice cloning: {error}")
-            self.retry_button.show()
-        elif ready:
-            self.status.setText("Pocket voice cloning is ready on this computer.")
-        else:
-            self.status.setText(
-                "Pocket setup did not finish. Retry to prepare voice cloning."
-            )
-            self.retry_button.show()
-        return ready
-
-
-class PocketSetupControl(QWidget):
-    readyChanged = Signal(bool)
-
-    def __init__(
-        self,
-        parent: QWidget | None = None,
-        *,
-        model_setup: "ModelSetup | None" = None,
-        catalog_only: bool = False,
-        model_name: str | None = None,
-    ) -> None:
-        super().__init__(parent)
-        self._ready = False
-        self.model_setup = model_setup
-        self.catalog_only = catalog_only
-        self.model_name = model_name
-        if model_setup is not None:
-            model_setup.pocket_cloning_installed.connect(self.refresh)
-        self.status = QLabel()
-        self.status.setWordWrap(True)
-        self.button = QPushButton("Prepare voice cloning...")
-        self.button.setAccessibleDescription(
-            "Sign in through your browser, accept Pocket model terms and download "
-            "the original model once. Built-in voices need no account."
-        )
-        self.button.clicked.connect(self._open_setup)
-        if catalog_only:
-            self.button.setText("Settings > Models")
-            self.button.setAccessibleDescription(
-                "Prepare voice cloning in Settings > Models"
-            )
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.status, 1)
-        layout.addWidget(self.button)
-        self.refresh()
-
-    @property
-    def is_ready(self) -> bool:
-        return self._ready
-
-    def refresh(self) -> None:
-        ready = pocket_model.pocket_model_ready(self.model_name)
-        changed = self._ready != ready
-        self._ready = ready
-        self.status.setText(
-            "Voice cloning is ready."
-            if ready
-            else "This reference voice needs Pocket voice cloning."
-            if self.catalog_only
-            else "Clone voices from a reference recording."
-        )
-        self.button.setEnabled(not ready)
-        if changed:
-            self.readyChanged.emit(ready)
-
-    def showEvent(self, event: QShowEvent) -> None:
-        self.refresh()
-        super().showEvent(event)
-
-    def _open_setup(self) -> None:
-        if self.model_setup is None:
-            from vntts.model_download_ui import ModelSetup
-
-            self.model_setup = ModelSetup.for_standalone_editor()
-            self.model_setup.pocket_cloning_installed.connect(self.refresh)
-        if self.catalog_only:
-            self.model_setup.open_catalog()
-        else:
-            self.model_setup.open_pocket_cloning(
-                self.window(), self.refresh, self.model_name
-            )

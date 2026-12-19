@@ -1,14 +1,53 @@
 """Pocket voice cloning in the shared model dialog."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import Literal
 
 from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtWidgets import QDialog
+from PySide6.QtWidgets import QDialog, QLabel, QWidget
 
-from vntts.pocket_setup_ui import PocketCloningPanel
+from vntts.huggingface_assets import AssetProgress
 from vntts.release_backends import speech_model_choice
+from vntts.speech.backends.pocket import model as pocket_model
+from vntts.speech.backends.pocket.model import prepare_pocket_model
 from vntts.speech.model_operations import POCKET_BACKEND
+from vntts.speech.ui.hub_sign_in import HubSignInPanel
+
+
+class PocketCloningPanel(HubSignInPanel):
+    terms_instructions = (
+        "Accept the original Pocket model terms in your browser, then continue."
+    )
+
+    def __init__(self, parent: QWidget, *, status: QLabel) -> None:
+        self.model_name: str | None = None
+        super().__init__(parent, status=status)
+
+    def _initial_activity(self) -> AssetProgress:
+        return AssetProgress("runtime", "Preparing the original Pocket model...")
+
+    def _worker(self) -> Callable[..., None]:
+        return partial(
+            prepare_pocket_model,
+            model_name=self.model_name,
+            continue_event=self.continue_event,
+        )
+
+    def _complete(self, error: Exception | None) -> bool:
+        ready = error is None and pocket_model.pocket_model_ready(self.model_name)
+        if error is not None:
+            self.status.setText(f"Unable to prepare Pocket voice cloning: {error}")
+            self.retry_button.show()
+        elif ready:
+            self.status.setText("Pocket voice cloning is ready on this computer.")
+        else:
+            self.status.setText(
+                "Pocket setup did not finish. Retry to prepare voice cloning."
+            )
+            self.retry_button.show()
+        return ready
 
 
 @dataclass(frozen=True)

@@ -16,8 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from vntts.pocket_setup_ui import PocketCloningPanel
-from vntts.speech.ui.pocket_cloning import PocketCloning
+from vntts.speech.ui.pocket_cloning import PocketCloning, PocketCloningPanel
 from vntts.speech.ui.progress import ModelDownloadState, cloning_state
 
 if TYPE_CHECKING:

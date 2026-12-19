@@ -36,7 +36,6 @@ from vntts.model_download_ui import (  # noqa: E402
     QWEN_BACKEND,
     ModelSetup,
 )
-from vntts.pocket_setup_ui import PocketSetupControl  # noqa: E402
 from vntts.release_backends import (  # noqa: E402
     POCKET_18M_MODEL,
     SPEECH_MODEL_LABELS,
@@ -54,6 +53,7 @@ from vntts.speech.catalog import (  # noqa: E402
 from vntts.speech.errors import TTSConfigurationError  # noqa: E402
 from vntts.speech.ui.catalog import ModelCatalogPanel, ReadingModelDialog  # noqa: E402
 from vntts.speech.ui.download import ModelDownloadPanel  # noqa: E402
+from vntts.speech.ui.pocket_setup import PocketSetupControl  # noqa: E402
 from vntts.ui_text import make_text_copyable  # noqa: E402
 
 
@@ -154,7 +154,7 @@ class ModelDownloadUITest(unittest.TestCase):
         with (
             patch("vntts.speech.catalog.speech_catalog_entries", return_value={}),
             patch("vntts.async_ui.QThreadPool.globalInstance", return_value=pool),
-            patch("vntts.pocket_setup_ui.sign_in_to_hub") as sign_in,
+            patch("vntts.speech.ui.hub_sign_in.sign_in_to_hub") as sign_in,
         ):
             catalog = ModelCatalogPanel(setup, owner)
             catalog.hub_button.click()
@@ -181,9 +181,12 @@ class ModelDownloadUITest(unittest.TestCase):
         pool = ManualThreadPool()
         with (
             patch("vntts.async_ui.QThreadPool.globalInstance", return_value=pool),
-            patch("vntts.pocket_setup_ui.sign_in_to_hub"),
-            patch("vntts.pocket_setup_ui.QDesktopServices.openUrl", return_value=True),
-            patch("vntts.pocket_setup_ui.copy_text"),
+            patch("vntts.speech.ui.hub_sign_in.sign_in_to_hub"),
+            patch(
+                "vntts.speech.ui.hub_sign_in.QDesktopServices.openUrl",
+                return_value=True,
+            ),
+            patch("vntts.speech.ui.hub_sign_in.copy_text"),
         ):
             setup.open_hub_sign_in(owner)
             dialog = setup._hub.dialog
@@ -238,7 +241,7 @@ class ModelDownloadUITest(unittest.TestCase):
         pool = ManualThreadPool()
         with (
             patch("vntts.async_ui.QThreadPool.globalInstance", return_value=pool),
-            patch("vntts.pocket_setup_ui.sign_in_to_hub") as sign_in,
+            patch("vntts.speech.ui.hub_sign_in.sign_in_to_hub") as sign_in,
             patch.object(setup, "request_ready") as request,
         ):
             setup.open_hub_sign_in(owner)
@@ -283,7 +286,7 @@ class ModelDownloadUITest(unittest.TestCase):
         pool = ManualThreadPool()
         with (
             patch("vntts.async_ui.QThreadPool.globalInstance", return_value=pool),
-            patch("vntts.pocket_setup_ui.sign_in_to_hub") as sign_in,
+            patch("vntts.speech.ui.hub_sign_in.sign_in_to_hub") as sign_in,
         ):
             setup.open_hub_sign_in(owner)
             dialog = setup._hub.dialog
@@ -309,7 +312,7 @@ class ModelDownloadUITest(unittest.TestCase):
             pocket_model_readiness(False),
             patch("vntts.speech.catalog.speech_catalog_entries", return_value={}),
             patch("vntts.async_ui.QThreadPool.globalInstance", return_value=pool),
-            patch("vntts.pocket_setup_ui.prepare_pocket_model"),
+            patch("vntts.speech.ui.pocket_cloning.prepare_pocket_model"),
         ):
             catalog = ModelCatalogPanel(setup, owner)
             setup.open_pocket_cloning(owner, Mock())
@@ -421,7 +424,10 @@ class ModelDownloadUITest(unittest.TestCase):
                 installed.add(model_name)
 
         prepare = self.enterContext(
-            patch("vntts.pocket_setup_ui.prepare_pocket_model", side_effect=install)
+            patch(
+                "vntts.speech.ui.pocket_cloning.prepare_pocket_model",
+                side_effect=install,
+            )
         )
         return pool, prepare
 
@@ -550,7 +556,10 @@ class ModelDownloadUITest(unittest.TestCase):
             patch("vntts.async_ui.QThreadPool.globalInstance", return_value=pool)
         )
         self.enterContext(
-            patch("vntts.pocket_setup_ui.QDesktopServices.openUrl", return_value=True)
+            patch(
+                "vntts.speech.ui.hub_sign_in.QDesktopServices.openUrl",
+                return_value=True,
+            )
         )
         clipboard = self.enterContext(
             patch("vntts.ui_text.QApplication.clipboard")
@@ -589,7 +598,9 @@ class ModelDownloadUITest(unittest.TestCase):
                 self.assertFalse(panel.progress_labels.isHidden())
                 ready.return_value = True
 
-        with patch("vntts.pocket_setup_ui.prepare_pocket_model", side_effect=prepare):
+        with patch(
+            "vntts.speech.ui.pocket_cloning.prepare_pocket_model", side_effect=prepare
+        ):
             control.button.click()
             dialog = setup._dialog
             self.assertEqual(dialog.windowTitle(), "Pocket TTS voice cloning")
@@ -616,7 +627,7 @@ class ModelDownloadUITest(unittest.TestCase):
         owner = self.make_owner()
         owner.show()
         control = PocketSetupControl(owner, model_setup=setup)
-        with patch("vntts.pocket_setup_ui.prepare_pocket_model") as prepare:
+        with patch("vntts.speech.ui.pocket_cloning.prepare_pocket_model") as prepare:
             setup.open_dialog(backend=POCKET_CLONING)
             dialog = setup._dialog
             panel = dialog.findChild(ModelDownloadPanel)
@@ -704,7 +715,9 @@ class ModelDownloadUITest(unittest.TestCase):
             self.app.processEvents()
             measured.append(dialog.height())
 
-        with patch("vntts.pocket_setup_ui.prepare_pocket_model", side_effect=prepare):
+        with patch(
+            "vntts.speech.ui.pocket_cloning.prepare_pocket_model", side_effect=prepare
+        ):
             panel.button.click()
             self.assertTrue(panel.cloning.active)
             self.assertTrue(panel.close_button.isVisible())
@@ -726,7 +739,7 @@ class ModelDownloadUITest(unittest.TestCase):
         self.enterContext(
             patch("vntts.async_ui.QThreadPool.globalInstance", return_value=pool)
         )
-        self.enterContext(patch("vntts.pocket_setup_ui.prepare_pocket_model"))
+        self.enterContext(patch("vntts.speech.ui.pocket_cloning.prepare_pocket_model"))
         owner = QDialog()
         control = PocketSetupControl(owner)
         control.button.click()
@@ -758,7 +771,7 @@ class ModelDownloadUITest(unittest.TestCase):
         self.addCleanup(control.deleteLater)
         setup.open_dialog(backend=POCKET_CLONING)
         panel = setup._dialog.findChild(ModelDownloadPanel)
-        with patch("vntts.pocket_setup_ui.prepare_pocket_model"):
+        with patch("vntts.speech.ui.pocket_cloning.prepare_pocket_model"):
             panel.button.click()
             ready.return_value = True
             pool.run_next()
@@ -2529,7 +2542,9 @@ class ModelDownloadUITest(unittest.TestCase):
             include, add_cloning = panel._pocket_options[POCKET_18M_MODEL]
             self.assertTrue(include.isHidden())
             self.assertTrue(add_cloning.isVisible())
-            with patch("vntts.pocket_setup_ui.PocketCloningPanel.start") as start:
+            with patch(
+                "vntts.speech.ui.pocket_cloning.PocketCloningPanel.start"
+            ) as start:
                 add_cloning.trigger()
                 start.assert_called_once()
                 self.assertEqual(
