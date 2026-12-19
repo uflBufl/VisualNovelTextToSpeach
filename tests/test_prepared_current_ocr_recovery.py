@@ -134,7 +134,9 @@ class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
             return result.character, result.text
 
         with (
-            patch("vntts.controller.recognize_live_frame", side_effect=recognize),
+            patch(
+                "vntts.reading.recognition.recognize_live_frame", side_effect=recognize
+            ),
             patch(
                 "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
             ),
@@ -144,9 +146,13 @@ class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
                 harness.push(
                     "Ada", self.text, background="complete", fingerprint="full"
                 )
-                self.assertEqual(controller._fully_observed_line_id(), lines[0].line_id)
+                self.assertEqual(
+                    controller.recognition.fully_observed_line_id(), lines[0].line_id
+                )
                 harness.finish_playback()
-                self.assertEqual(controller._fully_observed_line_id(), lines[0].line_id)
+                self.assertEqual(
+                    controller.recognition.fully_observed_line_id(), lines[0].line_id
+                )
                 accepted = tuple(reader.accepted_chunks)
                 for background in ("ocr-a", "ocr-b"):
                     harness.push(
@@ -218,9 +224,11 @@ class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
         fixture = transitions.ControllerTransitionObservationTest()
         controller, lines = fixture.controller((self.text, "Birds fill the garden."))
         fixture.accept(controller, lines[0])
-        controller._fully_observed_line_id = Mock(return_value=lines[0].line_id)
+        controller.recognition.fully_observed_line_id = Mock(
+            return_value=lines[0].line_id
+        )
         raw = OCRResult("Ada", self.text[:-2] + ".", 41, "fixture", 1)
-        resolution = controller._resolve_story_ocr_result(raw)
+        resolution = controller.recognition.resolve_result(raw)
         self.assertEqual(resolution.ocr_result, raw)
         self.assertEqual(resolution.match_result, "ocr-uncertain")
         self.assertIsNone(resolution.line)
@@ -230,11 +238,11 @@ class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
         controller, lines = fixture.controller((self.text, "Birds fill the garden."))
         controller._expected_sequence_prefix_line_locked = Mock(return_value=lines[0])
         raw = OCRResult("Ada", "The supplies are stored", 95, "fixture", 1)
-        resolution = controller._resolve_story_ocr_result(raw)
+        resolution = controller.recognition.resolve_result(raw)
         self.assertEqual(resolution.ocr_result, raw)
         self.assertEqual(resolution.match_result, "owned-prefix")
         self.assertIsNone(resolution.line)
-        self.assertIsNone(controller._fully_observed_line_id())
+        self.assertIsNone(controller.recognition.fully_observed_line_id())
 
 
 if __name__ == "__main__":

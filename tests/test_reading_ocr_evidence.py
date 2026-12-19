@@ -158,7 +158,7 @@ class ReadingOCREvidenceTest(unittest.TestCase):
         with patch(
             "vntts.dialog_capture.recognize_dialog_image_result", return_value=self.raw
         ):
-            actual = controller._recognize_live_frame(self.frame)
+            actual = controller.recognition.recognize_frame(self.frame)
         self.assertEqual(
             actual,
             RecognizedDialog(
@@ -221,7 +221,7 @@ class ReadingOCREvidenceTest(unittest.TestCase):
         for rows, raw, reason in cases:
             with self.subTest(reason=reason):
                 controller = self.controller(rows)
-                resolution = controller._resolve_story_ocr_result(raw)
+                resolution = controller.recognition.resolve_result(raw)
                 self.assertIs(resolution.ocr_result, raw)
                 self.assertEqual(resolution.match_result, reason)
                 retain_ocr_resolution(
@@ -245,9 +245,13 @@ class ReadingOCREvidenceTest(unittest.TestCase):
         controller = self.controller((line,))
         controller._expected_sequence_prefix_line_locked = Mock(return_value=line)
         prefix = replace(self.raw, text="Hello from the")
-        resolution = controller._resolve_story_ocr_result(prefix)
+        previous = controller.chapter_voice_preloader.last_resolution_diagnostics
+        resolution = controller.recognition.resolve_result(prefix)
         self.assertIs(resolution.ocr_result, prefix)
         self.assertEqual(resolution.match_result, "owned-prefix")
+        self.assertIs(
+            controller.chapter_voice_preloader.last_resolution_diagnostics, previous
+        )
         self.assertIsNone(resolution.line)
         with patch.object(
             self.runtime, "record_ocr_resolution", side_effect=OSError("failed")
@@ -255,7 +259,7 @@ class ReadingOCREvidenceTest(unittest.TestCase):
             frame = replace(
                 self.frame, recognized_result=replace(self.raw, text=line.text)
             )
-            recognized = controller._recognize_live_frame(frame)
+            recognized = controller.recognition.recognize_frame(frame)
         record.assert_called_once()
         self.assertEqual(
             recognized,

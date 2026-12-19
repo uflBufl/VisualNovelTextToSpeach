@@ -6,7 +6,6 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, ExitStack, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from difflib import SequenceMatcher
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
@@ -36,10 +35,8 @@ from vntts.audio.playback import (
 )
 from vntts.authoring.audio_events import (
     fish_audio_event_text,
-    plan_inline_audio_events,
     spoken_text_for_tts,
 )
-from vntts.caption_layout import select_caption
 from vntts.capture.screenshot import get_screenshot_directory
 from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
 from vntts.capture.window import (
@@ -48,12 +45,10 @@ from vntts.capture.window import (
     WindowInfo,
 )
 from vntts.chapter_voice_preload import (
-    EXACT_STORY_MATCHES,
     ChapterDialogue,
     ChapterVoicePreloader,
     StoryMatchingCancelled,
     StoryObservationMatch,
-    _story_position,
 )
 from vntts.chapter_voice_preload import _normalize as _normalize_story_text
 from vntts.controller_components import (
@@ -78,7 +73,6 @@ from vntts.dialog_capture import (
     capture_live_frame,
     dialog_completion_cue_visible,
     read_dialog_safely,
-    recognize_live_frame,
     report_runtime_error,
 )
 from vntts.games import GameContentImportCancelled, GameContentImportError
@@ -127,8 +121,6 @@ from vntts.ocr.review import UncertainFrameRecorder
 from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.ocr.worker import (
     probe_native_ocr,
-    recognize_dialogue_band,
-    recognize_native_dialogue,
 )
 from vntts.pregeneration.jobs.setup import PregenerationJobStore
 from vntts.profiles import (
@@ -157,10 +149,10 @@ from vntts.reading.live import (
     DialogObservationDecision,
     LiveDialogReader,
     LivePipelineMetrics,
-    RecognizedDialog,
     ScreenObservation,
     SilentDialogRoute,
 )
+from vntts.reading.recognition import StoryObservationLease, StoryRecognition
 from vntts.reading.sequence.cursor import (
     LiveSequenceEvent,
     LiveSequencePlan,
@@ -190,13 +182,13 @@ from vntts.reading.status import (
     FOCUS_RESTORED_PAUSED,
     OUTPUT_CHANGED,
 )
+from vntts.reading.story_matching import resolve_complete_exact_line
 from vntts.reading.tracking import SpeechChunk
 from vntts.reading.transition import (
     ReadingTransition,
     TransitionKind,
     decide_transition,
 )
-from vntts.reading_diagnostics import record_diagnostic_event, retain_ocr_resolution
 from vntts.runtime_config import (
     LiveConfiguration,
     LiveTrackerOptions,
@@ -225,7 +217,6 @@ from vntts.speech.worker.factories import (
     create_qwen_worker_backend,
     create_zonos_worker_backend,
 )
-from vntts.story_text_matching import compare_text, prepare_text
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import (
     CharacterVoice,
@@ -681,21 +672,6 @@ class SequenceEventLease:
     occurrence_id: int
 
 
-@dataclass(frozen=True)
-class _StoryOCRResolution:
-    ocr_result: OCRResult
-    match_result: str
-    line: ChapterDialogue | None = None
-    equivalent_speech: ChapterDialogue | None = None
-    rechecked_text: str | None = None
-
-
-@dataclass
-class _StoryObservationLease:
-    owner: tuple[object, ...]
-    stale: bool = False
-
-
 class AppController:
     last_sequence_prefix_gate: tuple[object, ...] | None
 
@@ -713,7 +689,6 @@ class AppController:
     indexed_current_recovery: (
         tuple[ChapterDialogue, str, object, int, object | None] | None
     )
-    observation_serial: int
     explicit_sequence_anchor_pending: bool
     sequence_prefix_dispatch_lease: SequenceEventLease | None
     speech_backend: SpeechBackend | GeneratedAudioFallbackBackend | None
@@ -866,6 +841,7 @@ class AppController:
         self._fish_settings_context: (
             tuple[object, object, LiveSequencePlan | None] | None
         ) = None
+        self.recognition = StoryRecognition(self)
         self._initialize_live_sequence_state()
         self.capture_target = self._create_capture_target()
         self.live_dialog_layout = DialogLayoutSession()
@@ -879,6 +855,10 @@ class AppController:
         self.live_session = LiveSessionComponent(self)
         self.voice_assignments = VoiceAssignmentComponent(self)
         self.diagnostics = DiagnosticsComponent(self)
+
+    @property
+    def observation_serial(self) -> int:
+        return self.recognition.serial
 
     def _initialize_observation_handlers(
         self,
@@ -1211,81 +1191,6 @@ class AppController:
             story_region=story_region,
         )
 
-    def _resolve_initial_live_sequence_line(
-        self,
-        character: str,
-        text: str,
-        *,
-        preloader: ChapterVoicePreloader,
-        line_ids: Sequence[str] | None,
-        prefer_synthesis: bool,
-    ) -> tuple[ChapterDialogue | None, object]:
-        """Resolve one complete startup line inside the configured sequence."""
-        match = preloader.resolve_observation_among(
-            character,
-            text,
-            line_ids,
-            recover_crop_noise=True,
-            prefer_synthesis=prefer_synthesis,
-        )
-        return match.line, match.method
-
-    def _initial_live_sequence_line_ids_locked(self) -> tuple[str, ...] | None:
-        plan = self.live_sequence_plan
-        if plan is None or self.settings.live_sequence_mode == "off":
-            return None
-        return tuple(
-            event.line_id
-            for event in plan.events.values()
-            if event.is_speech and event.line_id is not None
-        )
-
-    def _story_matching_owner_locked(self) -> tuple[object, ...]:
-        cursor, reader = self.story_cursor, self.live_reader
-        return (
-            id(self.settings),
-            id(self.chapter_voice_preloader),
-            self.chapter_voice_preloader.current_match,
-            id(self.live_sequence_plan),
-            id(cursor),
-            None if cursor is None else cursor.current_event_id,
-            None if cursor is None else cursor.occurrence_id,
-            None if cursor is None else cursor.state,
-            self.observation_serial,
-            id(reader),
-            getattr(reader, "run_id", None),
-            getattr(reader, "frame_route_epoch", None),
-            id(getattr(reader, "stop_event", None)),
-            reader.stop_event.is_set()
-            if isinstance(reader, LiveDialogReader)
-            else None,
-            self.shutdown_requested.is_set(),
-        )
-
-    def _story_matching_snapshot_locked(self) -> ChapterVoicePreloader:
-        reader = self.live_reader
-        stop = reader.stop_event if isinstance(reader, LiveDialogReader) else None
-        stopped = stop is not None and stop.is_set()
-        shutdown = self.shutdown_requested
-        observation_serial = self.observation_serial
-        return self.chapter_voice_preloader.matching_snapshot(
-            cancelled=lambda: (
-                shutdown.is_set()
-                or self.observation_serial != observation_serial
-                or (stop is not None and not stopped and stop.is_set())
-            )
-        )
-
-    def _story_observation_lease_locked(
-        self, lease: _StoryObservationLease | None = None
-    ) -> _StoryObservationLease:
-        owner = self._story_matching_owner_locked()
-        if lease is None:
-            return _StoryObservationLease(owner)
-        if lease.owner != owner:
-            lease.stale = True
-        return lease
-
     def _load_live_speaker_corpus(self) -> None:
         self.live_speaker_corpus = None
         self.live_speaker_corpus_error = None
@@ -1343,40 +1248,12 @@ class AppController:
             and self.speech_backend.library is not None
         ):
             tracker_options["early_dialogue_resolver"] = partial(
-                self._resolve_early_indexed_dialogue, stable=True
+                self.recognition.resolve_early_dialogue, stable=True
             )
         return {
             "interval_seconds": configuration["interval_seconds"],
             "tracker_options": tracker_options,
         }
-
-    def _resolve_early_indexed_dialogue(
-        self, character: str, text: str, *, stable: bool = False
-    ) -> ChapterDialogue | None:
-        backend = self.speech_backend
-        if not isinstance(backend, GeneratedAudioFallbackBackend):
-            return None
-        # Unprepared story lines must still count: they may share this prefix.
-        line = self.chapter_voice_preloader.resolve_unique_prefix(
-            character,
-            text,
-            prefer_synthesis=self.chapter_voice_preloader.current_match is None,
-        )
-        if (
-            line is None
-            and stable
-            and self.automatic_prepared_reading
-            and (
-                self.live_sequence_plan is None
-                or self.settings.live_sequence_mode == "off"
-            )
-        ):
-            line = self.chapter_voice_preloader.resolve_successor_prefix(text)
-            if line is not None and character != line.speaker:
-                return None
-        if line is None or not backend.reserve_generated_line_for_early_playback(line):
-            return None
-        return line
 
     def _has_manual_voice_override(self, character: str) -> bool:
         if is_unattributed_speaker(character):
@@ -1853,10 +1730,11 @@ class AppController:
                 backend.line_resolver = self.chapter_voice_preloader
 
     def refresh_corrections(self) -> None:
-        self.correction_store = OCRCorrectionStore.load(self.correction_store.path)
-        self.correction_dictionary = self.correction_store.dictionary_for(
-            self.settings.active_profile_id
-        )
+        store = OCRCorrectionStore.load(self.correction_store.path)
+        corrections = store.dictionary_for(self.settings.active_profile_id)
+        with self.story_cursor_lock:
+            self.correction_store = store
+            self.correction_dictionary = corrections
 
     def _create_capture_target(self) -> _CaptureTarget | None:
         if self.settings.capture_mode != "window":
@@ -2047,7 +1925,7 @@ class AppController:
             return opened.recognized_result or OCRResult(
                 "Narrator", "", 0, "layout-pending", 0
             )
-        selected = self._select_story_caption(
+        selected = self.recognition.select_caption(
             frame,
             detection,
             minimum,
@@ -2442,7 +2320,7 @@ class AppController:
         ):
             return replace(opened, layout_detection_ms=(monotonic() - started) * 1000)
         return replace(
-            self._select_story_caption(
+            self.recognition.select_caption(
                 frame,
                 detection,
                 settings.ocr_minimum_confidence,
@@ -2537,70 +2415,6 @@ class AppController:
             ):
                 return expected[0]
         return None
-
-    def _select_story_caption(
-        self,
-        frame: CapturedDialogFrame,
-        detection: ScreenTextDetection,
-        minimum_confidence: float,
-        cancellation: Event,
-    ) -> CapturedDialogFrame:
-        if cancellation.is_set() or self.shutdown_requested.is_set():
-            raise OCRPreviewCancelled("Story caption selection cancelled")
-        if detection.dialogue_text_present:
-            return frame
-        silent_id = self._silent_anecdote_reply(detection)
-        if silent_id is not None or detection.anecdote in ("confirmation", "ellipsis"):
-            return select_caption(
-                frame, detection, minimum_confidence, silent_event_id=silent_id
-            )
-        with self.story_cursor_lock:
-            owner = self._story_matching_owner_locked()
-            preloader = self._story_matching_snapshot_locked()
-            corrections = self.correction_dictionary
-        fully_observed_line_id = self._fully_observed_line_id()
-
-        def match(speaker: str, text: str) -> StoryObservationMatch:
-            if cancellation.is_set() or self.shutdown_requested.is_set():
-                raise StoryMatchingCancelled
-            speaker, _ = corrections.correct_text(speaker)
-            corrected, _ = corrections.correct_text(text)
-            matched = preloader.resolve_observation_among(
-                speaker,
-                corrected,
-                update_context=False,
-                recover_crop_noise=True,
-                fully_observed_line_id=fully_observed_line_id,
-            )
-            if matched.line is not None and matched.line.chapter.startswith("map:"):
-                # A fragment must pass the map matcher, including when the
-                # setting is disabled or the game is still typing a reply.
-                return StoryObservationMatch(None, "expected-no-match")
-            if not matched.complete and preloader.equivalent_speech_candidates(
-                speaker or "Narrator", corrected
-            ):
-                return StoryObservationMatch(
-                    None, "expected-equivalent-speech", complete=True
-                )
-            return matched
-
-        try:
-            selected = select_caption(
-                frame,
-                detection,
-                minimum_confidence,
-                story_matcher=match if preloader.has_dialogue else None,
-            )
-        except StoryMatchingCancelled:
-            raise OCRPreviewCancelled("Story caption selection cancelled") from None
-        with self.story_cursor_lock:
-            if (
-                cancellation.is_set()
-                or self.shutdown_requested.is_set()
-                or self._story_matching_owner_locked() != owner
-            ):
-                raise OCRPreviewCancelled("Story caption selection cancelled")
-        return selected
 
     def _record_capture_provenance(self, provenance: object) -> None:
         from vntts.capture.provenance import CaptureProvenance
@@ -2707,152 +2521,6 @@ class AppController:
                         # Fresh route admission can establish a new story owner.
                         reader.frame_equivalent.bind_route(frame, context)
 
-    def _recognize_live_frame(
-        self, frame: object
-    ) -> tuple[str, str] | RecognizedDialog:
-        voice_router = self.voice_router
-        if voice_router is None:
-            raise RuntimeError("The speech engine is not ready")
-        self._refresh_prepared_audio()
-        with self.story_cursor_lock:
-            lease = self._story_observation_lease_locked()
-        try:
-            image = getattr(frame, "image", None)
-            provenance = getattr(image, "info", {}).get("capture_provenance")
-            identity = (
-                {key: provenance.get(key) for key in ("run_id", "capture_id")}
-                if isinstance(provenance, dict)
-                else {}
-            )
-            if not identity:
-                frame_provenance = getattr(frame, "provenance", None)
-                if frame_provenance is not None:
-                    identity = {
-                        key: getattr(frame_provenance, key, None)
-                        for key in ("run_id", "capture_id")
-                    }
-        except Exception:
-            identity = {}
-
-        raw_result: OCRResult | None = None
-        resolution: _StoryOCRResolution | None = None
-        reader = self.live_reader
-        comparison = (
-            reader.frame_equivalent if isinstance(reader, LiveDialogReader) else None
-        )
-        evidence_context = self._live_frame_evidence_context()
-
-        def observe_raw_result(result: OCRResult) -> None:
-            nonlocal raw_result
-            raw_result = result
-
-        def resolve_result(result: OCRResult) -> OCRResult:
-            nonlocal resolution
-            started = monotonic()
-            outcome = "success"
-            error_type: str | None = None
-            try:
-                if isinstance(frame, CapturedDialogFrame) and frame.silent_event_id:
-                    resolution = _StoryOCRResolution(result, "expected-silent-event")
-                    return result
-                resolution = self._resolve_story_ocr_result(
-                    result,
-                    lease=lease,
-                    allow_prefix_speaker=True,
-                    frame=frame if isinstance(frame, CapturedDialogFrame) else None,
-                )
-                return resolution.ocr_result
-            except BaseException as error:
-                outcome = "error"
-                error_type = type(error).__name__
-                raise
-            finally:
-                try:
-                    retain_ocr_resolution(
-                        frame,
-                        raw_result or result,
-                        match_result=resolution.match_result
-                        if resolution
-                        else "resolver-error",
-                        line=resolution.line if resolution else None,
-                        **identity,
-                    )
-                    record_diagnostic_event(
-                        "ocr",
-                        "story-result-resolution",
-                        **identity,
-                        outcome=outcome,
-                        error_type=error_type,
-                        resolver_ms=round((monotonic() - started) * 1000, 3),
-                    )
-                except Exception:
-                    pass
-
-        character, text = recognize_live_frame(
-            frame,
-            voice_router.registry,
-            self.settings.ocr_minimum_confidence,
-            self._reject_uncertain_live_frame,
-            self.uncertain_frame_recorder,
-            self._publish_diagnostic,
-            self._resolve_voice_label,
-            self.settings.ocr_language,
-            self.correction_dictionary,
-            ellipsis_speaker_resolver=self.chapter_voice_preloader,
-            result_resolver=resolve_result,
-            raw_result_observer=observe_raw_result,
-        )
-        character = self._canonical_observed_character(character, text, lease=lease)
-        with self.story_cursor_lock:
-            if self._story_observation_lease_locked(lease).stale:
-                return character, text
-        if (
-            isinstance(comparison, DialogFrameEquivalence)
-            and evidence_context is not None
-        ):
-            comparison.record_admitted(frame, character, text, evidence_context)
-        if resolution is None:
-            return character, text
-        canonical_line = resolution.line
-        if (
-            canonical_line is not None
-            and canonical_line.line_id is not None
-            and canonical_line.text_sha256 is not None
-            and (character, text) == (canonical_line.speaker, canonical_line.text)
-        ):
-            replacement = bool(
-                isinstance(self.speech_backend, GeneratedAudioFallbackBackend)
-                and self.speech_backend.reserve_generated_line_for_early_playback(
-                    canonical_line
-                )
-            )
-            return RecognizedDialog(
-                character,
-                text,
-                canonical_line.line_id,
-                exact_match=resolution.match_result in EXACT_STORY_MATCHES,
-                allow_unheard_replacement=replacement,
-                observed_text=resolution.rechecked_text
-                or (raw_result.text if raw_result is not None else text),
-            )
-        equivalent_speech = resolution.equivalent_speech
-        if equivalent_speech is not None:
-            return RecognizedDialog(
-                equivalent_speech.speaker,
-                equivalent_speech.text,
-                None,
-                exact_match=True,
-                allow_unheard_replacement=False,
-                observed_text=raw_result.text if raw_result is not None else text,
-            )
-        return character, text
-
-    @staticmethod
-    def _reject_uncertain_live_frame(
-        result: OCRResult, minimum_confidence: float
-    ) -> None:
-        raise OCRUncertainError(result, minimum_confidence)
-
     def _admit_live_ocr_uncertainty(
         self, error: OCRUncertainError, is_current: Callable[[], bool]
     ) -> None:
@@ -2861,703 +2529,6 @@ class AppController:
             error.minimum_confidence,
             observation_is_current=is_current,
         )
-
-    def _fully_observed_line_id(self) -> str | None:
-        reader = self.live_reader
-        observed = (
-            reader.fully_observed_dialog()
-            if isinstance(reader, LiveDialogReader)
-            else None
-        )
-        line = (
-            self.chapter_voice_preloader.line_for_id(observed.line_id)
-            if observed is not None and observed.line_id is not None
-            else None
-        )
-        current = self.chapter_voice_preloader.current_match
-        return (
-            line.line_id
-            if line is not None
-            and observed is not None
-            and (line.speaker, line.text) == (observed.character, observed.text)
-            and current is not None
-            and (line.chapter, line.sequence, line.story_order)
-            == (current.chapter, current.sequence, current.story_order)
-            else None
-        )
-
-    def _resolve_story_ocr_text(
-        self, result: OCRResult, *, lease: _StoryObservationLease | None = None
-    ) -> OCRResult:
-        return self._resolve_story_ocr_result(result, lease=lease).ocr_result
-
-    @staticmethod
-    def _story_ocr_anchor(
-        reader: LiveDialogReader,
-        preloader: ChapterVoicePreloader,
-        *,
-        allow_advance_origin: bool,
-    ) -> tuple[ChapterDialogue | None, bool, bool]:
-        """Return the accepted line, its key dispatch and use of the prior generation."""
-        using_origin = False
-        with reader.state_lock:
-            chunk = reader.current_canonical_chunk()
-            if chunk is None and allow_advance_origin:
-                chunk = reader.current_canonical_chunk(confirmed_advance_origin=True)
-                using_origin = chunk is not None
-            if chunk is None or not chunk.line_id:
-                return None, False, False
-            dispatched = (
-                reader.last_auto_advance_dispatched_generation == chunk.generation
-            )
-        line = preloader.line_for_id(chunk.line_id)
-        if line is None or (chunk.character, chunk.text) != (line.speaker, line.text):
-            return None, False, False
-        return line, dispatched, using_origin
-
-    def _resolve_story_ocr_result(
-        self,
-        result: OCRResult,
-        *,
-        lease: _StoryObservationLease | None = None,
-        allow_prefix_speaker: bool = False,
-        frame: CapturedDialogFrame | None = None,
-    ) -> _StoryOCRResolution:
-        confidence = (
-            result.confidence
-            if result.dialogue_confidence is None
-            else result.dialogue_confidence
-        )
-        if not result.text.strip() and (frame is None or frame.ocr_regions is None):
-            return _StoryOCRResolution(result, "empty")
-        confident = confidence >= self.settings.ocr_minimum_confidence
-        speaker_confidence = (
-            result.confidence
-            if result.speaker_confidence is None
-            else result.speaker_confidence
-        )
-        speaker = (
-            result.character
-            if (confident or result.speaker_confidence is not None)
-            and speaker_confidence >= self.settings.ocr_minimum_confidence
-            and not is_narrator(result.character)
-            and not result.speaker_note
-            else ""
-        )
-        if lease is None:
-            self._refresh_prepared_audio()
-        with self.story_cursor_lock:
-            lease = self._story_observation_lease_locked(lease)
-            if lease.stale:
-                return _StoryOCRResolution(result, "stale-observation")
-            owner_preloader = self.chapter_voice_preloader
-            preloader = owner_preloader
-            # Unlike "22?", "222" can be a real name. Only repair it when
-            # the active story has an unknown speaker and no such numeric NPC.
-            if (
-                "".join(result.character.split()) == "222"
-                and "222" not in preloader.speaker_names
-                and preloader.current_match is not None
-                and any(
-                    is_unattributed_speaker(row.speaker)
-                    for row in preloader.chapter_rows(preloader.current_match.chapter)
-                )
-            ):
-                result = replace(result, character="???")
-                if speaker:
-                    speaker = result.character
-            settings = self.settings
-            automatic_prepared_reading = self.automatic_prepared_reading
-            plan, cursor = self.live_sequence_plan, self.story_cursor
-            bounded = (
-                plan is not None
-                and self.settings.live_sequence_mode != "off"
-                and cursor is not None
-                and cursor.current_event is not None
-                and cursor.state
-                not in {
-                    StoryCursorState.UNSYNCHRONIZED,
-                    StoryCursorState.ANCHORING,
-                    StoryCursorState.DESYNCHRONIZED,
-                }
-            )
-            confirmation_line_id = None
-            confirmation_candidate_ids: tuple[str, ...] = ()
-            event_owner = None
-            event_transition_dispatched = False
-            using_advance_origin = False
-            # A confident OCR result can still misspell a short audio-event label.
-            if not bounded and (
-                not confident
-                or (
-                    automatic_prepared_reading
-                    and (
-                        result.confidence < settings.ocr_minimum_confidence
-                        or "*" in result.text
-                    )
-                )
-            ):
-                reader = self.live_reader
-                current_line = None
-                if isinstance(reader, LiveDialogReader) and (
-                    plan is None or settings.live_sequence_mode == "off"
-                ):
-                    current_line, event_transition_dispatched, using_advance_origin = (
-                        self._story_ocr_anchor(
-                            reader,
-                            preloader,
-                            allow_advance_origin=automatic_prepared_reading,
-                        )
-                    )
-                if current_line is None:
-                    if not confident:
-                        return _StoryOCRResolution(result, "ocr-uncertain")
-                else:
-                    if automatic_prepared_reading:
-                        event_owner = current_line
-                    if not confident and not using_advance_origin:
-                        confirmation_line_id = current_line.line_id
-                        if (
-                            automatic_prepared_reading
-                            and speaker
-                            and (speaker, result.text)
-                            != (current_line.speaker, current_line.text)
-                        ):
-                            confirmation_candidate_ids = tuple(
-                                row.line_id
-                                for row in preloader.chapter_rows(current_line.chapter)
-                                if row.line_id
-                            )
-            line_ids: tuple[str, ...] | None
-            backend = self.speech_backend
-            transition = self._reading_transition_locked(speaker, result.text)
-            if transition.kind is TransitionKind.AMBIGUOUS:
-                return _StoryOCRResolution(result, "ambiguous-transition")
-            sequence_line = None
-            if bounded:
-                if transition.kind is TransitionKind.CURRENT:
-                    assert transition.current is not None
-                    confirmation_line_id = transition.current.line_id
-                elif not confident or "*" in result.text:
-                    sequence_line = (
-                        transition.expected or self._dispatched_sequence_line_locked()
-                        if cursor is not None
-                        and cursor.state == StoryCursorState.WAITING_TRANSITION
-                        else transition.current
-                    )
-            chapter_line_ids = self._chapter_sequence_line_ids_locked()
-            fully_observed_line_id = self._fully_observed_line_id()
-            if plan is not None and settings.live_sequence_mode != "off":
-                events = (
-                    (cursor.current_event, *cursor.bounded_visible_successors())
-                    if cursor is not None
-                    and cursor.current_event is not None
-                    and cursor.state
-                    not in {StoryCursorState.UNSYNCHRONIZED, StoryCursorState.ANCHORING}
-                    else tuple(plan.events.values())
-                )
-                line_ids = tuple(
-                    event.line_id
-                    for event in events
-                    if event is not None
-                    and event.is_speech
-                    and event.line_id is not None
-                )
-            else:
-                line_ids = (
-                    None
-                    if preloader.current_match is None
-                    else tuple(
-                        row.line_id
-                        for row in preloader.chapter_rows(
-                            preloader.current_match.chapter
-                        )
-                        if row.line_id
-                    )
-                )
-            preloader = self._story_matching_snapshot_locked()
-            owner = self._story_matching_owner_locked()
-            lease.owner = owner
-        equivalent_speech = None
-        prepared_line_match = None
-        rechecked_text = None
-        try:
-            if confirmation_candidate_ids:
-                candidate, candidate_match = self._resolve_complete_exact_line(
-                    preloader,
-                    speaker,
-                    result.text,
-                    confirmation_candidate_ids,
-                    fully_observed_line_id=fully_observed_line_id,
-                )
-                if (
-                    candidate is not None
-                    and candidate_match == "expected-exact"
-                    and isinstance(backend, GeneratedAudioFallbackBackend)
-                    and backend.library is not None
-                    and backend.speed == 1.0
-                    and candidate.line_id
-                    and candidate.text_sha256
-                    and backend.library.has_entry(
-                        candidate.line_id, candidate.text_sha256
-                    )
-                ):
-                    confirmation_line_id = candidate.line_id
-            if (
-                sequence_line is not None
-                and isinstance(backend, GeneratedAudioFallbackBackend)
-                and backend.library is not None
-            ):
-                prepared_line_match = self._resolve_prepared_line_confirmation(
-                    preloader,
-                    None,
-                    speaker,
-                    result.text,
-                    backend,
-                    fully_observed_line_id=fully_observed_line_id,
-                    sequence_line=sequence_line,
-                )
-            elif (
-                event_owner is not None
-                and confirmation_line_id in (None, event_owner.line_id)
-                and isinstance(backend, GeneratedAudioFallbackBackend)
-                and backend.library is not None
-            ):
-                confirm = partial(
-                    self._resolve_prepared_line_confirmation,
-                    preloader,
-                    event_owner,
-                    speaker,
-                    backend=backend,
-                    transition_dispatched=event_transition_dispatched,
-                    fully_observed_line_id=fully_observed_line_id,
-                    include_current=not using_advance_origin,
-                )
-                prepared_line_match = confirm(result.text)
-                if (
-                    prepared_line_match is None
-                    and not result.is_readable(settings.ocr_minimum_confidence)
-                    and (
-                        fully_observed_line_id == event_owner.line_id
-                        or event_transition_dispatched
-                    )
-                    and frame is not None
-                    and frame.ocr_regions is not None
-                    and settings.ocr_language.casefold() in {"en", "eng"}
-                    and not preloader.store.exact_rows(result.text)
-                ):
-                    # A moving overlay can break OCR even after the line finished typing.
-                    # The second reading can only confirm the same bounded candidates.
-                    band = recognize_dialogue_band(
-                        frame.ocr_regions.dialogue.crop(frame.image)
-                    )
-                    if band and band[1] >= settings.ocr_minimum_confidence:
-                        prepared_line_match = confirm(band[0])
-                        if prepared_line_match is not None:
-                            rechecked_text = band[0]
-                            result = replace(
-                                result,
-                                profile="ppocrv5-band",
-                                attempts=result.attempts + 1,
-                                dialogue_confidence=band[1],
-                            )
-            if not result.text.strip() and prepared_line_match is None:
-                return _StoryOCRResolution(result, "empty")
-            if using_advance_origin and prepared_line_match is None and not confident:
-                return _StoryOCRResolution(result, "ocr-uncertain")
-            if confirmation_line_id is not None:
-                line_ids = (confirmation_line_id,)
-            if (
-                transition.kind is TransitionKind.SUCCESSOR_PREFIX
-                and prepared_line_match is None
-            ):
-                return _StoryOCRResolution(result, "owned-prefix")
-            line: ChapterDialogue | None
-            if prepared_line_match is not None:
-                line, match = prepared_line_match
-            else:
-                line, match = preloader.resolve_complete_among(
-                    speaker,
-                    result.text,
-                    line_ids,
-                    update_context=False,
-                    prefer_synthesis=(
-                        (plan is None or settings.live_sequence_mode == "off")
-                        and preloader.current_match is None
-                        and confirmation_line_id is None
-                    ),
-                    fully_observed_line_id=fully_observed_line_id,
-                )
-            if (
-                line is None
-                and (
-                    match in {"expected-no-match", "no-expected-candidates"}
-                    or (
-                        match == "expected-incomplete"
-                        and bool(speaker)
-                        and preloader.has_exact_observation(speaker, result.text)
-                    )
-                )
-                and confident
-                and automatic_prepared_reading
-                and plan is None
-                and preloader.current_match is not None
-            ):
-                line, match = preloader.resolve_indexed_complete(
-                    speaker,
-                    result.text,
-                    update_context=False,
-                    prefer_synthesis=True,
-                    fully_observed_line_id=fully_observed_line_id,
-                )
-            if (
-                not confident
-                and prepared_line_match is None
-                and (
-                    match not in {"expected-exact", "expected-text-only"}
-                    or (
-                        confirmation_line_id is not None
-                        and speaker
-                        and match != "expected-exact"
-                    )
-                )
-            ):
-                line = None
-                match = "ocr-uncertain"
-            if line is None and confident and chapter_line_ids:
-                chapter_line, chapter_match = self._resolve_complete_exact_line(
-                    preloader,
-                    speaker,
-                    result.text,
-                    chapter_line_ids,
-                    fully_observed_line_id=fully_observed_line_id,
-                )
-                if chapter_line is not None:
-                    line, match = chapter_line, chapter_match
-            if (
-                line is None
-                and confident
-                and automatic_prepared_reading
-                and (plan is None or settings.live_sequence_mode == "off")
-            ):
-                if (
-                    allow_prefix_speaker
-                    and match == "expected-incomplete"
-                    and not speaker
-                    and not result.is_readable(settings.ocr_minimum_confidence)
-                    and isinstance(backend, GeneratedAudioFallbackBackend)
-                ):
-                    successor = preloader.resolve_successor_prefix(result.text)
-                    if (
-                        successor is not None
-                        and backend.reserve_generated_line_for_early_playback(successor)
-                    ):
-                        # Recover only the name. The tracker still needs a stable
-                        # prefix and navigation still requires visual completion.
-                        result = replace(
-                            result,
-                            character=successor.speaker,
-                            confidence=confidence,
-                            speaker_note="Speaker from the next prepared story line",
-                        )
-                        match = "expected-prefix-speaker"
-                equivalent_speech = next(
-                    iter(
-                        preloader.equivalent_speech_candidates(
-                            result.character, result.text
-                        )
-                    ),
-                    None,
-                )
-            if (
-                match == "expected-no-match"
-                and equivalent_speech is None
-                and line_ids is not None
-                and frame is not None
-            ):
-                retry = self._recheck_dialogue(
-                    frame,
-                    result,
-                    speaker,
-                    preloader,
-                    line_ids,
-                    fully_observed_line_id,
-                    settings,
-                    allow_successor=(
-                        automatic_prepared_reading
-                        and (plan is None or settings.live_sequence_mode == "off")
-                        and isinstance(backend, GeneratedAudioFallbackBackend)
-                        and backend.library is not None
-                    ),
-                )
-                if retry is not None:
-                    line, match, result = retry
-                    rechecked_text = result.text
-                    confidence = result.confidence
-        except StoryMatchingCancelled:
-            lease.stale = True
-            return _StoryOCRResolution(result, "stale-observation")
-        with self.story_cursor_lock:
-            if self._story_matching_owner_locked() != owner:
-                lease.stale = True
-                return _StoryOCRResolution(result, "stale-observation")
-            owner_preloader.last_resolution_diagnostics = (
-                preloader.last_resolution_diagnostics
-            )
-            if line is not None and automatic_prepared_reading:
-                owner_preloader.select_line_id(line.line_id)
-            lease.owner = self._story_matching_owner_locked()
-        if line is not None:
-            self._request_original_speech(line)
-            result = replace(
-                result,
-                character=line.speaker,
-                text=line.text,
-                confidence=(
-                    result.confidence if prepared_line_match is not None else confidence
-                ),
-                source_text_confirmed=not confident or prepared_line_match is not None,
-                speaker_note=(
-                    f"Speaker from the prepared story; OCR name ignored: {result.character}"
-                ),
-            )
-        return _StoryOCRResolution(
-            result, match, line, equivalent_speech, rechecked_text
-        )
-
-    @staticmethod
-    def _unique_successor(
-        rows: Sequence[ChapterDialogue], current: ChapterDialogue
-    ) -> ChapterDialogue | None:
-        position = _story_position(current)
-        following = (row for row in rows if _story_position(row) > position)
-        first = next(following, None)
-        if first is None:
-            return None
-        second = next(following, None)
-        if second is not None and _story_position(second) == _story_position(first):
-            return None
-        return first
-
-    def _recheck_dialogue(
-        self,
-        frame: CapturedDialogFrame,
-        result: OCRResult,
-        speaker: str,
-        preloader: ChapterVoicePreloader,
-        line_ids: tuple[str, ...],
-        current_id: str | None,
-        settings: AppSettings,
-        *,
-        allow_successor: bool,
-    ) -> tuple[ChapterDialogue, str, OCRResult] | None:
-        # Upscaling can turn moving highlights into confident extra words.
-        reader = self.live_reader
-        if frame.ocr_regions is None or not isinstance(reader, LiveDialogReader):
-            return None
-        target = None
-        if current_id and reader.can_recheck_dialogue(current_id, result.text):
-            target = preloader.line_for_id(current_id)
-        elif allow_successor and speaker:
-            # A noisy first read can otherwise reach live TTS before we learn
-            # the line ID. A dispatched key owns only its immediate successor,
-            # including the first visual generation after the transition.
-            if reader.auto_advance is None or not reader.layout_navigation_allowed():
-                return None
-            previous, dispatched, _ = self._story_ocr_anchor(
-                reader, preloader, allow_advance_origin=True
-            )
-            if previous is None or not dispatched:
-                return None
-            target = self._unique_successor(
-                preloader.chapter_rows(previous.chapter), previous
-            )
-            if target is None or target.line_id not in line_ids:
-                return None
-            key = preloader.matching_shape(target).key
-            if not key or f" {key} " not in f" {prepare_text(result.text).key} ":
-                return None
-        if target is None or (
-            speaker
-            and _normalize_story_text(speaker) != _normalize_story_text(target.speaker)
-        ):
-            return None
-        text, score = recognize_native_dialogue(
-            frame.ocr_regions.dialogue.crop(frame.image), settings.ocr_language
-        )
-        if score < settings.ocr_minimum_confidence:
-            return None
-        corrected, changes = self.correction_dictionary.correct_text(text)
-        # Require a fresh complete match against all candidates. Prior completion
-        # must not turn a prefix into permission to advance.
-        candidate, method = preloader.resolve_complete_among(
-            speaker, corrected, line_ids, update_context=False
-        )
-        if candidate != target:
-            return None
-        return (
-            target,
-            method,
-            replace(
-                result,
-                text=text,
-                profile="native-grayscale",
-                attempts=result.attempts + 1,
-                confidence=score,
-                dialogue_confidence=score,
-                corrections=changes,
-            ),
-        )
-
-    def _resolve_prepared_line_confirmation(
-        self,
-        preloader: ChapterVoicePreloader,
-        current: ChapterDialogue | None,
-        speaker: str,
-        text: str,
-        backend: GeneratedAudioFallbackBackend,
-        *,
-        fully_observed_line_id: str | None,
-        transition_dispatched: bool = False,
-        include_current: bool = True,
-        sequence_line: ChapterDialogue | None = None,
-    ) -> tuple[ChapterDialogue, str] | None:
-        library = backend.library
-        assert library is not None
-        anchor = sequence_line or current
-        assert anchor is not None
-        rows = preloader.chapter_rows(anchor.chapter)
-        expected = [current] if include_current and current is not None else []
-        successor = sequence_line
-        if transition_dispatched and current is not None:
-            successor = self._unique_successor(rows, current)
-        speaker_key = _normalize_story_text(speaker)
-        if sequence_line is not None and (
-            speaker and _normalize_story_text(sequence_line.speaker) != speaker_key
-        ):
-            return None
-        if successor is not None:
-            expected.append(successor)
-        if (
-            include_current
-            and current is not None
-            and not transition_dispatched
-            and fully_observed_line_id is not None
-            and current.line_id == fully_observed_line_id
-            and text == current.text
-            and is_unattributed_speaker(current.speaker)
-            and (not speaker_key or speaker_key not in preloader.speaker_names)
-        ):
-            # The same fully seen cue can also prefix its successor. A new
-            # misreading of the nameplate must not restart the advance timer.
-            return current, "expected-text-only"
-        events = {
-            row: plan
-            for row in expected
-            if row.line_id
-            and row.text_sha256
-            and (not speaker or _normalize_story_text(row.speaker) == speaker_key)
-            and (plan := plan_inline_audio_events(row.text)).requires_composition
-        }
-        # A dispatched next line can establish authority; fresh full observation
-        # keeps that authority while its accepted occurrence remains current.
-        speech = tuple(
-            row
-            for row in expected
-            if row not in events
-            and (
-                row == successor
-                or (
-                    fully_observed_line_id is not None
-                    and row.line_id == fully_observed_line_id
-                )
-            )
-            and (not speaker or _normalize_story_text(row.speaker) == speaker_key)
-        )
-        if not events and not speech:
-            return None
-        context = preloader.current_match
-        try:
-            # Anchor comparisons to the active line while the next line settles.
-            if current is not None:
-                preloader.select_line_id(current.line_id)
-            candidate, match = self._resolve_complete_exact_line(
-                preloader,
-                speaker,
-                text,
-                tuple(row.line_id for row in rows if row.line_id),
-                fully_observed_line_id=fully_observed_line_id,
-            )
-        finally:
-            preloader.current_match = context
-        if candidate is None and match != "expected-ambiguous":
-            observed = prepare_text(text)
-            edit_candidates = tuple(events)
-            if match != "expected-incomplete":
-                edit_candidates += speech
-            for expected_line in edit_candidates:
-                canonical = preloader.matching_shape(expected_line)
-                # Keep a majority of very short lines, even with a two-edit cap.
-                limit = max(0, min(2, (canonical.alphanumeric_length - 1) // 2))
-                evidence = compare_text(observed, canonical, limit=limit)
-                if not evidence.complete:
-                    continue
-                for row in rows:
-                    if row == expected_line:
-                        continue
-                    competing = compare_text(
-                        observed,
-                        preloader.matching_shape(row),
-                        limit=evidence.distance + 1,
-                    )
-                    if competing.distance <= evidence.distance + 1:
-                        break
-                    # A standalone cue can also start the next, longer spoken line.
-                    if (
-                        expected_line not in events
-                        and competing.prefix_distance is not None
-                        and competing.prefix_distance <= evidence.distance
-                        and competing.prefix_ends_at_boundary
-                    ):
-                        break
-                else:
-                    candidate = expected_line
-                    match = "expected-complete-edit-distance"
-                    break
-        if sequence_line is not None and candidate != sequence_line:
-            return None
-        if candidate is not None and candidate in speech:
-            return candidate, match
-        if candidate is None or candidate not in events:
-            return None
-        assert candidate.line_id is not None and candidate.text_sha256 is not None
-        event = events[candidate]
-        if (
-            not event.spoken_text
-            and library.has_rendered_audio_events(
-                candidate.line_id, candidate.text_sha256
-            )
-            is not True
-        ):
-            return (
-                (candidate, match)
-                if library.find_audio_event_omission(
-                    candidate.line_id, candidate.text_sha256
-                )
-                is not None
-                else None
-            )
-        if (
-            backend.audio_source_policy == "prefer-generated"
-            and backend.speed == 1.0
-            and (
-                backend.voice_override is None
-                or not backend.voice_override(candidate.speaker)
-            )
-            and library.has_entry(candidate.line_id, candidate.text_sha256)
-        ):
-            return candidate, match
-        return None
 
     def _preview_voice(
         self, character: str, text: str
@@ -3653,19 +2624,19 @@ class AppController:
         if self.shutdown_requested.is_set():
             return False
         with self.story_cursor_lock:
-            self.observation_serial += 1
+            self.recognition.invalidate()
             self.indexed_current_recovery = None
-            lease = self._story_observation_lease_locked()
+            lease = self.recognition.lease_locked()
         if not text:
             return self._finish_observed_dialogue()
         observed_character = character or "Narrator"
-        character = self._canonical_observed_character(character, text, lease=lease)
+        character = self.recognition.canonical_character(character, text, lease=lease)
         canonical_routing = False
         early_prefix = False
         owned_confirmation = False
         sequence_observation = self._observe_live_sequence(character, text, lease=lease)
         with self.story_cursor_lock:
-            if self._story_observation_lease_locked(lease).stale:
+            if self.recognition.lease_locked(lease).stale:
                 return False
             if sequence_observation is not None and (
                 self.story_cursor is None
@@ -4148,31 +3119,6 @@ class AppController:
             *self._sequence_continuation_line_ids.get(current.chapter, ()),
         )
 
-    @staticmethod
-    def _resolve_complete_exact_line(
-        preloader: ChapterVoicePreloader,
-        character: str,
-        text: str,
-        line_ids: Sequence[str],
-        *,
-        fully_observed_line_id: str | None,
-    ) -> tuple[ChapterDialogue | None, str]:
-        line, match = preloader.resolve_exact_among(
-            character, text, line_ids, update_context=False
-        )
-        if line is None:
-            return None, match
-        line, match = preloader.resolve_complete_among(
-            character,
-            text,
-            line_ids,
-            update_context=False,
-            fully_observed_line_id=fully_observed_line_id,
-        )
-        if match not in EXACT_STORY_MATCHES:
-            return None, match
-        return line, match
-
     def _reading_transition_locked(
         self, character: str, text: str
     ) -> ReadingTransition:
@@ -4200,10 +3146,10 @@ class AppController:
         character: str,
         text: str,
         *,
-        lease: _StoryObservationLease | None = None,
+        lease: StoryObservationLease | None = None,
     ) -> tuple[StoryCursorSnapshot, ChapterDialogue | None, object] | None:
         with self.story_cursor_lock:
-            lease = self._story_observation_lease_locked(lease)
+            lease = self.recognition.lease_locked(lease)
             if lease.stale:
                 return None
             cursor, plan = self.story_cursor, self.live_sequence_plan
@@ -4258,7 +3204,7 @@ class AppController:
                 )
             )
             candidate_line_ids = (
-                self._initial_live_sequence_line_ids_locked()
+                self.recognition.initial_line_ids_locked()
                 if initial
                 else tuple(
                     plan.events[event_id].line_id
@@ -4274,15 +3220,15 @@ class AppController:
                 if cursor.state != StoryCursorState.PLAYING
                 else ()
             )
-            fully_observed_line_id = self._fully_observed_line_id()
+            fully_observed_line_id = self.recognition.fully_observed_line_id()
             expected = transition.expected
-            preloader = self._story_matching_snapshot_locked()
-            owner = self._story_matching_owner_locked()
+            preloader = self.recognition.snapshot_locked()
+            owner = self.recognition.owner_locked()
             lease.owner = owner
         try:
             observation_match = None
             if initial:
-                line, match_result = self._resolve_initial_live_sequence_line(
+                line, match_result = self.recognition.resolve_initial_line(
                     character,
                     text,
                     preloader=preloader,
@@ -4294,7 +3240,7 @@ class AppController:
             else:
                 if expected is not None:
                     with self.story_cursor_lock:
-                        if self._story_matching_owner_locked() != owner:
+                        if self.recognition.owner_locked() != owner:
                             lease.stale = True
                             return None
                         reserved = bool(
@@ -4337,7 +3283,7 @@ class AppController:
                     )
                 line, match_result = observation_match.line, observation_match.method
             chapter_line, chapter_match = (
-                self._resolve_complete_exact_line(
+                resolve_complete_exact_line(
                     preloader,
                     character,
                     text,
@@ -4358,7 +3304,7 @@ class AppController:
             lease.stale = True
             return None
         with self.story_cursor_lock:
-            if self._story_matching_owner_locked() != owner:
+            if self.recognition.owner_locked() != owner:
                 lease.stale = True
                 return None
             owner_preloader.current_match = preloader.current_match
@@ -4400,7 +3346,7 @@ class AppController:
                 candidate_events,
                 match_result,
             )
-            lease.owner = self._story_matching_owner_locked()
+            lease.owner = self.recognition.owner_locked()
             if candidate_miss or snapshot is None:
                 return None
             generation = (
@@ -4432,7 +3378,7 @@ class AppController:
                 match_result=match_result,
             )
             self._publish_live_sequence_status()
-            lease.owner = self._story_matching_owner_locked()
+            lease.owner = self.recognition.owner_locked()
             return snapshot, line, match_result
 
     def _apply_sequence_observation_locked(
@@ -5536,94 +4482,6 @@ class AppController:
             self._publish_live_sequence_status()
             return successful
 
-    def _canonical_observed_character(
-        self,
-        character: str | None,
-        text: str | None = None,
-        *,
-        lease: _StoryObservationLease | None = None,
-    ) -> str:
-        original = str(character or "Narrator").strip() or "Narrator"
-        if is_unattributed_speaker(original):
-            return original
-        with self.story_cursor_lock:
-            lease = self._story_observation_lease_locked(lease)
-            if lease.stale:
-                return original
-            if self._expected_sequence_prefix_line_locked() is not None:
-                lease.owner = self._story_matching_owner_locked()
-                return original
-            owner_preloader = self.chapter_voice_preloader
-            preloader = self._story_matching_snapshot_locked()
-            owner = self._story_matching_owner_locked()
-        try:
-            canonical = self._canonical_character_from_story(preloader, original, text)
-        except StoryMatchingCancelled:
-            lease.stale = True
-            return original
-        with self.story_cursor_lock:
-            if self._story_matching_owner_locked() != owner:
-                lease.stale = True
-                return original
-            owner_preloader.current_match = preloader.current_match
-            owner_preloader.last_resolution_diagnostics = (
-                preloader.last_resolution_diagnostics
-            )
-            lease.owner = self._story_matching_owner_locked()
-        return canonical
-
-    def _canonical_character_from_story(
-        self,
-        preloader: ChapterVoicePreloader,
-        original: str,
-        text: str | None,
-    ) -> str:
-        canonicalize = getattr(preloader, "canonical_speaker", None)
-        if callable(canonicalize):
-            canonical = canonicalize(original)
-            if isinstance(canonical, str) and normalize_character_name(
-                canonical
-            ) != normalize_character_name(original):
-                original = canonical
-
-        if text:
-            resolve_by_text = getattr(
-                preloader,
-                "resolve_unique_prefix_by_text",
-                None,
-            )
-            if callable(resolve_by_text):
-                line = resolve_by_text(text)
-                if line is not None and isinstance(line.speaker, str):
-                    return line.speaker
-
-        registry = getattr(self.voice_router, "registry", None)
-        if registry is not None:
-            canonical = registry.resolve_closest_character(
-                original, minimum_similarity=0.86
-            )
-            if isinstance(canonical, str):
-                return canonical
-
-        return self._canonical_narrator_fallback_character(original)
-
-    def _canonical_narrator_fallback_character(self, original: str) -> str:
-        normalized = normalize_character_name(original)
-        ranked = sorted(
-            (
-                SequenceMatcher(None, normalized, candidate).ratio(),
-                candidate,
-            )
-            for candidate in self.narrator_fallback_speakers
-            if len(normalized) >= 5 and len(candidate) >= 5
-        )
-        if ranked:
-            best_score, best_key = ranked[-1]
-            second_score = ranked[-2][0] if len(ranked) > 1 else 0.0
-            if best_score >= 0.86 and best_score - second_score >= 0.08:
-                return self.narrator_fallback_names.get(best_key, original)
-        return original
-
     def _offer_unknown_speaker_mapping(
         self, character: str, text: str | None = None
     ) -> bool:
@@ -5774,8 +4632,10 @@ class AppController:
                 frame.document
             )
         anecdote = frame is not None and frame.layout.anecdote
-        canonical_character = self._canonical_observed_character(character, text)
-        resolved_line = self._resolve_early_indexed_dialogue(canonical_character, text)
+        canonical_character = self.recognition.canonical_character(character, text)
+        resolved_line = self.recognition.resolve_early_dialogue(
+            canonical_character, text
+        )
         if resolved_line is not None:
             canonical_character, text = resolved_line.speaker, resolved_line.text
         decision = self._dialog_observed(canonical_character, text)
@@ -5810,7 +4670,7 @@ class AppController:
                 line_ids,
                 update_context=False,
                 prefer_synthesis=match is None,
-                fully_observed_line_id=self._fully_observed_line_id(),
+                fully_observed_line_id=self.recognition.fully_observed_line_id(),
             )
             return reader.enqueue(
                 routed_character,
@@ -5849,7 +4709,7 @@ class AppController:
                         and not observation_is_current()
                     ):
                         return
-                    self.observation_serial += 1
+                    self.recognition.invalidate()
                     self.indexed_current_recovery = None
                     transition_owned = (
                         self._dispatched_sequence_successor_locked() is not None
@@ -6170,7 +5030,6 @@ class AppController:
         self.sequence_playback_leases: set[SequenceEventLease] = set()
         self.last_sequence_prefix_gate = None
         self.indexed_current_recovery = None
-        self.observation_serial = 0
         self.story_cursor_lock = RLock()
         self.live_sequence_plan = None
         self.story_cursor = None

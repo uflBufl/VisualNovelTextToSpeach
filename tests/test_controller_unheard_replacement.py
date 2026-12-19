@@ -96,7 +96,7 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
                         return_value=line
                     )
                 if changed_speaker:
-                    controller._canonical_observed_character = Mock(
+                    controller.recognition.canonical_character = Mock(
                         return_value="Different"
                     )
                 backend = Mock(spec=GeneratedAudioFallbackBackend)
@@ -108,7 +108,7 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
                     "vntts.dialog_capture.recognize_dialog_image_result",
                     return_value=raw,
                 ):
-                    actual = controller._recognize_live_frame(frame)
+                    actual = controller.recognition.recognize_frame(frame)
                 qualified = observed_text == text and not changed_speaker
                 if qualified:
                     self.assertEqual(

@@ -67,7 +67,7 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
                 owner = preloader.current_match
                 tracker = IncrementalDialogTracker(
                     complete_dialogue_only=True,
-                    early_dialogue_resolver=controller._resolve_early_indexed_dialogue,
+                    early_dialogue_resolver=controller.recognition.resolve_early_dialogue,
                     incomplete_dialogue_probe=preloader.is_unique_incomplete_prefix,
                     clock=lambda: 0.0,
                 )
@@ -123,7 +123,7 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
                 )
 
                 self.assertIsNone(
-                    controller._resolve_early_indexed_dialogue(
+                    controller.recognition.resolve_early_dialogue(
                         "Ada", "We should leave this place"
                     )
                 )
@@ -201,7 +201,7 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
         return controller, live
 
     def resolve(self, controller, text="Huh?", speaker="Ada"):
-        resolution = controller._resolve_story_ocr_result(
+        resolution = controller.recognition.resolve_result(
             OCRResult(speaker, text, 95, "fixture", 1)
         )
         return resolution.ocr_result, resolution.line
@@ -332,7 +332,7 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
         controller.live_reader = Mock(is_running=True)
         with (
             patch.object(
-                controller, "_canonical_observed_character", return_value="Ada"
+                controller.recognition, "canonical_character", return_value="Ada"
             ),
             patch.object(controller, "_dialog_observed", return_value=None),
         ):
@@ -355,7 +355,7 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
         controller.chapter_voice_preloader.select_line_id(original.line_id)
 
         self.assertIsNone(
-            controller._resolve_early_indexed_dialogue(
+            controller.recognition.resolve_early_dialogue(
                 "Ada", "We should leave this place"
             )
         )
@@ -390,7 +390,7 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
                 controller, live = self.controller(rows)
                 if anchor is not None:
                     controller.chapter_voice_preloader.select_line_id(anchor.line_id)
-                line = controller._resolve_early_indexed_dialogue(
+                line = controller.recognition.resolve_early_dialogue(
                     "Ada", "We should leave this place"
                 )
                 self.assertIs(line, expected)

@@ -55,7 +55,7 @@ class StoryAreaPreviewTest(unittest.TestCase):
         live_layout_state = vars(self.controller.live_dialog_layout).copy()
         with (
             patch.object(self.controller, "_create_capture_target") as capture,
-            patch.object(self.controller, "_resolve_story_ocr_result") as resolve,
+            patch.object(self.controller.recognition, "resolve_result") as resolve,
             patch.object(self.controller, "_story_region") as permission,
         ):
             result = self.preview()

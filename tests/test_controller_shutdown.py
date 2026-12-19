@@ -299,7 +299,7 @@ class ControllerShutdownTest(unittest.TestCase):
         controller.speech_backend = backend = Mock()
         controller.speech_executor = executor = Mock()
         controller.history = history = Mock()
-        controller._canonical_observed_character = canonical = Mock()
+        controller.recognition.canonical_character = canonical = Mock()
         controller.request_shutdown()
 
         self.assertFalse(controller._enqueue_dialog("Ada", "line"))

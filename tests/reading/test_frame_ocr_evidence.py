@@ -65,7 +65,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         with patch(
             "vntts.dialog_capture.recognize_dialog_image_result", return_value=result
         ):
-            return self.controller._recognize_live_frame(frame)
+            return self.controller.recognition.recognize_frame(frame)
 
     def test_runtime_wires_validated_ocr_comparison_without_changing_spoken_text(self):
         before, after = self.frame(), self.frame()
@@ -344,7 +344,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
             "vntts.dialog_capture.recognize_dialog_image_result",
             side_effect=change_owner,
         ):
-            self.controller._recognize_live_frame(before)
+            self.controller.recognition.recognize_frame(before)
         self.recognize(after, result)
 
         self.assertFalse(self.reader.frame_equivalent(before, after))
@@ -388,7 +388,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         with patch(
             "vntts.dialog_capture.recognize_dialog_image_result", return_value=result
         ):
-            controller._recognize_live_frame(after)
+            controller.recognition.recognize_frame(after)
 
         self.assertTrue(reader.frame_equivalent(before, after))
 

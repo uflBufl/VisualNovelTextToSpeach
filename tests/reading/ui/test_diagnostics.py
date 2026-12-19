@@ -271,7 +271,7 @@ class LiveDiagnosticsTest(ReadingTrayTestCase):
                 "vntts.dialog_capture.recognize_dialog_image_result",
                 side_effect=recognize,
             ),
-            patch.object(controller, "_resolve_story_ocr_text") as resolve,
+            patch.object(controller.recognition, "resolve_text") as resolve,
         ):
             with self.assertRaises(OCRPreviewCancelled):
                 controller.inspect_current_dialog(cancel=cancelled)

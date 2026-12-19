@@ -955,7 +955,7 @@ class GeneratedAudioTest(unittest.TestCase):
                         ),
                     )
 
-                    recognized = controller._recognize_live_frame(frame)
+                    recognized = controller.recognition.recognize_frame(frame)
 
                     self.assertIsInstance(recognized, RecognizedDialog)
                     self.assertEqual(recognized.observed_text, observed)

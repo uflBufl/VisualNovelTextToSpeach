@@ -268,14 +268,14 @@ class LiveScopeBootstrapTest(unittest.TestCase):
 
         self.read.side_effect = read
         with patch.object(
-            self.controller, "_resolve_initial_live_sequence_line"
+            self.controller.recognition, "resolve_initial_line"
         ) as matcher:
             self.assertFalse(self.identify())
         matcher.assert_not_called()
         self.assert_outcome("focus-lost")
 
     def test_focus_lost_during_match_restores_previous_story_context(self):
-        resolve = self.controller._resolve_initial_live_sequence_line
+        resolve = self.controller.recognition.resolve_initial_line
 
         def match(character, text, *, preloader, line_ids, prefer_synthesis):
             result = resolve(
@@ -289,7 +289,7 @@ class LiveScopeBootstrapTest(unittest.TestCase):
             return result
 
         with patch.object(
-            self.controller, "_resolve_initial_live_sequence_line", side_effect=match
+            self.controller.recognition, "resolve_initial_line", side_effect=match
         ):
             self.assertFalse(self.identify())
         self.assert_outcome("focus-lost")
@@ -355,7 +355,7 @@ class LiveScopeBootstrapTest(unittest.TestCase):
                 return_value=(Mock(), None, result),
             ),
             patch.object(
-                self.controller, "_resolve_initial_live_sequence_line"
+                self.controller.recognition, "resolve_initial_line"
             ) as matcher,
         ):
             self.assertFalse(self.identify())
@@ -392,7 +392,7 @@ class LiveScopeBootstrapTest(unittest.TestCase):
             ),
             (
                 "observation",
-                lambda: setattr(controller, "observation_serial", serial + 1),
+                controller.recognition.invalidate,
                 "cancelled",
                 1,
             ),
@@ -439,7 +439,7 @@ class LiveScopeBootstrapTest(unittest.TestCase):
                 controller.capture_target = self.target
                 controller.settings = settings
                 controller.chapter_voice_preloader = preloader
-                controller.observation_serial = serial
+                controller.recognition.serial = serial
                 controller.dialog_handler.reset_mock()
                 controller.status_handler.reset_mock()
                 controller.live_reader.invalidate_observation.reset_mock()
@@ -454,7 +454,7 @@ class LiveScopeBootstrapTest(unittest.TestCase):
 
                 self.read.side_effect = read
                 with patch.object(
-                    controller, "_resolve_initial_live_sequence_line"
+                    controller.recognition, "resolve_initial_line"
                 ) as matcher:
                     self.assertFalse(self.identify())
 

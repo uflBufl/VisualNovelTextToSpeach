@@ -4,10 +4,11 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
-from vntts.controller import AppController, _StoryOCRResolution
+from vntts.controller import AppController
 from vntts.ocr import worker as ocr_worker
 from vntts.ocr.result import OCRResult
 from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.reading.story_matching import StoryOCRResolution
 from vntts.settings import AppSettings
 from vntts.voices import CharacterVoiceRegistry
 
@@ -162,15 +163,18 @@ class StoryResultResolutionDiagnosticsTest(unittest.TestCase):
 
         def resolve(_result, **_kwargs):
             self.image.info["capture_provenance"] = {"run_id": "later-run"}
-            return _StoryOCRResolution(resolved, "expected-exact")
+            return StoryOCRResolution(resolved, "expected-exact")
 
-        self.controller._resolve_story_ocr_result = Mock(side_effect=resolve)
+        self.controller.recognition.resolve_result = Mock(side_effect=resolve)
         with (
-            patch("vntts.controller.recognize_live_frame", side_effect=self.recognize),
-            patch("vntts.controller.monotonic", side_effect=[20, 20.017]),
-            patch("vntts.controller.record_diagnostic_event") as record,
+            patch(
+                "vntts.reading.recognition.recognize_live_frame",
+                side_effect=self.recognize,
+            ),
+            patch("vntts.reading.recognition.monotonic", side_effect=[20, 20.017]),
+            patch("vntts.reading.recognition.record_diagnostic_event") as record,
         ):
-            actual = AppController._recognize_live_frame(self.controller, self.frame)
+            actual = self.controller.recognition.recognize_frame(self.frame)
         self.assertEqual(actual, (resolved.character, resolved.text))
         record.assert_called_once_with(
             "ocr",
@@ -193,29 +197,27 @@ class StoryResultResolutionDiagnosticsTest(unittest.TestCase):
         self.image.info.clear()
         for failure in (None, RuntimeError("resolver failed")):
             with self.subTest(failure=failure):
-                self.controller._resolve_story_ocr_result = Mock(
-                    return_value=_StoryOCRResolution(self.result, "expected-no-match"),
+                self.controller.recognition.resolve_result = Mock(
+                    return_value=StoryOCRResolution(self.result, "expected-no-match"),
                     side_effect=failure,
                 )
                 with (
                     patch(
-                        "vntts.controller.recognize_live_frame",
+                        "vntts.reading.recognition.recognize_live_frame",
                         side_effect=self.recognize,
                     ),
-                    patch("vntts.controller.record_diagnostic_event") as record,
+                    patch(
+                        "vntts.reading.recognition.record_diagnostic_event"
+                    ) as record,
                 ):
                     if failure is None:
-                        actual = AppController._recognize_live_frame(
-                            self.controller, Frame()
-                        )
+                        actual = self.controller.recognition.recognize_frame(Frame())
                         self.assertEqual(
                             actual, (self.result.character, self.result.text)
                         )
                     else:
                         with self.assertRaises(RuntimeError) as raised:
-                            AppController._recognize_live_frame(
-                                self.controller, Frame()
-                            )
+                            self.controller.recognition.recognize_frame(Frame())
                         self.assertIs(raised.exception, failure)
                 record.assert_called_once()
                 self.assertNotIn("run_id", record.call_args.kwargs)
@@ -224,32 +226,28 @@ class StoryResultResolutionDiagnosticsTest(unittest.TestCase):
     def test_resolver_failure_and_broken_recorder_preserve_signal(self):
         for failure in (None, RuntimeError("resolver failed"), KeyboardInterrupt()):
             with self.subTest(failure=failure):
-                self.controller._resolve_story_ocr_result = Mock(
-                    return_value=_StoryOCRResolution(self.result, "expected-no-match"),
+                self.controller.recognition.resolve_result = Mock(
+                    return_value=StoryOCRResolution(self.result, "expected-no-match"),
                     side_effect=failure,
                 )
                 with (
                     patch(
-                        "vntts.controller.recognize_live_frame",
+                        "vntts.reading.recognition.recognize_live_frame",
                         side_effect=self.recognize,
                     ),
                     patch(
-                        "vntts.controller.record_diagnostic_event",
+                        "vntts.reading.recognition.record_diagnostic_event",
                         side_effect=OSError("recorder failed"),
                     ) as record,
                 ):
                     if failure is None:
                         self.assertEqual(
-                            AppController._recognize_live_frame(
-                                self.controller, self.frame
-                            ),
+                            self.controller.recognition.recognize_frame(self.frame),
                             (self.result.character, self.result.text),
                         )
                     else:
                         with self.assertRaises(type(failure)) as raised:
-                            AppController._recognize_live_frame(
-                                self.controller, self.frame
-                            )
+                            self.controller.recognition.recognize_frame(self.frame)
                         self.assertIs(raised.exception, failure)
                 record.assert_called_once()
                 self.assertEqual(

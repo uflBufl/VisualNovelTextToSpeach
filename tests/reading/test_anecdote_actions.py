@@ -103,7 +103,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         frame = replace(self.frame, canonical_image=self.frame.image)
 
         def select(line):
-            return self.controller._select_story_caption(
+            return self.controller.recognition.select_caption(
                 frame,
                 ScreenTextDetection((line,), anecdote="confirmation"),
                 60,
@@ -262,13 +262,13 @@ class AnecdoteActionsTest(unittest.TestCase):
         )
         frame = replace(self.frame, canonical_image=self.frame.image)
         first, fresh = (
-            controller._select_story_caption(frame, detected, 60, Event())
+            controller.recognition.select_caption(frame, detected, 60, Event())
             for _ in range(2)
         )
         for observed in (first, fresh):
             self.assertEqual(observed.silent_event_id, "reverse1999:hero-story-plot:14")
             self.assertEqual(
-                controller._recognize_live_frame(observed), ("Ada", '"...!"')
+                controller.recognition.recognize_frame(observed), ("Ada", '"...!"')
             )
         self.assertTrue(compare(first, fresh))
         self.assertIsNone(

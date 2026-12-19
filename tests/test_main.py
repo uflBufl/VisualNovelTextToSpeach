@@ -1248,7 +1248,7 @@ class MainTest(unittest.TestCase):
             return_value=SimpleNamespace(speaker="Hotelier")
         )
 
-        character = controller._canonical_observed_character(
+        character = controller.recognition.canonical_character(
             "Narrator",
             "You know, we once had a guest who insisted on bringing his horse",
         )
@@ -1331,7 +1331,7 @@ class MainTest(unittest.TestCase):
         controller.speech_backend = backend
 
         self.assertIsNone(
-            controller._resolve_early_indexed_dialogue("Hotelier", prefix)
+            controller.recognition.resolve_early_dialogue("Hotelier", prefix)
         )
         backend.has_generated_line.assert_not_called()
 

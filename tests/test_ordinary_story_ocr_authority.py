@@ -23,6 +23,7 @@ from vntts.generated_audio import (
 )
 from vntts.ocr.regions import DialogRegion, OCRRegions
 from vntts.reading.live import RecognizedDialog
+from vntts.reading.story_matching import confirm_prepared_line
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 
@@ -68,7 +69,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         with patch(
             "vntts.dialog_capture.recognize_dialog_image_result", return_value=raw
         ):
-            return controller._recognize_live_frame(
+            return controller.recognition.recognize_frame(
                 CapturedDialogFrame(Image.new("RGB", (300, 100)), 0)
             )
 
@@ -86,7 +87,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         owner = preloader.current_match
         first = authority.observed("The eulogy b", ".y")
         second = authority.observed("The eulogy breaks in a", ".y")
-        self.assertIs(controller._resolve_story_ocr_text(first), first)
+        self.assertIs(controller.recognition.resolve_text(first), first)
         harness.reader.tracker_options.update(
             controller._get_live_configuration()["tracker_options"]
         )
@@ -227,10 +228,11 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                 try:
                     harness.push("Isolde", previous.text, background="previous")
                     self.assertEqual(
-                        controller._fully_observed_line_id(), previous.line_id
+                        controller.recognition.fully_observed_line_id(),
+                        previous.line_id,
                     )
                     self.assertEqual(harness.played, [])
-                    resolution = controller._resolve_story_ocr_result(
+                    resolution = controller.recognition.resolve_result(
                         authority.observed("I", speaker, 95)
                     )
                     self.assertIsNone(resolution.line)
@@ -241,7 +243,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                         expected=("Isolde", short.text),
                     )
                     self.assertEqual(
-                        controller._fully_observed_line_id(), short.line_id
+                        controller.recognition.fully_observed_line_id(), short.line_id
                     )
                     self.assertTrue(
                         any(
@@ -272,8 +274,8 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         controller, harness, _library = self.ordinary((previous, short), owner=previous)
         controller.chapter_voice_preloader.select_line_id(previous.line_id)
         self.assertIsNotNone(harness.reader.current_canonical_chunk())
-        self.assertIsNone(controller._fully_observed_line_id())
-        resolution = controller._resolve_story_ocr_result(
+        self.assertIsNone(controller.recognition.fully_observed_line_id())
+        resolution = controller.recognition.resolve_result(
             authority.observed(short.text, "Narrator", 95)
         )
         self.assertIsNone(resolution.line)
@@ -285,7 +287,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         line = authority.story_line("Eurus ... Eurus ...", "Elma")
         controller, _, library = self.ordinary((previous, line), owner=previous)
         raw = replace(self.raw(line), text="Ｅｕｒｕｓ  ...\nEurus ...")
-        resolved = controller._resolve_story_ocr_result(raw).ocr_result
+        resolved = controller.recognition.resolve_result(raw).ocr_result
         self.assertEqual((resolved.character, resolved.text), (line.speaker, line.text))
         self.assertTrue(resolved.source_text_confirmed)
         self.assertEqual(resolved.confidence, 52.5)
@@ -425,7 +427,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
             with self.subTest(raw=rejected):
                 controller, _, library = self.ordinary((previous, line), owner=previous)
                 self.assertIs(
-                    controller._resolve_story_ocr_result(rejected).ocr_result, rejected
+                    controller.recognition.resolve_result(rejected).ocr_result, rejected
                 )
                 self.assertFalse(rejected.source_text_confirmed)
                 with self.assertRaises(OCRUncertainError):
@@ -507,9 +509,26 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                     confidence=90,
                     speaker_confidence=81,
                 )
-                result = controller._resolve_story_ocr_result(raw)
+                result = controller.recognition.resolve_result(raw)
                 self.assertIsNone(result.line)
                 self.assertEqual(result.ocr_result.character, expected)
+
+    def test_repaired_unknown_name_keeps_only_reliable_speaker_evidence(self):
+        previous, _, _ = self.audio_event_lines()
+        line = replace(
+            authority.story_line("I never planned to arrive this early.", "???"),
+            sequence=2,
+        )
+        for confidence, expected in ((95, line), (26, None)):
+            with self.subTest(speaker_confidence=confidence):
+                controller, _, _ = self.ordinary((previous, line), owner=previous)
+                controller.chapter_voice_preloader.select_line_id(previous.line_id)
+                raw = replace(
+                    self.raw(line), character="222", speaker_confidence=confidence
+                )
+                result = controller.recognition.resolve_result(raw)
+                self.assertEqual(result.ocr_result.character, "???")
+                self.assertIs(result.line, expected)
 
     def test_auto_advance_uses_omission_then_prepared_speech_for_short_audio_events(
         self,
@@ -669,7 +688,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         reader._set_generation(generation + 1)
 
         raw = replace(authority.observed(successor.text, "222", 0), confidence=0)
-        resolution = controller._resolve_story_ocr_result(raw)
+        resolution = controller.recognition.resolve_result(raw)
         self.assertEqual(resolution.line, successor)
         self.assertEqual(resolution.ocr_result.confidence, 0)
         self.assertTrue(resolution.ocr_result.source_text_confirmed)
@@ -699,7 +718,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                         reader.pending_auto_advance_generation = generation
                         reader._set_generation(generation + 1)
                     raw = authority.observed(observed, "222", 0)
-                    resolution = controller._resolve_story_ocr_result(raw)
+                    resolution = controller.recognition.resolve_result(raw)
                     self.assertEqual(resolution.line, line)
                     self.assertEqual(
                         resolution.match_result, "expected-complete-edit-distance"
@@ -798,7 +817,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                     reader.pending_auto_advance_generation = generation
                     reader._set_generation(generation + 1)
                     reader._set_generation(generation + 2)
-                resolution = controller._resolve_story_ocr_result(raw)
+                resolution = controller.recognition.resolve_result(raw)
                 self.assertIsNone(resolution.line)
                 self.assertIs(resolution.ocr_result, raw)
                 with self.assertRaises(OCRUncertainError):
@@ -813,7 +832,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                     (previous, event, mixed), prepared=(event,)
                 )
                 library.has_rendered_audio_events.return_value = rendered
-                actual = controller._resolve_prepared_line_confirmation(
+                actual = confirm_prepared_line(
                     controller.chapter_voice_preloader,
                     previous,
                     event.speaker,
@@ -903,7 +922,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         line = authority.story_line("Eurus ... Eurus ...", "Elma")
         controller, _, library = self.ordinary((previous, line), owner=previous)
         raw = replace(self.raw(line), confidence=95, speaker_confidence=None)
-        resolution = controller._resolve_story_ocr_result(raw)
+        resolution = controller.recognition.resolve_result(raw)
         self.assertIs(resolution.ocr_result, raw)
         self.assertFalse(raw.source_text_confirmed)
         self.assertIsNone(resolution.line)
@@ -923,8 +942,8 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
             OCRRegions(DialogRegion(0, 0, 1, 0.4), DialogRegion(0, 0.4, 1, 0.6)),
         )
         raw = authority.observed("4 |", "y", 28)
-        with patch("vntts.controller.recognize_dialogue_band") as band:
-            resolve = controller._resolve_story_ocr_result
+        with patch("vntts.reading.story_matching.recognize_dialogue_band") as band:
+            resolve = controller.recognition.resolve_result
             self.assertIsNone(resolve(raw, frame=frame).line)
             harness.reader._fully_observed_dialog = RecognizedDialog(
                 line.speaker, line.text, line.line_id
@@ -1004,7 +1023,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
             with self.subTest(late=late):
                 controller, harness, _ = self.ordinary((previous, line, following))
                 reader = harness.reader
-                reader.recognize_frame = controller._recognize_live_frame
+                reader.recognize_frame = controller.recognition.recognize_frame
                 reader.frame_equivalent = DialogFrameEquivalence(
                     controller._live_frame_evidence_context
                 )
@@ -1035,7 +1054,9 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                         "vntts.reading.live.Timer",
                         side_effect=harness.timer_scheduler.create,
                     ),
-                    patch("vntts.controller.recognize_native_dialogue") as native,
+                    patch(
+                        "vntts.reading.story_matching.recognize_native_dialogue"
+                    ) as native,
                 ):
                     harness.start()
                     try:
@@ -1092,8 +1113,10 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                     reader._set_generation(reader.active_generation + 1)
                 speaker = previous if case == "wrong speaker" else line
                 frame = self.dialogue_frame(speaker, line.text + " | a qo")
-                with patch("vntts.controller.recognize_native_dialogue") as native:
-                    resolve = controller._resolve_story_ocr_result
+                with patch(
+                    "vntts.reading.story_matching.recognize_native_dialogue"
+                ) as native:
+                    resolve = controller.recognition.resolve_result
                     for observed in (
                         (line.text, 19),
                         ("Narciss", 98),
@@ -1113,8 +1136,8 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
 
     def test_native_recheck_confirms_only_the_fully_seen_current_line(self):
         controller, reader, line, successor, raw, frame = self.noisy_current_dialogue()
-        resolve = controller._resolve_story_ocr_result
-        with patch("vntts.controller.recognize_native_dialogue") as native:
+        resolve = controller.recognition.resolve_result
+        with patch("vntts.reading.story_matching.recognize_native_dialogue") as native:
             self.assertIsNone(resolve(raw, frame=frame).line)
             reader._fully_observed_dialog = RecognizedDialog(
                 line.speaker, line.text, line.line_id
@@ -1133,7 +1156,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
             native.reset_mock()
             observed = line.text.replace("tide", "tlde")
             native.return_value = observed, 92
-            actual = controller._recognize_live_frame(frame)
+            actual = controller.recognition.recognize_frame(frame)
             native.assert_called_once()
             self.assertEqual(native.call_args.args[0].size, (300, 60))
             self.assertIsInstance(actual, RecognizedDialog)
@@ -1155,8 +1178,10 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
             preloader.select_line_id(successor.line_id)
             return line.text, 99
 
-        with patch("vntts.controller.recognize_native_dialogue", move_during_ocr):
-            result = controller._resolve_story_ocr_result(raw, frame=frame)
+        with patch(
+            "vntts.reading.story_matching.recognize_native_dialogue", move_during_ocr
+        ):
+            result = controller.recognition.resolve_result(raw, frame=frame)
         self.assertEqual(result.match_result, "stale-observation")
         self.assertIsNone(result.line)
         self.assertEqual(preloader.current_match.sequence, successor.sequence)
@@ -1178,7 +1203,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                     (previous, line), owner=previous, prepared=prepared
                 )
                 raw = replace(self.raw(line), character=speaker)
-                resolution = controller._resolve_story_ocr_result(raw)
+                resolution = controller.recognition.resolve_result(raw)
                 self.assertIs(resolution.ocr_result, raw)
                 self.assertFalse(raw.source_text_confirmed)
                 self.assertIsNone(resolution.line)
@@ -1201,7 +1226,9 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                     (previous, line, competitor), owner=previous, prepared=(line,)
                 )
                 raw = self.raw(line)
-                self.assertIs(controller._resolve_story_ocr_result(raw).ocr_result, raw)
+                self.assertIs(
+                    controller.recognition.resolve_result(raw).ocr_result, raw
+                )
                 library.find_with_preflight.assert_not_called()
 
     def test_owner_chapter_overrides_guessed_match_but_never_allows_cross_chapter(self):
@@ -1217,7 +1244,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         controller, _, _ = self.ordinary((previous, foreign), owner=previous)
         controller.chapter_voice_preloader.select_line_id(foreign.line_id)
         raw = self.raw(foreign)
-        self.assertIs(controller._resolve_story_ocr_result(raw).ocr_result, raw)
+        self.assertIs(controller.recognition.resolve_result(raw).ocr_result, raw)
 
     def test_new_line_requires_current_owner_matching_unchanged_source(self):
         previous = authority.story_line(
@@ -1270,7 +1297,9 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                         controller.chapter_voice_preloader
                     )
                 raw = self.raw(line)
-                self.assertIs(controller._resolve_story_ocr_result(raw).ocr_result, raw)
+                self.assertIs(
+                    controller.recognition.resolve_result(raw).ocr_result, raw
+                )
                 library.find_with_preflight.assert_not_called()
 
     def test_new_line_requires_automatic_reading_and_prepared_backend_membership(self):
@@ -1312,5 +1341,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                 elif state == "altered-speed":
                     controller.speech_backend.speed = 1.2
                 raw = self.raw(line)
-                self.assertIs(controller._resolve_story_ocr_result(raw).ocr_result, raw)
+                self.assertIs(
+                    controller.recognition.resolve_result(raw).ocr_result, raw
+                )
                 library.find_with_preflight.assert_not_called()

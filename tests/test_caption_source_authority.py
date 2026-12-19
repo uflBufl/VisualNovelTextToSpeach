@@ -135,7 +135,7 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
                         self.controller, "_story_region", return_value=self.story
                     ),
                     patch.object(
-                        self.controller, "_story_matching_snapshot_locked"
+                        self.controller.recognition, "snapshot_locked"
                     ) as matching,
                 ):
                     selected = self.controller._select_text_layout(
@@ -243,7 +243,7 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
         with patch.object(self.controller, "_refresh_prepared_audio"):
             self.assertEqual(
                 recognize_live_frame(
-                    selected, result_resolver=self.controller._resolve_story_ocr_text
+                    selected, result_resolver=self.controller.recognition.resolve_text
                 ),
                 ("Narrator", caption.text),
             )
@@ -254,7 +254,7 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
             self.assertIsNone(preloader.current_match)
             self.assertEqual(
                 recognize_live_frame(
-                    following, result_resolver=self.controller._resolve_story_ocr_text
+                    following, result_resolver=self.controller.recognition.resolve_text
                 ),
                 ("Narrator", successor.text),
             )

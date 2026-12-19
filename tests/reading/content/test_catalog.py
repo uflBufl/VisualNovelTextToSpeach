@@ -212,7 +212,7 @@ class ReadingCatalogTests(unittest.TestCase):
         harness.reader.capture_future = Future()
         controller.live_reader = harness.reader
         with patch.object(controller.reading_content, "request_originals") as request:
-            resolution = controller._resolve_story_ocr_result(
+            resolution = controller.recognition.resolve_result(
                 OCRResult("Narrator", self.unvoiced, 95, "test", 1)
             )
             admitted = resolution.ocr_result
@@ -256,7 +256,7 @@ class ReadingCatalogTests(unittest.TestCase):
                 ),
                 1,
             ):
-                resolution = controller._resolve_story_ocr_result(
+                resolution = controller.recognition.resolve_result(
                     OCRResult("Narrator", text, 95, "test", 1)
                 )
                 admitted = resolution.ocr_result

@@ -247,7 +247,7 @@ class IndexedStoryDiscoveryTests(unittest.TestCase):
         preloader = controller.chapter_voice_preloader
         preloader.dialogue = NoCatalogScan(preloader.dialogue)
         raw = fixture.raw("Abh! Tosca ...! You're turnlng")
-        resolution = controller._resolve_story_ocr_result(raw)
+        resolution = controller.recognition.resolve_result(raw)
         self.assertIs(resolution.ocr_result, raw)
         self.assertIsNone(resolution.line)
         self.assertEqual(preloader.current_match.sequence, fixture.previous.sequence)
@@ -257,7 +257,7 @@ class IndexedStoryDiscoveryTests(unittest.TestCase):
         fixture, controller = self.controller()
         preloader = controller.chapter_voice_preloader
         preloader.dialogue = NoCatalogScan(preloader.dialogue)
-        resolution = controller._resolve_story_ocr_result(
+        resolution = controller.recognition.resolve_result(
             OCRResult("Other", fixture.foreign.text, 95, "fixture", 1)
         )
         self.assertIs(resolution.line, fixture.foreign)
@@ -276,7 +276,7 @@ class IndexedStoryDiscoveryTests(unittest.TestCase):
         preloader.dialogue = NoCatalogScan(preloader.dialogue)
         controller.chapter_voice_preloader = preloader
         raw = OCRResult(short.speaker, short.text, 95, "fixture", 1)
-        resolution = controller._resolve_story_ocr_result(raw)
+        resolution = controller.recognition.resolve_result(raw)
         self.assertIs(resolution.ocr_result, raw)
         self.assertIsNone(resolution.line)
         self.assertEqual(resolution.match_result, "expected-incomplete")
@@ -286,7 +286,7 @@ class IndexedStoryDiscoveryTests(unittest.TestCase):
         fixture, controller = self.controller()
         observed = fixture.foreign.text.replace("other", "otber")
         raw = OCRResult("Other", observed, 95, "fixture", 1)
-        resolution = controller._resolve_story_ocr_result(raw)
+        resolution = controller.recognition.resolve_result(raw)
         self.assertIs(resolution.ocr_result, raw)
         self.assertIsNone(resolution.line)
         self.assertEqual(
@@ -294,7 +294,7 @@ class IndexedStoryDiscoveryTests(unittest.TestCase):
             fixture.previous.chapter,
         )
         controller.chapter_voice_preloader.current_match = None
-        resolution = controller._resolve_story_ocr_result(raw)
+        resolution = controller.recognition.resolve_result(raw)
         self.assertIs(resolution.line, fixture.foreign)
 
 

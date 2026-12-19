@@ -80,7 +80,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         self.backend.set_live_mode_active(True)
 
     def resolve(self, text):
-        resolution = self.controller._resolve_story_ocr_result(
+        resolution = self.controller.recognition.resolve_result(
             OCRResult("Ada", text, 95, "fixture", 1)
         )
         return resolution.ocr_result, resolution.line

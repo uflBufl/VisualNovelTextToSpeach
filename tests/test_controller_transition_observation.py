@@ -41,6 +41,10 @@ from vntts.reading.sequence.cursor import (
     LiveSequencePlan,
     StoryCursorState,
 )
+from vntts.reading.story_matching import (
+    confirm_prepared_line,
+    resolve_complete_exact_line,
+)
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
 from vntts.voices import CharacterVoiceRegistry
@@ -331,7 +335,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             )
         )
         self.accept(controller, lines[0])
-        line, _match = controller._resolve_complete_exact_line(
+        line, _match = resolve_complete_exact_line(
             controller.chapter_voice_preloader.matching_snapshot(),
             "Ada",
             "Same words.",
@@ -591,7 +595,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             "vntts.dialog_capture.recognize_dialog_image_result",
             return_value=OCRResult("Ada", line.text, 95, "balanced", 1),
         ):
-            recognized = controller._recognize_live_frame(frame)
+            recognized = controller.recognition.recognize_frame(frame)
 
         self.assertIsInstance(recognized, RecognizedDialog)
         self.assertEqual(recognized.line_id, line.line_id)
@@ -604,7 +608,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 "Ada", line.text.replace("arrives", "arrivesx"), 95, "balanced", 1
             ),
         ):
-            fuzzy = controller._recognize_live_frame(frame)
+            fuzzy = controller.recognition.recognize_frame(frame)
 
         self.assertIsInstance(fuzzy, RecognizedDialog)
         self.assertEqual(fuzzy.line_id, line.line_id)
@@ -630,7 +634,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         reader.reject_chunk = controller._reject_live_chunk
         reader.prepare_chunk = controller._prepare_live_chunk
         reader.play_prepared = controller._play_live_chunk
-        reader.recognize_frame = controller._recognize_live_frame
+        reader.recognize_frame = controller.recognition.recognize_frame
         reader.auto_advance = controller._sequence_auto_advance_dialog
         reader.require_visible_auto_advance = True
         controller._auto_advance_dialog = Mock(return_value=True)
@@ -646,16 +650,22 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             )
             return result.character, result.text
 
-        with patch("vntts.controller.recognize_live_frame", side_effect=recognize):
+        with patch(
+            "vntts.reading.recognition.recognize_live_frame", side_effect=recognize
+        ):
             harness.start()
             try:
                 harness.push("Ada", lines[0].text, background="previous")
-                self.assertEqual(controller._fully_observed_line_id(), lines[0].line_id)
+                self.assertEqual(
+                    controller.recognition.fully_observed_line_id(), lines[0].line_id
+                )
                 harness.push("Ada", lines[1].text, background="short-successor")
                 self.assertEqual(
                     controller.story_cursor.snapshot().current_line_id, lines[1].line_id
                 )
-                self.assertEqual(controller._fully_observed_line_id(), lines[1].line_id)
+                self.assertEqual(
+                    controller.recognition.fully_observed_line_id(), lines[1].line_id
+                )
                 self.assertTrue(
                     any(
                         chunk.line_id == lines[1].line_id
@@ -706,7 +716,8 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                     return result.character, result.text
 
                 with patch(
-                    "vntts.controller.recognize_live_frame", side_effect=recognize
+                    "vntts.reading.recognition.recognize_live_frame",
+                    side_effect=recognize,
                 ):
                     harness.start()
                     try:
@@ -872,7 +883,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         )
 
         def recognize(frame):
-            return controller._recognize_live_frame(
+            return controller.recognition.recognize_frame(
                 CapturedDialogFrame(
                     Image.new("RGB", (300, 100)),
                     0,
@@ -1080,7 +1091,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             with patch(
                 "vntts.dialog_capture.recognize_dialog_image_result", return_value=raw
             ):
-                return controller._recognize_live_frame(
+                return controller.recognition.recognize_frame(
                     CapturedDialogFrame(Image.new("RGB", (300, 100)), 0)
                 )
 
@@ -1102,7 +1113,9 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                             "Narrator", line.text[:3], 10, "fixture", 1
                         )
                         self.assertIs(
-                            controller._resolve_story_ocr_result(incomplete).ocr_result,
+                            controller.recognition.resolve_result(
+                                incomplete
+                            ).ocr_result,
                             incomplete,
                         )
                         controller._ocr_uncertain(incomplete, 60)
@@ -1139,7 +1152,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                             controller, "sequence_prefix_dispatch_lease", None
                         ):
                             self.assertIs(
-                                controller._resolve_story_ocr_result(weak).ocr_result,
+                                controller.recognition.resolve_result(weak).ocr_result,
                                 weak,
                             )
                 self.assertEqual(
@@ -1166,7 +1179,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                         controller.chapter_voice_preloader,
                         audio_output=Mock(),
                     )
-                    result = controller._resolve_prepared_line_confirmation(
+                    result = confirm_prepared_line(
                         controller.chapter_voice_preloader,
                         None if explicit_plan else lines[0],
                         "",
@@ -1266,7 +1279,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                         speaker, text, 42, "fixture", 1, speaker_confidence=95
                     )
                     self.assertIsNone(
-                        controller._resolve_story_ocr_result(uncertain).line
+                        controller.recognition.resolve_result(uncertain).line
                     )
                     controller._dialog_observed(speaker, text)
                     self.assertEqual(
@@ -1274,7 +1287,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                     )
                     self.assertFalse(controller._sequence_auto_advance_dialog())
                 controller._auto_advance_dialog.assert_not_called()
-                confirmed = controller._resolve_story_ocr_result(
+                confirmed = controller.recognition.resolve_result(
                     OCRResult(
                         "Ada", lines[1].text, 42, "fixture", 1, speaker_confidence=95
                     )

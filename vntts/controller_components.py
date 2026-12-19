@@ -20,9 +20,9 @@ if TYPE_CHECKING:
         AppController,
         _Executor,
         _ExecutorFuture,
-        _StoryObservationLease,
         _VoiceRouter,
     )
+    from vntts.reading.recognition import StoryObservationLease
 
 from vntts.asset_integrity import ModelIntegrityError
 from vntts.audio.observer import playback_started_context
@@ -747,7 +747,7 @@ class RuntimeLifecycleComponent:
             speech_executor=controller.speech_executor,
             playback_executor=controller.playback_executor,
             capture_frame=controller._capture_live_frame,
-            recognize_frame=controller._recognize_live_frame,
+            recognize_frame=controller.recognition.recognize_frame,
             frame_routed=controller._bind_live_frame_evidence,
             screen_observed=controller.screen_observation_handler,
             ocr_uncertain=controller._admit_live_ocr_uncertainty,
@@ -949,7 +949,7 @@ class RuntimeLifecycleComponent:
             ),
             frame_selector=partial(controller._select_text_layout, settings=settings),
             prefer_dialogue=not prefer_scene_text(settings),
-            result_resolver=controller._resolve_story_ocr_text,
+            result_resolver=controller.recognition.resolve_text,
         )
         return True
 
@@ -1276,8 +1276,7 @@ class LiveSessionComponent:
                 # The native focus probe can overlap a stop or a new request.
                 return (
                     "cancelled"
-                    if cancelled()
-                    or controller._story_observation_lease_locked(lease).stale
+                    if cancelled() or controller.recognition.lease_locked(lease).stale
                     else None
                 )
 
@@ -1285,7 +1284,7 @@ class LiveSessionComponent:
             controller._refresh_prepared_audio(cancelled=cancelled)
             with controller.story_cursor_lock:
                 preloader = controller.chapter_voice_preloader
-                lease = controller._story_observation_lease_locked()
+                lease = controller.recognition.lease_locked()
             refusal = request_refusal()
             if refusal is not None:
                 finish("focus-wait" if refusal == "focus-lost" else refusal)
@@ -1311,7 +1310,7 @@ class LiveSessionComponent:
         text: str,
         uncertain: tuple[OCRResult, float] | None,
         request_refusal: Callable[[], str | None],
-        lease: _StoryObservationLease,
+        lease: StoryObservationLease,
         finish: Callable[..., None],
     ) -> tuple[PreparedLiveScope | None, object, str | None]:
         controller = self.controller
@@ -1329,13 +1328,13 @@ class LiveSessionComponent:
             if refusal is not None:
                 return None, match_result, refusal
             expected = controller._expected_sequence_prefix_line_locked()
-            matching = controller._story_matching_snapshot_locked()
-            line_ids = controller._initial_live_sequence_line_ids_locked()
+            matching = controller.recognition.snapshot_locked()
+            line_ids = controller.recognition.initial_line_ids_locked()
             prefer_synthesis = (
                 controller.live_sequence_plan is None
                 or controller.settings.live_sequence_mode == "off"
             )
-            owner = controller._story_matching_owner_locked()
+            owner = controller.recognition.owner_locked()
             lease.owner = owner
         try:
             observed_character = character
@@ -1343,11 +1342,11 @@ class LiveSessionComponent:
             character = (
                 character
                 if expected is not None
-                else controller._canonical_character_from_story(
+                else controller.recognition.canonical_from_story(
                     matching, character, text
                 )
             )
-            line, match_result = controller._resolve_initial_live_sequence_line(
+            line, match_result = controller.recognition.resolve_initial_line(
                 character,
                 text,
                 preloader=matching,
@@ -1359,7 +1358,7 @@ class LiveSessionComponent:
             return None, match_result, "cancelled"
         with controller.story_cursor_lock:
             refusal = request_refusal()
-            if refusal is None and controller._story_matching_owner_locked() != owner:
+            if refusal is None and controller.recognition.owner_locked() != owner:
                 refusal = "cancelled"
             if refusal is not None:
                 return None, match_result, refusal
@@ -1380,7 +1379,7 @@ class LiveSessionComponent:
         voice_router: _VoiceRouter,
         target: object,
         request_refusal: Callable[[], str | None],
-        lease: _StoryObservationLease,
+        lease: StoryObservationLease,
     ) -> tuple[str | None, str, tuple[OCRResult, float] | None]:
         controller = self.controller
         uncertain: tuple[OCRResult, float] | None = None
@@ -1412,7 +1411,7 @@ class LiveSessionComponent:
             controller.correction_dictionary,
             calibration.dialogue,
             calibration.ocr_regions,
-            partial(controller._resolve_story_ocr_text, lease=lease),
+            partial(controller.recognition.resolve_text, lease=lease),
             partial(
                 controller._select_text_layout,
                 calibration=calibration,
@@ -1535,7 +1534,7 @@ class LiveSessionComponent:
         controller.reading_content.cancel_pending()
         with controller.story_cursor_lock:
             controller.indexed_current_recovery = None
-            controller.observation_serial += 1
+            controller.recognition.invalidate()
             controller.sequence_prefix_dispatch_lease = None
         reader = controller.live_reader
         if reader is None:
@@ -2111,7 +2110,7 @@ class DiagnosticsComponent:
             correction_dictionary=controller.correction_dictionary,
             region=calibration.dialogue,
             ocr_regions=calibration.ocr_regions,
-            result_resolver=controller._resolve_story_ocr_text,
+            result_resolver=controller.recognition.resolve_text,
             frame_selector=partial(
                 controller._select_text_layout,
                 calibration=calibration,
@@ -2177,7 +2176,7 @@ class DiagnosticsComponent:
                 correction_dictionary=controller.correction_dictionary,
                 region=region,
                 ocr_regions=split,
-                result_resolver=controller._resolve_story_ocr_text,
+                result_resolver=controller.recognition.resolve_text,
                 capture_context=capture_context,
                 frame_selector=frame_selector,
                 prefer_dialogue=not prefer_scene_text(settings),

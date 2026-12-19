@@ -655,10 +655,10 @@ class ControllerComponentsTest(unittest.TestCase):
                 return_value=True,
             ),
             patch.object(
-                controller, "_canonical_observed_character", return_value="Alice"
+                controller.recognition, "canonical_character", return_value="Alice"
             ),
             patch.object(
-                controller, "_resolve_early_indexed_dialogue", return_value=None
+                controller.recognition, "resolve_early_dialogue", return_value=None
             ),
             patch.object(
                 controller, "_dialog_observed", return_value=("Alice", "Hello")
@@ -908,7 +908,7 @@ class RuntimeLifecycleTest(unittest.TestCase):
             "calibration_provider": ANY,
             "frame_selector": ANY,
             "prefer_dialogue": True,
-            "result_resolver": controller._resolve_story_ocr_text,
+            "result_resolver": controller.recognition.resolve_text,
         }
         self.assertIs(
             refreshed.kwargs["calibration_provider"].keywords["target"],
