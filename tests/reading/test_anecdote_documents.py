@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from vntts.reading.anecdote_actions import (
+from vntts.games.reverse1999.anecdote_actions import (
     anecdote_script,
     load_anecdote_script,
 )
@@ -100,7 +100,7 @@ class AnecdoteDocumentsTest(unittest.TestCase):
             }
             with (
                 patch(
-                    "vntts.reading.anecdote_actions.get_config_directory",
+                    "vntts.games.reverse1999.anecdote_actions.get_config_directory",
                     return_value=root,
                 ),
                 patch(

@@ -13,15 +13,15 @@ from vntts.capture.targets import WindowCaptureTarget
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame, DialogFrameEquivalence
-from vntts.ocr.detection import ScreenTextDetection, TextLine
-from vntts.ocr.regions import DialogRegion
-from vntts.ocr.result import OCRResult
-from vntts.reading.advance_click import ClickContinueResult
-from vntts.reading.anecdote_actions import (
+from vntts.games.reverse1999.anecdote_actions import (
     AnecdoteScript,
     anecdote_script,
     load_anecdote_script,
 )
+from vntts.ocr.detection import ScreenTextDetection, TextLine
+from vntts.ocr.regions import DialogRegion
+from vntts.ocr.result import OCRResult
+from vntts.reading.advance_click import ClickContinueResult
 from vntts.reading.anecdote_documents import visible_document
 from vntts.reading.documents import ReadingDocument
 from vntts.reading.live import LiveDialogReader
@@ -76,7 +76,7 @@ class AnecdoteActionsTest(unittest.TestCase):
 
     def test_missing_game_files_do_not_disable_reading(self):
         with patch(
-            "vntts.reading.anecdote_actions.read_regular_text",
+            "vntts.games.reverse1999.anecdote_actions.read_regular_text",
             side_effect=FileNotFoundError,
         ):
             self.assertEqual(load_anecdote_script(), AnecdoteScript())
@@ -788,7 +788,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         )
         with (
             patch(
-                "vntts.controller.click_continue",
+                "vntts.games.reverse1999.anecdote_actions.click_continue",
                 return_value=ClickContinueResult(
                     False, "click-window-list-unavailable", retryable=True
                 ),
@@ -805,6 +805,12 @@ class AnecdoteActionsTest(unittest.TestCase):
             self.assertFalse(attempt)
             self.assertEqual(attempt.reason, "click-game-window-mismatch")
             target.selected_window.title = "Reverse: 1999"
+            self.reader.latest_frame = replace(
+                self.reader.latest_frame, provenance=None
+            )
+            attempt = self.controller._send_advance_input()
+            self.assertFalse(attempt)
+            self.assertEqual(attempt.reason, "click-incomplete-frame")
             self.controller.settings = self.controller.settings.updated(
                 detect_anecdotes=False
             )
@@ -813,3 +819,7 @@ class AnecdoteActionsTest(unittest.TestCase):
             self.assertEqual(attempt.reason, "layout-navigation-disabled")
             click.assert_called_once()
             key.assert_not_called()
+            self.reader.latest_frame = replace(self.frame, layout_kind="dialogue")
+            self.assertTrue(self.controller._send_advance_input())
+            key.return_value.advance.assert_called_once_with()
+            click.assert_called_once()

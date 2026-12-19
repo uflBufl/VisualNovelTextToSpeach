@@ -84,7 +84,11 @@ from vntts.dialog_capture import (
     report_runtime_error,
 )
 from vntts.games import GameContentImportCancelled, GameContentImportError
-from vntts.games.reverse1999.layout import anecdote_click_window_matches
+from vntts.games.reverse1999.anecdote_actions import (
+    AnecdoteScript,
+    advance_anecdote,
+    load_anecdote_script,
+)
 from vntts.generated_audio import (
     AudioEventOmissionRoute,
     AudioRouteTrace,
@@ -133,11 +137,6 @@ from vntts.profiles import (
     GameProfileStore,
     resolve_capture_calibration,
     resolve_story_region,
-)
-from vntts.reading.advance_click import ClickContinueResult, click_continue
-from vntts.reading.anecdote_actions import (
-    AnecdoteScript,
-    load_anecdote_script,
 )
 from vntts.reading.anecdote_documents import visible_document
 from vntts.reading.areas import CaptureCalibration
@@ -6212,45 +6211,15 @@ class AppController:
                 )
 
         if isinstance(reader, LiveDialogReader):
-            frame = reader.latest_frame
-            if (
-                isinstance(frame, CapturedDialogFrame)
-                and frame.layout_kind == "anecdote"
-            ):
-                target = self.capture_target
-                if not self.settings.detect_anecdotes or not isinstance(
-                    target, WindowCaptureTarget
-                ):
-                    return AutoAdvanceAttempt(False, "layout-navigation-disabled")
-                if not anecdote_click_window_matches(target):
-                    click = ClickContinueResult(False, "click-game-window-mismatch")
-                elif (
-                    frame.provenance is None
-                    or frame.canonical_image is None
-                    or frame.continue_point is None
-                ):
-                    click = ClickContinueResult(False, "click-incomplete-frame")
-                else:
-                    click = click_continue(
-                        target,
-                        frame.provenance,
-                        frame.continue_point,
-                        content_size=frame.canonical_image.size,
-                    )
-                report(
-                    {
-                        "input_method": "anecdote-click",
-                        "dispatched": click.dispatched,
-                        "reason": click.reason,
-                        "retryable_before_dispatch": click.retryable,
-                    }
-                )
-                return AutoAdvanceAttempt(
-                    click.dispatched,
-                    click.reason,
-                    dispatch_id,
-                    retryable_before_dispatch=click.retryable,
-                )
+            attempt = advance_anecdote(
+                reader.latest_frame,
+                self.capture_target,
+                enabled=self.settings.detect_anecdotes,
+                dispatch_id=dispatch_id,
+                report=report,
+            )
+            if attempt is not None:
+                return attempt
         advanced = DialogueAdvancer(
             self.settings.auto_advance_key,
             diagnostic_handler=report,
