@@ -15,23 +15,12 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtWidgets import (
-    QDialog,
-    QLabel,
-    QLayout,
-    QPushButton,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtWidgets import QDialog, QWidget
 from shiboken6 import isValid
 
 from vntts.async_ui import LatestTaskRunner
 from vntts.huggingface_assets import AssetProgress, SnapshotSize
-from vntts.huggingface_auth import (
-    HubAccountStatus,
-    hub_account_status,
-    sign_out_of_hub,
-)
+from vntts.huggingface_auth import HubAccountStatus
 from vntts.model_activity import (
     ModelActivity,
     get_model_activity,
@@ -40,7 +29,7 @@ from vntts.model_activity import (
 )
 from vntts.model_assets import ModelAssetManager
 from vntts.model_catalog_assets import managed_model_removable
-from vntts.pocket_setup_ui import HubSignInPanel, PocketCloningPanel
+from vntts.pocket_setup_ui import PocketCloningPanel
 from vntts.release_backends import (
     FISH_4BIT_CHOICE,
     FISH_GGUF_CHOICES,
@@ -62,6 +51,7 @@ from vntts.speech.model_operations import (
     QWEN_BACKEND,
     ModelFiles,
 )
+from vntts.speech.ui.hub_account import HubAccount
 from vntts.speech.ui.model_request import ModelRequest
 from vntts.speech.ui.progress import (
     ModelDownloadState,
@@ -201,8 +191,8 @@ class ModelSetup(QObject):
         self._dialog: ModelDownloadDialog | None = None
         self._cloning_panel: PocketCloningPanel | None = None
         self._temporary_dialog = False
-        self._hub_sign_in_dialog: QDialog | None = None
-        self._hub_sign_in_panel: HubSignInPanel | None = None
+        self._hub = HubAccount(self)
+        self._hub.changed.connect(self.hub_account_changed)
         self._catalog_dialog: QDialog | None = None
         self._download_requested = False
         self._catalog_download = False
@@ -382,7 +372,7 @@ class ModelSetup(QObject):
     @property
     def catalog_busy(self) -> bool:
         return (
-            self._hub_sign_in_dialog is not None
+            self._hub.busy
             or self._operation in {"download", "remove"}
             or self.runner.active
             or bool(model_activities())
@@ -393,8 +383,10 @@ class ModelSetup(QObject):
         return ModelCatalogState(
             busy=busy,
             issue=self._issue,
-            account=hub_account_status(),
-            can_change_account=not busy and self._cloning_panel is None,
+            account=self._hub.status,
+            can_change_account=not self._closing
+            and not busy
+            and self._cloning_panel is None,
         )
 
     def change_hub_account(self, owner: QWidget) -> None:
@@ -402,8 +394,7 @@ class ModelSetup(QObject):
         if not state.can_change_account:
             return
         if state.account == "signed-in":
-            sign_out_of_hub()
-            self.hub_account_changed.emit()
+            self._hub.sign_out()
         elif state.account == "anonymous":
             self.open_hub_sign_in(owner)
 
@@ -602,67 +593,8 @@ class ModelSetup(QObject):
             self.changed.emit()
 
     def open_hub_sign_in(self, owner: QWidget) -> None:
-        if self._closing:
-            return
-        if self._hub_sign_in_dialog is not None:
-            self._hub_sign_in_dialog.show()
-            self._hub_sign_in_dialog.raise_()
-            return
-        if self._cloning_panel is not None or hub_account_status() != "anonymous":
-            return
-        dialog = QDialog(owner)
-        dialog.setWindowTitle("Hugging Face sign-in")
-        dialog.setWindowModality(Qt.WindowModality.WindowModal)
-        layout = QVBoxLayout(dialog)
-        layout.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
-        status = QLabel(wordWrap=True)
-        status.setMinimumWidth(420)
-        status.setTextFormat(Qt.TextFormat.PlainText)
-        status.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-            | Qt.TextInteractionFlag.TextSelectableByKeyboard
-        )
-        layout.addWidget(status)
-        panel = HubSignInPanel(dialog, status=status)
-        layout.addWidget(panel)
-        close_button = QPushButton("Cancel")
-        close_button.clicked.connect(dialog.reject)
-        panel.buttons.addWidget(close_button)
-
-        def active_changed(active: bool) -> None:
-            close_button.setText("Cancel" if active else "Close")
-            self.hub_account_changed.emit()
-
-        def closed() -> None:
-            panel.cancel()
-            if panel.active:
-                status.setText("Stopping Hugging Face sign-in...")
-            else:
-                self._hub_sign_in_dialog = None
-                self._hub_sign_in_panel = None
-                dialog.deleteLater()
-                self.hub_account_changed.emit()
-
-        def settled(_success: bool) -> None:
-            self.hub_account_changed.emit()
-            if not dialog.isVisible():
-                closed()
-
-        def destroyed() -> None:
-            if self._hub_sign_in_dialog is dialog:
-                self._hub_sign_in_dialog = None
-                self._hub_sign_in_panel = None
-                if isValid(self):
-                    self.hub_account_changed.emit()
-
-        panel.runner.activeChanged.connect(active_changed)
-        panel.settled.connect(settled)
-        dialog.finished.connect(closed)
-        dialog.destroyed.connect(destroyed)
-        self._hub_sign_in_dialog = dialog
-        self._hub_sign_in_panel = panel
-        dialog.show()
-        panel.start()
+        if not self._closing and self._cloning_panel is None:
+            self._hub.sign_in(owner)
 
     def open_pocket_cloning(
         self,
@@ -670,9 +602,7 @@ class ModelSetup(QObject):
         on_ready: Callable[[], None],
         model_name: str | None = None,
     ) -> None:
-        if self._hub_sign_in_dialog is not None:
-            self._hub_sign_in_dialog.show()
-            self._hub_sign_in_dialog.raise_()
+        if self._hub.present_existing():
             return
         key = POCKET_CLONING_CHOICES[speech_model_choice(POCKET_BACKEND, model_name)]
         self.request_ready(key, lambda _backend: on_ready(), owner=owner)
@@ -815,9 +745,7 @@ class ModelSetup(QObject):
         if not self._supports_backend(self.backend):
             return
         if self.backend in POCKET_CLONING_MODELS:
-            if self._hub_sign_in_dialog is not None:
-                self._hub_sign_in_dialog.show()
-                self._hub_sign_in_dialog.raise_()
+            if self._hub.present_existing():
                 return
             if self._ready:
                 self._complete_pending()
@@ -963,8 +891,7 @@ class ModelSetup(QObject):
             self._pending.release()
             self._pending = None
         self._timer.stop()
-        if self._hub_sign_in_dialog is not None:
-            self._hub_sign_in_dialog.close()
+        self._hub.shutdown()
         if self._catalog_dialog is not None:
             self._catalog_dialog.close()
         self._cancel.set()

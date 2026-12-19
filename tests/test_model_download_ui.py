@@ -66,7 +66,8 @@ class ModelDownloadUITest(unittest.TestCase):
         self.addCleanup(flush_deferred_deletes)
         self.hub_account = self.enterContext(
             patch(
-                "vntts.model_download_ui.hub_account_status", return_value="anonymous"
+                "vntts.speech.ui.hub_account.hub_account_status",
+                return_value="anonymous",
             )
         )
         self.hub_token = self.enterContext(
@@ -93,7 +94,7 @@ class ModelDownloadUITest(unittest.TestCase):
         owner = self.make_owner()
         with (
             patch("vntts.speech.catalog.speech_catalog_entries", return_value={}),
-            patch("vntts.model_download_ui.sign_out_of_hub") as sign_out,
+            patch("vntts.speech.ui.hub_account.sign_out_of_hub") as sign_out,
         ):
             panel = ModelCatalogPanel(setup, owner)
             self.assertEqual(panel.hub_status.text(), "Hugging Face")
@@ -126,7 +127,7 @@ class ModelDownloadUITest(unittest.TestCase):
         owner = self.make_owner()
         with (
             patch("vntts.speech.catalog.speech_catalog_entries", return_value={}),
-            patch("vntts.model_download_ui.sign_out_of_hub") as sign_out,
+            patch("vntts.speech.ui.hub_account.sign_out_of_hub") as sign_out,
         ):
             panel = ModelCatalogPanel(setup, owner)
             self.hub_account.return_value = "signed-in"
@@ -152,7 +153,7 @@ class ModelDownloadUITest(unittest.TestCase):
         ):
             catalog = ModelCatalogPanel(setup, owner)
             catalog.hub_button.click()
-            dialog = setup._hub_sign_in_dialog
+            dialog = setup._hub.dialog
             self.assertFalse(catalog.hub_button.isEnabled())
             sign_in.side_effect = lambda **_: setattr(
                 self.hub_account, "return_value", "signed-in"
@@ -167,7 +168,7 @@ class ModelDownloadUITest(unittest.TestCase):
             close.click()
             self.assertTrue(catalog.hub_button.isEnabled())
             self.assertEqual(catalog.hub_button.text(), "Sign out")
-            self.assertIsNone(setup._hub_sign_in_dialog)
+            self.assertIsNone(setup._hub.dialog)
 
     def test_sign_in_dialog_fits_the_device_code_and_wrapped_instructions(self):
         setup = self.make_setup()
@@ -180,8 +181,8 @@ class ModelDownloadUITest(unittest.TestCase):
             patch("vntts.pocket_setup_ui.copy_text"),
         ):
             setup.open_hub_sign_in(owner)
-            dialog = setup._hub_sign_in_dialog
-            panel = setup._hub_sign_in_panel
+            dialog = setup._hub.dialog
+            panel = dialog.panel
             self.app.processEvents()
             panel._signals.authorize.emit(
                 "https://huggingface.co/device", "TEST-CODE", 600
@@ -216,7 +217,7 @@ class ModelDownloadUITest(unittest.TestCase):
         with (
             patch("vntts.speech.catalog.speech_catalog_entries", return_value={}),
             patch(
-                "vntts.model_download_ui.sign_out_of_hub",
+                "vntts.speech.ui.hub_account.sign_out_of_hub",
                 side_effect=OSError("secret path"),
             ),
         ):
@@ -236,12 +237,12 @@ class ModelDownloadUITest(unittest.TestCase):
             patch.object(setup, "request_ready") as request,
         ):
             setup.open_hub_sign_in(owner)
-            dialog = setup._hub_sign_in_dialog
-            panel = setup._hub_sign_in_panel
+            dialog = setup._hub.dialog
+            panel = dialog.panel
             self.assertIs(dialog.parentWidget(), owner)
             self.assertTrue(panel.active)
             setup.open_hub_sign_in(owner)
-            self.assertIs(setup._hub_sign_in_dialog, dialog)
+            self.assertIs(setup._hub.dialog, dialog)
             self.assertEqual(len(pool.tasks), 1)
             setup.open_pocket_cloning(owner, Mock())
             request.assert_not_called()
@@ -252,14 +253,48 @@ class ModelDownloadUITest(unittest.TestCase):
             )
             close.click()
             self.assertTrue(panel.cancel_event.is_set())
-            self.assertIs(setup._hub_sign_in_dialog, dialog)
-            self.assertTrue(panel.active)
+            runner = panel.runner
+            destroyed = destruction_threads(dialog)
+            flush_deferred_deletes()
+            self.assertEqual(destroyed, [get_ident()])
+            self.assertTrue(runner.active)
+            setup.open_hub_sign_in(owner)
+            setup.open_pocket_cloning(owner, Mock())
+            request.assert_not_called()
+            self.assertIsNone(setup._hub.dialog)
+            self.assertTrue(setup.catalog_busy)
             pool.run_next()
-            self.assertIsNone(setup._hub_sign_in_dialog)
-            self.assertIsNone(setup._hub_sign_in_panel)
+            self.assertIsNone(setup._hub.dialog)
+            self.assertFalse(setup.catalog_busy)
+            setup.open_pocket_cloning(owner, Mock())
+            request.assert_called_once()
             sign_in.assert_called_once()
             self.assertNotIn("continue_event", sign_in.call_args.kwargs)
             self.assertNotIn("model_name", sign_in.call_args.kwargs)
+
+    def test_shutdown_stops_sign_in_and_prevents_reopening(self):
+        setup = self.make_setup()
+        owner = self.make_owner()
+        pool = ManualThreadPool()
+        with (
+            patch("vntts.async_ui.QThreadPool.globalInstance", return_value=pool),
+            patch("vntts.pocket_setup_ui.sign_in_to_hub") as sign_in,
+        ):
+            setup.open_hub_sign_in(owner)
+            dialog = setup._hub.dialog
+            destroyed = destruction_threads(dialog)
+            setup.shutdown()
+            self.assertTrue(dialog.panel.cancel_event.is_set())
+            self.assertFalse(dialog.isVisible())
+            flush_deferred_deletes()
+            self.assertEqual(destroyed, [get_ident()])
+            self.assertTrue(setup.catalog_busy)
+            pool.run_next()
+            setup.change_hub_account(owner)
+            setup.open_hub_sign_in(owner)
+            self.assertFalse(setup.catalog_busy)
+            self.assertFalse(pool.tasks)
+            sign_in.assert_called_once()
 
     def test_hugging_face_sign_in_is_blocked_until_failed_pocket_flow_closes(self):
         setup = self.make_setup()
@@ -276,7 +311,7 @@ class ModelDownloadUITest(unittest.TestCase):
             pool.run_next()
             self.assertFalse(catalog.hub_button.isEnabled())
             setup.open_hub_sign_in(owner)
-            self.assertIsNone(setup._hub_sign_in_dialog)
+            self.assertIsNone(setup._hub.dialog)
             setup._dialog.close()
             self.assertTrue(catalog.hub_button.isEnabled())
 

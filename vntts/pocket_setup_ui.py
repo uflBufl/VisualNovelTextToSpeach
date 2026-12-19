@@ -52,7 +52,9 @@ class HubSignInPanel(QWidget):
     settled = Signal(bool)
     progressChanged = Signal()
 
-    def __init__(self, parent: QWidget, *, status: QLabel) -> None:
+    def __init__(
+        self, parent: QWidget, *, status: QLabel, runner: LatestTaskRunner | None = None
+    ) -> None:
         super().__init__(parent)
         self.status = status
         self.activity: AssetProgress | None = None
@@ -112,7 +114,7 @@ class HubSignInPanel(QWidget):
         code_row.addWidget(self.countdown)
         layout.addLayout(code_row)
         layout.addLayout(self.buttons)
-        self.runner = LatestTaskRunner(self)
+        self.runner = runner if runner is not None else LatestTaskRunner(self)
         self.runner.finished.connect(self._finished)
 
     @property
