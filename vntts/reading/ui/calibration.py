@@ -366,7 +366,6 @@ class ReadingCalibration(QObject):
             tray.dashboard.set_configuration(tray._runtime_settings())
             tray.reading_controls.refresh()
         if changed:
-            tray._sync_active_profile()
             tray._start_configuration_apply(
                 candidate,
                 progress_status=None,

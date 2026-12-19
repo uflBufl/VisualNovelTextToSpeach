@@ -313,12 +313,25 @@ class GameProfileStore:
     def save(self) -> Path:
         return self._save_profiles(list(self.profiles))
 
+    def document(
+        self, profiles: Sequence[GameProfile] | None = None
+    ) -> dict[str, object]:
+        selected = self.profiles if profiles is None else profiles
+        return {
+            "schema_version": profiles_schema_version,
+            "profiles": [profile.to_mapping() for profile in selected],
+        }
+
+    def reload(self) -> None:
+        refreshed = self.load(self.path)
+        self.profiles, self._revision = refreshed.profiles, refreshed._revision
+
     def _save_profiles(self, profiles: Sequence[GameProfile]) -> Path:
         self._ensure_unique_profiles(profiles)
         self._revision = write_versioned_json_if_unchanged(
             self.path,
             profiles_schema_version,
-            {"profiles": [profile.to_mapping() for profile in profiles]},
+            self.document(profiles),
             revision=self._revision,
             document_name="Game profiles",
         )

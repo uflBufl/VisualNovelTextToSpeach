@@ -2779,7 +2779,14 @@ class VoicePlanStoreTest(unittest.TestCase):
             )
 
             decisions.remember(group, group.candidates[1].source_id)
-            second = store.create(job, settings, manifest_path=manifest)
+            self.assertFalse(decisions.catalog.path.exists())
+            restarted = VoicePlanStore(
+                PregenerationJobStore(jobs.root),
+                decisions=VoiceDecisionStore(
+                    decisions.path, voice_library=VoiceLibrary(library.root)
+                ),
+            )
+            second = restarted.create(job, settings, manifest_path=manifest)
             resolved = next(
                 value for value in second.groups if value.character == "Rhiannon"
             )
@@ -3227,7 +3234,51 @@ class VoicePlanStoreTest(unittest.TestCase):
                 )
 
     @pocket_model_readiness(True)
-    def test_decision_write_failure_restores_the_complete_voice_library(self):
+    def test_library_decisions_preserve_standalone_catalog_choices(self):
+        with TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            job, jobs = self.create_fixture(root)
+            library = VoiceLibrary(root / "library")
+            plan = VoicePlanStore(jobs, voice_library=library).create(
+                job,
+                AppSettings(),
+                manifest_path=write_manifest(root / "voices"),
+            )
+            first = next(group for group in plan.groups if group.route == "voice")
+            second = next(group for group in plan.groups if group is not first)
+            path = root / "decisions.json"
+            standalone = VoiceDecisionStore(path, catalog=jobs.catalog)
+            standalone.remember(first, first.source_id)
+            catalog_before = jobs.catalog.path.read_bytes()
+
+            decisions = VoiceDecisionStore(
+                path, voice_library=library, catalog=jobs.catalog
+            )
+            with patch.object(library, "_write", wraps=library._write) as write:
+                decisions.remember_many(((first, "default"), (second, "default")))
+            write.assert_called_once()
+
+            reloaded_library = VoiceLibrary(library.root)
+            self.assertEqual(
+                reloaded_library.binding(first.character).route, "narrator"
+            )
+            self.assertEqual(
+                reloaded_library.binding(second.character).route, "narrator"
+            )
+            self.assertEqual(jobs.catalog.path.read_bytes(), catalog_before)
+            reloaded = VoiceDecisionStore(
+                path, catalog=PregenerationJobStore(jobs.root).catalog
+            )
+            self.assertEqual(
+                reloaded.choice_for(first.group_id, first.decision_context_sha256),
+                first.source_id,
+            )
+            self.assertIsNone(
+                reloaded.choice_for(second.group_id, second.decision_context_sha256)
+            )
+
+    @pocket_model_readiness(True)
+    def test_library_decision_write_failure_leaves_previous_bindings(self):
         with TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
             job, jobs = self.create_fixture(root)
@@ -3242,15 +3293,9 @@ class VoicePlanStoreTest(unittest.TestCase):
                 root / "decisions.json",
                 voice_library=library,
             )
-
-            def failed_decision_write(*_args, **_kwargs):
-                VoiceLibrary(library.root).select("Concurrent", route="live-fallback")
-                raise OSError("disk unavailable")
-
             with (
-                patch(
-                    "vntts.pregeneration.jobs.voices.PreparationCatalog.save_decisions",
-                    side_effect=failed_decision_write,
+                patch.object(
+                    library, "_write", side_effect=OSError("disk unavailable")
                 ),
                 self.assertRaisesRegex(OSError, "disk unavailable"),
             ):
@@ -3258,60 +3303,8 @@ class VoicePlanStoreTest(unittest.TestCase):
                     tuple((group, "default") for group in plan.groups[:2])
                 )
 
-            self.assertEqual(
-                tuple(
-                    binding
-                    for binding in library.bindings()
-                    if binding.role != "Concurrent"
-                ),
-                original,
-            )
-            self.assertEqual(library.binding("Concurrent").route, "live-fallback")
-            reloaded = VoiceDecisionStore(decisions.path)
-            for group in plan.groups[:2]:
-                self.assertIsNone(
-                    reloaded.choice_for(group.group_id, group.decision_context_sha256)
-                )
-
-    @pocket_model_readiness(True)
-    def test_decision_write_failure_preserves_primary_when_rollback_is_fatal(self):
-        with TemporaryDirectory() as temporary_directory:
-            root = Path(temporary_directory)
-            job, jobs = self.create_fixture(root)
-            library = VoiceLibrary(root / "library")
-            plan = VoicePlanStore(jobs, voice_library=library).create(
-                job,
-                AppSettings(),
-                manifest_path=write_manifest(root / "voices"),
-            )
-            decisions = VoiceDecisionStore(
-                root / "decisions.json",
-                voice_library=library,
-            )
-            decision_error = OSError("decision write failed")
-            rollback_error = SystemExit("fatal rollback failure")
-            rollback_error.add_note("rollback detail")
-
-            with (
-                patch(
-                    "vntts.pregeneration.jobs.voices.PreparationCatalog.save_decisions",
-                    side_effect=decision_error,
-                ),
-                patch.object(
-                    library,
-                    "rollback_bindings",
-                    side_effect=rollback_error,
-                ),
-                self.assertRaisesRegex(OSError, "decision write failed") as caught,
-            ):
-                decisions.remember_many(
-                    tuple((group, "default") for group in plan.groups[:2])
-                )
-
-            self.assertIs(caught.exception, decision_error)
-            notes = " ".join(caught.exception.__notes__)
-            self.assertIn("fatal rollback failure", notes)
-            self.assertIn("rollback detail", notes)
+            self.assertEqual(VoiceLibrary(library.root).bindings(), original)
+            self.assertFalse(decisions.catalog.path.exists())
 
     def test_plan_failure_preserves_primary_when_rollback_is_fatal(self):
         with TemporaryDirectory() as temporary_directory:

@@ -825,6 +825,10 @@ def preserve_loaded_runtime_settings(
     return requested.updated(**{name: getattr(current, name) for name in changes})
 
 
+def pending_setup_path(settings: Path) -> Path:
+    return settings.with_name(f"{settings.name}.pending.json")
+
+
 def load_app_settings(
     path: PathInput | None = None,
     *,
@@ -845,6 +849,11 @@ def load_app_settings(
         if path is None
         else Path(path).expanduser()
     )
+
+    if pending_setup_path(path).exists():
+        from vntts.setup_commit import recover_setup
+
+        recover_setup(path)
 
     def fallback() -> AppSettings:
         if on_fallback is not None:

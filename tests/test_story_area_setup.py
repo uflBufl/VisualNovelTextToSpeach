@@ -31,11 +31,23 @@ from vntts.profiles import (  # noqa: E402
 )
 from vntts.readiness_ui import ReadinessDialog  # noqa: E402
 from vntts.reading.areas import ReadingAreas  # noqa: E402
-from vntts.settings import AppSettings, load_app_settings  # noqa: E402
+from vntts.settings import (  # noqa: E402
+    AppSettings,
+    load_app_settings,
+    pending_setup_path,
+)
+from vntts.setup_commit import (  # noqa: E402
+    SetupCommit,
+    area_history_path,
+    game_content_history_path,
+)
 from vntts.versioned_json import (  # noqa: E402
     StaleDocumentError,
+    file_revision,
+    write_json_if_unchanged,
     write_versioned_json_if_unchanged,
 )
+from vntts.voice_library import VoiceBindingDraft, VoiceLibrary  # noqa: E402
 
 
 class SetupSettings(DurableSettingsMixin):
@@ -472,7 +484,8 @@ class StoryAreaSetupTest(unittest.TestCase):
 
     def test_region_write_failure_does_not_mark_setup_complete(self):
         with patch(
-            "vntts.durable_settings.save_story_region", side_effect=OSError("disk full")
+            "vntts.durable_settings.write_json_if_unchanged",
+            side_effect=OSError("disk full"),
         ):
             with self.assertRaisesRegex(OSError, "disk full"):
                 self.host._save_settings_candidate(
@@ -569,11 +582,12 @@ class StoryAreaSetupTest(unittest.TestCase):
 
     def test_story_writer_that_publishes_then_fails_is_rolled_back(self):
         def publish_then_fail(*args, **kwargs):
-            save_story_region(*args, **kwargs)
+            write_json_if_unchanged(*args, **kwargs)
             raise OSError("region durability failure")
 
         with patch(
-            "vntts.durable_settings.save_story_region", side_effect=publish_then_fail
+            "vntts.durable_settings.write_json_if_unchanged",
+            side_effect=publish_then_fail,
         ):
             with self.assertRaisesRegex(OSError, "region durability failure"):
                 self.host._save_settings_candidate(
@@ -731,6 +745,250 @@ class StoryAreaSetupTest(unittest.TestCase):
         self.host.profile_store.profiles = [profile]
         self.host.profile_store.save()
         return self.settings.updated(active_profile_id="fixture")
+
+    def test_interrupted_switch_recovers_both_histories_and_areas_before_loading_settings(
+        self,
+    ):
+        original = self.settings.updated(
+            voice_manifest="game.json", onboarding_completed=True
+        )
+        self.host._save_settings_candidate(
+            original, dialog_region=self.dialogue, story_region=self.story
+        )
+        path = self.host._settings_path
+        before = json.loads(self.region_file.read_text())
+        selected = original.updated(game_window_title="Other", voice_manifest=None)
+        with patch(
+            "vntts.durable_settings.write_versioned_json_if_unchanged",
+            side_effect=SystemExit,
+        ):
+            with self.assertRaises(SystemExit):
+                self.host._save_settings_candidate(selected)
+        self.assertTrue(area_history_path().exists())
+        self.assertTrue(game_content_history_path(path).exists())
+        self.assertNotEqual(json.loads(self.region_file.read_text()), before)
+        self.assertEqual(load_app_settings(path, environment={}), original)
+        self.assertEqual(json.loads(self.region_file.read_text()), before)
+        self.assertFalse(area_history_path().exists())
+        self.assertFalse(game_content_history_path(path).exists())
+        self.assertFalse(pending_setup_path(path).exists())
+
+    def test_interrupted_profile_and_voice_recover_even_after_settings_publication(
+        self,
+    ):
+        selected = self.saved_profile()
+        self.host._save_settings_candidate(selected)
+        path = self.host._settings_path
+        store = self.host.profile_store
+        original = store.get("fixture")
+        library = VoiceLibrary(self.root / "library")
+        library.select("Narrator", route="voice", source_id="preset:alba")
+        draft = VoiceBindingDraft()
+        library.select(
+            "Narrator", route="voice", source_id="preset:marius", rollback=draft
+        )
+        self.assertEqual(library.binding("Narrator").source_id, "preset:alba")
+        candidate = selected.updated(
+            voice_manifest="new.json", onboarding_completed=True
+        )
+        with patch.object(library, "_write", side_effect=SystemExit):
+            with self.assertRaises(SystemExit):
+                self.host._save_settings_candidate(
+                    candidate,
+                    dialog_region=self.dialogue,
+                    story_region=self.story,
+                    voice=(library, draft),
+                )
+        self.assertTrue(json.loads(path.read_text())["onboarding_completed"])
+        self.assertEqual(
+            VoiceLibrary(library.root).binding("Narrator").source_id, "preset:alba"
+        )
+        self.assertEqual(
+            GameProfileStore.load(store.path).get("fixture").voice_manifest, "new.json"
+        )
+        GameProfileStore.load(store.path).rename("fixture", "Other title")
+        VoiceLibrary(library.root).select("Other", route="narrator")
+        with (
+            patch("vntts.profiles.get_config_directory", return_value=self.root),
+            patch(
+                "vntts.voices.application_voice_library",
+                return_value=VoiceLibrary(library.root),
+            ),
+        ):
+            self.assertEqual(load_app_settings(path, environment={}), selected)
+        restarted = GameProfileStore.load(store.path).get("fixture")
+        self.assertEqual(restarted.name, "Other title")
+        self.assertEqual(restarted.story_region, original.story_region)
+        self.assertEqual(restarted.voice_manifest, original.voice_manifest)
+        self.assertEqual(library.binding("Narrator").source_id, "preset:alba")
+        self.assertEqual(library.binding("Other").route, "narrator")
+        self.assertFalse(pending_setup_path(path).exists())
+
+    def test_interrupted_recovery_retries_without_touching_a_different_capture_file(
+        self,
+    ):
+        path = self.host._settings_path
+        self.host._save_settings_candidate(self.settings, dialog_region=self.dialogue)
+        with patch.object(SetupCommit, "finish", side_effect=SystemExit):
+            with self.assertRaises(SystemExit):
+                self.host._save_settings_candidate(
+                    self.settings.updated(onboarding_completed=True),
+                    dialog_region=self.dialogue,
+                    story_region=self.story,
+                )
+        other = self.root / "other.json"
+        other.write_bytes(self.region_file.read_bytes())
+        with patch.dict(os.environ, {"VNTTS_DIALOG_REGION_FILE": str(other)}):
+            with self.assertRaisesRegex(ValueError, "pending setup target"):
+                load_app_settings(path, environment={})
+        self.assertEqual(other.read_bytes(), self.region_file.read_bytes())
+        with patch.object(SetupCommit, "finish", side_effect=SystemExit):
+            with self.assertRaises(SystemExit):
+                load_app_settings(path, environment={})
+        self.assertTrue(pending_setup_path(path).exists())
+        self.assertEqual(load_app_settings(path, environment={}), self.settings)
+        self.assertNotIn("story_region", json.loads(self.region_file.read_text()))
+        self.assertIn("story_region", json.loads(other.read_text()))
+        self.assertFalse(pending_setup_path(path).exists())
+
+    def test_published_voice_finishes_commit_after_interruption(self):
+        library = VoiceLibrary(self.root / "library")
+        library.select("Narrator", route="voice", source_id="preset:alba")
+        draft = VoiceBindingDraft()
+        library.clear("Narrator", rollback=draft)
+        self.assertIsNotNone(library.binding("Narrator"))
+        candidate = self.settings.updated(tts_speaker="marius")
+        with patch.object(SetupCommit, "finish", side_effect=SystemExit):
+            with self.assertRaises(SystemExit):
+                self.host._save_settings_candidate(candidate, voice=(library, draft))
+        VoiceLibrary(library.root).select("Other", route="narrator")
+        with patch(
+            "vntts.voices.application_voice_library",
+            return_value=VoiceLibrary(library.root),
+        ):
+            saved = load_app_settings(self.host._settings_path, environment={})
+        self.assertEqual(saved, candidate)
+        self.assertIsNone(library.binding("Narrator"))
+        self.assertIsNotNone(library.binding("Other"))
+        self.assertFalse(pending_setup_path(self.host._settings_path).exists())
+
+    def test_interrupted_migration_restores_original_documents_and_meaning(self):
+        selected = self.saved_profile()
+        path = self.host._settings_path
+        profile_path = self.host.profile_store.path
+        legacy = json.loads(profile_path.read_text())
+        legacy["schema_version"] = 12
+        legacy["profiles"][0]["live_sequence_mode"] = "audio-auto"
+        profile_path.write_text(json.dumps(legacy))
+        self.host.profile_store = GameProfileStore.load(profile_path)
+        self.assertEqual(
+            self.host.profile_store.get("fixture").live_sequence_mode, "off"
+        )
+        settings_doc = {
+            "schema_version": 1,
+            "retired_option": "keep",
+            "active_profile_id": "fixture",
+        }
+        path.write_text(json.dumps(settings_doc))
+        self.host._settings_revision = file_revision(path)
+        with patch.object(SetupCommit, "finish", side_effect=SystemExit):
+            with self.assertRaises(SystemExit):
+                self.host._save_settings_candidate(selected.updated(ocr_language="fra"))
+        self.assertEqual(
+            json.loads(profile_path.read_text())["schema_version"],
+            profiles_schema_version,
+        )
+        with patch("vntts.profiles.get_config_directory", return_value=self.root):
+            load_app_settings(path, environment={})
+        self.assertEqual(json.loads(path.read_text()), settings_doc)
+        self.assertEqual(json.loads(profile_path.read_text()), legacy)
+        self.assertEqual(
+            GameProfileStore.load(profile_path).get("fixture").live_sequence_mode, "off"
+        )
+
+    def test_failed_recalibration_preserves_obsolete_scene_and_unknown_fields(self):
+        legacy = {
+            **self.dialogue.to_json(),
+            "coordinate_space": "obsolete",
+            "extra": "keep",
+            "story_region": self.story.to_json(),
+            "story_binding": {"capture_mode": "screen"},
+        }
+        self.region_file.write_text(json.dumps(legacy))
+        with patch(
+            "vntts.durable_settings.write_versioned_json_if_unchanged",
+            side_effect=SystemExit,
+        ):
+            with self.assertRaises(SystemExit):
+                self.host._save_settings_candidate(
+                    self.settings, dialog_region=self.dialogue
+                )
+        self.assertNotIn("story_region", json.loads(self.region_file.read_text()))
+        load_app_settings(self.host._settings_path, environment={})
+        self.assertEqual(json.loads(self.region_file.read_text()), legacy)
+
+    def test_peer_capture_edit_before_publication_survives(self):
+        def replace_then_save(*args, **kwargs):
+            save_dialog_region(self.story, self.region_file)
+            return write_json_if_unchanged(*args, **kwargs)
+
+        with patch(
+            "vntts.durable_settings.write_json_if_unchanged",
+            side_effect=replace_then_save,
+        ):
+            with self.assertRaises(StaleDocumentError):
+                self.host._save_settings_candidate(
+                    self.settings, dialog_region=self.dialogue, story_region=self.story
+                )
+        document = json.loads(self.region_file.read_text())
+        self.assertEqual(DialogRegion.from_mapping(document), self.story)
+        self.assertNotIn("story_region", document)
+        self.assertFalse(self.host._settings_path.exists())
+
+    def test_delayed_voice_draft_cannot_overwrite_a_newer_selection(self):
+        library = VoiceLibrary(self.root / "library")
+        draft = VoiceBindingDraft()
+        library.select(
+            "Narrator", route="voice", source_id="preset:marius", rollback=draft
+        )
+        library.select("Narrator", route="voice", source_id="preset:alba")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.host._save_settings_candidate(self.settings, voice=(library, draft))
+        self.assertEqual(library.binding("Narrator").source_id, "preset:alba")
+        self.assertFalse(self.host._settings_path.exists())
+
+    def test_automatic_draft_from_empty_role_rejects_a_concurrent_assignment(self):
+        library = VoiceLibrary(self.root / "library")
+        draft = VoiceBindingDraft()
+        library.clear("Narrator", rollback=draft)
+        library.select("Narrator", route="voice", source_id="preset:alba")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.host._save_settings_candidate(self.settings, voice=(library, draft))
+        self.assertEqual(library.binding("Narrator").source_id, "preset:alba")
+        self.assertFalse(self.host._settings_path.exists())
+
+    def test_voice_publication_error_after_replace_keeps_the_complete_choice(self):
+        library = VoiceLibrary(self.root / "library")
+        draft = VoiceBindingDraft()
+        library.select(
+            "Narrator", route="voice", source_id="preset:marius", rollback=draft
+        )
+        publish = library._write
+
+        def publish_then_fail(document):
+            publish(document)
+            raise OSError("failure after publication")
+
+        candidate = self.settings.updated(tts_speaker="marius")
+        with patch.object(library, "_write", side_effect=publish_then_fail):
+            self.host._save_settings_candidate(candidate, voice=(library, draft))
+        self.assertEqual(
+            load_app_settings(self.host._settings_path, environment={}), candidate
+        )
+        self.assertEqual(
+            VoiceLibrary(library.root).binding("Narrator").source_id, "preset:marius"
+        )
+        self.assertFalse(pending_setup_path(self.host._settings_path).exists())
 
     def test_failed_switch_restores_outgoing_scene_choice_and_bounds(self):
         selected = self.saved_profile()

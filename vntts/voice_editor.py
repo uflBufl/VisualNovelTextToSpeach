@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QDialog
 
 from vntts.application_lifecycle import QuitPhase
 from vntts.settings import AppSettings, AppSettingsChanges, user_preferences
+from vntts.voice_library import VoiceBindingDraft
 
 if TYPE_CHECKING:
     from vntts.app import TrayApplication
@@ -100,6 +101,7 @@ class VoiceEditorController:
             resume_live=resume_live,
             speaker=speaker,
         )
+        dialog.voice_draft = VoiceBindingDraft()
         dialog.finished.connect(partial(self.finish, session))
         return session
 
@@ -235,23 +237,6 @@ class VoiceEditorController:
         tray.dashboard.set_voice_save_error(message)
         tray.dashboard.show_voices()
 
-    def _rollback(self, dialog: GameNarratorDialog, reason: str | None = None) -> None:
-        # The dialog writes the binding before emitting Accepted. Revert only
-        # that write if the enclosing settings transaction cannot commit.
-        try:
-            dialog.restore_initial_voice_bindings()
-        except (OSError, ValueError) as error:
-            message = f"Could not restore the previous voice. {error}"
-            if reason:
-                message = f"{reason}\n{message}"
-            if self.tray.lifecycle.closing:
-                self.tray.support_log.add("error", message)
-            else:
-                self._show_error(message)
-        else:
-            if reason:
-                self._show_error(f"{reason}\nThe previous voice was restored.")
-
     def _save(self, session: VoiceEditorSession) -> bool:
         tray = self.tray
         dialog = session.dialog
@@ -260,15 +245,18 @@ class VoiceEditorController:
             return False
         candidate = session.preferences(tray.settings, dialog.result_settings)
         try:
-            tray._save_settings_candidate(candidate)
-        except OSError as error:
-            self._rollback(dialog, f"Unable to save voices. {error}")
+            if dialog.voice_draft:
+                tray._save_settings_candidate(
+                    candidate, voice=(dialog.voice_library, dialog.voice_draft)
+                )
+            else:
+                tray._save_settings_candidate(candidate)
+        except (OSError, ValueError) as error:
+            self._show_error(f"Unable to save voices. {error}")
             return False
         tray.settings = candidate
         tray.dashboard.set_configuration(candidate)
         tray.dashboard.set_voice_save_error("")
-        if not tray._sync_active_profile(report_error=self._show_error):
-            session.return_to_stories = False
         session.apply_to_stories(candidate, tray.pregeneration_dialog)
         return True
 
@@ -289,8 +277,6 @@ class VoiceEditorController:
         accepted = result == QDialog.DialogCode.Accepted
         if tray.lifecycle.closing or discard:
             self._reopen = None
-            if accepted:
-                self._rollback(session.dialog)
             tray.speaker_mapping.finish(
                 session.speaker, resolved=False, resume_live=False
             )

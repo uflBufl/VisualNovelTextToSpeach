@@ -3671,18 +3671,11 @@ class TrayApplicationTest(unittest.TestCase):
                 tray.pregeneration_dialog = preparation
                 dialog = QDialog()
                 dialog.result_settings = settings.updated(tts_speaker="marius")
-                dialog.restore_initial_voice_bindings = Mock()
                 session = tray.voice_editor.attach(dialog, initial=settings)
                 session.return_to_stories = return_to_stories
                 tray.dashboard.embed_narrator(dialog)
                 tray.dashboard.sections.setCurrentIndex(current_section)
                 tray.dashboard.show()
-
-                def sync_profile(*, report_error):
-                    if outcome == "profile-error":
-                        report_error("Profile save failed")
-                        return False
-                    return True
 
                 with (
                     patch.object(
@@ -3692,11 +3685,10 @@ class TrayApplicationTest(unittest.TestCase):
                         tray,
                         "_save_settings_candidate",
                         side_effect=(
-                            OSError("disk full") if outcome == "save-error" else None
+                            OSError("disk full")
+                            if outcome in {"save-error", "profile-error"}
+                            else None
                         ),
-                    ),
-                    patch.object(
-                        tray, "_sync_active_profile", side_effect=sync_profile
                     ),
                     patch.object(tray, "_reload_game_narrator"),
                     patch.object(
@@ -3717,7 +3709,7 @@ class TrayApplicationTest(unittest.TestCase):
                     else:
                         load_characters.assert_not_called()
                 preparation.set_voice_editor_open.assert_called_once_with(False)
-                if outcome in {"saved", "profile-error"}:
+                if outcome == "saved":
                     self.assertLess(
                         preparation.method_calls.index(
                             call.apply_narrator_settings(
@@ -3764,7 +3756,6 @@ class TrayApplicationTest(unittest.TestCase):
                 tray.dashboard.embed_narrator(dialog)
                 with (
                     patch.object(tray, "_save_settings_candidate"),
-                    patch.object(tray, "_sync_active_profile", return_value=True),
                     patch.object(tray, "_reload_game_narrator"),
                 ):
                     self.finish_voice_editor(tray, result)
@@ -3779,35 +3770,35 @@ class TrayApplicationTest(unittest.TestCase):
                 tray.pregeneration_dialog = None
                 tray.shutdown()
 
-    def test_narrator_save_retains_profile_failure_after_runtime_apply(self):
-        original = AppSettings(active_profile_id="game")
-        candidate = original.updated(tts_speaker="marius")
+    def test_profile_save_failure_keeps_voice_and_runtime_unchanged(self):
+        root = Path(os.environ["VNTTS_SETTINGS_FILE"]).parent
+        store = GameProfileStore(root / "profiles.json")
+        profile = store.create("Game", AppSettings())
+        original = profile.apply(AppSettings())
+        candidate = original.updated(voice_manifest="new-voices.json")
         controller = Mock(is_ready=False, is_live_running=False)
         tray = TrayApplication(
             self.application,
             original,
+            profile_store=store,
             controller_factory=Mock(return_value=controller),
         )
-        tray.voice_editor.attach(Mock(result_settings=candidate), initial=tray.settings)
+        library = VoiceLibrary(root / "library")
+        dialog = Mock(result_settings=candidate, voice_library=library)
+        tray.voice_editor.attach(dialog, initial=tray.settings)
+        library.select("Selone", route="narrator", rollback=dialog.voice_draft)
         tray.set_status("Existing reading status")
         with (
             patch.object(tray.dashboard, "remove_narrator"),
-            patch("vntts.app.TrayApplication._save_settings_candidate"),
-            patch.object(tray.profile_store, "get", return_value=Mock()),
             patch.object(
-                tray.profile_store,
-                "update_from_settings",
-                side_effect=OSError("disk full"),
+                store, "update_from_settings", side_effect=OSError("disk full")
             ),
         ):
             self.finish_voice_editor(tray, QDialog.DialogCode.Accepted)
-            self.wait_until(lambda: not tray.lifecycle.busy)
-        self.assertEqual(tray.settings, candidate)
-        controller.apply_settings.assert_called_once_with(candidate, cancellation=ANY)
-        self.assertIn(
-            "active profile could not be updated: disk full",
-            tray.dashboard.voice_save_error.text(),
-        )
+        self.assertEqual(tray.settings, original)
+        self.assertIsNone(library.binding("Selone"))
+        controller.apply_settings.assert_not_called()
+        self.assertIn("disk full", tray.dashboard.voice_save_error.text())
         self.assertEqual(tray.status_action.toolTip(), "Existing reading status")
         self.assertFalse(tray.dashboard.voice_save_error.isHidden())
 
@@ -3815,7 +3806,6 @@ class TrayApplicationTest(unittest.TestCase):
         with (
             patch.object(tray.dashboard, "remove_narrator"),
             patch.object(tray, "_save_settings_candidate"),
-            patch.object(tray, "_sync_active_profile", return_value=True),
         ):
             self.finish_voice_editor(tray, QDialog.DialogCode.Accepted)
             self.wait_until(lambda: not tray.lifecycle.busy)
@@ -5727,7 +5717,6 @@ class TrayApplicationTest(unittest.TestCase):
                 play = Mock()
                 with (
                     patch.object(tray, "_save_settings_candidate") as save,
-                    patch.object(tray, "_sync_active_profile", return_value=True),
                 ):
                     dialog.voice_panel.before_playback(play)
                     dialog._closing = True
@@ -5754,7 +5743,6 @@ class TrayApplicationTest(unittest.TestCase):
         play = Mock()
         with (
             patch.object(tray, "_save_settings_candidate") as save,
-            patch.object(tray, "_sync_active_profile", return_value=True),
             patch.object(tray, "_reload_game_narrator") as reload_narrator,
         ):
             dialog.voice_panel.before_playback(play)
@@ -5775,11 +5763,9 @@ class TrayApplicationTest(unittest.TestCase):
         tray, controller, dialog, pool = self.open_voice_editor_for_playback()
         self.addCleanup(tray.shutdown)
         library = VoiceLibrary(tray._settings_path.parent / "library")
-        rollback = library.binding_rollback()
-        library.select("Selone", route="narrator", rollback=rollback)
-        dialog.restore_initial_voice_bindings.side_effect = lambda: (
-            library.rollback_bindings(rollback)
-        )
+        dialog.voice_library = library
+        library.select("Selone", route="narrator", rollback=dialog.voice_draft)
+        self.assertIsNone(library.binding("Selone"))
         play = Mock()
         with (
             patch.object(tray, "_save_settings_candidate") as save,
@@ -6015,7 +6001,6 @@ class TrayApplicationTest(unittest.TestCase):
             patch.object(tray_application.dashboard, "embed_narrator"),
             patch.object(tray_application.dashboard, "remove_narrator"),
             patch.object(tray_application, "_save_settings_candidate"),
-            patch.object(tray_application, "_sync_active_profile", return_value=True),
             patch.object(
                 tray_application,
                 "_reload_game_narrator",
@@ -6076,7 +6061,6 @@ class TrayApplicationTest(unittest.TestCase):
                 with (
                     patch.object(tray.dashboard, "remove_narrator"),
                     patch.object(tray, "_save_settings_candidate"),
-                    patch.object(tray, "_sync_active_profile", return_value=True),
                 ):
                     self.finish_voice_editor(tray, QDialog.DialogCode.Accepted)
                 self.assertTrue(tray.configuration_runner.active)
@@ -6121,7 +6105,6 @@ class TrayApplicationTest(unittest.TestCase):
                 with (
                     patch.object(tray.dashboard, "remove_narrator"),
                     patch.object(tray, "_save_settings_candidate"),
-                    patch.object(tray, "_sync_active_profile", return_value=True),
                 ):
                     self.finish_voice_editor(tray, result)
                     controller.emergency_stop.assert_called_once_with()
@@ -6169,7 +6152,6 @@ class TrayApplicationTest(unittest.TestCase):
                 with (
                     patch.object(tray.dashboard, "remove_narrator"),
                     patch.object(tray, "_save_settings_candidate"),
-                    patch.object(tray, "_sync_active_profile", return_value=True),
                     patch.object(tray, "show_error"),
                     patch.object(tray.live_stop_runner, "start"),
                 ):
@@ -6305,7 +6287,6 @@ class TrayApplicationTest(unittest.TestCase):
                     patch.object(tray.dashboard, "embed_narrator"),
                     patch.object(tray.dashboard, "remove_narrator"),
                     patch.object(tray, "_save_settings_candidate"),
-                    patch.object(tray, "_sync_active_profile", return_value=True),
                     patch.object(
                         tray,
                         "_reload_game_narrator",
@@ -6380,7 +6361,6 @@ class TrayApplicationTest(unittest.TestCase):
             patch.object(tray_application.dashboard, "embed_narrator"),
             patch.object(tray_application.dashboard, "remove_narrator"),
             patch.object(tray_application, "_save_settings_candidate"),
-            patch.object(tray_application, "_sync_active_profile", return_value=True),
             patch.object(
                 tray_application,
                 "_reload_game_narrator",
@@ -8239,7 +8219,6 @@ class TrayApplicationTest(unittest.TestCase):
                         "_save_settings_candidate",
                         return_value=Path("settings.json"),
                     ),
-                    patch.object(tray, "_sync_active_profile", return_value=True),
                 ):
                     tray.open_settings()
                     self.application.processEvents()
@@ -9316,7 +9295,6 @@ class TrayApplicationTest(unittest.TestCase):
                     patch.object(tray, "show_error") as error,
                 ):
                     tray.open_settings()
-                dialog.restore_initial_voice_bindings.assert_not_called()
                 message = error.call_args.args[0]
                 self.assertIn(
                     {
@@ -13150,7 +13128,7 @@ class TrayApplicationTest(unittest.TestCase):
             AppSettings(active_profile_id="removed"),
             controller_factory=Mock(return_value=Mock()),
         )
-        with patch("vntts.durable_settings.save_dialog_region") as global_save:
+        with patch("vntts.durable_settings.write_json_if_unchanged") as global_save:
             with self.assertRaisesRegex(ValueError, "profile changed"):
                 tray.reading_calibration._save_runtime(
                     ReadingAreas(DialogRegion(0, 0, 1, 1), None, False),
@@ -13971,7 +13949,7 @@ class TrayApplicationTest(unittest.TestCase):
                     "vntts.app.TrayApplication._save_settings_candidate",
                     return_value=Path("settings.json"),
                 ),
-                patch("vntts.durable_settings.save_dialog_region") as save_region,
+                patch("vntts.durable_settings.write_json_if_unchanged") as save_region,
             ):
                 tray_application.open_profiles()
                 self.wait_until(
@@ -15027,7 +15005,6 @@ class TrayApplicationTest(unittest.TestCase):
                     "vntts.app.TrayApplication._save_settings_candidate",
                     return_value=Path("settings.json"),
                 ),
-                patch("vntts.durable_settings.save_dialog_region"),
             ):
                 tray_application.open_profiles()
                 self.assertTrue(started.wait(1))
@@ -15134,39 +15111,32 @@ class TrayApplicationTest(unittest.TestCase):
                     self.assertEqual(controller.start.called, restart)
                     tray.shutdown()
 
-    def test_settings_save_keeps_profile_sync_failure_after_apply(self):
-        original = AppSettings(active_profile_id="game")
+    def test_settings_profile_failure_prevents_runtime_apply(self):
+        root = Path(os.environ["VNTTS_SETTINGS_FILE"]).parent
+        store = GameProfileStore(root / "profiles.json")
+        profile = store.create("Game", AppSettings())
+        original = profile.apply(AppSettings())
         controller = Mock(settings=original, is_ready=False, is_live_running=False)
         tray = TrayApplication(
             self.application,
             original,
+            profile_store=store,
             controller_factory=Mock(return_value=controller),
         )
-        pool = ManualThreadPool()
-        tray.configuration_runner.thread_pool = pool
         dialog = Mock()
         dialog.exec.return_value = QDialog.DialogCode.Accepted
-        dialog.settings.return_value = original.updated(output_volume_percent=45)
+        dialog.settings.return_value = original.updated(ocr_language="fr")
         with (
             patch.object(tray, "_create_settings_dialog", return_value=dialog),
             patch.object(
-                tray, "_save_settings_candidate", return_value=Path("settings.json")
-            ),
-            patch.object(tray.profile_store, "get", return_value=Mock()),
-            patch.object(
-                tray.profile_store,
-                "update_from_settings",
-                side_effect=OSError("profile disk full"),
+                store, "update_from_settings", side_effect=OSError("profile disk full")
             ),
         ):
             tray.open_settings()
-            self.assertIn("profile disk full", tray.dashboard.status.text())
-            pool.run_next()
-            self.application.processEvents()
-        self.assertIn(
-            "active profile could not be updated", tray.dashboard.status.text()
-        )
-        self.assertIn("profile disk full", tray.status_action.toolTip())
+        self.assertIn("profile disk full", tray.dashboard.status.text())
+        self.assertEqual(tray.settings, original)
+        self.assertFalse(tray._settings_path.exists())
+        controller.apply_settings.assert_not_called()
         tray.shutdown()
 
     def test_quiet_settings_save_reports_runtime_apply_and_reload_failures(self):
@@ -15350,7 +15320,6 @@ class TrayApplicationTest(unittest.TestCase):
                     "vntts.app.TrayApplication._save_settings_candidate",
                     return_value=Path("settings.json"),
                 ),
-                patch("vntts.durable_settings.save_dialog_region"),
             ):
                 tray_application.open_profiles()
                 self.assertTrue(entered.wait(1))
@@ -15400,7 +15369,6 @@ class TrayApplicationTest(unittest.TestCase):
                     "vntts.app.TrayApplication._save_settings_candidate",
                     return_value=Path("settings.json"),
                 ),
-                patch("vntts.durable_settings.save_dialog_region"),
             ):
                 tray_application.open_profiles()
                 self.assertTrue(entered.wait(1))
@@ -15753,7 +15721,6 @@ class TrayApplicationTest(unittest.TestCase):
                     profile_store=store,
                 )
                 tray._save_compact_preference(True)
-                tray._sync_active_profile()
                 self.assertEqual(store.get(profile.id).game_window_title, "Saved game")
                 tray.shutdown()
 

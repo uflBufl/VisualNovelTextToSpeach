@@ -170,6 +170,7 @@ from vntts.settings import (
     get_settings_path,
     is_live_sequence_audio_mode,
     load_app_settings,
+    pending_setup_path,
     user_preferences,
 )
 from vntts.settings_ui.dialog import SettingsDialog
@@ -343,6 +344,13 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self._settings_revision = revision
             self._last_saved_settings = saved_settings
 
+        if (
+            profile_store is not None
+            and pending_setup_path(self._settings_path).exists()
+        ):
+            from vntts.setup_commit import recover_setup
+
+            recover_setup(self._settings_path, profile_store)
         if settings is None:
             self.settings = load_app_settings(
                 self._settings_path,
@@ -931,22 +939,12 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.dashboard.set_recognition(None)
         self.dashboard.set_configuration(self._runtime_settings())
         self._update_auto_advance_action()
-        profile_synced = self._sync_active_profile()
         self._start_configuration_apply(
             self.settings,
             progress_status="Applying the selected capture source...",
-            success_status=(
-                (
-                    "Game window selected."
-                    if window is not None
-                    else "Screen region selected."
-                )
-                + (
-                    " The active profile could not be updated."
-                    if not profile_synced
-                    else ""
-                )
-            ),
+            success_status="Game window selected."
+            if window is not None
+            else "Screen region selected.",
         )
         if retry_settings is not None:
             self.reading_startup.retry_settings = retry_settings
@@ -1779,7 +1777,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return
         self.settings = candidate
         self.dashboard.set_configuration(self._runtime_settings())
-        self._sync_active_profile()
         self._start_configuration_apply(
             candidate, progress_status=None, success_status=None
         )
@@ -2912,6 +2909,15 @@ def _move_data_at_startup() -> None:
 def _run_desktop(
     application: QApplication, arguments: argparse.Namespace, *, started_at: float
 ) -> int:
+    settings_path = get_settings_path()
+    if pending_setup_path(settings_path).exists():
+        from vntts.setup_commit import recover_setup
+
+        try:
+            recover_setup(settings_path)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(None, "Could not recover the last setup", str(error))
+            return 1
     _move_data_at_startup()
     if not data_folder_available():
         QMessageBox.warning(

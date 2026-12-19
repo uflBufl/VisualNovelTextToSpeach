@@ -3634,7 +3634,9 @@ class GameNarratorTest(unittest.TestCase):
         self.assertEqual(len(dialog._preset_choices), 0)
         self.assertEqual(self.backend.requests, [])
 
-    def test_editor_rollback_preserves_previous_accepted_editor_save(self):
+    def test_editor_draft_preserves_previous_accepted_editor_save(self):
+        from vntts.voice_library import VoiceBindingDraft
+
         self.library.select("Aderyn", route="voice", source_id="preset:marius")
         self.library.select("Narrator", route="voice", source_id="preset:alba")
         first = self.editor()
@@ -3644,10 +3646,11 @@ class GameNarratorTest(unittest.TestCase):
         accepted_binding = self.library.binding("Aderyn")
         self.new_service()
         second = self.editor()
+        second.voice_draft = VoiceBindingDraft()
         self.select(second, "donor", source="character:centurion")
         self.listen(second, original=True)
         self.save(second)
-        second.restore_initial_voice_bindings()
+        self.assertTrue(second.voice_draft)
         self.assertEqual(self.library.binding("Aderyn"), accepted_binding)
         self.assertEqual(self.library.binding("Narrator").source_id, "preset:alba")
 

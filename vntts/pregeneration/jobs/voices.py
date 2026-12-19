@@ -741,7 +741,7 @@ class VoicePlan:
 
 
 class VoiceDecisionStore:
-    """Reuse explicit player choices only under identical evidence and controls."""
+    """Save explicit player choices in the library or standalone catalog."""
 
     def __init__(
         self,
@@ -770,6 +770,7 @@ class VoiceDecisionStore:
             )
 
     def choice_for(self, group_id: str, decision_context_sha256: str) -> str | None:
+        """Read a standalone choice under identical evidence and controls."""
         self._check_catalog()
         return _voice_catalog_call(
             self.catalog.decision, _decision_key(group_id, decision_context_sha256)
@@ -785,48 +786,27 @@ class VoiceDecisionStore:
             raise PregenerationVoiceError("At least one voice choice is required")
         decided_at = self.clock().astimezone(timezone.utc).isoformat()
         validated_selections = _validated_decision_selections(selections)
-        library_selections = self._library_selections(validated_selections, decided_at)
-        lock_path = self.path.with_name(f"{self.path.name}.lock")
-        with exclusive_advisory_lock(lock_path, blocking=True):
-            self._check_catalog()
-            decisions: dict[str, JsonObject] = {}
-            for group, source_id in validated_selections:
-                decisions[
-                    _decision_key(group.group_id, group.decision_context_sha256)
-                ] = {
+        library = self.voice_library
+        if library is not None:
+            library.select_many(
+                _voice_library_selection(group, source_id, decided_at)
+                for group, source_id in validated_selections
+            )
+        else:
+            decisions: dict[str, JsonObject] = {
+                _decision_key(group.group_id, group.decision_context_sha256): {
                     "group_id": group.group_id,
                     "decision_context_sha256": group.decision_context_sha256,
                     "source_id": source_id,
                     "decided_at": decided_at,
                 }
-            rollback = (
-                self.voice_library.binding_rollback()
-                if self.voice_library is not None
-                else None
-            )
-            if self.voice_library is not None:
-                self.voice_library.select_many(library_selections, rollback=rollback)
-            try:
+                for group, source_id in validated_selections
+            }
+            lock_path = self.path.with_name(f"{self.path.name}.lock")
+            with exclusive_advisory_lock(lock_path, blocking=True):
+                self._check_catalog()
                 _voice_catalog_call(self.catalog.save_decisions, decisions)
-            except Exception as error:
-                if self.voice_library is not None and rollback is not None:
-                    _rollback_voice_bindings(
-                        self.voice_library, rollback, primary_error=error
-                    )
-                raise
         _record_plan_phase("save-decision", started, cpu_started)
-
-    def _library_selections(
-        self,
-        selections: Sequence[tuple[VoiceGroup, str]],
-        decided_at: str,
-    ) -> list[VoiceSelection]:
-        if self.voice_library is None:
-            return []
-        return [
-            _voice_library_selection(group, source_id, decided_at)
-            for group, source_id in selections
-        ]
 
 
 def _validated_decision_selections(
@@ -1088,6 +1068,8 @@ class VoicePlanStore:
     ) -> None:
         self.job_store = job_store
         self.decisions = decisions
+        if voice_library is None and decisions is not None:
+            voice_library = decisions.voice_library
         self.voice_library: VoiceLibrary | None = voice_library
         self._source_catalog: _SourceCatalog | None = None
         self._resolved_groups: dict[str, tuple[_GroupInputs, VoiceGroup]] = {}

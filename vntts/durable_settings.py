@@ -1,21 +1,20 @@
 """Failure-atomic settings mutations shared by the desktop application shell."""
 
-from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass
+from collections.abc import Callable
+from dataclasses import asdict
 from pathlib import Path
 from threading import Lock
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING
 
-from vntts.authoring.advisory_lock import exclusive_advisory_lock
 from vntts.ocr.regions import (
     CAPTURE_COORDINATE_SPACE,
     DialogRegion,
     default_dialog_region,
+    dialogue_document,
     get_dialog_region_file,
-    save_dialog_region,
-    save_story_region,
+    set_story_area,
 )
-from vntts.profiles import GameProfileStore, profiles_schema_version
+from vntts.profiles import GameProfileStore
 from vntts.reading.areas import CaptureAreaEdits, ReadingAreas
 from vntts.reading.auto_advance_policy import auto_advance_control_state
 from vntts.settings import (
@@ -26,46 +25,23 @@ from vntts.settings import (
     settings_schema_version,
     user_preferences,
 )
+from vntts.setup_commit import (
+    SetupCommit,
+    area_history_path,
+    capture_snapshot,
+    game_content_history_path,
+)
 from vntts.versioned_json import (
     StaleDocumentError,
-    file_revision,
-    read_versioned_json_snapshot,
     write_json_if_unchanged,
     write_versioned_json_if_unchanged,
 )
+from vntts.voice_library import VoiceBindingDraft, VoiceLibrary
 
 if TYPE_CHECKING:
     from vntts.application_lifecycle import ApplicationLifecycle
     from vntts.configuration_apply import _Controller
     from vntts.support import RuntimeSupportLog
-
-
-_MISSING = object()
-_WriteResult = TypeVar("_WriteResult")
-
-
-def _capture_snapshot(
-    path: Path, *, profile_id: str | None = None
-) -> tuple[dict[str, object], bytes | None]:
-    try:
-        return read_versioned_json_snapshot(
-            path,
-            schema_version=profiles_schema_version
-            if profile_id is not None
-            else settings_schema_version,
-            document_name="Game profiles"
-            if profile_id is not None
-            else "Setup configuration",
-            allow_older=True,
-            allow_unversioned=True,
-        )
-    except FileNotFoundError:
-        return {}, None
-
-
-def _area_history_path() -> Path:
-    path = get_dialog_region_file()
-    return path.with_name(f"{path.stem}.targets.json")
 
 
 def _target_key(mode: str, title: str | None) -> str:
@@ -78,15 +54,11 @@ def _target_key(mode: str, title: str | None) -> str:
 _empty_game_content = AppSettings().game_content()
 
 
-def _game_content_history_path(settings_path: Path) -> Path:
-    return settings_path.with_name(f"{settings_path.stem}.game-content.json")
-
-
 def remembered_game_content(
     settings_path: Path, current: AppSettings
 ) -> Callable[[str, str | None], dict[str, str | None]]:
     try:
-        history, _ = _capture_snapshot(_game_content_history_path(settings_path))
+        history, _ = capture_snapshot(game_content_history_path(settings_path))
     except OSError, ValueError:
         history = {}
     current_key = _target_key(current.capture_mode, current.game_window_title)
@@ -113,7 +85,7 @@ def remembered_capture_areas(
     story: DialogRegion | None,
 ) -> Callable[[str, str], tuple[DialogRegion | None, DialogRegion | None]]:
     try:
-        history, _ = _capture_snapshot(_area_history_path())
+        history, _ = capture_snapshot(area_history_path())
     except OSError, ValueError:
         history = {}
     current_key = _target_key(current.capture_mode, current.game_window_title)
@@ -137,104 +109,22 @@ def remembered_capture_areas(
     return lookup
 
 
-def _capture_fields(
-    document: dict[str, object], profile_id: str | None
-) -> dict[str, object]:
-    if profile_id is None:
-        return document
-    profiles = document.get("profiles", [])
-    if isinstance(profiles, list):
-        for profile in profiles:
-            if isinstance(profile, dict) and profile.get("id") == profile_id:
-                return profile
-    return {}
-
-
-@dataclass
-class _CaptureRollback:
-    path: Path
-    profile_id: str | None
-    before: dict[str, object]
-    expected: dict[str, object]
-    missing_before: bool = False
-
-    def restore(self) -> None:
-        document, revision = _capture_snapshot(self.path, profile_id=self.profile_id)
-        current = _capture_fields(document, self.profile_id)
-        if any(
-            current.get(key, _MISSING) != value for key, value in self.expected.items()
-        ):
-            return
-        for key in self.expected:
-            previous = self.before.get(key, _MISSING)
-            if previous is _MISSING:
-                current.pop(key, None)
-            else:
-                current[key] = previous
-        if not document and self.missing_before:
-            lock_path = self.path.with_name(f"{self.path.name}.lock")
-            with exclusive_advisory_lock(lock_path, blocking=True):
-                if file_revision(self.path) != revision:
-                    raise StaleDocumentError(
-                        "Setup configuration changed during rollback"
-                    )
-                self.path.unlink(missing_ok=True)
-            return
-        write_json_if_unchanged(
-            self.path, document, revision=revision, document_name="Setup configuration"
-        )
-
-
-def _capture_write(
-    path: Path,
-    profile_id: str | None,
-    expected: Mapping[str, object],
-    write: Callable[[], _WriteResult],
-    rollback: list[_CaptureRollback] | None,
-    *,
-    snapshot: tuple[dict[str, object], bytes | None] | None = None,
-) -> _WriteResult:
-    if rollback is None:
-        return write()
-    before, revision = snapshot or _capture_snapshot(path, profile_id=profile_id)
-    previous = _capture_fields(before, profile_id).copy()
-    changed = {
-        key: value
-        for key, value in expected.items()
-        if previous.get(key, _MISSING) != value
-    }
-    token = (
-        _CaptureRollback(path, profile_id, previous, changed, revision is None)
-        if changed
-        else None
-    )
-    if token is not None:
-        rollback.append(token)
-    try:
-        return write()
-    except StaleDocumentError as error:
-        if token is not None and not error.publication_started:
-            rollback.remove(token)
-        raise
-
-
 def _replace_capture_document(
     path: Path,
     snapshot: tuple[dict[str, object], bytes | None],
     updated: dict[str, object],
-    rollback: list[_CaptureRollback],
+    commit: SetupCommit,
 ) -> None:
     before, revision = snapshot
     if before == updated:
         return
-    _capture_write(
+    commit.write(
         path,
         None,
-        {k: updated.get(k, _MISSING) for k in before.keys() | updated.keys()},
+        updated,
         lambda: write_json_if_unchanged(
             path, updated, revision=revision, document_name="Capture target settings"
         ),
-        rollback,
         snapshot=snapshot,
     )
 
@@ -266,8 +156,11 @@ class DurableSettingsMixin:
         dialog_region: DialogRegion | None = None,
         story_region: DialogRegion | None = None,
         area_edits: CaptureAreaEdits | None = None,
+        voice: tuple[VoiceLibrary, VoiceBindingDraft] | None = None,
     ) -> Path:
-        with self._settings_commit_lock:
+        commit = SetupCommit(self._settings_path, self.profile_store, voice=voice)
+        with self._settings_commit_lock, commit.lock:
+            commit.recover(voice[0] if voice else None)
             values = asdict(candidate)
             if persisted := self._last_saved_settings:
                 current = asdict(self.settings)
@@ -298,7 +191,7 @@ class DurableSettingsMixin:
                 )
             previous = self._last_saved_settings or self.settings
             try:
-                settings_before, settings_revision = _capture_snapshot(
+                settings_before, settings_revision = capture_snapshot(
                     self._settings_path
                 )
             except ValueError as error:
@@ -309,7 +202,6 @@ class DurableSettingsMixin:
                 raise StaleDocumentError(
                     "Settings changed on disk; reopen before saving"
                 )
-            rollback: list[_CaptureRollback] = []
             try:
                 old_target = capture_target_identity(
                     previous.capture_mode, previous.game_window_title
@@ -317,28 +209,28 @@ class DurableSettingsMixin:
                 if old_target != target:
                     key = _target_key(*old_target)
                     if key:
-                        path = _game_content_history_path(self._settings_path)
-                        snapshot = _capture_snapshot(path)
+                        path = game_content_history_path(self._settings_path)
+                        snapshot = capture_snapshot(path)
                         history = dict(snapshot[0])
                         outgoing = user_preferences(previous).game_content()
                         if outgoing != _empty_game_content:
                             history[key] = outgoing
                         else:
                             history.pop(key, None)
-                        _replace_capture_document(path, snapshot, history, rollback)
+                        _replace_capture_document(path, snapshot, history, commit)
                     if previous.active_profile_id and old_target in edits:
                         # The switch archives this profile's updated areas below.
                         # A second history write would discard its manual OCR split.
                         self._save_setup_capture_regions(
                             previous,
                             edits.pop(old_target),
-                            rollback=rollback,
+                            commit=commit,
                             replace_story=True,
                         )
                     completed = self._switch_capture_areas(
                         previous,
                         saved_settings,
-                        rollback,
+                        commit,
                         restore=active_areas is None
                         and saved_settings.active_profile_id is None,
                     )
@@ -348,8 +240,8 @@ class DurableSettingsMixin:
                         )
                         values["onboarding_completed"] = True
                 if edits:
-                    history_path = _area_history_path()
-                    snapshot = _capture_snapshot(history_path)
+                    history_path = area_history_path()
+                    snapshot = capture_snapshot(history_path)
                     history = dict(snapshot[0])
                     for (mode, title), areas in edits.items():
                         key = _target_key(mode, title)
@@ -364,15 +256,28 @@ class DurableSettingsMixin:
                         if areas.scene is not None:
                             entry["story_region"] = areas.scene.to_json()
                         history[key] = entry
-                    _replace_capture_document(history_path, snapshot, history, rollback)
+                    _replace_capture_document(history_path, snapshot, history, commit)
                 if active_areas is not None:
                     self._save_setup_capture_regions(
                         candidate,
                         active_areas,
-                        rollback=rollback,
+                        commit=commit,
                         replace_story=edited_active is not None,
                     )
-                self._settings_revision = _capture_write(
+                if profile_id := saved_settings.active_profile_id:
+                    profile = self.profile_store.get(profile_id)
+                    if profile is not None:
+                        updated = profile.updated_from_settings(saved_settings)
+                        if updated != profile:
+                            commit.write(
+                                self.profile_store.path,
+                                profile_id,
+                                updated.to_mapping(),
+                                lambda: self.profile_store.update_from_settings(
+                                    profile_id, saved_settings
+                                ),
+                            )
+                revision = commit.write(
                     self._settings_path,
                     None,
                     values,
@@ -383,12 +288,13 @@ class DurableSettingsMixin:
                         revision=self._settings_revision,
                         document_name="Settings",
                     ),
-                    rollback,
                     snapshot=(settings_before, settings_revision),
                 )
-            except OSError, ValueError:
-                self._rollback_setup_writes(rollback, settings_before)
+                commit.commit()
+            except Exception:
+                self._rollback_setup_writes(commit, settings_before)
                 raise
+            self._settings_revision = revision
             self._last_saved_settings = saved_settings
             if saved_settings.auto_advance_enabled != previous.auto_advance_enabled:
                 state = "enabled" if saved_settings.auto_advance_enabled else "disabled"
@@ -399,16 +305,16 @@ class DurableSettingsMixin:
         self,
         previous: AppSettings,
         selected: AppSettings,
-        rollback: list[_CaptureRollback],
+        commit: SetupCommit,
         *,
         restore: bool,
     ) -> bool:
         # OCR reads only the active area file. Load saved targets when switching sources.
         path = get_dialog_region_file()
-        active_snapshot = _capture_snapshot(path)
+        active_snapshot = capture_snapshot(path)
         active, _ = active_snapshot
-        history_path = _area_history_path()
-        history_snapshot = _capture_snapshot(history_path)
+        history_path = area_history_path()
+        history_snapshot = capture_snapshot(history_path)
         history, _ = history_snapshot
         key = _target_key(previous.capture_mode, previous.game_window_title)
         incoming = (
@@ -454,7 +360,7 @@ class DurableSettingsMixin:
         ):
             outgoing["completed"] = previous.onboarding_completed
             _replace_capture_document(
-                history_path, history_snapshot, {**history, key: outgoing}, rollback
+                history_path, history_snapshot, {**history, key: outgoing}, commit
             )
 
         restored: dict[str, object] = dict(default_dialog_region.to_json())
@@ -470,34 +376,23 @@ class DurableSettingsMixin:
                 k: v for k, v in active.items() if k not in (*fields, "story_binding")
             }
             updated.update(restored)
-            _replace_capture_document(path, active_snapshot, updated, rollback)
+            _replace_capture_document(path, active_snapshot, updated, commit)
         return isinstance(incoming, dict) and incoming.get("completed") is True
 
     def _rollback_setup_writes(
-        self, rollback: list[_CaptureRollback], settings_before: dict[str, object]
+        self, commit: SetupCommit, settings_before: dict[str, object]
     ) -> None:
-        failures = []
-        for capture in reversed(rollback):
-            try:
-                capture.restore()
-            except (OSError, ValueError) as error:
-                failures.append(str(error))
-        if any(capture.profile_id is not None for capture in rollback):
-            refreshed = GameProfileStore.load(self.profile_store.path)
-            self.profile_store.profiles = refreshed.profiles
-            self.profile_store._revision = refreshed._revision
-        current, revision = _capture_snapshot(self._settings_path)
+        commit.restore()
+        current, revision = capture_snapshot(self._settings_path)
         if current == settings_before:
             self._settings_revision = revision
-        if failures:
-            raise OSError("Setup rollback failed: " + "; ".join(failures))
 
     def _save_setup_capture_regions(
         self,
         settings: AppSettings,
         areas: ReadingAreas,
         *,
-        rollback: list[_CaptureRollback] | None = None,
+        commit: SetupCommit,
         replace_story: bool = False,
     ) -> None:
         dialog_region, story_region = areas.dialogue, areas.scene
@@ -515,7 +410,7 @@ class DurableSettingsMixin:
                 )
             # A scene-only edit must not erase the saved speaker/body split.
             if profile.needs_recalibration or profile.dialog_region != dialog_region:
-                _capture_write(
+                commit.write(
                     self.profile_store.path,
                     profile_id,
                     {
@@ -531,10 +426,9 @@ class DurableSettingsMixin:
                         ),
                     },
                     lambda: self.profile_store.update_region(profile_id, dialog_region),
-                    rollback,
                 )
             if story_region is not None or replace_story:
-                _capture_write(
+                commit.write(
                     self.profile_store.path,
                     profile_id,
                     {
@@ -546,52 +440,28 @@ class DurableSettingsMixin:
                     lambda: self.profile_store.update_story_region(
                         profile_id, story_region, enabled=areas.enabled
                     ),
-                    rollback,
                 )
         else:
             path = get_dialog_region_file()
-            snapshot = _capture_snapshot(path)
+            snapshot = capture_snapshot(path)
             current, _ = snapshot
-            bounds = dialog_region.to_json()
+            updated = current.copy()
             if current.get("coordinate_space") not in (
                 None,
                 CAPTURE_COORDINATE_SPACE,
-            ) or any(current.get(key) != value for key, value in bounds.items()):
-                _capture_write(
-                    path,
-                    None,
-                    {
-                        **bounds,
-                        "coordinate_space": CAPTURE_COORDINATE_SPACE,
-                        "ocr_regions": _MISSING,
-                    },
-                    lambda: save_dialog_region(dialog_region, path),
-                    rollback,
-                    snapshot=snapshot,
-                )
+            ) or any(
+                current.get(key) != value
+                for key, value in dialog_region.to_json().items()
+            ):
+                updated = dialogue_document(current, dialog_region)
             if story_region is not None or replace_story:
-                _capture_write(
-                    path,
-                    None,
-                    {
-                        "story_region": story_region.to_json()
-                        if story_region
-                        else _MISSING,
-                        "story_binding": {
-                            "capture_mode": settings.capture_mode,
-                            "game_window_title": settings.game_window_title,
-                        }
-                        if story_region
-                        else _MISSING,
-                    },
-                    lambda: save_story_region(
-                        story_region,
-                        path,
-                        capture_mode=settings.capture_mode,
-                        game_window_title=settings.game_window_title,
-                    ),
-                    rollback,
+                set_story_area(
+                    updated,
+                    story_region,
+                    capture_mode=settings.capture_mode,
+                    game_window_title=settings.game_window_title,
                 )
+            _replace_capture_document(path, snapshot, updated, commit)
 
     def toggle_auto_advance(self, enabled: bool) -> None:
         if self.lifecycle.busy:
@@ -627,31 +497,6 @@ class DurableSettingsMixin:
             return
         self.settings = candidate
 
-    def _sync_active_profile(
-        self, *, report_error: Callable[[str], None] | None = None
-    ) -> bool:
-        return self._sync_profile_from_settings(
-            self._last_saved_settings or self.settings, report_error=report_error
-        )
-
-    def _sync_profile_from_settings(
-        self,
-        settings: AppSettings,
-        *,
-        report_error: Callable[[str], None] | None = None,
-    ) -> bool:
-        profile_id = settings.active_profile_id
-        if profile_id and self.profile_store.get(profile_id) is not None:
-            try:
-                self.profile_store.update_from_settings(profile_id, settings)
-            except OSError as error:
-                (report_error or self.show_error)(
-                    "Settings were saved, but the active profile could not be "
-                    f"updated: {error}"
-                )
-                return False
-        return True
-
     def _recover_active_profile(self) -> bool:
         profile_id = self.settings.active_profile_id
         profile = self.profile_store.get(profile_id) if profile_id else None
@@ -672,4 +517,9 @@ class DurableSettingsMixin:
             return True
         if profile.updated_from_settings(persisted) == profile:
             return True
-        return self._sync_profile_from_settings(persisted)
+        try:
+            self.profile_store.update_from_settings(profile.id, persisted)
+        except OSError as error:
+            self.show_error(f"The active profile could not be updated: {error}")
+            return False
+        return True

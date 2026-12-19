@@ -176,6 +176,20 @@ class VoiceBindingRollback:
     _expected: dict[str, _BindingDocument | None] = field(default_factory=dict)
 
 
+def _binding_revision(binding: _BindingDocument | None) -> str:
+    return hashlib.sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest()
+
+
+class VoiceBindingDraft(VoiceBindingRollback):
+    """Keep the editor's selection private until its settings can commit."""
+
+    def __bool__(self) -> bool:
+        return bool(self._before)
+
+    def revisions(self) -> dict[str, str]:
+        return {key: _binding_revision(value) for key, value in self._expected.items()}
+
+
 class VoiceLibrary:
     """Durable voice choices at a caller-selected fixed directory or JSON path."""
 
@@ -460,31 +474,58 @@ class VoiceLibrary:
 
     def rollback_bindings(self, rollback: VoiceBindingRollback) -> bool:
         """Restore only roles still holding this operation's last write."""
-        if not rollback._before:
+        return self._replace_bindings(rollback._expected, rollback._before)
+
+    def matches_revisions(self, revisions: dict[str, str]) -> bool:
+        bindings = self._read_document()["bindings"]
+        return all(
+            _binding_revision(bindings.get(key)) == value
+            for key, value in revisions.items()
+        )
+
+    def publish_draft(
+        self, draft: VoiceBindingDraft, before_write: Callable[[], None]
+    ) -> None:
+        """Check the original roles under the library lock before journaling."""
+        self._replace_bindings(draft._before, draft._expected, before_write)
+
+    def _replace_bindings(
+        self,
+        original: dict[str, _BindingDocument | None],
+        replacement: dict[str, _BindingDocument | None],
+        before_write: Callable[[], None] | None = None,
+    ) -> bool:
+        if not original:
             return True
         with self._edit() as document:
-            restored = True
-            for identity, expected in rollback._expected.items():
+            matched = True
+            for identity, expected in original.items():
                 if (
                     self._binding_identity(identity.removesuffix(":"), None, document)[
                         0
                     ]
                     != identity
                 ):
-                    restored = False
+                    matched = False
                     continue
                 if not _binding_matches(document["bindings"].get(identity), expected):
-                    restored = False
+                    matched = False
                     continue
-                previous = rollback._before[identity]
-                if previous is None:
+                updated = replacement[identity]
+                if updated is None:
                     document["bindings"].pop(identity, None)
                 else:
                     _validate_binding(
-                        identity, previous, document["alternatives"].get(identity, {})
+                        identity, updated, document["alternatives"].get(identity, {})
                     )
-                    document["bindings"][identity] = deepcopy(previous)
-        return restored
+                    document["bindings"][identity] = deepcopy(updated)
+            if before_write is not None:
+                if not matched:
+                    raise VoiceLibraryError(
+                        "Saved voice changed. Reopen the voice editor."
+                    )
+                before_write()
+        return matched
 
     def binding(
         self, role: str, *, variant_key: str | None = None
@@ -551,6 +592,8 @@ class VoiceLibrary:
                     "Voice binding changed. Rebuild the voice plan."
                 )
             if identity not in document["bindings"]:
+                if isinstance(rollback, VoiceBindingDraft):
+                    rollback._before[identity] = rollback._expected[identity] = None
                 return False
             document["bindings"].pop(identity)
         return True
@@ -580,9 +623,15 @@ class VoiceLibrary:
                     for key in before["bindings"].keys() | document["bindings"].keys()
                     if before["bindings"].get(key) is not document["bindings"].get(key)
                 ]
-                if not changed and document == before:
-                    return
-                self._write(document)
+                selected = document["bindings"]
+                if isinstance(rollback, VoiceBindingDraft):
+                    # Reference files and alternatives may be reused independently.
+                    # The selected role is part of the outer settings commit.
+                    document["bindings"] = before["bindings"]
+                    if document != before:
+                        self._write(document)
+                elif changed or document != before:
+                    self._write(document)
             except Exception:
                 if created_blobs:
                     self._discard_unpublished_blobs(created_blobs)
@@ -590,7 +639,7 @@ class VoiceLibrary:
             if rollback is not None:
                 for key in changed:
                     old = before["bindings"].get(key)
-                    new = document["bindings"].get(key)
+                    new = selected.get(key)
                     if key not in rollback._before or not _binding_matches(
                         old, rollback._expected[key]
                     ):
@@ -1814,6 +1863,7 @@ __all__ = [
     "VOICE_LIBRARY_VERSION",
     "VoiceAlternative",
     "VoiceBinding",
+    "VoiceBindingDraft",
     "VoiceBindingRollback",
     "VoiceLibrary",
     "VoiceLibraryError",

@@ -319,6 +319,7 @@ class StoryRegionPersistenceTest(unittest.TestCase):
                 settings_path = root / "settings.json"
                 self.settings.save(settings_path)
                 owner = DurableSettingsMixin()
+                owner.profile_store = GameProfileStore(root / "profiles.json")
                 owner.settings = self.settings
                 owner._settings_path = settings_path
                 owner._settings_revision = file_revision(settings_path)

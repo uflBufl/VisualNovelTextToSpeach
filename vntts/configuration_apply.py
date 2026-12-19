@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from vntts.reading.areas import CaptureAreaEdits
     from vntts.reading.ui.calibration import ReadingCalibration
     from vntts.settings_ui.dialog import SettingsDialog
+    from vntts.voice_library import VoiceBindingDraft, VoiceLibrary
 
 
 EDIT_READING_AREAS = 2
@@ -133,10 +134,6 @@ class ConfigurationApplyMixin:
 
         def _update_auto_advance_action(self) -> None: ...
 
-        def _sync_active_profile(
-            self, *, report_error: Callable[[str], None] | None = None
-        ) -> bool: ...
-
         def _save_settings_candidate(
             self,
             candidate: AppSettings,
@@ -144,6 +141,7 @@ class ConfigurationApplyMixin:
             dialog_region: DialogRegion | None = None,
             story_region: DialogRegion | None = None,
             area_edits: CaptureAreaEdits | None = None,
+            voice: tuple[VoiceLibrary, VoiceBindingDraft] | None = None,
         ) -> Path: ...
 
         def _runtime_settings(
@@ -438,7 +436,6 @@ class ConfigurationApplyMixin:
             is_live_sequence_audio_mode(runtime_settings.live_sequence_mode)
         )
         self._update_auto_advance_action()
-        self._sync_active_profile()
         self._start_configuration_apply(
             self.settings,
             progress_status=None,
@@ -462,17 +459,13 @@ class ConfigurationApplyMixin:
             return
         self.settings = candidate
         self.dashboard.set_configuration(self._runtime_settings())
-        profile_synced = self._sync_active_profile()
-        profile_suffix = ""
-        if not profile_synced:
-            profile_suffix = "; active profile could not be updated"
         self._start_configuration_apply(
             self.settings,
             progress_status="Applying voice library settings...",
             success_status=(
-                f"Assets updated; speech reloaded. Saved to {path}{profile_suffix}"
+                f"Assets updated; speech reloaded. Saved to {path}"
                 if self.lifecycle.ready
-                else f"Assets updated. Saved to {path}{profile_suffix}"
+                else f"Assets updated. Saved to {path}"
             ),
             restart=bool(self.lifecycle.ready),
         )

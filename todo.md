@@ -2,7 +2,6 @@
 
 ## Universal visual novel reading
 
-- [ ] Give saved voice choices and capture settings a single recoverable commit per user action. Verify restart at interrupted writes and preserve headless decisions, existing SQLite state and portable packs.
 - [ ] Separate playback contracts from Stories generation and specialist authoring. Load preparation UI on demand. Check import boundaries, live fallback, published audio and packaged entry points.
 
 ## Map notes and conversations

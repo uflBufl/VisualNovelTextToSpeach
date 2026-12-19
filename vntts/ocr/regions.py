@@ -7,11 +7,11 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Self
 
-from durable_file import atomic_write_json
 from PIL import Image
 
 from vntts.json_types import decode_json
 from vntts.path_safety import read_regular_text
+from vntts.versioned_json import file_revision, write_json_if_unchanged
 
 default_dialog_region_file = Path("~/.config/vntts/dialog-region.json").expanduser()
 
@@ -229,27 +229,61 @@ def _dialog_region_from_payload(value: object) -> DialogRegion:
     return DialogRegion.from_mapping(value)
 
 
+def dialogue_document(
+    previous: Mapping[str, object],
+    region: DialogRegion,
+    *,
+    ocr_regions: OCRRegions | None = None,
+) -> dict[str, object]:
+    value = dict(previous)
+    if value.get("coordinate_space") not in (None, CAPTURE_COORDINATE_SPACE):
+        value.pop("story_region", None)
+        value.pop("story_binding", None)
+    value.update(region.to_json())
+    value["coordinate_space"] = CAPTURE_COORDINATE_SPACE
+    if ocr_regions is None:
+        value.pop("ocr_regions", None)
+    else:
+        value["ocr_regions"] = ocr_regions.to_json()
+    return value
+
+
 def save_dialog_region(
     region: DialogRegion, path: str | Path, *, ocr_regions: OCRRegions | None = None
 ) -> None:
     path = Path(path).expanduser()
-    value: dict[str, object] = dict(region.to_json())
-    value["coordinate_space"] = CAPTURE_COORDINATE_SPACE
-    if path.is_file():
+    revision = file_revision(path)
+    previous = None
+    if revision is not None:
         try:
             previous = decode_json(read_regular_text(path, encoding="utf-8"))
         except ValueError:
-            previous = None
-        if isinstance(previous, Mapping) and previous.get("coordinate_space") in (
-            None,
-            CAPTURE_COORDINATE_SPACE,
-        ):
-            for key in ("story_region", "story_binding"):
-                if key in previous:
-                    value[key] = previous[key]
-    if ocr_regions is not None:
-        value["ocr_regions"] = ocr_regions.to_json()
-    atomic_write_json(path, value)
+            pass
+    value = dialogue_document(
+        previous if isinstance(previous, dict) else {}, region, ocr_regions=ocr_regions
+    )
+    write_json_if_unchanged(
+        path, value, revision=revision, document_name="Dialogue region"
+    )
+
+
+def set_story_area(
+    value: dict[str, object],
+    region: DialogRegion | None,
+    *,
+    capture_mode: str,
+    game_window_title: str | None,
+) -> None:
+    if region is None:
+        value.pop("story_region", None)
+        value.pop("story_binding", None)
+    else:
+        validate_capture_coordinate_space(value.get("coordinate_space"))
+        value["story_region"] = region.to_json()
+        value["story_binding"] = {
+            "capture_mode": capture_mode,
+            "game_window_title": game_window_title,
+        }
 
 
 def save_story_region(
@@ -260,7 +294,8 @@ def save_story_region(
     game_window_title: str | None,
 ) -> None:
     path = Path(path).expanduser()
-    if path.is_file():
+    revision = file_revision(path)
+    if revision is not None:
         try:
             value = decode_json(read_regular_text(path, encoding="utf-8"))
         except ValueError:
@@ -278,19 +313,14 @@ def save_story_region(
             **default_dialog_region.to_json(),
             "coordinate_space": CAPTURE_COORDINATE_SPACE,
         }
-    if region is None:
-        if "story_region" not in value and "story_binding" not in value:
-            return
-        value.pop("story_region", None)
-        value.pop("story_binding", None)
-    else:
-        validate_capture_coordinate_space(value.get("coordinate_space"))
-        value["story_region"] = region.to_json()
-        value["story_binding"] = {
-            "capture_mode": capture_mode,
-            "game_window_title": game_window_title,
-        }
-    atomic_write_json(path, value)
+    if region is None and "story_region" not in value and "story_binding" not in value:
+        return
+    set_story_area(
+        value, region, capture_mode=capture_mode, game_window_title=game_window_title
+    )
+    write_json_if_unchanged(
+        path, value, revision=revision, document_name="Scene region"
+    )
 
 
 def get_story_region(

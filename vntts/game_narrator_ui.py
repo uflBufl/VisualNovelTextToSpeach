@@ -113,7 +113,7 @@ from vntts.speech.ui.pocket_setup import PocketSetupControl
 from vntts.theme import section_divider
 from vntts.tts_benchmark import create_backend
 from vntts.ui_text import make_text_copyable
-from vntts.voice_library import VoiceBinding, VoiceBindingRollback, VoiceLibrary
+from vntts.voice_library import VoiceBinding, VoiceBindingDraft, VoiceLibrary
 from vntts.voice_roles import (
     CharacterEntry,
     VoiceMode,
@@ -461,7 +461,7 @@ class GameNarratorDialog(QDialog):
         )
         self.result_settings: AppSettings | None = None
         self.voice_library = voice_library or application_voice_library()
-        self._voice_binding_rollback: VoiceBindingRollback | None = None
+        self.voice_draft: VoiceBindingDraft | None = None
         self.binder = binder
         self.importer = importer or Reverse1999GameImporter()
         self._live_voices = LiveGameVoiceReferences(self.importer)
@@ -1021,14 +1021,6 @@ class GameNarratorDialog(QDialog):
         if self._displayed_role != identity:
             self._role_changed()
         return True
-
-    def restore_initial_voice_bindings(self) -> None:
-        """Restore bindings when the enclosing settings transaction fails."""
-        rollback = self._voice_binding_rollback
-        if rollback is not None and not self.voice_library.rollback_bindings(rollback):
-            raise ValueError(
-                "Voice bindings changed concurrently; rollback was skipped"
-            )
 
     @property
     def _catalog_registry(self) -> CharacterVoiceRegistry:
@@ -2233,12 +2225,13 @@ class GameNarratorDialog(QDialog):
         role = self._saving_role
         if self._selection_binding is not None:
             self._check_saved_voice_authority(self._selection_binding)
-        self._voice_binding_rollback = self.voice_library.binding_rollback()
+        if self.voice_draft is not None:
+            self.voice_draft = VoiceBindingDraft()
         if source_id == "automatic":
             self.voice_library.clear(
                 role,
                 variant_key=self.voice_library.linked_variant_key(role),
-                rollback=self._voice_binding_rollback,
+                rollback=self.voice_draft,
             )
             self.result_settings = settings.updated(
                 tts_speaker_wav=None if is_narrator(role) else settings.tts_speaker_wav
@@ -2262,7 +2255,7 @@ class GameNarratorDialog(QDialog):
                 method="manual",
                 evidence={"selected_in": "voice-picker"},
                 algorithm="voice-picker-v1",
-                rollback=self._voice_binding_rollback,
+                rollback=self.voice_draft,
             )
             self.result_settings = settings.updated(
                 tts_speaker_wav=None if is_narrator(role) else settings.tts_speaker_wav
@@ -2325,7 +2318,7 @@ class GameNarratorDialog(QDialog):
         ):
             context.update(
                 root=self.voice_library.root,
-                rollback=self._voice_binding_rollback,
+                rollback=self.voice_draft,
                 reference_transcript=candidate.reference_transcript,
                 source_excerpts=candidate.source_excerpts,
                 source_line_ids=candidate.source_line_ids,
