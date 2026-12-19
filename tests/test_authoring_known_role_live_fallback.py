@@ -14,6 +14,7 @@ from tests.generation_state_fixtures import replace_generation_state
 from tests.missing_voice_reuse_fixtures import (
     create_missing_voice_live_fallback_fixture,
 )
+from tests.symlink_support import symlink_or_skip
 from vntts import generation_database
 from vntts.authoring.authority import canonical_document_sha256
 from vntts.authoring.generation_manifest import approved_manifest_entries
@@ -323,6 +324,31 @@ class KnownRoleLiveFallbackTests(unittest.TestCase):
             self.assertEqual(set(workspaces.iterdir()), directories_before)
             self.assertEqual(base_state.read_bytes(), base_before)
             self.assertEqual(evidence_state.read_bytes(), changed_evidence)
+
+    def test_publication_rejects_same_content_evidence_redirect(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            base, evidence, queue_id = self._fixture(root)
+            validate = fallback_module._validate_staged_known_role_fallback
+
+            def redirect(*args):
+                validate(*args)
+                queue = evidence / "queue.jsonl"
+                original = queue.rename(queue.with_name("another.jsonl"))
+                symlink_or_skip(queue, original)
+
+            with (
+                patch.object(
+                    fallback_module, "_validate_staged_known_role_fallback", redirect
+                ),
+                self.assertRaisesRegex(
+                    AuthoringWorkbenchError, "authority changed before publication"
+                ),
+            ):
+                create_known_role_live_fallback_workspace(
+                    base, ((queue_id, evidence),), root / "merged"
+                )
+            self.assertEqual(list((root / "merged").iterdir()), [])
 
     def test_exact_routed_fallback_is_valid_and_idempotent(self):
         with TemporaryDirectory() as directory:

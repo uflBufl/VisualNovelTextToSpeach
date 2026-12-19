@@ -67,6 +67,60 @@ class PathBoundaryError(RuntimeError):
 
 
 class PathSafetyTest(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "POSIX publication path checks")
+    def test_publication_checks_revisit_ancestors_and_leaf_without_full_walks(self):
+        for flags in {0, path_safety._NOFOLLOW_ANY}:
+            with (
+                self.subTest(flags=flags),
+                TemporaryDirectory() as directory,
+                patch.object(path_safety, "_NOFOLLOW_ANY", flags),
+            ):
+                root = Path(directory).resolve()
+                base = root / "library/story"
+                audio = base / "generated-audio/voice"
+                audio.mkdir(parents=True)
+                recording = audio / "take.wav"
+                recording.touch()
+                checks = path_safety.PathChecks()
+                with patch.object(
+                    Path, "resolve", side_effect=AssertionError("full walk")
+                ):
+                    self.assertTrue(checks.is_canonical_file(recording))
+                    self.assertTrue(checks.is_canonical(recording))
+                    self.assertFalse(checks.is_canonical_file(audio))
+                    self.assertFalse(checks.is_canonical_file(audio / "missing.wav"))
+                for part in (recording, audio, base, base.parent):
+                    with self.subTest(part=part):
+                        moved = part.rename(part.with_name("moved"))
+                        symlink_or_skip(part, moved, target_is_directory=moved.is_dir())
+                        self.assertFalse(checks.is_canonical_file(recording))
+                        self.assertFalse(checks.is_canonical(recording))
+                        part.unlink()
+                        moved.rename(part)
+                        self.assertTrue(checks.is_canonical_file(recording))
+
+    def test_publication_rejects_noncanonical_spelling_and_retargeted_base(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            alias = root / "alias"
+            original = root / "original"
+            replacement = root / "replacement"
+            for base in (original, replacement):
+                (base / "voice").mkdir(parents=True)
+                (base / "take.wav").touch()
+            checks = path_safety.PathChecks()
+            self.assertFalse(checks.is_canonical_file(original / "voice/../take.wav"))
+            symlink_or_skip(alias, original, target_is_directory=True)
+            expected = original / "take.wav"
+            self.assertTrue(
+                checks.is_canonical_file(alias / "take.wav", expected=expected)
+            )
+            alias.unlink()
+            symlink_or_skip(alias, replacement, target_is_directory=True)
+            self.assertFalse(
+                checks.is_canonical_file(alias / "take.wav", expected=expected)
+            )
+
     @unittest.skipUnless(os.name == "posix", "POSIX sibling resolution")
     def test_siblings_share_root_resolution_but_recheck_all_link_components(self):
         for flags in {0, path_safety._NOFOLLOW_ANY}:

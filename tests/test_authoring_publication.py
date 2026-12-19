@@ -116,6 +116,40 @@ class StagedDirectoryTest(unittest.TestCase):
                 publish(staging)
             self.assertTrue(destination.is_dir())
 
+    def test_single_base_rechecks_sibling_directory_during_publication(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            base = root / "base"
+            audio = base / "generated-audio/voice"
+            audio.mkdir(parents=True)
+            first = audio / "first.wav"
+            second = audio / "second.wav"
+            first.write_bytes(b"first")
+            second.write_bytes(b"second")
+
+            def snapshots():
+                yield first, sha256(b"first").hexdigest()
+                moved = audio.rename(audio.with_name("another"))
+                symlink_or_skip(audio, moved, target_is_directory=True)
+                yield second, sha256(b"second").hexdigest()
+
+            with (
+                staged_directory(root, prefix=".staging-") as staging,
+                self.assertRaisesRegex(ValueError, "authority changed"),
+            ):
+                publish_single_base_successor(
+                    staging,
+                    root / "published",
+                    base,
+                    "0" * 64,
+                    snapshots(),
+                    label="Test",
+                    publish_label="test",
+                    error_type=ValueError,
+                )
+            self.assertFalse((root / "published").exists())
+            self.assertFalse((base / "generated-audio/.generation-lease.json").exists())
+
     def test_single_base_active_lease_keeps_source_and_uses_caller_error(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

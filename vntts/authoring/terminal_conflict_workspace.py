@@ -73,7 +73,7 @@ from vntts.authoring.workspace_state import (
 )
 from vntts.authoring.workspace_successor import SuccessorBase
 from vntts.document_identity import sha256_file
-from vntts.path_safety import contained_no_replace_destination
+from vntts.path_safety import PathChecks, contained_no_replace_destination
 
 
 def merge_terminal_conflict_resolution(
@@ -556,16 +556,13 @@ def _publish_staged_terminal_conflict_workspace(
                     raise AuthoringWorkbenchError(
                         "Terminal conflict source became active before publication"
                     )
+            paths = PathChecks()
             for label, snapshots in (
                 ("base", publication.selected.base_snapshots),
                 ("source", publication.selected.snapshots),
             ):
                 for path, digest in snapshots:
-                    if (
-                        path.resolve() != path
-                        or not path.is_file()
-                        or sha256_file(path) != digest
-                    ):
+                    if not paths.is_canonical_file(path) or sha256_file(path) != digest:
                         raise AuthoringWorkbenchError(
                             f"Terminal conflict {label} changed before workspace publication"
                         )

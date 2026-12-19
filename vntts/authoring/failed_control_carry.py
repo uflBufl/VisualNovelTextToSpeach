@@ -36,7 +36,7 @@ from vntts.authoring.workspace_voice_runtime import (
 )
 from vntts.document_identity import sha256_file
 from vntts.json_types import decode_json
-from vntts.path_safety import read_regular_bytes, read_regular_text
+from vntts.path_safety import PathChecks, read_regular_bytes, read_regular_text
 
 FAILED_CONTROL_CARRY_SCHEMA = "vntts.authoring-failed-control-carry"
 FAILED_CONTROL_CARRY_VERSION = 1
@@ -346,8 +346,9 @@ def _capture_carry_controls(
 def _assert_carry_controls_unchanged(
     capture: _CarryControlCapture, proposal: _CarryControlProposal
 ) -> None:
+    paths = PathChecks()
     for path, digest, label in (*capture.snapshots, *proposal.voice_controls):
-        if path.resolve() != path or sha256_file(path) != digest:
+        if not paths.is_canonical(path) or sha256_file(path) != digest:
             raise FailedControlCarryError(
                 f"Failed-control {label} changed before publication"
             )

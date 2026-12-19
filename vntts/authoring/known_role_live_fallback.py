@@ -70,7 +70,7 @@ from vntts.authoring.workspace_foundation import (
 from vntts.authoring.workspace_state import load_stable_workspace_generation_state
 from vntts.document_identity import sha256_file
 from vntts.json_types import has_schema_version
-from vntts.path_safety import contained_no_replace_destination
+from vntts.path_safety import PathChecks, contained_no_replace_destination
 from vntts.voices import load_voice_manifest
 
 _copy_base_wavs = partial(
@@ -591,8 +591,9 @@ def _validate_known_role_publication_authority(
         for directory in (selection.base_directory, *selection.evidence_sources)
     ):
         raise AuthoringWorkbenchError("Known-role fallback authority became active")
+    paths = PathChecks()
     for path, digest in (*staged.base_snapshots, *staged.evidence_snapshots):
-        if not path.is_file() or sha256_file(path) != digest:
+        if not paths.is_canonical_file(path) or sha256_file(path) != digest:
             raise AuthoringWorkbenchError(
                 "Known-role fallback authority changed before publication"
             )

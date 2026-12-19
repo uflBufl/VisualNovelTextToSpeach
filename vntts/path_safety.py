@@ -140,16 +140,17 @@ _DIRECTORY_SEARCH = getattr(os, "O_SEARCH", 0)
 _NOFOLLOW_ANY = getattr(os, "O_NOFOLLOW_ANY", 0)
 
 
-class ContainedPaths:
-    """Resolve siblings in one tree during a single copy or verification pass."""
+class PathChecks:
+    """Check paths in one pass, sharing parent names but never link targets."""
 
-    def __init__(self, root: Path, *, error_type: type[Exception] = ValueError) -> None:
-        self.root = root
-        self.canonical_root = root.resolve()
-        self._error_type = error_type
+    def __init__(self) -> None:
         self._parents: dict[Path, tuple[str, ...]] = {}
 
-    def _plain_directory(self, parent: Path) -> bool:
+    def _plain_parent(self, path: Path) -> bool:
+        # Native resolution handles reparse points, relative paths and // roots.
+        if os.name != "posix" or path.anchor != "/" or ".." in path.parts:
+            return False
+        parent = path.parent
         if _DIRECTORY_SEARCH and _NOFOLLOW_ANY:
             try:
                 fd = os.open(parent, _DIRECTORY_SEARCH | _NOFOLLOW_ANY)
@@ -166,17 +167,37 @@ class ContainedPaths:
             )
         return not any(map(os.path.islink, chain))
 
+    def is_plain(self, path: Path) -> bool:
+        """Return whether this path can be used without native resolution."""
+        return self._plain_parent(path) and not path.is_symlink()
+
+    def is_canonical(self, path: Path) -> bool:
+        return self.is_plain(path) or path.resolve() == path
+
+    def is_canonical_file(self, path: Path, *, expected: Path | None = None) -> bool:
+        """Check the exact location, including a caller's original root alias."""
+        if expected is None:
+            expected = path
+        if path == expected and self._plain_parent(path):
+            return path.is_file(follow_symlinks=False)
+        return path.resolve() == expected and path.is_file()
+
+
+class ContainedPaths:
+    """Resolve siblings in one tree during a single copy or verification pass."""
+
+    def __init__(self, root: Path, *, error_type: type[Exception] = ValueError) -> None:
+        self.root = root
+        self.canonical_root = root.resolve()
+        self._error_type = error_type
+        self._checks = PathChecks()
+
     def resolve(self, relative: Path, label: str) -> Path:
-        # Keep native resolution for reparse points, aliases and non-relative
-        # inputs. Only the spelling of ordinary POSIX parent paths is reusable.
         candidate = self.root / relative
         if (
-            os.name == "posix"
-            and self.root == self.canonical_root
+            self.root == self.canonical_root
             and not relative.is_absolute()
-            and ".." not in relative.parts
-            and self._plain_directory(candidate.parent)
-            and not candidate.is_symlink()
+            and self._checks.is_plain(candidate)
         ):
             return candidate
         return _resolve_within(self.canonical_root, candidate, label, self._error_type)
@@ -234,6 +255,7 @@ def contained_regular_file(
 
 __all__ = [
     "ContainedPaths",
+    "PathChecks",
     "contained_no_replace_destination",
     "contained_path",
     "contained_regular_file",

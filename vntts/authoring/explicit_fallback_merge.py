@@ -56,7 +56,7 @@ from vntts.authoring.workspace_state import (
     load_stable_workspace_generation_state,
 )
 from vntts.document_identity import file_sha256
-from vntts.path_safety import contained_no_replace_destination
+from vntts.path_safety import PathChecks, contained_no_replace_destination
 
 _copy_base_wavs = partial(
     copy_generation_wavs,
@@ -421,8 +421,9 @@ def _validate_explicit_fallback_publication_sources(
         raise AuthoringWorkbenchError(
             "Explicit fallback source became active before publication"
         )
+    paths = PathChecks()
     for path, digest in snapshots:
-        if not path.is_file() or _file_sha256(path) != digest:
+        if not paths.is_canonical_file(path) or _file_sha256(path) != digest:
             raise AuthoringWorkbenchError(
                 "Explicit fallback authority changed before publication"
             )

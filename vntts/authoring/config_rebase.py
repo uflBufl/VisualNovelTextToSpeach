@@ -75,7 +75,7 @@ from vntts.authoring.workspace_voice_runtime import (
 )
 from vntts.document_identity import sha256_file
 from vntts.json_types import has_schema_version, is_json_object
-from vntts.path_safety import contained_no_replace_destination
+from vntts.path_safety import PathChecks, contained_no_replace_destination
 
 CONFIG_REBASE_SCHEMA = "vntts.authoring-workspace-config-rebase"
 CONFIG_REBASE_VERSION = 4
@@ -848,8 +848,9 @@ def _validate_staged_rebase(
 
 @publication_errors(AuthoringWorkbenchError)
 def _assert_rebase_snapshots(snapshots: Sequence[tuple[Path, str]]) -> None:
+    paths = PathChecks()
     for path, digest in snapshots:
-        if path.resolve() != path or not path.is_file() or sha256_file(path) != digest:
+        if not paths.is_canonical_file(path) or sha256_file(path) != digest:
             raise AuthoringWorkbenchError(
                 f"Config rebase source changed during publication: {path}"
             )

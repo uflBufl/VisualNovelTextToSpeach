@@ -190,6 +190,7 @@ from vntts.document_identity import canonical_document_sha256, file_sha256, sha2
 from vntts.json_types import is_json_object as _is_json_document
 from vntts.path_safety import (
     ContainedPaths,
+    PathChecks,
     contained_no_replace_destination,
     copy_regular_file,
     read_regular_bytes,
@@ -2830,9 +2831,10 @@ def _read_source_bytes(path: Path, label: str) -> tuple[bytes, str]:
 
 @publication_errors(AuthoringWorkbenchError)
 def _verify_selected_sources(selected_sources: Iterable[SelectedSource]) -> None:
+    paths = PathChecks()
     verified: dict[Path, str] = {}
     for path, digest, label in selected_sources:
-        if path not in verified and path.resolve() == path and path.is_file():
+        if path not in verified and paths.is_canonical_file(path):
             verified[path] = file_sha256(path, error_type=OSError)
         if verified.get(path) != digest:
             raise AuthoringWorkbenchError(

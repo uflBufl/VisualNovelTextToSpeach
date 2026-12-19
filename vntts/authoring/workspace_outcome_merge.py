@@ -63,7 +63,7 @@ from vntts.authoring.workspace_foundation import StagedWavs
 from vntts.authoring.workspace_state import shared_workspace_state_reads
 from vntts.authoring.workspace_successor import SuccessorBase
 from vntts.document_identity import sha256_file
-from vntts.path_safety import contained_no_replace_destination
+from vntts.path_safety import PathChecks, contained_no_replace_destination
 
 _terminal_review_outcome = is_terminal_review_outcome
 
@@ -445,12 +445,9 @@ def _publish_staged_outcome_merge(
                 raise AuthoringWorkbenchError(
                     "Outcome merge source became active before publication"
                 )
+            paths = PathChecks()
             for path, digest in snapshots:
-                if (
-                    path.resolve() != path
-                    or not path.is_file()
-                    or sha256_file(path) != digest
-                ):
+                if not paths.is_canonical_file(path) or sha256_file(path) != digest:
                     raise AuthoringWorkbenchError(
                         "Outcome merge source changed before workspace publication"
                     )

@@ -72,6 +72,7 @@ from vntts.content_revision import SourceSignature, reusable_file_signature
 from vntts.document_identity import sha256_file
 from vntts.json_types import decode_json, has_schema_version, is_json_object
 from vntts.path_safety import (
+    PathChecks,
     contained_regular_file,
     open_regular_binary,
     read_regular_bytes,
@@ -690,9 +691,10 @@ class _ProgressChecks:
         return AuthoritySnapshot(path, payload, digest)
 
     def assert_current(self, *, freshly_read: bool = False) -> None:
+        paths = PathChecks()
         for path, digest, signature in self.recordings:
             try:
-                if path.resolve() != path:
+                if not paths.is_canonical(path):
                     raise TerminalConflictReviewError(
                         "Terminal conflict WAV path changed"
                     )

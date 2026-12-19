@@ -18,6 +18,7 @@ from tests.authoring_fixtures import (
     create_explicit_fallback_merge_fixture,
 )
 from tests.generation_state_fixtures import replace_generation_state
+from tests.symlink_support import symlink_or_skip
 from vntts import generation_database
 from vntts.authoring.authority import canonical_document_sha256
 from vntts.authoring.explicit_fallback_merge import (
@@ -113,6 +114,33 @@ class ExplicitFallbackMergeTests(unittest.TestCase):
                 (source / "generated-audio/generation-state.sqlite3").read_bytes(),
                 source_before,
             )
+
+    def test_publication_rejects_same_content_redirect_after_staging(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            base, source, queue_id = create_explicit_fallback_merge_fixture(root)
+            validate = fallback_merge_module._validate_staged_explicit_fallback_merge
+
+            def redirect(*args):
+                validate(*args)
+                manifest = base / "inputs/voice/manifest.json"
+                original = manifest.rename(manifest.with_name("another.json"))
+                symlink_or_skip(manifest, original)
+
+            with (
+                patch.object(
+                    fallback_merge_module,
+                    "_validate_staged_explicit_fallback_merge",
+                    redirect,
+                ),
+                self.assertRaisesRegex(
+                    AuthoringWorkbenchError, "authority changed before publication"
+                ),
+            ):
+                merge_explicit_live_fallbacks(
+                    base, source, (queue_id,), root / "merged"
+                )
+            self.assertEqual(list((root / "merged").iterdir()), [])
 
     def test_failed_publication_leaves_shared_snapshots_unchanged(self):
         with TemporaryDirectory() as directory, shared_workspace_state_reads():

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from vntts.cleanup import temporary_directory
+from vntts.path_safety import PathChecks
 from vntts.path_safety import no_replace_destination as no_replace_destination
 
 if TYPE_CHECKING:
@@ -85,6 +86,7 @@ def publish_single_base_successor(
     # The caller can reach the workspace through an alias (e.g. a system
     # temporary directory). Only paths inside the workspace must be canonical.
     canonical_base = base_directory.resolve()
+    paths = PathChecks()
     output = base_directory / "generated-audio"
     try:
         with generation_publication_leases(
@@ -93,9 +95,9 @@ def publish_single_base_successor(
             if any(output.rglob("*.partial.wav")):
                 raise error_type(f"{label} base became active")
             for path, digest in snapshots:
+                expected = canonical_base / path.relative_to(base_directory)
                 if (
-                    path.resolve() != canonical_base / path.relative_to(base_directory)
-                    or not path.is_file()
+                    not paths.is_canonical_file(path, expected=expected)
                     or file_sha256(path, error_type=OSError) != digest
                 ):
                     raise error_type(f"{label} authority changed before publication")

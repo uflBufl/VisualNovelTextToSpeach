@@ -199,7 +199,7 @@ class StagedWavs:
 
     def copy(
         self,
-        source_output: Path,
+        source_paths: ContainedPaths,
         queue_id: str,
         result: Mapping[str, object],
         *,
@@ -214,9 +214,7 @@ class StagedWavs:
             error_type=self.error_type,
         )
         write = self._claim(relative, queue_id, digest, label)
-        source = contained_path(
-            source_output, relative, label, error_type=self.error_type
-        )
+        source = source_paths.resolve(relative, label)
         # Different workspaces can supply the same content-addressed WAV.
         # Each distinct source must still match its own publication snapshot.
         if not write and (source, digest) in self._copied:
@@ -225,7 +223,9 @@ class StagedWavs:
         if hashlib.sha256(payload).hexdigest() != digest:
             raise self.error_type(f"{label} changed for {queue_id!r}")
         self._install(relative, payload, digest, label, write)
-        self.snapshots.append((source, digest))
+        # Recheck the original location at publication, even if the copy
+        # followed a link to another recording within this source tree.
+        self.snapshots.append((source_paths.canonical_root / relative, digest))
         self._copied.add((source, digest))
         return digest
 
@@ -275,7 +275,7 @@ class StagedWavs:
         owners.remove(queue_id)
         if not owners:
             del self._owners[old]
-            contained_path(self.output, old, label, error_type=self.error_type).unlink()
+            self._targets.resolve(old, label).unlink()
 
     def _write(self, relative: Path, payload: bytes, label: str) -> None:
         target = self._targets.resolve(relative, label)
@@ -296,10 +296,12 @@ def copy_generation_wavs(
     if not isinstance(items, Mapping):
         raise error_type("Base generation state items are invalid")
     staged = StagedWavs(output, snapshots, error_type=error_type)
-    source = Path(base_directory) / "generated-audio"
+    source_paths = ContainedPaths(
+        Path(base_directory) / "generated-audio", error_type=error_type
+    )
     for queue_id, result in items.items():
         if isinstance(result, dict) and isinstance(result.get("path"), str):
-            staged.copy(source, queue_id, result, label=target_label)
+            staged.copy(source_paths, queue_id, result, label=target_label)
     return staged
 
 
