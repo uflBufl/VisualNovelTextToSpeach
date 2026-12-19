@@ -4,7 +4,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from threading import Event
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from PySide6.QtCore import (
     SIGNAL,
@@ -214,21 +214,23 @@ class ModelSetup(QObject):
 
     def _discard_check(self) -> None:
         # A queued size check and the permission to download belong to its source.
-        self.runner.cancel()
         self._operation = None
         self._download_requested = False
         self._catalog_download = False
+        self.runner.cancel()
 
     def select_backend(self, backend: str, *, check: bool = True) -> None:
-        if self._pending is not None and not self._pending.accepts(
-            backend, self.models
-        ):
+        request = self._pending
+        if request is not None and not self._matches_request(request, backend):
             return
         if backend == self.backend or not self._supports_backend(backend):
             return
         if self._operation in {"download", "remove"}:
             return
         self._discard_check()
+        # Cancelling the old check can synchronously close or replace its caller.
+        if self._pending is not request or self._closing:
+            return
         if self._cloning is not None:
             self._cloning.dismiss()
         self._repair_verified = False
@@ -338,6 +340,11 @@ class ModelSetup(QObject):
             ),
         )
 
+    def _matches_request(self, request: ModelRequest, backend: str) -> bool:
+        return request.accepts(
+            backend, self.models, self._configured_sources.get(backend)
+        )
+
     def _model_ready(self, backend: str | None) -> bool:
         if backend in POCKET_MODELS and self._repair_reason:
             return self._repair_verified
@@ -366,114 +373,106 @@ class ModelSetup(QObject):
     ) -> None:
         if self._closing or (owner is not None and not isValid(owner)):
             return
-        if backend is not None:
-            backend = setup_choice(backend, model_name)
-        if backend is not None and not model_readiness.included_in_package(backend):
-            if on_cancel is not None:
-                on_cancel()
-            self._notice = f"{MODEL_NAMES.get(backend, backend)} is not included in this application package."
-            self.open_dialog()
-            self.changed.emit()
-            return
-        self._notice = ""
-        if backend is None and not self.models:
-            if on_cancel is not None:
-                on_cancel()
-            self._notice = "No speech models are included in this application package."
-            self.open_dialog()
-            self.changed.emit()
-            return
-        if self._pending is not None:
-            if owner is not self._pending.owner and on_cancel is not None:
-                on_cancel()
-            if self._dialog is not None:
-                self._dialog.show()
-                self._dialog.raise_()
-            return
-        if self._operation == "remove" or (
-            self._repair_reason
-            and self._operation == "download"
-            and backend in {None, *POCKET_MODELS}
-        ):
-            if on_cancel is not None:
-                on_cancel()
-            self.open_dialog()
-            return
-        repair = bool(repair_reason) and backend in POCKET_MODELS
-        if repair:
-            self._pocket_repair_required = repair_reason
-            if self._operation == "download":
-                if on_cancel is not None:
-                    on_cancel()
-                self.open_dialog()
-                return
-        if (
-            not configured_model
-            and self._configured_backend is not None
-            and self._operation == "download"
-            and (backend is None or backend in self.models)
-        ):
-            if on_cancel is not None:
-                on_cancel()
-            self.open_dialog()
-            return
-        if configured_model and backend in CONFIGURED_MODELS:
-            if self._operation == "download":
-                if on_cancel is not None:
-                    on_cancel()
-                self.open_dialog()
-                return
-            self._configure_model(backend, model_name)
-        if (
-            backend is None
-            and self._operation == "download"
-            and self.backend not in self.models
-        ):
-            if on_cancel is not None:
-                on_cancel()
-            self.open_dialog()
-            return
-        if backend is not None and (
-            not configured_model
-            and not repair_reason
-            and self.is_ready_for_use(backend)
-            or configured_model
-            and self._model_ready(backend)
-        ):
-            on_ready(backend)
-            return
-        # A new Pocket request can wait for the cancelled variant to exit.
-        if (
-            self._operation == "download"
-            and backend not in (None, self.backend)
-            and not (
-                backend in POCKET_CLONING_MODELS
-                and self._cloning is not None
-                and self._cloning.stopping
-            )
-        ):
-            if on_cancel is not None:
-                on_cancel()
-            self.open_dialog()
-            return
-        # Selection can synchronously notify observers, including the owner.
         request = ModelRequest(
             self,
             backend=backend,
+            model_name=model_name,
+            configured_model=configured_model,
+            repair_reason=repair_reason,
             owner=owner,
             on_ready=on_ready,
             on_cancel=on_cancel,
-            abandon_on_hide=backend in POCKET_CLONING_MODELS,
         )
+        if self._pending is not None:
+            duplicate = owner is self._pending.owner
+            dialog = self._dialog
+            if dialog is not None:
+                dialog.show()
+                dialog.raise_()
+            if duplicate:
+                request.release()
+            else:
+                request.cancel()
+            return
+
+        issue = request.package_issue(self.models)
+        if issue:
+            # A cancellation callback can close the dialog or request a cached model.
+            self._notice = issue
+            request.cancel()
+            if self._notice == issue and not self._closing:
+                self.open_dialog()
+                self.changed.emit()
+            return
+        self._notice = ""
+        route = self._request_route(request)
+        if route == "ready":
+            assert request.backend is not None
+            request.complete(request.backend)
+        elif route == "busy":
+            self.open_dialog()
+            request.cancel()
+        else:
+            self._begin_request(request)
+
+    def _request_route(
+        self, request: ModelRequest
+    ) -> Literal["ready", "busy", "setup"]:
+        if self._operation == "remove":
+            return "busy"
+        backend = request.backend
+        downloading = self._operation == "download"
+        if (
+            downloading
+            and self._repair_reason
+            and (backend is None or backend in POCKET_MODELS)
+        ):
+            return "busy"
+        if request.repair_reason:
+            # A runtime failure during a weights transfer still needs repair afterwards.
+            self._pocket_repair_required = request.repair_reason
+        if request.repair_reason or request.verify_download:
+            return "busy" if downloading else "setup"
+        if (
+            downloading
+            and self._configured_backend is not None
+            and (backend is None or backend in self.models)
+        ):
+            return "busy"
+        if backend is not None and self.is_ready_for_use(
+            backend, model_name=request.model_name
+        ):
+            return "ready"
+        if not downloading or self._matches_request(request, self.backend):
+            return "setup"
+        # The replacement variant starts only once the cancelled worker exits.
+        if (
+            backend in POCKET_CLONING_MODELS
+            and self._cloning is not None
+            and self._cloning.stopping
+        ):
+            return "setup"
+        return "busy"
+
+    def _begin_request(self, request: ModelRequest) -> None:
+        # Source changes and selection can both synchronously notify the owner.
         request.abandoned.connect(self._retire_request)
         self._pending = request
+        backend = request.backend
+        if backend in CONFIGURED_MODELS and self._operation != "download":
+            self._configure_model(backend, request.model_name)
+            if self._pending is not request:
+                return
         self.select_backend(
-            backend or next(iter(self.models), self.backend), check=not repair
+            backend or next(iter(self.models), self.backend),
+            check=not request.repair_reason,
         )
         if self._pending is not request:
             return
-        if repair:
+        if request.repair_reason:
             self._discard_check()
+            if self._pending is not request:
+                return
             self._offer_pocket_repair()
         if backend is not None and self._operation != "download" and not self._checked:
             self.check()
@@ -541,7 +540,7 @@ class ModelSetup(QObject):
     def _complete_pending(self) -> None:
         request = self._pending
         backend = self.backend
-        if request is None or not request.accepts(backend, self.models):
+        if request is None or not self._matches_request(request, backend):
             return
         if not self._model_ready(backend):
             self.open_dialog()
@@ -593,6 +592,7 @@ class ModelSetup(QObject):
 
     def _dialog_closed(self) -> None:
         request, self._pending = self._pending, None
+        self._notice = ""
         self._download_requested = False
         cloning = self._cloning
         if cloning is not None and cloning.running:
@@ -727,16 +727,17 @@ class ModelSetup(QObject):
         self._configured_backend = backend
         self._saved_states.pop(backend, None)
         if self.backend == backend:
-            self._discard_check()
             self._snapshot = None
             self._checked = self._ready = False
             self._issue = ""
+            self._discard_check()
 
     def download_backend(self, backend: str, model_name: str | None = None) -> None:
         backend = setup_choice(backend, model_name)
         if self._operation in {"download", "remove"} or self._pending is not None:
             self.open_dialog()
             return
+        self._notice = ""
         if backend not in MANAGED_MODELS:
             self._configure_model(backend, model_name)
         self.select_backend(backend, check=False)

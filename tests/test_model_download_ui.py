@@ -38,6 +38,7 @@ from vntts.speech.backends.fish.model import LICENSE_URL  # noqa: E402
 from vntts.speech.backends.pocket.model import PocketPublicAssetsStatus  # noqa: E402
 from vntts.speech.backends.qwen.model import QwenAssetsStatus  # noqa: E402
 from vntts.speech.catalog import (  # noqa: E402
+    DEFAULT_XTTS,
     SpeechModelDetails,
     SpeechModelMemory,
     SpeechModelThroughput,
@@ -1183,6 +1184,106 @@ class ModelDownloadUITest(unittest.TestCase):
             ready.assert_called_once_with(POCKET_BACKEND)
             cancel.assert_not_called()
 
+    def test_unavailable_request_cannot_replace_another_owners_prompt(self):
+        with (
+            patch(
+                "vntts.speech.model_readiness.packaged_speech_backend_available",
+                side_effect=lambda key: key == POCKET_BACKEND,
+            ),
+            patch(
+                "vntts.speech.backends.pocket.model.pocket_public_assets_status",
+                return_value=PocketPublicAssetsStatus(True, "Ready"),
+            ),
+        ):
+            setup = self.make_setup()
+            owner, other = self.make_owner(), self.make_owner()
+            ready, cancel = Mock(), Mock()
+            setup.request_ready(
+                QWEN_BACKEND,
+                Mock(),
+                owner=other,
+                on_cancel=lambda: setup.request_ready(None, ready, owner=owner),
+            )
+            self.finish_task(setup)
+            self.assertNotIn("not included", setup.state().detail)
+            dialog = setup._dialog
+            setup.request_ready(QWEN_BACKEND, Mock(), owner=other, on_cancel=cancel)
+            cancel.assert_called_once_with()
+            self.assertIs(setup._dialog, dialog)
+            self.assertNotIn("not included", setup.state().detail)
+            setup.action()
+            ready.assert_called_once_with(POCKET_BACKEND)
+
+    def test_rejected_request_can_close_progress_without_it_reopening(self):
+        setup = self.make_setup()
+        with (
+            patch(
+                "vntts.speech.model_operations.inspect_snapshot",
+                return_value=SnapshotSize("pin", 4096, 0, 4096, 1, 0),
+            ),
+            patch(
+                "vntts.speech.backends.pocket.model.pocket_public_assets_status",
+                return_value=PocketPublicAssetsStatus(False, "Missing files"),
+            ),
+        ):
+            setup.download_backend(QWEN_BACKEND)
+            self.finish_task(setup)
+            setup.request_ready(POCKET_BACKEND, Mock(), on_cancel=setup._dialog.close)
+            self.assertIsNone(setup._dialog)
+            self.assertTrue(setup._cancel.is_set())
+
+    def test_owner_replacement_during_check_cancellation_keeps_the_new_choice(self):
+        setup = self.make_setup()
+        owner, other = self.make_owner(), self.make_owner()
+        owner.show()
+        original, replacement = Mock(), Mock()
+        setup.download_backend(COQUI_BACKEND, "original-xtts")
+
+        def replace_request():
+            owner.close()
+            setup.request_ready(None, replacement, owner=other)
+
+        setup.runner.activeChanged.connect(
+            replace_request, Qt.ConnectionType.SingleShotConnection
+        )
+        with patch(
+            "vntts.speech.backends.pocket.model.pocket_public_assets_status",
+            return_value=PocketPublicAssetsStatus(True, "Ready"),
+        ):
+            setup.request_ready(QWEN_BACKEND, original, owner=owner)
+            self.finish_task(setup)
+            self.finish_task(setup)
+            self.assertEqual(setup.backend, POCKET_BACKEND)
+            self.assertEqual(setup.state().action, "Use model")
+            setup.action()
+            original.assert_not_called()
+            replacement.assert_called_once_with(POCKET_BACKEND)
+
+    def test_owner_close_during_source_change_retires_the_new_request(self):
+        setup = self.make_setup()
+        owner = self.make_owner()
+        owner.show()
+        ready, cancel = Mock(), Mock()
+        setup.download_backend(COQUI_BACKEND, "first-xtts")
+        setup.runner.activeChanged.connect(
+            owner.close, Qt.ConnectionType.SingleShotConnection
+        )
+        setup.request_ready(
+            COQUI_BACKEND,
+            ready,
+            owner=owner,
+            on_cancel=cancel,
+            model_name="second-xtts",
+            configured_model=True,
+        )
+        self.finish_task(setup)
+        self.assertFalse(owner.isVisible())
+        self.assertIsNone(setup._pending)
+        self.assertIsNone(setup._dialog)
+        self.assertFalse(setup.runner.active)
+        ready.assert_not_called()
+        cancel.assert_not_called()
+
     def test_owner_close_while_dismissing_ready_prompt_suppresses_both_callbacks(self):
         setup = self.make_setup()
         owner = self.make_owner()
@@ -1385,6 +1486,51 @@ class ModelDownloadUITest(unittest.TestCase):
             assets.return_value.is_ready.assert_not_called()
             ready.assert_called_once_with(COQUI_BACKEND)
             self.assertIsNone(setup._dialog)
+
+    def test_explicit_xtts_checks_and_prepares_the_requested_source(self):
+        setup = self.make_setup()
+        cached, ready = Mock(), Mock()
+        with (
+            patch(
+                "vntts.speech.catalog.configured_speech_ready",
+                side_effect=lambda backend, source: source == "cached-xtts",
+            ),
+            patch("vntts.speech.model_operations.ModelAssetManager") as assets,
+        ):
+            setup.request_ready(COQUI_BACKEND, cached, model_name="cached-xtts")
+            cached.assert_called_once_with(COQUI_BACKEND)
+            self.assertIsNone(setup._dialog)
+            setup.request_ready(COQUI_BACKEND, ready)
+            self.finish_task(setup)
+            self.assertEqual(setup.backend, COQUI_BACKEND)
+            assets.return_value.download.assert_not_called()
+            ready.assert_not_called()
+            setup.action()
+            self.finish_task(setup)
+            self.assertEqual(
+                assets.return_value.download.call_args.args, (DEFAULT_XTTS,)
+            )
+            ready.assert_called_once_with(COQUI_BACKEND)
+
+    def test_only_the_same_xtts_source_can_join_a_transfer(self):
+        setup = self.make_setup()
+        rejected, cancel, joined = Mock(), Mock(), Mock()
+        with (
+            patch("vntts.speech.catalog.configured_speech_ready", return_value=False),
+            patch("vntts.speech.model_operations.ModelAssetManager") as assets,
+        ):
+            setup.download_backend(COQUI_BACKEND, "custom-xtts")
+            self.finish_task(setup)
+            setup.request_ready(COQUI_BACKEND, rejected, on_cancel=cancel)
+            cancel.assert_called_once_with()
+            setup.request_ready(COQUI_BACKEND, joined, model_name="custom-xtts")
+            self.finish_task(setup)
+            assets.return_value.download.assert_called_once()
+            self.assertEqual(
+                assets.return_value.download.call_args.args, ("custom-xtts",)
+            )
+            rejected.assert_not_called()
+            joined.assert_called_once_with(COQUI_BACKEND)
 
     def test_configured_readiness_uses_local_catalogue_admission(self):
         setup = self.make_setup()
@@ -3339,3 +3485,5 @@ class ModelDownloadUITest(unittest.TestCase):
                 self.assertIn("not included", setup.state().detail)
                 cancel.assert_called_once_with()
                 ready.assert_not_called()
+                setup.request_ready(QWEN_BACKEND, ready, on_cancel=setup._dialog.close)
+                self.assertIsNone(setup._dialog)

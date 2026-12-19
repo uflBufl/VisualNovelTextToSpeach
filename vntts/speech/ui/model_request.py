@@ -5,6 +5,16 @@ from collections.abc import Callable, Container
 from PySide6.QtCore import QEvent, QObject, Signal
 from shiboken6 import isValid
 
+from vntts.speech import model_readiness
+from vntts.speech.model_choices import (
+    CONFIGURED_MODELS,
+    MODEL_NAMES,
+    POCKET_CLONING_MODELS,
+    POCKET_MODELS,
+    configured_selection,
+    setup_choice,
+)
+
 
 class ModelRequest(QObject):
     """Keep watching the owner until a single ready or cancel callback is delivered."""
@@ -19,14 +29,20 @@ class ModelRequest(QObject):
         owner: QObject | None,
         on_ready: Callable[[str], None],
         on_cancel: Callable[[], None] | None,
-        abandon_on_hide: bool,
+        model_name: str | None,
+        configured_model: bool,
+        repair_reason: str,
     ) -> None:
         super().__init__(parent)
-        self.backend = backend
+        self.backend = (
+            setup_choice(backend, model_name) if backend is not None else None
+        )
+        self.model_name = model_name
+        self.verify_download = configured_model and self.backend in CONFIGURED_MODELS
+        self.repair_reason = repair_reason if self.backend in POCKET_MODELS else ""
         self.owner = owner
         self._on_ready: Callable[[str], None] | None = on_ready
         self._on_cancel = on_cancel
-        self._abandon_on_hide = abandon_on_hide
         if owner is not None:
             owner.installEventFilter(self)
             owner.destroyed.connect(self._abandon)
@@ -35,13 +51,33 @@ class ModelRequest(QObject):
     def requires_choice(self) -> bool:
         return self.backend is None
 
-    def accepts(self, backend: str, choices: Container[str]) -> bool:
-        return backend in choices if self.requires_choice else backend == self.backend
+    def package_issue(self, choices: Container[str]) -> str:
+        if self.backend is None:
+            if not choices:
+                return "No speech models are included in this application package."
+        elif not model_readiness.included_in_package(self.backend):
+            name = MODEL_NAMES.get(self.backend, self.backend)
+            return f"{name} is not included in this application package."
+        return ""
+
+    def accepts(
+        self, backend: str, choices: Container[str], source: str | None
+    ) -> bool:
+        """Use the same model identity for selection, shared transfers and completion."""
+        if self.requires_choice:
+            return backend in choices
+        if self.backend != backend:
+            return False
+        if backend not in CONFIGURED_MODELS:
+            return True
+        return configured_selection(backend, self.model_name) == configured_selection(
+            backend, source
+        )
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if watched is self.owner and (
             event.type() in (QEvent.Type.Close, QEvent.Type.Destroy)
-            or self._abandon_on_hide
+            or self.backend in POCKET_CLONING_MODELS
             and event.type() == QEvent.Type.Hide
         ):
             self._abandon()

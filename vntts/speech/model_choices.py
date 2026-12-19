@@ -8,6 +8,7 @@ from vntts.release_backends import (
     speech_model_choice,
     speech_model_selection,
 )
+from vntts.speech.backends.coqui.models import DEFAULT_XTTS
 
 QWEN_BACKEND = "qwen-tts"
 POCKET_BACKEND = "pocket-tts"
@@ -57,6 +58,8 @@ def configured_selection(
 ) -> tuple[str, str | None]:
     """Use the same engine and source for local probes and file operations."""
     engine, default_model = speech_model_selection(backend)
+    if backend == COQUI_BACKEND:
+        return engine, model_name or DEFAULT_XTTS
     if backend == POCKET_18M_MODEL or backend in FISH_GGUF_CHOICES:
         return engine, default_model
     return engine, model_name if model_name is not None else default_model
