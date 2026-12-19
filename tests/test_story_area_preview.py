@@ -7,12 +7,15 @@ from unittest.mock import Mock, patch
 import numpy as np
 from PIL import Image
 
+from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
+from vntts.capture.window import WindowInfo
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.model_assets import ModelDownloadCancelled
 from vntts.ocr.detection import ScreenTextDetection, ScreenTextDetector, TextLine
 from vntts.ocr.regions import CaptureRegionNeedsCalibration, DialogRegion, OCRRegions
 from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.reading.areas import CaptureCalibration
 from vntts.settings import AppSettings
 
 
@@ -138,11 +141,12 @@ class StoryAreaPreviewTest(unittest.TestCase):
         self.worker.detect.side_effect = lambda image, *, cancel_event, **scope: (
             detector.detect(image, **scope)
         )
-        with (
-            patch.object(
-                self.controller, "_capture_region", return_value=self.dialogue
+        with patch.object(
+            self.controller,
+            "_capture_calibration",
+            return_value=CaptureCalibration(
+                ("screen", None), self.dialogue, regions, None
             ),
-            patch.object(self.controller, "_capture_ocr_regions", return_value=regions),
         ):
             result = self.preview()
         self.assertEqual(result.text, "A central phrase.")
@@ -155,11 +159,16 @@ class StoryAreaPreviewTest(unittest.TestCase):
 
     def test_changed_draft_does_not_reuse_another_crop_body_split(self):
         self.worker.detect.return_value = ScreenTextDetection((), True)
-        for saved in (DialogRegion(0, 0.5, 1, 0.5), CaptureRegionNeedsCalibration()):
+        regions = OCRRegions(DialogRegion(0, 0, 1, 0.25), DialogRegion(0, 0.4, 1, 0.6))
+        saved = CaptureCalibration(
+            ("screen", None), DialogRegion(0, 0.5, 1, 0.5), regions, None
+        )
+        for calibration in (saved, CaptureRegionNeedsCalibration()):
             with (
-                self.subTest(saved=saved),
-                patch.object(self.controller, "_capture_region", side_effect=[saved]),
-                patch.object(self.controller, "_capture_ocr_regions") as regions,
+                self.subTest(calibration=calibration),
+                patch.object(
+                    self.controller, "_capture_calibration", side_effect=[calibration]
+                ) as resolve,
             ):
                 result = self.preview()
                 self.assertEqual(result.profile, "dialogue-active")
@@ -167,7 +176,51 @@ class StoryAreaPreviewTest(unittest.TestCase):
                     self.worker.detect.call_args.kwargs["dialogue_region"],
                     self.dialogue,
                 )
-                regions.assert_not_called()
+                resolve.assert_called_once()
+
+    def test_equal_draft_crop_uses_split_only_for_the_same_capture_target(self):
+        self.worker.detect.return_value = ScreenTextDetection((), True)
+        regions = OCRRegions(DialogRegion(0, 0, 1, 0.25), DialogRegion(0, 0.4, 1, 0.6))
+        current = WindowCaptureTarget("Game")
+        current.bind_window(WindowInfo(11, "Game", 42))
+        other_instance = WindowCaptureTarget("Game")
+        other_instance.bind_window(WindowInfo(12, "Game", 42))
+        self.controller.capture_target = current
+        self.controller.settings = self.controller.settings.updated(
+            capture_mode="window", game_window_title="Game"
+        )
+        with patch.object(
+            self.controller,
+            "_capture_calibration",
+            return_value=CaptureCalibration(
+                ("window", "game"), self.dialogue, regions, None
+            ),
+        ) as resolve:
+            self.preview(target=current)
+            self.assertEqual(
+                self.worker.detect.call_args.kwargs["dialogue_region"],
+                DialogRegion(0, 0.82, 1, 0.18),
+            )
+            for other in (
+                other_instance,
+                WindowCaptureTarget("Other game"),
+                DisplayCaptureTarget(),
+            ):
+                with self.subTest(target=other):
+                    self.preview(target=other)
+                    self.assertEqual(
+                        self.worker.detect.call_args.kwargs["dialogue_region"],
+                        self.dialogue,
+                    )
+            resolve.assert_called_once()
+
+            self.controller.capture_target = WindowCaptureTarget("Game")
+            self.preview(target=other_instance)
+            self.assertEqual(
+                self.worker.detect.call_args.kwargs["dialogue_region"],
+                self.dialogue,
+            )
+            resolve.assert_called_once()
 
     def test_draft_confidence_applies_only_to_preview(self):
         self.worker.detect.return_value = ScreenTextDetection(

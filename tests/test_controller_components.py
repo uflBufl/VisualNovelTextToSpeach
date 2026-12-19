@@ -877,12 +877,19 @@ class RuntimeLifecycleTest(unittest.TestCase):
             "voice_resolver": controller._resolve_voice_label,
             "ocr_language": "rus",
             "correction_dictionary_provider": ANY,
-            "region_provider": controller._capture_region,
-            "ocr_regions_provider": controller._capture_ocr_regions,
-            "frame_selector": controller._select_text_layout,
+            "calibration_provider": ANY,
+            "frame_selector": ANY,
             "prefer_dialogue": True,
             "result_resolver": controller._resolve_story_ocr_text,
         }
+        self.assertIs(
+            refreshed.kwargs["calibration_provider"].keywords["target"],
+            controller.capture_target,
+        )
+        self.assertIs(
+            refreshed.kwargs["frame_selector"].keywords["settings"],
+            controller.settings,
+        )
         self.assertEqual(refreshed.kwargs, expected)
         self.assertEqual(
             initial.kwargs,

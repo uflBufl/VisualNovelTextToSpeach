@@ -6,6 +6,7 @@ from typing import Protocol
 
 from PIL import Image
 
+from vntts.ocr.regions import OCRRegions
 from vntts.voices import CharacterVoiceRegistry, is_narrator
 
 
@@ -40,6 +41,7 @@ class DiagnosticSnapshot:
     dialogue_confidence: float | None = None
     speaker_note: str = ""
     capture_provenance: Mapping[str, object] | None = None
+    ocr_regions: OCRRegions | None = field(default=None, repr=False, compare=False)
 
 
 def resolve_voice_label(

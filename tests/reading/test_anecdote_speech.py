@@ -11,6 +11,7 @@ from vntts.controller import AppController
 from vntts.ocr.detection import ScreenTextDetection, TextLine
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
+from vntts.reading.areas import CaptureCalibration
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
 
@@ -30,9 +31,14 @@ class AnecdoteSpeechTest(unittest.TestCase):
         controller.error_handler = Mock()
         controller._dialog_observed = Mock(return_value=None)
         controller._resolve_voice_label = Mock(return_value="X")
-        controller._capture_region = Mock(return_value=DialogRegion(0, 0.7, 1, 0.3))
-        controller._capture_ocr_regions = Mock(return_value=None)
-        controller._story_region = Mock(return_value=DialogRegion(0, 0, 1, 1))
+        controller._capture_calibration = Mock(
+            return_value=CaptureCalibration(
+                ("window", "reverse: 1999"),
+                DialogRegion(0, 0.7, 1, 0.3),
+                None,
+                DialogRegion(0, 0, 1, 1),
+            )
+        )
         text = '"All clear." He looks around. "Wait!"'
         detector = controller.caption_discovery = Mock()
         detector.detect.return_value = ScreenTextDetection(

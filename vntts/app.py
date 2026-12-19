@@ -120,8 +120,6 @@ from vntts.ocr.assets import RecognitionFilesUnavailable
 from vntts.ocr.corrections import OCRCorrectionStore
 from vntts.ocr.regions import (
     CaptureRegionNeedsCalibration,
-    get_dialog_region_file,
-    load_dialog_region,
 )
 from vntts.ocr.ui.corrections import OCRCorrectionsDialog
 from vntts.ocr.ui.review import OCRReviewDialog
@@ -137,7 +135,7 @@ from vntts.pregeneration.playback.coordinator import (
     VoiceAuditionSession,
 )
 from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog
-from vntts.profiles import GameProfileStore, resolve_story_region
+from vntts.profiles import GameProfileStore, resolve_capture_calibration
 from vntts.profiles_ui import GameProfilesDialog
 from vntts.readiness_ui import ReadinessDialog
 from vntts.reading.auto_advance_policy import (
@@ -1507,28 +1505,19 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def _create_settings_dialog(self) -> SettingsDialog:
         try:
             # A cancelled runtime update may leave the controller on a different profile.
-            story_region = resolve_story_region(self.settings, self.profile_store)
-        except CaptureRegionNeedsCalibration:
-            story_region = None
-        dialogue_region = None
-        profile = self.profile_store.get(self.settings.active_profile_id)
-        if (
-            profile is not None
-            and not profile.needs_recalibration
-            and capture_target_identity(profile.capture_mode, profile.game_window_title)
-            == capture_target_identity(
-                self.settings.capture_mode, self.settings.game_window_title
+            calibration = resolve_capture_calibration(
+                self.settings, self.profile_store, include_scene=True
             )
-        ):
-            dialogue_region = profile.dialog_region
-        elif (
-            self.settings.active_profile_id is None
-            and self.settings.onboarding_completed
-        ):
-            try:
-                dialogue_region = load_dialog_region(get_dialog_region_file())
-            except OSError, ValueError:
-                pass
+        except CaptureRegionNeedsCalibration:
+            story_region = dialogue_region = None
+        else:
+            story_region = calibration.scene
+            dialogue_region = (
+                calibration.saved_dialogue
+                if self.settings.active_profile_id is not None
+                or self.settings.onboarding_completed
+                else None
+            )
         dialog = SettingsDialog(
             self.settings,
             moss_runtime_action=self.moss_runtime_action,

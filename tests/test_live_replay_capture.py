@@ -25,7 +25,12 @@ from vntts.live_replay_capture import (
 )
 from vntts.ocr.detection import ScreenTextDetection, TextLine
 from vntts.ocr.layout import detect_standalone_ellipsis_frame
-from vntts.ocr.regions import DialogRegion, OCRRegions
+from vntts.ocr.regions import (
+    DialogRegion,
+    OCRRegions,
+    save_dialog_region,
+    save_story_region,
+)
 from vntts.ocr.result import OCRResult
 from vntts.profiles import GameProfile
 from vntts.settings import AppSettings
@@ -95,6 +100,7 @@ class LiveReplayCaptureTest(unittest.TestCase):
         image = Image.new("RGB", (200, 100), "white")
         covered = DialogRegion(0, 0.7, 1, 0.3)
         allowed = DialogRegion(0, 0.1, 1, 0.9)
+        next_allowed = DialogRegion(0, 0.4, 1, 0.6)
         captured = CapturedDialogFrame(
             covered.crop(image), 0, canonical_image=image, capture_region=covered
         )
@@ -107,6 +113,11 @@ class LiveReplayCaptureTest(unittest.TestCase):
         ]
         with TemporaryDirectory() as directory:
             output = Path(directory) / "capture"
+            region_file = output.with_name("dialog-region.json")
+            save_dialog_region(covered, region_file)
+            save_story_region(
+                allowed, region_file, capture_mode="screen", game_window_title=None
+            )
             result = SimpleNamespace(
                 dialogue_count=1,
                 frame_count=1,
@@ -120,6 +131,12 @@ class LiveReplayCaptureTest(unittest.TestCase):
                 self.assertEqual(selected.layout_kind, "caption")
                 self.assertEqual(selected.recognized_result.text, "A caption.")
                 self.assertFalse(selected.navigation_allowed)
+                save_story_region(
+                    next_allowed,
+                    region_file,
+                    capture_mode="screen",
+                    game_window_title=None,
+                )
                 lower_dialogue = kwargs["capture_frame"]()
                 self.assertIs(lower_dialogue, captured)
                 self.assertEqual(lower_dialogue.layout_kind, "dialogue")
@@ -134,13 +151,13 @@ class LiveReplayCaptureTest(unittest.TestCase):
                     ),
                 ),
                 patch.object(live_replay_capture.GameProfileStore, "load") as profiles,
-                patch.object(
-                    live_replay_capture, "resolve_story_region", return_value=allowed
+                patch.dict(
+                    os.environ,
+                    {
+                        "VNTTS_DIALOG_REGION_FILE": str(region_file),
+                        "VNTTS_DIALOG_REGION": "",
+                    },
                 ),
-                patch.object(
-                    live_replay_capture, "get_dialog_region", return_value=covered
-                ),
-                patch.object(live_replay_capture, "get_ocr_regions", return_value=None),
                 patch.object(live_replay_capture.OCRCorrectionStore, "load"),
                 patch.object(
                     live_replay_capture, "DisplayCaptureTarget", return_value=target
@@ -164,14 +181,19 @@ class LiveReplayCaptureTest(unittest.TestCase):
             ):
                 profiles.return_value.get.return_value = None
                 self.assertEqual(live_replay_capture.main([str(output)]), 0)
-            expected = call(
-                image,
-                allowed_region=allowed,
-                covered_region=covered,
-                dialogue_region=covered,
-                detect_anecdotes=False,
+            self.assertEqual(
+                worker.detect.call_args_list,
+                [
+                    call(
+                        image,
+                        allowed_region=scene,
+                        covered_region=covered,
+                        dialogue_region=covered,
+                        detect_anecdotes=False,
+                    )
+                    for scene in (allowed, next_allowed)
+                ],
             )
-            self.assertEqual(worker.detect.call_args_list, [expected, expected])
             worker.close.assert_called_once()
             target.close.assert_called_once()
 
@@ -228,12 +250,7 @@ class LiveReplayCaptureTest(unittest.TestCase):
                     live_replay_capture, "load_app_settings", return_value=settings
                 ),
                 patch.object(live_replay_capture.GameProfileStore, "load") as profiles,
-                patch.object(
-                    live_replay_capture, "get_dialog_region", return_value=region
-                ),
-                patch.object(
-                    live_replay_capture, "get_ocr_regions", return_value=regions
-                ) as layout,
+                patch.dict(os.environ, {"VNTTS_DIALOG_REGION": ""}),
                 patch.object(live_replay_capture.OCRCorrectionStore, "load"),
                 patch.object(
                     live_replay_capture, "capture_live_frame", return_value=captured
@@ -251,7 +268,7 @@ class LiveReplayCaptureTest(unittest.TestCase):
             ):
                 profiles.return_value.get.return_value = profile
                 self.assertEqual(live_replay_capture.main([str(output)]), 0)
-                layout.assert_called_once_with(region, region, regions)
+                self.assertEqual(capture.call_args.kwargs["region"], region)
                 self.assertEqual(capture.call_args.kwargs["ocr_regions"], regions)
                 self.assertEqual(recognize.call_args.kwargs["ocr_regions"], regions)
 
@@ -294,7 +311,6 @@ class LiveReplayCaptureTest(unittest.TestCase):
                     return_value=AppSettings(),
                 ),
                 patch("vntts.live_replay_capture.GameProfileStore.load") as profiles,
-                patch("vntts.live_replay_capture.get_dialog_region", return_value=None),
                 patch("vntts.live_replay_capture.OCRCorrectionStore.load"),
                 patch(
                     "vntts.live_replay_capture.capture_replay_session",
@@ -359,9 +375,6 @@ class LiveReplayCaptureTest(unittest.TestCase):
                     patch.object(
                         live_replay_capture.GameProfileStore, "load"
                     ) as profiles,
-                    patch.object(
-                        live_replay_capture, "get_dialog_region", return_value=None
-                    ),
                     patch.object(live_replay_capture.OCRCorrectionStore, "load"),
                     patch.object(
                         live_replay_capture.ChapterVoicePreloader,

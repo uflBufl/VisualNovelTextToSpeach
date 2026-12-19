@@ -113,9 +113,6 @@ from vntts.ocr.detection_worker import TextDetectionWorker
 from vntts.ocr.regions import (
     CaptureRegionNeedsCalibration,
     DialogRegion,
-    OCRRegions,
-    get_dialog_region,
-    get_ocr_regions,
 )
 from vntts.ocr.result import (
     OCRResult,
@@ -130,13 +127,18 @@ from vntts.ocr.worker import (
     recognize_native_dialogue,
 )
 from vntts.pregeneration.jobs.setup import PregenerationJobStore
-from vntts.profiles import GameProfileStore, resolve_story_region
+from vntts.profiles import (
+    GameProfileStore,
+    resolve_capture_calibration,
+    resolve_story_region,
+)
 from vntts.reading.advance_click import ClickContinueResult, click_continue
 from vntts.reading.anecdote_actions import (
     AnecdoteScript,
     load_anecdote_script,
 )
 from vntts.reading.anecdote_documents import visible_document
+from vntts.reading.areas import CaptureCalibration
 from vntts.reading.auto_advance import DialogueAdvancer
 from vntts.reading.auto_advance_policy import (
     auto_advance_allowed,
@@ -205,6 +207,7 @@ from vntts.runtime_config import (
 )
 from vntts.settings import (
     AppSettings,
+    capture_target_identity,
     is_live_sequence_audio_mode,
     is_reverse1999_window,
 )
@@ -572,10 +575,12 @@ def create_dialog_read_scheduler(
     ocr_language: str = "eng",
     correction_dictionary: OCRCorrectionDictionary | None = None,
     correction_dictionary_provider: Callable[[], OCRCorrectionDictionary] | None = None,
-    region_provider: Callable[[], DialogRegion] | None = None,
-    ocr_regions_provider: Callable[[], OCRRegions | None] | None = None,
+    calibration_provider: Callable[[], CaptureCalibration] | None = None,
     result_resolver: Callable[[OCRResult], OCRResult] | None = None,
-    frame_selector: Callable[[CapturedDialogFrame], CapturedDialogFrame] | None = None,
+    frame_selector: Callable[
+        [CapturedDialogFrame, CaptureCalibration | None], CapturedDialogFrame
+    ]
+    | None = None,
     prefer_dialogue: bool = True,
 ) -> _ScheduledDialogRead:
     def deliver(
@@ -600,11 +605,14 @@ def create_dialog_read_scheduler(
         # Scope the selected layout to this capture, even if a cancelled job
         # finishes after another read has been requested.
         selected = None
+        calibration = (
+            calibration_provider() if calibration_provider is not None else None
+        )
 
         def select(frame: CapturedDialogFrame) -> CapturedDialogFrame:
             nonlocal selected
             assert frame_selector is not None
-            selected = frame_selector(frame)
+            selected = frame_selector(frame, calibration)
             return selected
 
         return executor.submit(
@@ -624,10 +632,8 @@ def create_dialog_read_scheduler(
             correction_dictionary=correction_dictionary_provider()
             if correction_dictionary_provider is not None
             else correction_dictionary,
-            region=region_provider() if region_provider is not None else None,
-            ocr_regions=ocr_regions_provider()
-            if ocr_regions_provider is not None
-            else None,
+            region=calibration.dialogue if calibration is not None else None,
+            ocr_regions=calibration.ocr_regions if calibration is not None else None,
             result_resolver=result_resolver,
             frame_selector=select if frame_selector is not None else None,
             prefer_dialogue=prefer_dialogue,
@@ -1990,45 +1996,53 @@ class AppController:
         dialogue_region: DialogRegion,
         cancel_event: Event,
         *,
+        target: object | None = None,
         minimum_confidence: float | None = None,
         detect_anecdotes: bool | None = None,
         read_map_content: bool | None = None,
     ) -> OCRResult:
         """Test a frozen image without changing saved permission or reading state."""
+        settings = self.settings
         if not story_region.contains(dialogue_region):
             raise ValueError("The scene area must contain the dialogue box")
         minimum = optional_finite_number(
-            self.settings.ocr_minimum_confidence
+            settings.ocr_minimum_confidence
             if minimum_confidence is None
             else minimum_confidence
         )
         if minimum is None or not 0 <= minimum <= 100:
             raise ValueError("OCR minimum confidence must be between 0 and 100")
-        # A draft can be the replacement for an obsolete saved coordinate space.
-        try:
-            saved_dialogue = self._capture_region()
-        except CaptureRegionNeedsCalibration:
-            saved_dialogue = None
+        calibration = None
+        if target is None or self._preview_matches_capture_target(settings, target):
+            # A draft can replace a calibration in an obsolete coordinate space.
+            try:
+                calibration = self._capture_calibration(
+                    settings=settings, target=target, include_scene=False
+                )
+            except CaptureRegionNeedsCalibration:
+                pass
         frame = CapturedDialogFrame(
             dialogue_region.crop(image),
             0,
             ocr_regions=(
-                self._capture_ocr_regions()
-                if saved_dialogue == dialogue_region
+                calibration.ocr_regions
+                if calibration is not None and calibration.dialogue == dialogue_region
                 else None
             ),
             canonical_image=image,
             capture_region=dialogue_region,
         )
         discovery = self._prepare_caption_discovery(cancel_event)
-        maps = self._map_text_enabled(read_map_content)
+        maps = self._map_text_enabled(
+            settings.read_map_content if read_map_content is None else read_map_content
+        )
         detection = discovery.detect(
             image,
             allowed_region=story_region,
             covered_region=None if maps else dialogue_region,
             dialogue_region=None if maps else frame.dialogue_text_region,
             detect_anecdotes=(
-                self.settings.detect_anecdotes
+                settings.detect_anecdotes
                 if detect_anecdotes is None
                 else detect_anecdotes
             ),
@@ -2103,25 +2117,31 @@ class AppController:
             logging.getLogger(__name__).debug("Layout warm-up failed", exc_info=True)
 
     def _capture_live_frame(self) -> object:
+        settings, target = self.settings, self.capture_target
+        calibration = self._capture_calibration(settings=settings, target=target)
         cancellation = (
             self.live_reader.stop_event
             if isinstance(self.live_reader, LiveDialogReader)
             else self.shutdown_requested
         )
         frame = capture_live_frame(
-            get_screenshot_directory(self.settings),
-            self.capture_target,
-            region=self._capture_region(),
-            ocr_regions=self._capture_ocr_regions(),
+            get_screenshot_directory(settings),
+            target,
+            region=calibration.dialogue,
+            ocr_regions=calibration.ocr_regions,
             run_id=getattr(self.live_reader, "run_id", None),
             provenance_handler=self._record_capture_provenance,
             layout_session=self.live_dialog_layout,
-            layout_context=self.settings.active_profile_id,
+            layout_context=(settings.active_profile_id, calibration),
         )
-        anecdotes = self.settings.detect_anecdotes
+        anecdotes = settings.detect_anecdotes
         documents = self._pending_anecdote_documents() if anecdotes else ()
         selected = self._select_text_layout(
-            frame, cancel_event=cancellation, documents=documents
+            frame,
+            calibration=calibration,
+            settings=settings,
+            cancel_event=cancellation,
+            documents=documents,
         )
         if isinstance(selected, CapturedDialogFrame):
             if not anecdotes:
@@ -2372,25 +2392,29 @@ class AppController:
     def _select_text_layout(
         self,
         frame: CapturedDialogFrame,
+        calibration: CaptureCalibration | None = None,
         *,
+        settings: AppSettings | None = None,
         cancel_event: Event | None = None,
         story_region: DialogRegion | None = None,
         require_model: bool = False,
         documents: tuple[ReadingDocument, ...] = (),
     ) -> CapturedDialogFrame:
+        settings = settings if settings is not None else self.settings
         cancellation = (
             cancel_event if cancel_event is not None else self.shutdown_requested
         )
         if (
-            not self.settings.discover_text_layouts
+            not settings.discover_text_layouts
             or not isinstance(frame, CapturedDialogFrame)
             or frame.canonical_image is None
             or (self.caption_discovery_unavailable and not require_model)
         ):
             return frame
-        story_region = (
-            story_region if story_region is not None else self._story_region()
-        )
+        if calibration is not None:
+            story_region = calibration.scene
+        elif story_region is None:
+            story_region = self._story_region()
         if story_region is None:
             return frame
         with self.caption_discovery_lock:
@@ -2419,14 +2443,14 @@ class AppController:
                 return frame
         started = monotonic()
         # The bottom of an opened sheet can overlap the ordinary dialogue strip.
-        maps = self._map_text_enabled()
+        maps = self._map_text_enabled(settings.read_map_content)
         full_scene = bool(documents or maps)
         detection = discovery.detect(
             frame.canonical_image,
             allowed_region=story_region,
             covered_region=None if full_scene else frame.capture_region,
             dialogue_region=None if full_scene else frame.dialogue_text_region,
-            detect_anecdotes=self.settings.detect_anecdotes,
+            detect_anecdotes=settings.detect_anecdotes,
             cancel_event=cancellation,
         )
         if cancellation.is_set() or self.shutdown_requested.is_set():
@@ -2436,7 +2460,7 @@ class AppController:
             document = visible_document(
                 documents,
                 detection.lines,
-                self.settings.ocr_minimum_confidence,
+                settings.ocr_minimum_confidence,
                 current=reader.open_document
                 if isinstance(reader, LiveDialogReader)
                 else None,
@@ -2451,16 +2475,14 @@ class AppController:
                     layout_detection_ms=(monotonic() - started) * 1000,
                 )
         if maps and (
-            opened := self._map_frame(
-                frame, detection, self.settings.ocr_minimum_confidence
-            )
+            opened := self._map_frame(frame, detection, settings.ocr_minimum_confidence)
         ):
             return replace(opened, layout_detection_ms=(monotonic() - started) * 1000)
         return replace(
             self._select_story_caption(
                 frame,
                 detection,
-                self.settings.ocr_minimum_confidence,
+                settings.ocr_minimum_confidence,
                 cancellation,
             ),
             layout_detection_ms=(monotonic() - started) * 1000,
@@ -2645,19 +2667,52 @@ class AppController:
     def _story_region(self) -> DialogRegion | None:
         return resolve_story_region(self.settings, self.profile_store)
 
-    def _capture_region(self) -> DialogRegion:
-        profile = self.profile_store.get(self.settings.active_profile_id)
-        return get_dialog_region(
-            profile.dialog_region if profile is not None else None,
-            coordinate_space=profile.coordinate_space if profile is not None else None,
+    def _capture_calibration(
+        self,
+        *,
+        settings: AppSettings | None = None,
+        target: object | None = None,
+        include_scene: bool | None = None,
+    ) -> CaptureCalibration:
+        settings = self.settings if settings is None else settings
+        binding = settings.capture_mode, settings.game_window_title
+        actual = self._capture_target_binding(target)
+        if actual is not None and capture_target_identity(
+            *actual
+        ) != capture_target_identity(*binding):
+            binding = actual
+        return resolve_capture_calibration(
+            settings,
+            self.profile_store,
+            include_scene=include_scene,
+            target_binding=binding,
         )
 
-    def _capture_ocr_regions(self) -> OCRRegions | None:
-        profile = self.profile_store.get(self.settings.active_profile_id)
-        return get_ocr_regions(
-            self._capture_region(),
-            profile.dialog_region if profile is not None else None,
-            profile.ocr_regions if profile is not None else None,
+    @staticmethod
+    def _capture_target_binding(target: object) -> tuple[str, str | None] | None:
+        if isinstance(target, WindowCaptureTarget):
+            return "window", target.window_title
+        if isinstance(target, DisplayCaptureTarget):
+            return "screen", None
+        return None
+
+    def _preview_matches_capture_target(
+        self, settings: AppSettings, target: object
+    ) -> bool:
+        binding = self._capture_target_binding(target)
+        if binding is None or capture_target_identity(
+            *binding
+        ) != capture_target_identity(settings.capture_mode, settings.game_window_title):
+            return False
+        current = self.capture_target
+        if not isinstance(target, WindowCaptureTarget) or target is current:
+            return True
+        saved = self.selected_game_window
+        if isinstance(current, WindowCaptureTarget):
+            saved = current.selected_window or current.last_window or saved
+        draft = target.selected_window or target.last_window
+        return (
+            saved is not None and draft is not None and saved.identity == draft.identity
         )
 
     def _live_frame_evidence_context(self) -> tuple[str, str | None] | None:
@@ -5769,7 +5824,7 @@ class AppController:
                 frame = CapturedDialogFrame(
                     snapshot.image,
                     snapshot.capture_ms or 0,
-                    self._capture_ocr_regions(),
+                    snapshot.ocr_regions,
                     CaptureProvenance(**provenance)
                     if isinstance(provenance, dict)
                     else None,

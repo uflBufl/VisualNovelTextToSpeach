@@ -43,7 +43,7 @@ from vntts.ocr.layout import (
     resolve_ocr_regions,
 )
 from vntts.ocr.parsing import VoiceRegistry
-from vntts.ocr.regions import DialogRegion, OCRRegions, get_dialog_region
+from vntts.ocr.regions import DialogRegion, OCRRegions, get_global_capture_regions
 from vntts.ocr.result import (
     OCRResult,
     default_minimum_ocr_confidence,
@@ -235,6 +235,15 @@ def _resolve_ocr_result(
     return resolver(result) if resolver is not None else result
 
 
+def _capture_regions(
+    region: DialogRegion | None, ocr_regions: OCRRegions | None
+) -> tuple[DialogRegion, OCRRegions | None]:
+    if region is not None:
+        return region, ocr_regions
+    dialogue, split, _, _ = get_global_capture_regions()
+    return dialogue, ocr_regions if ocr_regions is not None else split
+
+
 def capture_live_frame(
     screenshot_directory: PathInput,
     capture_target: object | None = None,
@@ -247,6 +256,7 @@ def capture_live_frame(
     layout_session: DialogLayoutSession | None = None,
     layout_context: object = None,
 ) -> CapturedDialogFrame:
+    region, ocr_regions = _capture_regions(region, ocr_regions)
     capture_started = clock()
     records: list[CaptureProvenance] = []
     canonical_frames: list[Image.Image] = []
@@ -272,7 +282,7 @@ def capture_live_frame(
         ocr_regions=ocr_regions,
         provenance=records[-1] if records else None,
         canonical_image=canonical_frames[-1] if canonical_frames else None,
-        capture_region=region or get_dialog_region(),
+        capture_region=region,
     )
     return (
         frame
@@ -623,6 +633,7 @@ def recognize_live_frame(
         dialogue_confidence=result.dialogue_confidence,
         speaker_note=result.speaker_note,
         capture_provenance=getattr(image, "info", {}).get("capture_provenance"),
+        ocr_regions=regions,
     )
     if diagnostic_handler is not None:
         diagnostic_handler(snapshot)
@@ -691,6 +702,7 @@ def analyze_dialog_snapshot(
     prefer_dialogue: bool = False,
     cancel: Event | None = None,
 ) -> tuple[Image.Image, Path | None, OCRResult]:
+    region, ocr_regions = _capture_regions(region, ocr_regions)
     canonical: list[Image.Image] = []
     provenance: list[CaptureProvenance] = []
     with capture_context() if capture_context is not None else nullcontext():
@@ -740,7 +752,7 @@ def analyze_dialog_snapshot(
                 ocr_regions,
                 provenance=provenance[-1] if provenance else None,
                 canonical_image=canonical[-1] if canonical else None,
-                capture_region=region or get_dialog_region(),
+                capture_region=region,
             )
         )
         if selected.image is not image or selected.ocr_regions != ocr_regions:
@@ -791,6 +803,7 @@ def analyze_dialog_snapshot(
         dialogue_confidence=result.dialogue_confidence,
         speaker_note=result.speaker_note,
         capture_provenance=getattr(image, "info", {}).get("capture_provenance"),
+        ocr_regions=ocr_regions,
     )
     if diagnostic_handler is not None:
         diagnostic_handler(snapshot)

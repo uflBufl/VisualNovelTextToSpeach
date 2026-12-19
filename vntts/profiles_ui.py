@@ -24,10 +24,8 @@ from vntts.action_icons import set_action_icon
 from vntts.ocr.corrections import OCRCorrectionStore
 from vntts.ocr.regions import (
     CAPTURE_COORDINATE_SPACE,
-    get_dialog_region,
-    get_ocr_regions,
 )
-from vntts.profiles import GameProfile, GameProfileStore, resolve_story_region
+from vntts.profiles import GameProfile, GameProfileStore, resolve_capture_calibration
 from vntts.searchable_combo import SearchableComboBox
 from vntts.settings import AppSettings, audio_source_policy_labels
 from vntts.ui_text import copy_text_button, make_text_copyable, set_labeled_text
@@ -205,17 +203,21 @@ class GameProfilesDialog(QDialog):
             return
         active = self.store.get(self.original_settings.active_profile_id)
         try:
-            if active is not None:
-                region = active.dialog_region
-                ocr_regions = active.ocr_regions
+            if active is not None and active.needs_recalibration:
+                region, ocr_regions, story_region = (
+                    active.dialog_region,
+                    active.ocr_regions,
+                    None,
+                )
             else:
-                region = get_dialog_region()
-                ocr_regions = get_ocr_regions(region)
-            story_region = (
-                resolve_story_region(self.original_settings, self.store)
-                if active is None or not active.needs_recalibration
-                else None
-            )
+                calibration = resolve_capture_calibration(
+                    self.original_settings, self.store, include_scene=True
+                )
+                story_region = calibration.scene
+                if active is not None:
+                    region, ocr_regions = active.dialog_region, active.ocr_regions
+                else:
+                    region, ocr_regions = calibration.dialogue, calibration.ocr_regions
             if story_region is not None and not story_region.contains(region):
                 story_region = None
             profile = self.store.create(

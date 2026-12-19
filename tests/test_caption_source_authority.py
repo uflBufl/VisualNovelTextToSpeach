@@ -13,6 +13,7 @@ from vntts.ocr.detection import ScreenTextDetection, TextLine
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
 from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.reading.areas import CaptureCalibration
 from vntts.reading.live import LiveDialogReader
 from vntts.settings import AppSettings
 
@@ -68,9 +69,13 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
         ]
         with (
             patch("vntts.controller.capture_live_frame", return_value=self.frame),
-            patch.object(self.controller, "_capture_region", return_value=self.region),
-            patch.object(self.controller, "_capture_ocr_regions", return_value=None),
-            patch.object(self.controller, "_story_region", return_value=self.story),
+            patch.object(
+                self.controller,
+                "_capture_calibration",
+                return_value=CaptureCalibration(
+                    ("screen", None), self.region, None, self.story
+                ),
+            ),
             patch.object(self.controller, "_pending_anecdote_documents") as documents,
             patch.object(self.controller, "_hold_anecdote_action") as hold,
         ):

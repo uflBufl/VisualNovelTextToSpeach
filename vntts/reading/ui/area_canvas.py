@@ -166,12 +166,18 @@ class ReadingAreaCanvas(QWidget):
                 bottom = min(bottom, inner.top())
             box.moveTo(_clamp(box.x(), left, right), _clamp(box.y(), top, bottom))
         else:
-            if not outer.contains(box):
-                box = box.intersected(outer)
-            if inner is not None and not box.contains(inner):
-                box = box.united(inner)
-            if box.isEmpty():
+            fitted = box if outer.contains(box) else box.intersected(outer)
+            if inner is not None and not fitted.contains(inner):
+                fitted = fitted.united(inner)
+            if fitted.isEmpty():
                 return
+            if fitted is not box:
+                # Qt reconstructs both spans even when only one axis was clipped.
+                if (fitted.left(), fitted.right()) == (box.left(), box.right()):
+                    fitted.setWidth(box.width())
+                if (fitted.top(), fitted.bottom()) == (box.top(), box.bottom()):
+                    fitted.setHeight(box.height())
+                box = fitted
         region = DialogRegion(
             box.x(),
             box.y(),
@@ -362,6 +368,7 @@ class ReadingAreaCanvas(QWidget):
             outer = self._region(True).capture_box(frame)
         inner = self.areas.dialogue.capture_box(frame) if self.active_scene else None
         fields = {}
+        axes = (("left", "width"), ("top", "height"))
         sizes = {"left": width, "top": height, "width": width, "height": height}
         for key, size in sizes.items():
             label = key.title()
@@ -373,7 +380,7 @@ class ReadingAreaCanvas(QWidget):
             fields[key] = control
 
         def set_limits() -> None:
-            for start, span in (("left", "width"), ("top", "height")):
+            for start, span in axes:
                 end = outer[start] + outer[span]
                 minimum = min(_MIN_SIZE, pixels[span])
                 latest = end - minimum
@@ -390,11 +397,13 @@ class ReadingAreaCanvas(QWidget):
         fields["top"].valueChanged.connect(set_limits)
 
         def apply() -> None:
-            # Opening and accepting the editor must not quantize saved bounds.
+            # A pixel position and span on the same axis share rounded edges.
             values = region.to_json()
-            for key, field in fields.items():
-                if field.value() != pixels[key]:
-                    values[key] = field.value() / sizes[key]
+            for start, span in axes:
+                position, size = fields[start].value(), fields[span].value()
+                if (position, size) != (pixels[start], pixels[span]):
+                    values[start] = position / sizes[start]
+                    values[span] = size / sizes[span]
             self._fit(
                 QRectF(values["left"], values["top"], values["width"], values["height"])
             )

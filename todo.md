@@ -2,7 +2,6 @@
 
 ## Universal visual novel reading
 
-- [ ] Resolve each capture target, dialogue crop, speaker/text split and optional scene from one calibration snapshot. Use it for live and manual reads, diagnostics, previews and replay. Verify target changes, profile overrides, pixel edits and disabled scenes.
 - [ ] Isolate Reverse: 1999 extraction, voice references, layout rules and navigation behind game-specific providers. Verify basic CLI and desktop reading without the extractor and preserve explicit source authority and window checks for Reverse.
 - [ ] Give dialogue, captions and game-specific readers a shared observation contract. Keep layout rules out of speech scheduling and verify transitions, duplicate suppression and manual navigation.
 - [ ] Move recognition, content matching, audio routing and navigation state out of the controller into their respective owners. Verify cancellation, late results, pause, stop and replay for each move.

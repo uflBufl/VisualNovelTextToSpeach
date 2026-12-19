@@ -880,7 +880,7 @@ class GameProfilesDialogTest(unittest.TestCase):
             with (
                 patch.object(dialog, "_ask_name", return_value="Saved setup"),
                 patch(
-                    "vntts.profiles_ui.get_dialog_region",
+                    "vntts.profiles_ui.resolve_capture_calibration",
                     side_effect=CaptureRegionNeedsCalibration("Recalibrate the area"),
                 ),
                 patch("vntts.profiles_ui.QMessageBox.warning") as warning,

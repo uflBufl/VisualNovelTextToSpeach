@@ -1,9 +1,10 @@
+import json
 import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -11,14 +12,19 @@ from PIL import Image
 from PySide6.QtWidgets import QApplication
 
 from tests.ocr import test_adaptive as test_adaptive_ocr
+from vntts.capture.targets import WindowCaptureTarget
 from vntts.controller import AppController
+from vntts.ocr.detection import ScreenTextDetection
 from vntts.ocr.regions import (
+    CAPTURE_COORDINATE_SPACE,
     DialogRegion,
     OCRRegions,
     get_dialog_region,
     load_dialog_region,
     save_dialog_region,
 )
+from vntts.ocr.result import OCRResult
+from vntts.path_safety import read_regular_text
 from vntts.profiles import GameProfileStore
 from vntts.profiles_ui import GameProfilesDialog
 from vntts.settings import AppSettings
@@ -133,7 +139,7 @@ class ProfileCaptureRegionTest(unittest.TestCase):
                 self.assertIsNone(capture.call_args.kwargs["ocr_regions"])
             controller.settings = first.apply(AppSettings())
             with patch.dict(os.environ, {"VNTTS_DIALOG_REGION": "0,0.5,1,0.5"}):
-                self.assertIsNone(controller._capture_ocr_regions())
+                self.assertIsNone(controller._capture_calibration().ocr_regions)
             with patch(
                 "vntts.controller_components.analyze_dialog_snapshot"
             ) as analyze:
@@ -159,7 +165,140 @@ class ProfileCaptureRegionTest(unittest.TestCase):
                 profile_store=GameProfileStore(Path(directory) / "profiles.json"),
             )
             with patch.dict(os.environ, {"VNTTS_DIALOG_REGION_FILE": str(path)}):
-                self.assertEqual(controller._capture_ocr_regions(), regions)
+                self.assertEqual(controller._capture_calibration().ocr_regions, regions)
+
+    def test_live_and_manual_captures_pin_geometry_to_one_global_revision(self):
+        first_dialogue = DialogRegion(0, 0.7, 1, 0.3)
+        next_dialogue = DialogRegion(0, 0.6, 1, 0.4)
+        first_split = OCRRegions(
+            DialogRegion(0.1, 0, 0.5, 0.3), DialogRegion(0.1, 0.4, 0.8, 0.5)
+        )
+        next_split = OCRRegions(
+            DialogRegion(0.2, 0, 0.5, 0.3), DialogRegion(0.2, 0.4, 0.7, 0.5)
+        )
+        first_scene = DialogRegion(0, 0.1, 1, 0.9)
+        next_scene = DialogRegion(0, 0.2, 1, 0.8)
+        image = Image.new("RGB", (200, 100), "navy")
+
+        def revision(dialogue, split, scene):
+            return json.dumps(
+                {
+                    **dialogue.to_json(),
+                    "coordinate_space": CAPTURE_COORDINATE_SPACE,
+                    "ocr_regions": split.to_json(),
+                    "story_region": scene.to_json(),
+                    "story_binding": {
+                        "capture_mode": "screen",
+                        "game_window_title": None,
+                    },
+                }
+            )
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "dialog-region.json"
+            original = revision(first_dialogue, first_split, first_scene)
+            updated = revision(next_dialogue, next_split, next_scene)
+            controller = AppController(
+                AppSettings(capture_mode="screen", discover_text_layouts=True),
+                profile_store=GameProfileStore(root / "profiles.json"),
+            )
+            worker = controller.caption_discovery = Mock()
+            worker.detect.return_value = ScreenTextDetection((), True)
+            controller.capture_executor = Mock()
+            controller.voice_router = Mock()
+            controller.runtime_lifecycle._configure_dialog_read(root)
+
+            def replace_after_read(source, **options):
+                result = read_regular_text(source, **options)
+                path.write_text(updated, encoding="utf-8")
+                return result
+
+            def capture(_directory, *, region, canonical_handler, **_kwargs):
+                canonical_handler(image)
+                return region.crop(image), None
+
+            def inspect():
+                return controller.diagnostics.inspect_current_dialog(publish=False)
+
+            def read_once():
+                self.assertTrue(controller.schedule_dialog_read())
+                job = controller.capture_executor.submit.call_args
+                read, *args = job.args
+                read(*args, **job.kwargs)
+                return controller.last_diagnostic
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {"VNTTS_DIALOG_REGION_FILE": str(path), "VNTTS_DIALOG_REGION": ""},
+                ),
+                patch(
+                    "vntts.dialog_capture.capture_dialog", side_effect=capture
+                ) as grab,
+                patch(
+                    "vntts.dialog_capture.recognize_screenshot_result",
+                    return_value=OCRResult("Narrator", "", 0, "dialogue", 1),
+                ),
+            ):
+                for request in (controller._capture_live_frame, inspect, read_once):
+                    with self.subTest(request=request.__name__):
+                        path.write_text(original, encoding="utf-8")
+                        with patch(
+                            "vntts.ocr.regions.read_regular_text",
+                            side_effect=replace_after_read,
+                        ) as read:
+                            frame = request()
+                        read.assert_called_once_with(path, encoding="utf-8")
+                        self.assertEqual(
+                            grab.call_args.kwargs["region"], first_dialogue
+                        )
+                        self.assertEqual(frame.ocr_regions, first_split)
+                        self.assertEqual(
+                            worker.detect.call_args.kwargs["allowed_region"],
+                            first_scene,
+                        )
+
+                frame = controller._capture_live_frame()
+                self.assertEqual(frame.capture_region, next_dialogue)
+                self.assertEqual(frame.ocr_regions, next_split)
+                self.assertEqual(
+                    worker.detect.call_args.kwargs["allowed_region"], next_scene
+                )
+                worker.detect.reset_mock()
+                controller.settings = controller.settings.updated(
+                    discover_text_layouts=False
+                )
+                self.assertEqual(
+                    controller._capture_live_frame().ocr_regions, next_split
+                )
+                worker.detect.assert_not_called()
+
+    def test_actual_window_does_not_inherit_the_previous_targets_profile_split(self):
+        region = DialogRegion(0, 0.7, 1, 0.3)
+        split = OCRRegions(
+            DialogRegion(0.1, 0.1, 0.3, 0.2), DialogRegion(0.1, 0.4, 0.8, 0.4)
+        )
+        settings = AppSettings(capture_mode="window", game_window_title="First game")
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "dialog-region.json"
+            save_dialog_region(region, path, ocr_regions=split)
+            store = GameProfileStore(root / "profiles.json")
+            profile = store.create("First", settings, region=region, ocr_regions=split)
+            controller = AppController(profile.apply(settings), profile_store=store)
+            second = controller.capture_target = WindowCaptureTarget("Second game")
+            with (
+                patch.dict(
+                    os.environ,
+                    {"VNTTS_DIALOG_REGION_FILE": str(path), "VNTTS_DIALOG_REGION": ""},
+                ),
+                patch("vntts.controller.capture_live_frame") as capture,
+            ):
+                controller._capture_live_frame()
+            self.assertIs(capture.call_args.args[1], second)
+            self.assertEqual(capture.call_args.kwargs["region"], region)
+            self.assertIsNone(capture.call_args.kwargs["ocr_regions"])
 
     def test_profile_selection_preserves_global_region_file(self):
         with TemporaryDirectory() as directory:

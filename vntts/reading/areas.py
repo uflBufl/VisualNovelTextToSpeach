@@ -2,7 +2,18 @@
 
 from dataclasses import dataclass, replace
 
-from vntts.ocr.regions import DialogRegion
+from vntts.ocr.regions import DialogRegion, OCRRegions
+
+
+@dataclass(frozen=True)
+class CaptureCalibration:
+    """Effective geometry for one capture target and settings revision."""
+
+    target: tuple[str, str | None]
+    dialogue: DialogRegion
+    ocr_regions: OCRRegions | None
+    scene: DialogRegion | None
+    saved_dialogue: DialogRegion | None = None
 
 
 @dataclass(frozen=True)

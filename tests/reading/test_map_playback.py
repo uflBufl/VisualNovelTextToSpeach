@@ -14,6 +14,7 @@ from vntts.dialog_capture import CapturedDialogFrame
 from vntts.generated_audio import GeneratedAudioFallbackBackend
 from vntts.ocr.detection import ScreenTextDetection
 from vntts.ocr.regions import DialogRegion
+from vntts.reading.areas import CaptureCalibration
 from vntts.reading.live import LiveDialogReader
 from vntts.settings import AppSettings
 
@@ -90,7 +91,11 @@ class MapPlaybackTest(unittest.TestCase):
         )
         self.enterContext(
             patch.object(
-                self.controller, "_story_region", return_value=DialogRegion(0, 0, 1, 1)
+                self.controller,
+                "_capture_calibration",
+                return_value=CaptureCalibration(
+                    ("screen", None), region, None, DialogRegion(0, 0, 1, 1)
+                ),
             )
         )
         self.enterContext(
@@ -293,6 +298,7 @@ class MapPlaybackTest(unittest.TestCase):
             Mock(),
             Path("captures"),
             live_reader=self.reader,
+            calibration_provider=self.controller._capture_calibration,
             frame_selector=self.controller._select_text_layout,
             speech_handler=self.controller._enqueue_dialog,
         )

@@ -135,8 +135,8 @@ class ReadingSetupController(QObject):
             return
 
         try:
-            dialogue_region = self.tray.controller._capture_region()
-            story_region = self.tray.controller._story_region()
+            calibration = self.tray.controller._capture_calibration(include_scene=True)
+            dialogue_region, story_region = calibration.dialogue, calibration.scene
         except CaptureRegionNeedsCalibration:
             dialogue_region = None
             story_region = None
@@ -163,15 +163,11 @@ class ReadingSetupController(QObject):
             start_live=start_live,
             capture_region=dialogue_region,
             story_region=story_region,
-            story_recognizer=lambda image, story, dialogue, cancelled: (
-                self.tray.controller.preview_story_area(
-                    image,
-                    story,
-                    dialogue,
-                    cancelled,
-                    minimum_confidence=wizard.draft_settings.ocr_minimum_confidence,
-                    detect_anecdotes=wizard.draft_settings.detect_anecdotes,
-                )
+            story_recognizer_factory=lambda settings, target: partial(
+                self.tray.controller.preview_story_area,
+                minimum_confidence=settings.ocr_minimum_confidence,
+                detect_anecdotes=settings.detect_anecdotes,
+                target=target,
             ),
         )
         self.wizard = wizard

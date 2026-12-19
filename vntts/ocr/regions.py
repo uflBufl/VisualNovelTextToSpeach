@@ -214,14 +214,21 @@ def validate_capture_coordinate_space(value: object) -> None:
 def load_dialog_region(path: str | Path) -> DialogRegion:
     path = Path(path).expanduser()
     try:
-        value = decode_json(read_regular_text(path, encoding="utf-8"))
-        if isinstance(value, Mapping):
-            validate_capture_coordinate_space(value.get("coordinate_space"))
-        return DialogRegion.from_mapping(value)
+        return _dialog_region_from_payload(_read_capture_payload(path))
     except CaptureRegionNeedsCalibration:
         raise
     except (OSError, KeyError, TypeError, ValueError) as error:
         raise ValueError(f"Unable to load dialog region {path}: {error}") from error
+
+
+def _read_capture_payload(path: Path) -> object:
+    return decode_json(read_regular_text(path, encoding="utf-8"))
+
+
+def _dialog_region_from_payload(value: object) -> DialogRegion:
+    if isinstance(value, Mapping):
+        validate_capture_coordinate_space(value.get("coordinate_space"))
+    return DialogRegion.from_mapping(value)
 
 
 def save_dialog_region(
@@ -301,26 +308,39 @@ def get_story_region(
             validate_capture_coordinate_space(coordinate_space)
         return profile_region
     try:
-        value = decode_json(
-            read_regular_text(get_dialog_region_file(), encoding="utf-8")
+        return _story_region_from_payload(
+            _read_capture_payload(get_dialog_region_file()),
+            capture_mode,
+            game_window_title,
         )
-        if not isinstance(value, dict) or value.get("story_region") is None:
-            return None
-        if value.get("story_binding") != {
-            "capture_mode": capture_mode,
-            "game_window_title": game_window_title,
-        }:
-            return None
-        validate_capture_coordinate_space(value.get("coordinate_space"))
-        return DialogRegion.from_mapping(value["story_region"])
     except CaptureRegionNeedsCalibration:
         raise
     except OSError, TypeError, ValueError:
         return None
 
 
+def _story_region_from_payload(
+    value: object, capture_mode: str, game_window_title: str | None
+) -> DialogRegion | None:
+    if not isinstance(value, dict) or value.get("story_region") is None:
+        return None
+    if value.get("story_binding") != {
+        "capture_mode": capture_mode,
+        "game_window_title": game_window_title,
+    }:
+        return None
+    validate_capture_coordinate_space(value.get("coordinate_space"))
+    try:
+        return DialogRegion.from_mapping(value["story_region"])
+    except ValueError:
+        return None
+
+
 def load_ocr_regions(path: str | Path) -> OCRRegions | None:
-    value = decode_json(read_regular_text(Path(path).expanduser(), encoding="utf-8"))
+    return _ocr_regions_from_payload(_read_capture_payload(Path(path).expanduser()))
+
+
+def _ocr_regions_from_payload(value: object) -> OCRRegions | None:
     if not isinstance(value, dict):
         raise ValueError("Dialog region configuration must be an object")
     regions = value.get("ocr_regions")
@@ -342,16 +362,17 @@ def get_ocr_regions(
         )
     path = get_dialog_region_file()
     try:
-        if not path.is_file() or capture_region != load_dialog_region(path):
+        if not path.is_file():
             return None
-        return load_ocr_regions(path)
+        value = _read_capture_payload(path)
+        if capture_region != _dialog_region_from_payload(value):
+            return None
+        return _ocr_regions_from_payload(value)
     except OSError, TypeError, ValueError:
         return None
 
 
-def get_dialog_region(
-    profile_region: DialogRegion | None = None, *, coordinate_space: str | None = None
-) -> DialogRegion:
+def _environment_dialog_region() -> DialogRegion | None:
     configured_region = os.environ.get("VNTTS_DIALOG_REGION")
     if configured_region:
         try:
@@ -359,6 +380,15 @@ def get_dialog_region(
         except ValueError as error:
             print(f"Invalid VNTTS_DIALOG_REGION: {error}; using saved/default region")
 
+    return None
+
+
+def get_dialog_region(
+    profile_region: DialogRegion | None = None, *, coordinate_space: str | None = None
+) -> DialogRegion:
+    override = _environment_dialog_region()
+    if override is not None:
+        return override
     if profile_region is not None:
         validate_capture_coordinate_space(coordinate_space)
         return profile_region
@@ -372,3 +402,40 @@ def get_dialog_region(
         except ValueError as error:
             print(f"{error}; using default region")
     return default_dialog_region
+
+
+def get_global_capture_regions(
+    *, story_binding: tuple[str, str | None] | None = None
+) -> tuple[DialogRegion, OCRRegions | None, DialogRegion | None, DialogRegion | None]:
+    """Resolve dialogue, split and scene, retaining the saved crop for editing."""
+    override = _environment_dialog_region()
+    path = get_dialog_region_file()
+    dialogue = override or default_dialog_region
+    if not path.is_file():
+        return dialogue, None, None, None
+
+    value = None
+    saved_dialogue = None
+    try:
+        value = _read_capture_payload(path)
+        saved_dialogue = _dialog_region_from_payload(value)
+    except CaptureRegionNeedsCalibration:
+        if override is None:
+            raise
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        if override is None:
+            print(f"Unable to load dialog region {path}: {error}; using default region")
+
+    dialogue = override or saved_dialogue or default_dialog_region
+    split = None
+    if dialogue == saved_dialogue:
+        try:
+            split = _ocr_regions_from_payload(value)
+        except ValueError:
+            pass
+    scene = (
+        _story_region_from_payload(value, *story_binding)
+        if story_binding is not None
+        else None
+    )
+    return dialogue, split, scene, saved_dialogue

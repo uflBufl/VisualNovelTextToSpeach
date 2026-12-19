@@ -26,8 +26,8 @@ class ReadingAreaCanvasTest(unittest.TestCase):
         self.changed = QSignalSpy(self.canvas.changed)
         self.finished = QSignalSpy(self.canvas.editingFinished)
 
-    def create_canvas(self, areas):
-        canvas = ReadingAreaCanvas(Image.new("RGB", (1600, 800), "white"), areas)
+    def create_canvas(self, areas, image_size=(1600, 800)):
+        canvas = ReadingAreaCanvas(Image.new("RGB", image_size, "white"), areas)
         self.addCleanup(canvas.deleteLater)
         self.addCleanup(canvas.close)
         canvas.resize(800, 400)
@@ -203,6 +203,49 @@ class ReadingAreaCanvasTest(unittest.TestCase):
         )
         canvas.undo()
         self.assertEqual(canvas.areas, areas)
+
+    def test_editing_one_pixel_axis_keeps_its_displayed_span(self):
+        dialogue = DialogRegion(0.144, 0.144, 0.232, 0.232)
+        areas = ReadingAreas(dialogue, None, False)
+        frame = {"left": 0, "top": 0, "width": 100, "height": 100}
+        pixels = dialogue.capture_box(frame)
+        for axis, preserved in (
+            ("left", ("top", "height")),
+            ("top", ("left", "width")),
+        ):
+            with self.subTest(axis=axis):
+                canvas = self.create_canvas(areas, (100, 100))
+                canvas.show_coordinates()
+                editor = canvas.findChild(QDialog)
+                fields = dict(zip(frame, editor.findChildren(QSpinBox), strict=True))
+                self.assertEqual(
+                    {key: field.value() for key, field in fields.items()}, pixels
+                )
+                fields[axis].setValue(20)
+                editor.accept()
+
+                updated = canvas.areas.dialogue
+                self.assertEqual(updated.capture_box(frame), pixels | {axis: 20})
+                for key in preserved:
+                    self.assertEqual(getattr(updated, key), getattr(dialogue, key))
+
+    def test_editing_to_fractional_scene_boundary_preserves_other_axis(self):
+        dialogue = DialogRegion(0.144, 0.65127, 0.232, 0.24321)
+        scene = DialogRegion(0.105, 0.1, 0.8, 0.9)
+        canvas = self.create_canvas(ReadingAreas(dialogue, scene, True), (100, 100))
+        QTest.keyClick(canvas, Qt.Key.Key_Space)
+        canvas.show_coordinates()
+        editor = canvas.findChild(QDialog)
+        left, _top, width, _height = editor.findChildren(QSpinBox)
+        left.setValue(left.minimum())
+        expected = left.value(), width.value()
+        editor.accept()
+
+        updated = canvas.areas.dialogue
+        self.assertTrue(scene.contains(updated))
+        pixels = updated.capture_box({"width": 100, "height": 100})
+        self.assertEqual((pixels["left"], pixels["width"]), expected)
+        self.assertEqual((updated.top, updated.height), (dialogue.top, dialogue.height))
 
     def test_coordinate_limits_follow_other_area_and_cancel_discards_input(self):
         self.canvas.show_coordinates()

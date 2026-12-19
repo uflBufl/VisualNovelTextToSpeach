@@ -937,25 +937,27 @@ class RuntimeLifecycleComponent:
         voice_router = controller.voice_router
         if capture_executor is None or voice_router is None:
             return None
+        settings, target = controller.settings, controller.capture_target
         controller.schedule_dialog_read = controller.dialog_read_scheduler_factory(
             capture_executor,
             voice_router,
             screenshot_directory,
             live_reader=controller.live_reader,
             error_handler=controller.error_handler,
-            capture_target=controller.capture_target,
+            capture_target=target,
             speech_handler=controller._enqueue_dialog,
             shutdown_requested=controller.shutdown_requested,
-            minimum_confidence=controller.settings.ocr_minimum_confidence,
+            minimum_confidence=settings.ocr_minimum_confidence,
             uncertain_frame_recorder=controller.uncertain_frame_recorder,
             diagnostic_handler=controller._publish_diagnostic,
             voice_resolver=controller._resolve_voice_label,
-            ocr_language=controller.settings.ocr_language,
+            ocr_language=settings.ocr_language,
             correction_dictionary_provider=lambda: controller.correction_dictionary,
-            region_provider=controller._capture_region,
-            ocr_regions_provider=controller._capture_ocr_regions,
-            frame_selector=controller._select_text_layout,
-            prefer_dialogue=_prefer_dialogue(controller.settings),
+            calibration_provider=partial(
+                controller._capture_calibration, settings=settings, target=target
+            ),
+            frame_selector=partial(controller._select_text_layout, settings=settings),
+            prefer_dialogue=_prefer_dialogue(settings),
             result_resolver=controller._resolve_story_ocr_text,
         )
         return True
@@ -1405,6 +1407,7 @@ class LiveSessionComponent:
             # Publishing uncertainty invalidates this request's observation serial.
             uncertain = result, minimum
 
+        calibration = controller._capture_calibration(settings=settings, target=target)
         character, text = read_live_snapshot(
             get_screenshot_directory(settings),
             voice_router.registry,
@@ -1416,10 +1419,14 @@ class LiveSessionComponent:
             controller._resolve_voice_label,
             settings.ocr_language,
             controller.correction_dictionary,
-            controller._capture_region(),
-            controller._capture_ocr_regions(),
+            calibration.dialogue,
+            calibration.ocr_regions,
             partial(controller._resolve_story_ocr_text, lease=lease),
-            controller._select_text_layout,
+            partial(
+                controller._select_text_layout,
+                calibration=calibration,
+                settings=settings,
+            ),
         )
         return character, text, uncertain
 
@@ -2094,6 +2101,8 @@ class DiagnosticsComponent:
         self, *, notify: bool = True, publish: bool = True, cancel: Event | None = None
     ) -> DiagnosticSnapshot:
         controller = self.controller
+        settings, target = controller.settings, controller.capture_target
+        calibration = controller._capture_calibration(settings=settings, target=target)
         registry = (
             controller.voice_router.registry
             if controller.voice_router is not None
@@ -2101,18 +2110,23 @@ class DiagnosticsComponent:
         )
         snapshots: list[DiagnosticSnapshot] = []
         analyze_dialog_snapshot(
-            get_screenshot_directory(controller.settings),
+            get_screenshot_directory(settings),
             registry,
-            capture_target=controller.capture_target,
-            minimum_confidence=controller.settings.ocr_minimum_confidence,
+            capture_target=target,
+            minimum_confidence=settings.ocr_minimum_confidence,
             diagnostic_handler=snapshots.append,
             voice_resolver=controller._resolve_voice_label,
-            ocr_language=controller.settings.ocr_language,
+            ocr_language=settings.ocr_language,
             correction_dictionary=controller.correction_dictionary,
-            region=controller._capture_region(),
-            ocr_regions=controller._capture_ocr_regions(),
+            region=calibration.dialogue,
+            ocr_regions=calibration.ocr_regions,
             result_resolver=controller._resolve_story_ocr_text,
-            frame_selector=partial(controller._select_text_layout, cancel_event=cancel),
+            frame_selector=partial(
+                controller._select_text_layout,
+                calibration=calibration,
+                settings=settings,
+                cancel_event=cancel,
+            ),
             cancel=cancel,
         )
         snapshot = snapshots[-1]
@@ -2134,6 +2148,7 @@ class DiagnosticsComponent:
         controller = self.controller
         if prepare_live is None and not controller.is_ready:
             raise RuntimeError("The speech engine is not ready")
+        settings, target = controller.settings, controller.capture_target
         frame_selector = None
         if region is not None and story_region is not None:
             frame_selector = partial(
@@ -2141,46 +2156,51 @@ class DiagnosticsComponent:
                 story_region=story_region,
                 require_model=True,
             )
-        if region is None:
-            frame_selector = partial(controller._select_text_layout, require_model=True)
         voice_router = controller.voice_router
         with ExitStack() as scope:
-            target = controller.capture_target
             if window is not None:
                 selected = WindowCaptureTarget(window.title)
                 selected.bind_window(window)
                 scope.callback(selected.close)
                 target = selected
+            split = None
+            if region is None:
+                calibration = controller._capture_calibration(
+                    settings=settings, target=target
+                )
+                region, split = calibration.dialogue, calibration.ocr_regions
+                frame_selector = partial(
+                    controller._select_text_layout,
+                    calibration=calibration,
+                    settings=settings,
+                    require_model=True,
+                )
             image, _output, result = analyze_dialog_snapshot(
-                get_screenshot_directory(controller.settings),
+                get_screenshot_directory(settings),
                 None if voice_router is None else voice_router.registry,
                 capture_target=target,
-                minimum_confidence=controller.settings.ocr_minimum_confidence,
+                minimum_confidence=settings.ocr_minimum_confidence,
                 diagnostic_handler=controller._publish_diagnostic,
                 voice_resolver=controller._resolve_voice_label,
-                ocr_language=controller.settings.ocr_language,
+                ocr_language=settings.ocr_language,
                 correction_dictionary=controller.correction_dictionary,
-                region=region if region is not None else controller._capture_region(),
-                ocr_regions=None
-                if region is not None
-                else controller._capture_ocr_regions(),
+                region=region,
+                ocr_regions=split,
                 result_resolver=controller._resolve_story_ocr_text,
                 capture_context=capture_context,
                 frame_selector=frame_selector,
-                prefer_dialogue=_prefer_dialogue(controller.settings),
+                prefer_dialogue=_prefer_dialogue(settings),
             )
-        if result.text and not result.is_readable(
-            controller.settings.ocr_minimum_confidence
-        ):
+        if result.text and not result.is_readable(settings.ocr_minimum_confidence):
             error = OCRUncertainError(
                 result,
-                controller.settings.ocr_minimum_confidence,
+                settings.ocr_minimum_confidence,
             )
             if controller.uncertain_frame_recorder is not None:
                 controller.uncertain_frame_recorder.record(
                     image,
                     error.result,
-                    controller.settings.ocr_minimum_confidence,
+                    settings.ocr_minimum_confidence,
                 )
             raise error
         character, text = result.character, result.text

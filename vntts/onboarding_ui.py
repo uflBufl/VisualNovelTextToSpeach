@@ -59,7 +59,11 @@ from vntts.calibration import (
     show_calibration_overlay,
 )
 from vntts.capture.native import CaptureError
-from vntts.capture.targets import WindowCaptureTarget, list_windows
+from vntts.capture.targets import (
+    DisplayCaptureTarget,
+    WindowCaptureTarget,
+    list_windows,
+)
 from vntts.capture.ui.picker import GameWindowPicker
 from vntts.capture.window import (
     WindowCaptureError,
@@ -127,6 +131,9 @@ class _DiagnosticsService(Protocol):
 
 WindowLoader = Callable[[], Sequence[WindowInfo]]
 CaptureTargetFactory = Callable[[str | None], WindowCaptureTarget]
+StoryRecognizerFactory = Callable[
+    [AppSettings, DisplayCaptureTarget], StoryAreaRecognizer
+]
 CaptureBinding = tuple[str, str | tuple[int, int, str] | None]
 ValidationError = tuple[QWidget, str]
 
@@ -1573,7 +1580,7 @@ class CalibrationPage(QWizardPage):
         self.capture_target_factory = capture_target_factory
         self.capture_region = capture_region
         self.story_region = story_region
-        self.story_recognizer: StoryAreaRecognizer | None = None
+        self.story_recognizer_factory: StoryRecognizerFactory | None = None
         self._capture_binding: CaptureBinding | None = None
         self.flow: OnboardingWizard
         self.calibrated = False
@@ -1731,6 +1738,13 @@ class CalibrationPage(QWizardPage):
 
         settings = self.flow.draft_settings
         try:
+            story_recognizer = (
+                self.story_recognizer_factory(
+                    settings, self.pending_capture_target or DisplayCaptureTarget()
+                )
+                if self.story_recognizer_factory is not None
+                else None
+            )
             overlay = show_calibration_overlay(
                 geometry,
                 background=background,
@@ -1744,7 +1758,7 @@ class CalibrationPage(QWizardPage):
                 language=settings.ocr_language,
                 minimum_confidence=settings.ocr_minimum_confidence,
                 save_areas=validate_selection,
-                story_recognizer=self.story_recognizer,
+                story_recognizer=story_recognizer,
                 draft=True,
             )
         except Exception as error:
@@ -2072,7 +2086,7 @@ class OnboardingWizard(QDialog):
         start_live: bool = False,
         capture_region: DialogRegion | None = None,
         story_region: DialogRegion | None = None,
-        story_recognizer: StoryAreaRecognizer | None = None,
+        story_recognizer_factory: StoryRecognizerFactory | None = None,
         remembered_capture_areas: Callable[
             [str, str], tuple[DialogRegion | None, DialogRegion | None]
         ]
@@ -2098,7 +2112,7 @@ class OnboardingWizard(QDialog):
             capture_region,
             story_region,
         )
-        self.calibration_page.story_recognizer = story_recognizer
+        self.calibration_page.story_recognizer_factory = story_recognizer_factory
         self.finished.connect(self.calibration_page.cancel_calibration)
         if self.configuration_page.install_panel is not None:
             self.finished.connect(self.configuration_page.install_panel.cancel)

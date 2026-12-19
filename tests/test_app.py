@@ -6850,7 +6850,8 @@ class TrayApplicationTest(unittest.TestCase):
             target_factory.assert_called_once_with("Game")
             target_factory.return_value.bind_window.assert_called_once_with(chosen)
             capture.assert_called_once_with(target_factory.return_value, cancel=ANY)
-            editor.assert_called_once()
+            recognize = editor.call_args.kwargs["story_recognizer"]
+            self.assertIs(recognize.keywords["target"], target_factory.return_value)
         controller.select_game_window.assert_not_called()
         controller.window_capture_target.assert_not_called()
         tray.shutdown()
@@ -10377,8 +10378,9 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertTrue(
                 load_app_settings(path, environment={}).onboarding_completed
             )
-            self.assertEqual(tray.controller._capture_region(), dialogue)
-            self.assertEqual(tray.controller._story_region(), story)
+            calibration = tray.controller._capture_calibration(include_scene=True)
+            self.assertEqual(calibration.dialogue, dialogue)
+            self.assertEqual(calibration.scene, story)
 
         select(first)
         check_areas(*areas[0][1:])
@@ -13077,8 +13079,9 @@ class TrayApplicationTest(unittest.TestCase):
         controller = Mock()
         dialogue = DialogRegion(0, 0.7, 1, 0.3)
         scene = DialogRegion(0, 0.1, 1, 0.9)
-        controller._capture_region.return_value = dialogue
-        controller._story_region.return_value = scene
+        controller._capture_calibration.return_value = Mock(
+            dialogue=dialogue, scene=scene
+        )
         tray = TrayApplication(
             self.application,
             AppSettings(capture_mode="window", game_window_title="Selected game"),
@@ -13161,7 +13164,7 @@ class TrayApplicationTest(unittest.TestCase):
         )
         with (
             patch(
-                "vntts.app.resolve_story_region",
+                "vntts.app.resolve_capture_calibration",
                 side_effect=CaptureRegionNeedsCalibration("Recalibrate"),
             ),
             patch("vntts.app.SettingsDialog") as factory,
@@ -13203,8 +13206,8 @@ class TrayApplicationTest(unittest.TestCase):
                 geometry,
                 background=background,
                 save_areas=ANY,
-                capture_region=controller._capture_region.return_value,
-                story_region=controller._story_region.return_value,
+                capture_region=controller._capture_calibration.return_value.dialogue,
+                story_region=controller._capture_calibration.return_value.scene,
                 draft=False,
                 language=tray_application.settings.ocr_language,
                 minimum_confidence=tray_application.settings.ocr_minimum_confidence,
@@ -13231,8 +13234,9 @@ class TrayApplicationTest(unittest.TestCase):
                     store = GameProfileStore(Path(directory) / "profiles.json")
                     profile = store.create("Game", settings, region=dialogue)
                     controller = Mock(is_live_running=False)
-                    controller._capture_region.return_value = dialogue
-                    controller._story_region.return_value = scene if scene_on else None
+                    controller._capture_calibration.return_value = Mock(
+                        dialogue=dialogue, scene=scene if scene_on else None
+                    )
                     tray = TrayApplication(
                         self.application,
                         settings.updated(active_profile_id=profile.id),
@@ -13814,8 +13818,8 @@ class TrayApplicationTest(unittest.TestCase):
                 geometry,
                 background=background,
                 save_areas=ANY,
-                capture_region=controller._capture_region.return_value,
-                story_region=controller._story_region.return_value,
+                capture_region=controller._capture_calibration.return_value.dialogue,
+                story_region=controller._capture_calibration.return_value.scene,
                 draft=False,
                 language=tray_application.settings.ocr_language,
                 minimum_confidence=tray_application.settings.ocr_minimum_confidence,
@@ -15943,21 +15947,22 @@ class TrayApplicationTest(unittest.TestCase):
             wizard.draft_settings.capture_mode,
             wizard.draft_settings.game_window_title,
         )
+        wizard.draft_settings = wizard.draft_settings.updated(
+            ocr_minimum_confidence=75, detect_anecdotes=False
+        )
         image = Image.new("RGB", (800, 600))
         with (
             patch.object(tray_application, "_save_setup_capture_regions") as save,
             patch("vntts.onboarding_ui.show_calibration_overlay") as show,
         ):
             page._capture_finished((None, image), None)
-            show.call_args.kwargs["save_areas"](ReadingAreas(region, None, False))
+            options = show.call_args.kwargs
+            options["save_areas"](ReadingAreas(region, None, False))
             page._overlay_closed(show.return_value)
         save.assert_not_called()
         story = DialogRegion(0, 0.1, 1, 0.9)
         cancelled = Event()
-        wizard.draft_settings = wizard.draft_settings.updated(
-            ocr_minimum_confidence=75, detect_anecdotes=False
-        )
-        wizard.calibration_page.story_recognizer(image, story, region, cancelled)
+        options["story_recognizer"](image, story, region, cancelled)
         tray_application.controller.preview_story_area.assert_called_once_with(
             image,
             story,
@@ -15965,10 +15970,11 @@ class TrayApplicationTest(unittest.TestCase):
             cancelled,
             minimum_confidence=75,
             detect_anecdotes=False,
+            target=ANY,
         )
         self.assertEqual(
             wizard.calibration_page.capture_region,
-            tray_application.controller._capture_region.return_value,
+            tray_application.controller._capture_calibration.return_value.dialogue,
         )
 
         wizard.reject()
@@ -15983,45 +15989,37 @@ class TrayApplicationTest(unittest.TestCase):
         tray_application.shutdown()
 
     def test_onboarding_requests_fresh_areas_for_unknown_capture_coordinates(self):
-        for unreadable in ("_capture_region", "_story_region"):
-            with self.subTest(unreadable=unreadable):
-                controller = Mock()
-                controller._capture_region.return_value = DialogRegion(
-                    0.1, 0.7, 0.8, 0.2
-                )
-                controller._story_region.return_value = DialogRegion(0, 0.1, 1, 0.9)
-                tray = TrayApplication(
-                    self.application,
-                    AppSettings(onboarding_completed=True),
-                    controller_factory=Mock(return_value=controller),
-                )
-                getattr(
-                    controller, unreadable
-                ).side_effect = CaptureRegionNeedsCalibration(
-                    "Recalibrate the saved area"
-                )
+        controller = Mock()
+        controller._capture_calibration.side_effect = CaptureRegionNeedsCalibration(
+            "Recalibrate the saved area"
+        )
+        tray = TrayApplication(
+            self.application,
+            AppSettings(onboarding_completed=True),
+            controller_factory=Mock(return_value=controller),
+        )
 
-                tray.run_onboarding()
-                wizard = tray.reading_setup.wizard
+        tray.run_onboarding()
+        wizard = tray.reading_setup.wizard
 
-                self.assertIsNotNone(wizard)
-                self.assertTrue(wizard.isVisible())
-                self.assertEqual(wizard.capture_regions(), (None, None))
-                self.assertIsNone(wizard.calibration_page.capture_region)
-                self.assertIsNone(wizard.calibration_page.story_region)
-                self.assertFalse(wizard.calibration_page.isComplete())
-                self.assertEqual(
-                    wizard.remembered_capture_areas(
-                        tray.settings.capture_mode,
-                        tray.settings.game_window_title or "",
-                    ),
-                    (None, None),
-                )
-                wizard.accept()
-                self.assertIs(tray.reading_setup.wizard, wizard)
-                wizard.reject()
-                self.application.processEvents()
-                tray.shutdown()
+        self.assertIsNotNone(wizard)
+        self.assertTrue(wizard.isVisible())
+        self.assertEqual(wizard.capture_regions(), (None, None))
+        self.assertIsNone(wizard.calibration_page.capture_region)
+        self.assertIsNone(wizard.calibration_page.story_region)
+        self.assertFalse(wizard.calibration_page.isComplete())
+        self.assertEqual(
+            wizard.remembered_capture_areas(
+                tray.settings.capture_mode,
+                tray.settings.game_window_title or "",
+            ),
+            (None, None),
+        )
+        wizard.accept()
+        self.assertIs(tray.reading_setup.wizard, wizard)
+        wizard.reject()
+        self.application.processEvents()
+        tray.shutdown()
 
     def test_onboarding_voice_editor_returns_to_unsaved_game_window(self):
         tray_application = TrayApplication(

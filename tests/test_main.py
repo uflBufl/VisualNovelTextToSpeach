@@ -2762,8 +2762,7 @@ class MainTest(unittest.TestCase):
                     return_value=(image, None, result),
                 ) as analyze,
                 patch.object(type(controller.diagnostics), "_test_audio_route"),
-                patch.object(controller, "_capture_region") as persisted_dialogue,
-                patch.object(controller, "_capture_ocr_regions") as persisted_ocr,
+                patch.object(controller, "_capture_calibration") as calibration,
                 patch.object(controller, "_select_text_layout") as select,
             ):
                 self.assertEqual(
@@ -2781,8 +2780,7 @@ class MainTest(unittest.TestCase):
                 self.assertEqual(saved_target.selected_window, first)
                 self.assertEqual(options["region"], dialogue)
                 self.assertIsNone(options["ocr_regions"])
-                persisted_dialogue.assert_not_called()
-                persisted_ocr.assert_not_called()
+                calibration.assert_not_called()
                 if story_region is None:
                     self.assertIsNone(options["frame_selector"])
                 else:

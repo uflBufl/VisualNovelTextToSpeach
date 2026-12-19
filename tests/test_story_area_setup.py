@@ -138,8 +138,8 @@ class StoryAreaSetupTest(unittest.TestCase):
     def test_reverse_setup_suggests_anecdote_area_and_previews_the_newest_entry(self):
         wizard = self.wizard(
             self.settings.updated(game_window_title="Reverse: 1999"),
-            story_recognizer=Mock(
-                return_value=OCRResult("Ada", "See you.", 94, "anecdote-ppocr", 1)
+            story_recognizer_factory=lambda _settings, _target: Mock(
+                return_value=OCRResult("Ada", "See you.", 94, "anecdote-ppocr", 1),
             ),
         )
         page = wizard.calibration_page
@@ -206,7 +206,7 @@ class StoryAreaSetupTest(unittest.TestCase):
 
     def test_frozen_frame_editor_applies_both_areas_together_to_draft_only(self):
         preview = Mock()
-        wizard = self.wizard(story_recognizer=preview)
+        wizard = self.wizard(story_recognizer_factory=Mock(return_value=preview))
         page = wizard.calibration_page
         page._capture_binding = wizard.capture_binding()
         image = Image.new("RGB", (640, 480))

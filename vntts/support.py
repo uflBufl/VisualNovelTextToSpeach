@@ -3275,9 +3275,8 @@ def collect_capture_configuration(
     from vntts.ocr.regions import (
         CAPTURE_COORDINATE_SPACE,
         CaptureRegionNeedsCalibration,
-        get_dialog_region,
     )
-    from vntts.profiles import resolve_story_region
+    from vntts.profiles import resolve_capture_calibration
 
     report: SupportDocument = {
         "discover_text_layouts_enabled": settings.discover_text_layouts,
@@ -3291,15 +3290,13 @@ def collect_capture_configuration(
         "story_area_contains_dialogue": None,
     }
     try:
-        story = resolve_story_region(settings, profile_store)
-        profile = profile_store.get(settings.active_profile_id)
-        dialogue = get_dialog_region(
-            profile.dialog_region if profile is not None else None,
-            coordinate_space=profile.coordinate_space if profile is not None else None,
+        calibration = resolve_capture_calibration(
+            settings, profile_store, include_scene=True
         )
     except CaptureRegionNeedsCalibration:
         report.update(available=False, reason="capture-region-needs-calibration")
         return report
+    story, dialogue = calibration.scene, calibration.dialogue
     report.update(
         available=True,
         story_area_present=story is not None,

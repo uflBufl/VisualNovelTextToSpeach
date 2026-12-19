@@ -38,9 +38,9 @@ from vntts.ocr.corrections import OCRCorrectionStore
 from vntts.ocr.detection import cached_text_detection_models
 from vntts.ocr.detection_worker import TextDetectionWorker
 from vntts.ocr.layout import detect_standalone_ellipsis_frame
-from vntts.ocr.regions import OCRRegions, get_dialog_region, get_ocr_regions
+from vntts.ocr.regions import OCRRegions
 from vntts.path_safety import read_regular_bytes
-from vntts.profiles import GameProfileStore, resolve_story_region
+from vntts.profiles import GameProfileStore, resolve_capture_calibration
 from vntts.settings import load_app_settings
 
 LIVE_REPLAY_CAPTURE_VERSION = 1
@@ -801,21 +801,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     except LiveReplayCaptureError as error:
         return cli_error(error)
     profile_store = GameProfileStore.load()
-    profile = profile_store.get(settings.active_profile_id)
-    story_region = (
-        resolve_story_region(settings, profile_store)
-        if settings.discover_text_layouts
-        else None
-    )
-    region = get_dialog_region(
-        profile.dialog_region if profile is not None else None,
-        coordinate_space=profile.coordinate_space if profile is not None else None,
-    )
-    ocr_regions = get_ocr_regions(
-        region,
-        profile.dialog_region if profile is not None else None,
-        profile.ocr_regions if profile is not None else None,
-    )
     story_index = arguments.story_index or settings.story_index
     resolver: StoryResolver | None = None
     story_path: Path | None = None
@@ -888,18 +873,16 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         def capture() -> CapturedDialogFrame:
             nonlocal text_worker
+            calibration = resolve_capture_calibration(settings, profile_store)
             frame = capture_live_frame(
                 get_screenshot_directory(settings),
                 capture_target,
-                region=region,
-                ocr_regions=ocr_regions,
+                region=calibration.dialogue,
+                ocr_regions=calibration.ocr_regions,
                 layout_session=layout_session,
+                layout_context=calibration,
             )
-            if (
-                settings.discover_text_layouts
-                and story_region is not None
-                and frame.canonical_image is not None
-            ):
+            if calibration.scene is not None and frame.canonical_image is not None:
                 if text_worker is None:
                     paths = cached_text_detection_models()
                     text_worker = TextDetectionWorker(*paths)
@@ -907,7 +890,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     frame,
                     text_worker.detect(
                         frame.canonical_image,
-                        allowed_region=story_region,
+                        allowed_region=calibration.scene,
                         covered_region=frame.capture_region,
                         dialogue_region=frame.dialogue_text_region,
                         detect_anecdotes=settings.detect_anecdotes,

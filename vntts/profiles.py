@@ -10,11 +10,15 @@ from vntts.ocr.regions import (
     OCRRegions,
     anecdote_scene_region,
     get_dialog_region,
-    get_story_region,
+    get_global_capture_regions,
+    get_ocr_regions,
+    validate_capture_coordinate_space,
 )
+from vntts.reading.areas import CaptureCalibration
 from vntts.settings import (
     AppSettings,
     audio_source_policies,
+    capture_target_identity,
     default_audio_source_policy,
     get_config_directory,
     is_reverse1999_window,
@@ -481,32 +485,68 @@ class GameProfileStore:
 def resolve_story_region(
     settings: AppSettings, profile_store: GameProfileStore
 ) -> DialogRegion | None:
+    return resolve_capture_calibration(
+        settings, profile_store, include_scene=True
+    ).scene
+
+
+def resolve_capture_calibration(
+    settings: AppSettings,
+    profile_store: GameProfileStore,
+    *,
+    include_scene: bool | None = None,
+    target_binding: tuple[str, str | None] | None = None,
+) -> CaptureCalibration:
+    """Use one profile record or one global document for a capture."""
+    if include_scene is None:
+        include_scene = settings.discover_text_layouts
+    binding = target_binding or (settings.capture_mode, settings.game_window_title)
+    target = capture_target_identity(*binding)
+    saved_dialogue: DialogRegion | None
     profile = profile_store.get(settings.active_profile_id)
-    if profile is not None and (
-        profile.capture_mode != settings.capture_mode
-        or profile.game_window_title != settings.game_window_title
+    if profile is not None and binding == (
+        profile.capture_mode,
+        profile.game_window_title,
     ):
-        return None
-    story_region = get_story_region(
-        profile_region=profile.story_region if profile is not None else None,
-        coordinate_space=profile.coordinate_space if profile is not None else None,
-        capture_mode=settings.capture_mode,
-        game_window_title=settings.game_window_title,
-        use_profile=settings.active_profile_id is not None,
+        dialogue = get_dialog_region(
+            profile.dialog_region, coordinate_space=profile.coordinate_space
+        )
+        saved_dialogue = profile.dialog_region
+        split = get_ocr_regions(dialogue, saved_dialogue, profile.ocr_regions)
+        story = profile.story_region if include_scene else None
+        if story is not None:
+            validate_capture_coordinate_space(profile.coordinate_space)
+    else:
+        dialogue, split, story, saved_dialogue = get_global_capture_regions(
+            story_binding=binding
+            if include_scene and settings.active_profile_id is None
+            else None
+        )
+        if settings.active_profile_id is not None:
+            saved_dialogue = split = None
+    return CaptureCalibration(
+        target,
+        dialogue,
+        split,
+        _fit_story_region(settings, story, dialogue, binding=binding)
+        if story is not None
+        else None,
+        saved_dialogue,
     )
-    if story_region is None:
-        return None
-    dialog_region = get_dialog_region(
-        profile.dialog_region if profile is not None else None,
-        coordinate_space=profile.coordinate_space if profile is not None else None,
-    )
+
+
+def _fit_story_region(
+    settings: AppSettings,
+    story_region: DialogRegion,
+    dialog_region: DialogRegion,
+    *,
+    binding: tuple[str, str | None],
+) -> DialogRegion | None:
     if story_region.contains(dialog_region):
         return story_region
     # Older calibrations could move the dialogue box out of its saved scene.
     # Only repair an enabled, bound game scene. Never invent a missing binding.
-    if settings.discover_text_layouts and is_reverse1999_window(
-        settings.capture_mode, settings.game_window_title
-    ):
+    if settings.discover_text_layouts and is_reverse1999_window(*binding):
         repaired = story_region.enclosing(dialog_region)
         return (
             repaired.enclosing(anecdote_scene_region)

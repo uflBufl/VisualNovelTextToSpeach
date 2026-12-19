@@ -228,8 +228,10 @@ class ReadingCalibration(QObject):
             minimum = dialog.ocr_minimum_confidence.value()
         else:
             try:
-                dialogue = self.tray.controller._capture_region()
-                scene = self.tray.controller._story_region()
+                calibration = self.tray.controller._capture_calibration(
+                    include_scene=True
+                )
+                dialogue, scene = calibration.dialogue, calibration.scene
             except CaptureRegionNeedsCalibration:
                 dialogue, scene = None, None
             enabled = self.tray.settings.discover_text_layouts
@@ -251,6 +253,9 @@ class ReadingCalibration(QObject):
                 minimum_confidence=minimum,
                 detect_anecdotes=detect_anecdotes,
                 read_map_content=read_map_content,
+                target=edit.target
+                if edit.target is not None
+                else DisplayCaptureTarget(),
             ),
             draft=dialog is not None,
             language=language,

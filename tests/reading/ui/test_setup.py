@@ -4,9 +4,13 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from unittest.mock import Mock, patch
 
+from PIL import Image
+
 from tests.qt_task_fixtures import ManualThreadPool
 from tests.reading.ui.test_preparation_lifecycle import ReadingTrayTestCase
 from vntts.app import TrayApplication
+from vntts.capture.targets import WindowCaptureTarget
+from vntts.capture.window import WindowInfo
 from vntts.ocr.regions import DialogRegion
 from vntts.reading.areas import ReadingAreas
 from vntts.settings import AppSettings, preserve_loaded_runtime_settings
@@ -27,8 +31,7 @@ class ReadingSetupTest(ReadingTrayTestCase):
             shutdown_complete=shutdown_complete,
             shutdown_requested=shutdown_requested,
         )
-        controller._capture_region.return_value = None
-        controller._story_region.return_value = None
+        controller._capture_calibration.return_value = Mock(dialogue=None, scene=None)
         controller.runtime_control_snapshot.return_value = {}
         controller.request_shutdown.side_effect = shutdown_requested.set
         controller.prepare_startup.side_effect = shutdown_requested.clear
@@ -91,6 +94,39 @@ class ReadingSetupTest(ReadingTrayTestCase):
         )
         wizard.show_page(wizard.pages.index(wizard.test_page))
         return wizard.test_page
+
+    def test_story_preview_uses_the_window_captured_for_the_editor(self):
+        _, wizard, controller, _ = self._open_setup()
+        page = wizard.calibration_page
+        wizard.draft_settings = wizard.draft_settings.updated(
+            capture_mode="window", game_window_title="Game"
+        )
+        chosen = WindowInfo(2, "Game", 20)
+        capture_target = WindowCaptureTarget(chosen.title)
+        capture_target.bind_window(chosen)
+        wizard.draft_window = chosen
+        page._capture_binding = wizard.capture_binding()
+        page.pending_capture_target = capture_target
+        image = Image.new("RGB", (640, 480))
+        with patch("vntts.onboarding_ui.show_calibration_overlay") as editor:
+            page._capture_finished((None, image), None)
+
+        later = WindowInfo(3, chosen.title, 30)
+        next_target = WindowCaptureTarget(later.title)
+        next_target.bind_window(later)
+        wizard.draft_window = later
+        page.pending_capture_target = next_target
+        recognize = editor.call_args.kwargs["story_recognizer"]
+        recognize(
+            image,
+            DialogRegion(0.05, 0.1, 0.9, 0.8),
+            DialogRegion(0.1, 0.7, 0.8, 0.2),
+            Event(),
+        )
+
+        self.assertIs(
+            controller.preview_story_area.call_args.kwargs["target"], capture_target
+        )
 
     def test_refused_preview_settings_require_a_new_test(self):
         tray, wizard, controller, pool = self._open_setup()

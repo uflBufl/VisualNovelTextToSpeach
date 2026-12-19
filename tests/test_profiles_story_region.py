@@ -131,11 +131,13 @@ class StoryRegionPersistenceTest(unittest.TestCase):
                     )
                 )
                 store.update_story_region(profile.id, self.story)
-                self.assertIsNone(
-                    resolve_story_region(
-                        active.updated(game_window_title="Another game"), store
-                    )
-                )
+                for title in ("Another game", "GAME"):
+                    with self.subTest(title=title):
+                        self.assertIsNone(
+                            resolve_story_region(
+                                active.updated(game_window_title=title), store
+                            )
+                        )
 
     def test_effective_dialogue_must_remain_inside_saved_permission(self):
         with TemporaryDirectory() as directory:

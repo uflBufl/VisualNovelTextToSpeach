@@ -211,6 +211,9 @@ class LiveScopeBootstrapTest(unittest.TestCase):
 
     def test_screen_scope_keeps_display_provenance_through_real_snapshot_path(self):
         target = self.use_screen_capture()
+        self.controller.settings = self.controller.settings.updated(
+            discover_text_layouts=False
+        )
         self.read.side_effect = read_live_snapshot
         frame = native_frame(window_id=None, pid=None)
         result = OCRResult(self.line.speaker, self.line.text, 100, "test", 1)
@@ -219,9 +222,6 @@ class LiveScopeBootstrapTest(unittest.TestCase):
             patch("vntts.capture.screenshot.ensure_screen_capture_supported"),
             patch(
                 "vntts.dialog_capture.recognize_screenshot_result", return_value=result
-            ),
-            patch.object(
-                self.controller, "_select_text_layout", side_effect=lambda frame: frame
             ),
             patch.object(self.controller, "_publish_diagnostic") as publish,
         ):
