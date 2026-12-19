@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import (
     SIGNAL,
     QCoreApplication,
-    QEvent,
     QObject,
     Qt,
     QTimer,
@@ -63,6 +62,7 @@ from vntts.speech.model_operations import (
     QWEN_BACKEND,
     ModelFiles,
 )
+from vntts.speech.ui.model_request import ModelRequest
 from vntts.speech.ui.progress import (
     ModelDownloadState,
     ModelKind,
@@ -187,11 +187,7 @@ class ModelSetup(QObject):
         )
         self._notice = ""
         self._saved_states: dict[str, tuple[SnapshotSize | None, bool, bool, str]] = {}
-        self._pending: Callable[[str], None] | None = None
-        self._on_cancel: Callable[[], None] | None = None
-        self._request_owner: QObject | None = None
-        self._choice_required = False
-        self._request_backend: str | None = None
+        self._pending: ModelRequest | None = None
         self._snapshot: SnapshotSize | None = None
         self._checked = False
         self._ready = False
@@ -210,7 +206,6 @@ class ModelSetup(QObject):
         self._catalog_dialog: QDialog | None = None
         self._download_requested = False
         self._catalog_download = False
-        self._preserve_transfer_on_close = False
         self._timer = QTimer(self, interval=250)
         self._timer.timeout.connect(self._refresh_activity)
         self._timer.start()
@@ -251,7 +246,7 @@ class ModelSetup(QObject):
             ):
                 self.open_dialog(temporary=True)
             if value is None and self._temporary_dialog and self._dialog is not None:
-                self._dialog.close()
+                self._dialog.reject()
             if finished_loading and not self._ready and self._operation is None:
                 self._checked = False
                 self.check()
@@ -300,14 +295,13 @@ class ModelSetup(QObject):
         self._catalog_download = False
 
     def select_backend(self, backend: str, *, check: bool = True) -> None:
-        if self._choice_required and backend not in self.models:
+        if self._pending is not None and not self._pending.accepts(
+            backend, self.models
+        ):
             return
         if backend == self.backend or not self._supports_backend(backend):
             return
-        if (
-            self._operation in {"download", "remove"}
-            or self._request_backend is not None
-        ):
+        if self._operation in {"download", "remove"}:
             return
         self._discard_check()
         self._cloning_panel = None
@@ -512,7 +506,7 @@ class ModelSetup(QObject):
             self.changed.emit()
             return
         if self._pending is not None:
-            if owner is not self._request_owner and on_cancel is not None:
+            if owner is not self._pending.owner and on_cancel is not None:
                 on_cancel()
             if self._dialog is not None:
                 self._dialog.show()
@@ -527,16 +521,14 @@ class ModelSetup(QObject):
                 on_cancel()
             self.open_dialog()
             return
-        if repair_reason and backend in POCKET_MODELS:
+        repair = bool(repair_reason) and backend in POCKET_MODELS
+        if repair:
             self._pocket_repair_required = repair_reason
             if self._operation == "download":
                 if on_cancel is not None:
                     on_cancel()
                 self.open_dialog()
                 return
-            self.select_backend(backend, check=False)
-            self._discard_check()
-            self._offer_pocket_repair()
         if (
             not configured_model
             and self._configured_backend is not None
@@ -584,36 +576,30 @@ class ModelSetup(QObject):
                 on_cancel()
             self.open_dialog()
             return
-        self.select_backend(backend or next(iter(self.models), self.backend))
-        self._pending = on_ready
-        self._on_cancel = on_cancel
-        self._request_owner = owner
-        self._choice_required = backend is None
-        self._request_backend = backend
-        if owner is not None:
-            owner.installEventFilter(self)
-            owner.destroyed.connect(self._abandon_owner_request)
+        # Selection can synchronously notify observers, including the owner.
+        request = ModelRequest(
+            self,
+            backend=backend,
+            owner=owner,
+            on_ready=on_ready,
+            on_cancel=on_cancel,
+            abandon_on_hide=backend in POCKET_CLONING_MODELS,
+        )
+        request.abandoned.connect(self._retire_request)
+        self._pending = request
+        self.select_backend(
+            backend or next(iter(self.models), self.backend), check=not repair
+        )
+        if self._pending is not request:
+            return
+        if repair:
+            self._discard_check()
+            self._offer_pocket_repair()
         if backend is not None and self._operation != "download" and not self._checked:
             self.check()
         else:
             self.open_dialog()
             self.changed.emit()
-
-    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        if watched is self._request_owner and (
-            event.type() in (QEvent.Type.Close, QEvent.Type.Destroy)
-            or self._request_backend in POCKET_CLONING_MODELS
-            and event.type() == QEvent.Type.Hide
-        ):
-            self._abandon_owner_request()
-        return super().eventFilter(watched, event)
-
-    def _abandon_owner_request(self) -> None:
-        self._take_pending()
-        if self._dialog is not None:
-            self._close_request_dialog()
-        else:
-            self._reset_configured_model()
 
     def open_hub_sign_in(self, owner: QWidget) -> None:
         if self._closing:
@@ -690,55 +676,31 @@ class ModelSetup(QObject):
             return
         key = POCKET_CLONING_CHOICES[speech_model_choice(POCKET_BACKEND, model_name)]
         self.request_ready(key, lambda _backend: on_ready(), owner=owner)
-        if self._request_owner is owner and self._request_backend == key:
+        request = self._pending
+        if request is not None and request.owner is owner and request.backend == key:
             self.open_dialog()
-            if self._cloning_panel is None:
+            if self._pending is request and self._cloning_panel is None:
                 self.action()
-
-    def _take_pending(
-        self,
-    ) -> tuple[Callable[[str], None] | None, Callable[[], None] | None]:
-        ready, cancel = self._pending, self._on_cancel
-        owner = self._request_owner
-        if owner is not None:
-            if isValid(owner):
-                owner.removeEventFilter(self)
-                owner.destroyed.disconnect(self._abandon_owner_request)
-            else:
-                ready = cancel = None
-        self._pending = self._on_cancel = None
-        self._request_owner = None
-        self._request_backend = None
-        self._choice_required = False
-        return ready, cancel
-
-    def _cancel_pending(self) -> None:
-        _, callback = self._take_pending()
-        if callback is not None:
-            callback()
-        self.changed.emit()
 
     def cancel_request(self, owner: QObject) -> bool:
         """Retire this owner's continuation without stopping a shared transfer."""
-        if self._pending is None or owner is not self._request_owner:
+        request = self._pending
+        if request is None or request.owner is not owner:
             return False
-        self._cancel_pending()
-        if self._dialog is not None:
-            self._close_request_dialog()
-        else:
-            self._reset_configured_model()
+        self._retire_request(request)
+        request.cancel()
         return True
 
-    def _close_request_dialog(self) -> None:
-        # A consumer can retire its continuation without stopping shared work.
+    def _retire_request(self, request: ModelRequest) -> None:
+        if self._pending is not request:
+            return
+        self._pending = None
         dialog = self._dialog
         if dialog is None:
+            self._reset_configured_model()
+            self.changed.emit()
             return
-        self._preserve_transfer_on_close = True
-        try:
-            dialog.close()
-        finally:
-            self._preserve_transfer_on_close = False
+        dialog.dismiss_request()
 
     def _reset_configured_model(self) -> None:
         if self._operation in {"download", "remove"}:
@@ -764,19 +726,21 @@ class ModelSetup(QObject):
         self.changed.emit()
 
     def _complete_pending(self) -> None:
-        if self._pending is None:
+        request = self._pending
+        backend = self.backend
+        if request is None or not request.accepts(backend, self.models):
             return
-        if self._choice_required and self.backend not in self.models:
-            return
-        if not self._model_ready(self.backend):
+        if not self._model_ready(backend):
             self.open_dialog()
             return
-        callback, _ = self._take_pending()
-        backend = self.backend
+        # Closing the dialog can close the owner or start a different request.
+        self._pending = None
         if self._dialog is not None:
-            self._dialog.close()
-        if callback is not None:
-            callback(backend)
+            self._dialog.dismiss_request()
+        if self._closing:
+            request.release()
+        else:
+            request.complete(backend)
 
     def open_dialog(
         self, *, backend: str | None = None, temporary: bool = False
@@ -801,25 +765,36 @@ class ModelSetup(QObject):
         elif not temporary and self._temporary_dialog:
             self._dialog.promote()
             self._temporary_dialog = False
+        current = self._dialog
         if not temporary:
             self.check()
-        self._dialog.present(MODEL_NAMES.get(self.backend, "Models"))
+        if self._dialog is current:
+            current.present(MODEL_NAMES.get(self.backend, "Models"))
 
     def is_cloning(self, panel: PocketCloningPanel) -> bool:
         return self._cloning_panel is panel
 
     def _dialog_closed(self) -> None:
+        request, self._pending = self._pending, None
         self._download_requested = False
         if self._cloning_panel is not None and self._cloning_panel.active:
             # Keep the task and its signals alive until the subprocess exits.
             self._cloning_panel.cancel()
-            self._cancel_pending()
-            return
-        if self._operation == "download" and not self._preserve_transfer_on_close:
+        else:
+            self._release_dialog()
+        self.changed.emit()
+        if request is not None:
+            request.cancel()
+
+    def _release_dialog(self) -> None:
+        if (
+            self._operation == "download"
+            and self._dialog is not None
+            and not self._dialog.preserve_transfer
+        ):
             self._cancel.set()
-        if self._cloning_panel is not None:
-            self._cloning_panel = None
-            self.hub_account_changed.emit()
+        cloning = self._cloning_panel
+        self._cloning_panel = None
         if self._temporary_dialog:
             self._dismissed_owners[self.backend] = self._activity_owner
         else:
@@ -830,9 +805,9 @@ class ModelSetup(QObject):
         self._dialog = None
         self._temporary_dialog = False
         self._catalog_download = False
-        self._cancel_pending()
         self._reset_configured_model()
-        self.changed.emit()
+        if cloning is not None:
+            self.hub_account_changed.emit()
 
     def action(self) -> None:
         if self._closing:
@@ -924,9 +899,11 @@ class ModelSetup(QObject):
 
     def cancel_download(self) -> None:
         if self._operation == "download":
-            self._cancel_pending()
+            request, self._pending = self._pending, None
             self._cancel.set()
             self.changed.emit()
+            if request is not None:
+                request.cancel()
 
     def _configure_model(self, backend: str, model_name: str | None) -> None:
         self._configured_sources[backend] = model_name
@@ -982,7 +959,9 @@ class ModelSetup(QObject):
 
     def shutdown(self) -> None:
         self._closing = True
-        self._take_pending()
+        if self._pending is not None:
+            self._pending.release()
+            self._pending = None
         self._timer.stop()
         if self._hub_sign_in_dialog is not None:
             self._hub_sign_in_dialog.close()
@@ -995,7 +974,7 @@ class ModelSetup(QObject):
                 self._cloning_panel.cancel()
                 self._cloning_panel = None
                 self._dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-            self._dialog.close()
+            self._dialog.reject()
 
     def _cloning_active_changed(self, active: bool) -> None:
         if active and self._dialog is not None:
@@ -1024,7 +1003,8 @@ class ModelSetup(QObject):
         self.changed.emit()
         if (
             panel.cancel_event.is_set()
-            and self._request_backend in POCKET_CLONING_MODELS
+            and self._pending is not None
+            and self._pending.backend in POCKET_CLONING_MODELS
         ):
             self.action()
         elif self._ready:
@@ -1109,21 +1089,25 @@ class ModelSetup(QObject):
                 self._issue = "Model preparation failed. Try again."
             if error is not None and not self._cancel.is_set():
                 self._issue += f" {type(error).__name__}: {error}"
+        request = self._pending
         self.changed.emit()
         if operation == "download":
             self.models_changed.emit()
+        if self._pending is not request:
+            return
         if operation == "check" and self._download_requested:
             self._download_requested = False
             if not self._ready:
                 self.action()
             return
         if (
-            self._ready
+            request is not None
+            and self._ready
             and (operation != "download" or not self._cancel.is_set())
-            and (operation == "download" or not self._choice_required)
+            and (operation == "download" or not request.requires_choice)
         ):
             self._complete_pending()
-        elif self._pending is not None and self._request_backend is not None:
+        elif request is not None and not request.requires_choice:
             self.open_dialog()
         if self._pending is None and (
             self._dialog is None or self._ready and not self._catalog_download

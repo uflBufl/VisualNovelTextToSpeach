@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 class ModelDownloadDialog(QDialog):
     def __init__(self, setup: ModelSetup, *, temporary: bool) -> None:
         super().__init__()
+        self.preserve_transfer = False
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowModality(
             Qt.WindowModality.NonModal
@@ -43,9 +44,15 @@ class ModelDownloadDialog(QDialog):
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
 
     def present(self, title: str) -> None:
+        self.preserve_transfer = False
         self.setWindowTitle(title)
         self.show()
         self.raise_()
+
+    def dismiss_request(self) -> None:
+        # reject() emits finished even if the owner left before the first show().
+        self.preserve_transfer = True
+        self.reject()
 
 
 class ModelDownloadPanel(QWidget):

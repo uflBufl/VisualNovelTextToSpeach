@@ -468,6 +468,28 @@ class ModelDownloadUITest(unittest.TestCase):
             self.assertEqual(prepare.call_count, 2)
         owner.close()
 
+    def test_hiding_cloning_owner_during_prompt_creation_discards_the_request(self):
+        setup = self.make_setup()
+        owner = self.make_owner()
+        owner.show()
+        ready = Mock()
+        self.enterContext(pocket_model_readiness(False))
+        pool = ManualThreadPool()
+        self.enterContext(
+            patch("vntts.async_ui.QThreadPool.globalInstance", return_value=pool)
+        )
+
+        def hide_when_opening():
+            if setup._dialog is not None:
+                owner.hide()
+
+        setup.changed.connect(hide_when_opening)
+        setup.open_pocket_cloning(owner, ready)
+        self.assertFalse(owner.isVisible())
+        self.assertIsNone(setup._dialog)
+        self.assertFalse(pool.tasks)
+        ready.assert_not_called()
+
     def test_long_cloning_progress_grows_the_shared_dialog_without_shrinking(self):
         self.enterContext(pocket_model_readiness(False))
         pool = ManualThreadPool()
@@ -541,7 +563,6 @@ class ModelDownloadUITest(unittest.TestCase):
         owner.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.assertTrue(cancelled.is_set())
-        self.assertIsNone(setup._request_owner)
         self.assertIsNone(setup._pending)
         self.assertFalse(dialog.isVisible())
         pool.run_next()
@@ -898,6 +919,98 @@ class ModelDownloadUITest(unittest.TestCase):
             self.assertFalse(setup.cancel_request(owner))
             cancel.assert_called_once_with()
             ready.assert_not_called()
+
+    def test_owner_close_during_selection_cannot_resume_after_a_ready_check(self):
+        setup = self.make_setup()
+        setup.select_backend(POCKET_BACKEND, check=False)
+        owner = self.make_owner()
+        owner.show()
+        ready, cancel = Mock(), Mock()
+        setup.changed.connect(owner.close, Qt.ConnectionType.SingleShotConnection)
+        setup.request_ready(QWEN_BACKEND, ready, owner=owner, on_cancel=cancel)
+        self.qwen_status.return_value = QwenAssetsStatus(
+            True, "Ready", SnapshotSize("pin", 4096, 4096, 0, 1, 1)
+        )
+        self.finish_task(setup)
+        self.assertFalse(owner.isVisible())
+        ready.assert_not_called()
+        cancel.assert_not_called()
+        self.assertIsNone(setup._dialog)
+
+    def test_selection_reserves_request_for_its_owner_across_notifications(self):
+        setup = self.make_setup()
+        setup.select_backend(POCKET_BACKEND, check=False)
+        owner, other = self.make_owner(), self.make_owner()
+        owner.show()
+        ready, duplicate, rejected = Mock(), Mock(), Mock()
+
+        def retry_during_selection():
+            setup.request_ready(QWEN_BACKEND, Mock(), owner=owner, on_cancel=duplicate)
+            setup.request_ready(QWEN_BACKEND, Mock(), owner=other, on_cancel=rejected)
+
+        setup.changed.connect(
+            retry_during_selection, Qt.ConnectionType.SingleShotConnection
+        )
+        setup.request_ready(QWEN_BACKEND, ready, owner=owner)
+        duplicate.assert_not_called()
+        rejected.assert_called_once_with()
+        owner.hide()
+        self.qwen_status.return_value = QwenAssetsStatus(
+            True, "Ready", SnapshotSize("pin", 4096, 4096, 0, 1, 1)
+        )
+        self.finish_task(setup)
+        ready.assert_called_once_with(QWEN_BACKEND)
+
+    def test_cancel_callback_can_open_another_request_without_losing_its_prompt(self):
+        setup = self.make_setup()
+        owner, other = self.make_owner(), self.make_owner()
+        ready, cancel = Mock(), Mock()
+        with (
+            patch(
+                "vntts.speech.model_operations.inspect_snapshot",
+                return_value=SnapshotSize("pin", 4096, 0, 4096, 1, 0),
+            ),
+            patch(
+                "vntts.speech.backends.pocket.model.pocket_public_assets_status",
+                return_value=PocketPublicAssetsStatus(True, "Ready"),
+            ),
+        ):
+            setup.request_ready(
+                QWEN_BACKEND,
+                Mock(),
+                owner=owner,
+                on_cancel=lambda: setup.request_ready(
+                    None, ready, owner=other, on_cancel=cancel
+                ),
+            )
+            self.finish_task(setup)
+            previous = setup._dialog
+            self.assertTrue(setup.cancel_request(owner))
+            self.finish_task(setup)
+            self.assertIsNot(setup._dialog, previous)
+            self.assertTrue(setup._dialog.isVisible())
+            self.assertEqual(setup.state().action, "Use model")
+            setup.action()
+            ready.assert_called_once_with(POCKET_BACKEND)
+            cancel.assert_not_called()
+
+    def test_owner_close_while_dismissing_ready_prompt_suppresses_both_callbacks(self):
+        setup = self.make_setup()
+        owner = self.make_owner()
+        owner.show()
+        ready, cancel = Mock(), Mock()
+        with patch(
+            "vntts.speech.backends.pocket.model.pocket_public_assets_status",
+            return_value=PocketPublicAssetsStatus(True, "Ready"),
+        ):
+            setup.request_ready(None, ready, owner=owner, on_cancel=cancel)
+            self.finish_task(setup)
+            setup._dialog.finished.connect(owner.close)
+            setup.action()
+        self.assertFalse(owner.isVisible())
+        self.assertIsNone(setup._dialog)
+        ready.assert_not_called()
+        cancel.assert_not_called()
 
     def test_replacing_configured_source_keeps_checks_and_download_consent_separate(
         self,
@@ -2700,6 +2813,47 @@ class ModelDownloadUITest(unittest.TestCase):
         ready.assert_not_called()
         cancel.assert_not_called()
         self.assertIsNone(setup._dialog)
+
+    def test_earlier_destroyed_slot_cannot_notify_an_invalid_owner(self):
+        with patch(
+            "vntts.speech.backends.pocket.model.pocket_public_assets_status",
+            return_value=PocketPublicAssetsStatus(True, "Ready"),
+        ):
+            for action in ("complete", "cancel"):
+                with self.subTest(action=action):
+                    setup = self.make_setup()
+                    owner = QDialog()
+                    ready, cancel = Mock(), Mock()
+                    if action == "complete":
+                        owner.destroyed.connect(setup.action)
+                    else:
+                        owner.destroyed.connect(lambda: setup.cancel_request(owner))
+                    setup.request_ready(None, ready, owner=owner, on_cancel=cancel)
+                    self.finish_task(setup)
+                    owner.deleteLater()
+                    flush_deferred_deletes()
+                    ready.assert_not_called()
+                    cancel.assert_not_called()
+                    self.assertIsNone(setup._dialog)
+
+    def test_shutdown_releases_owner_and_discards_late_result_without_callbacks(self):
+        setup = self.make_setup()
+        owner = self.make_owner()
+        ready, cancel = Mock(), Mock()
+        setup.request_ready(QWEN_BACKEND, ready, owner=owner, on_cancel=cancel)
+        setup.open_dialog()
+        destroyed = destruction_threads(setup._pending)
+        setup.shutdown()
+        flush_deferred_deletes()
+        self.assertEqual(destroyed, [get_ident()])
+        self.assertFalse(setup.cancel_request(owner))
+        self.qwen_status.return_value = QwenAssetsStatus(
+            True, "Ready", SnapshotSize("pin", 4096, 4096, 0, 1, 1)
+        )
+        self.finish_task(setup)
+        self.assertIsNone(setup._dialog)
+        ready.assert_not_called()
+        cancel.assert_not_called()
 
     def test_closing_manager_cancels_queued_download_and_discards_continuation(
         self,
