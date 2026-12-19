@@ -127,7 +127,7 @@ from vntts.authoring.workspace_voice_runtime import (
 from vntts.document_identity import canonical_document_sha256, sha256_file
 from vntts.json_types import has_schema_version
 from vntts.numeric_values import optional_finite_number
-from vntts.path_safety import read_regular_bytes
+from vntts.path_safety import ContainedPaths, read_regular_bytes
 from vntts.story_index_snapshot import load_story_index_snapshot
 from vntts.voices import (
     CharacterVoice,
@@ -705,6 +705,7 @@ def _list_review_items_from_read(
     }
     state_items = _inspection_state_items(state)
     records: list[ReviewItem] = []
+    recordings = ContainedPaths(output, error_type=AuthoringWorkbenchError)
     for item in queue.items:
         if selected_queue_ids is not None and item.queue_id not in selected_queue_ids:
             continue
@@ -716,8 +717,7 @@ def _list_review_items_from_read(
             continue
         audio = None
         if result.get("path"):
-            audio = _within(
-                output,
+            audio = recordings.resolve(
                 _safe_relative(result["path"], "Generated audio"),
                 "Generated audio",
             )

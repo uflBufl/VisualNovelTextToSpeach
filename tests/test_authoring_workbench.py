@@ -394,6 +394,36 @@ class AuthoringWorkbenchTest(unittest.TestCase):
         self.assertGreater(visits_by_size[1], 0)
         self.assertLessEqual(visits_by_size[8], 8 * visits_by_size[1])
 
+    def test_review_paths_recheck_parent_links_between_rows(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        _, _, workspace = create_carry_source_workspace(root, item_count=2)
+        expected = list_review_items(workspace.directory)
+        audio = workspace.directory / "generated-audio/audio"
+        moved = root / "moved"
+        metrics = workspace_inspection_module._review_technical_metrics
+
+        def move_after_first_row(*args, **kwargs):
+            result = metrics(*args, **kwargs)
+            if not moved.exists():
+                audio.rename(moved)
+                symlink_or_skip(audio, moved, target_is_directory=True)
+            return result
+
+        with (
+            patch.object(
+                workspace_inspection_module,
+                "_review_technical_metrics",
+                move_after_first_row,
+            ),
+            self.assertRaisesRegex(
+                AuthoringWorkbenchError, "Generated audio leaves its owning directory"
+            ),
+        ):
+            list_review_items(workspace.directory)
+        audio.unlink()
+        moved.rename(audio)
+        self.assertEqual(list_review_items(workspace.directory), expected)
+
     def test_batch_review_state_validation_grows_linearly(self):
         visits_by_size = {}
         for item_count in (1, 8):
