@@ -53,7 +53,8 @@ class IndexedDialogueSearchTests(unittest.TestCase):
             path,
             {
                 "game": "Synthetic Story",
-                "game_id": "synthetic",
+                # The original lane uses the game's main-story speech rule.
+                "game_id": "reverse1999",
                 "language": "en",
                 "collections": [
                     {

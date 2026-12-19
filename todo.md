@@ -2,7 +2,6 @@
 
 ## Reading startup and optional game audio
 
-- [ ] Scope original audio verification to the owning game adapter. Check generic indexes, cached catalogs, packs and preparation without the optional extractor. Keep Reverse: 1999 evidence and legacy verification strict.
 - [ ] After preserving the full Reading request, run warm attachment and cold startup through one background operation. Verify responsive Qt controls, single completion, Stop/Quit, window retry and pending fallback audio.
 
 ## Map notes and conversations

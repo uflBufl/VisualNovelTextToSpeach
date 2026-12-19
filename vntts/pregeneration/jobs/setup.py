@@ -216,7 +216,11 @@ class PregenerationJob:
 
 @lru_cache(maxsize=8)
 def _cached_story_index(
-    path: str, provider_id: str, expected_sha256: str, evidence_sha256: str
+    path: str,
+    provider_id: str,
+    expected_sha256: str,
+    evidence_sha256: str,
+    extractor_available: bool,
 ) -> GameContent:
     evidence_payload = _source_audio_evidence_payload(path)
     if hashlib.sha256(evidence_payload).hexdigest() != evidence_sha256:
@@ -286,6 +290,7 @@ def discover_game_content(
                     provider_id,
                     sha256_file(path),
                     hashlib.sha256(_source_audio_evidence_payload(path)).hexdigest(),
+                    reverse1999.extractor_available(),
                 )
             content = _configured_game_pack_content(settings, path, content)
             discovered.append(content)

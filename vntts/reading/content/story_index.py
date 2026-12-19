@@ -37,7 +37,7 @@ from vntts.reading.content.catalog import ReadingCatalog
 from vntts.story_catalog import LazyLineIds, StoryCatalog, StoryCatalogError
 from vntts.story_index_snapshot import load_story_index_snapshot
 
-story_catalog_schema_version = 17
+story_catalog_schema_version = 18
 story_catalog_minimum_bytes = 8 * 1024 * 1024
 _MAP_CONTENT_TITLES = {"note": "Map notes", "dialogue": "Map conversations"}
 PathInput = str | os.PathLike[str]

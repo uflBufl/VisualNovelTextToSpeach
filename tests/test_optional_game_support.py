@@ -32,8 +32,12 @@ def check_reading(root):
     assert "vntts.games.reverse1999.voices" not in sys.modules
     from vntts.app import TrayApplication
     from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
+    from vntts.dialogue_search import IndexedDialogueStore, MemoryDialogueStore
     from vntts.ocr.result import OCRResult
-    from vntts.reading.content.story_index import open_reading_catalog
+    from vntts.reading.content.story_index import (
+        inspect_story_index,
+        open_reading_catalog,
+    )
     from vntts.settings import AppSettings
 
     path = root / "story-index.jsonl"
@@ -43,25 +47,42 @@ def check_reading(root):
         [
             {
                 "record_type": "line",
-                "line_id": "line",
+                "line_id": status,
                 "chapter": "1",
-                "sequence": 1,
+                "sequence": sequence,
                 "speaker": "Lucy",
                 "voice_character": "Lucy",
-                "text": "Hello there.",
+                "text": text,
                 "kind": "dialogue",
-                "source_audio_status": "absent",
+                "collection_kind": "main_story",
+                "source_audio_status": status,
                 "speakable": True,
             }
+            for sequence, (status, text) in enumerate(
+                (("available", "Hello there."), ("absent", "Good morning.")), start=1
+            )
         ],
     )
     catalog = open_reading_catalog(path)
+    assert isinstance(catalog.store, MemoryDialogueStore)
     assert catalog.live_voice_references is None
-    line = catalog.store.line_for_id("line")
+    line = catalog.store.line_for_id("available")
+    check_generic_audio(catalog.store)
+    check_generation_selection(inspect_story_index(path))
+
+    with patch("vntts.reading.content.story_index.story_catalog_minimum_bytes", 0):
+        catalog = open_reading_catalog(path)
+        assert isinstance(catalog.store, IndexedDialogueStore)
+        with catalog.store.catalog:
+            check_generic_audio(catalog.store)
+        check_generation_selection(inspect_story_index(path))
+
     settings = AppSettings(
         capture_mode="screen",
         discover_text_layouts=False,
         screenshot_directory=str(root),
+        story_index=str(path),
+        audio_source_policy="live-tts-only",
     )
     app = QApplication([])
     tray = TrayApplication(app, settings)
@@ -98,6 +119,26 @@ def check_reading(root):
             backend.play_prepared.assert_called_once()
     finally:
         tray.shutdown()
+
+
+def check_generic_audio(store):
+    unvoiced = store.line_for_id("absent")
+    assert unvoiced.source_audio_status == "absent"
+    assert not unvoiced.has_original_speech
+    line = store.line_for_id("available")
+    assert line is not None
+    assert line.text == "Hello there."
+    assert line.source_audio_status == "available"
+    assert not line.source_audio_authoritative
+    assert not line.has_original_speech
+    assert not line.has_full_source_audio
+
+
+def check_generation_selection(content):
+    (selection,) = content.selections
+    assert tuple(selection.line_ids) == ("available", "absent")
+    assert selection.original_audio_lines == 0
+    assert selection.generation_lines == 2
 
 
 if __name__ == "__main__":

@@ -420,8 +420,9 @@ def _validate_records(
         raise StoryIndexError(
             "Selected story contains missing, extra or reordered records"
         )
+    source_metadata = json.loads(receipt.metadata)
     if _immutable_json(document.metadata, _PROJECTED_METADATA) != _immutable_json(
-        json.loads(receipt.metadata), _PROJECTED_METADATA
+        source_metadata, _PROJECTED_METADATA
     ):
         raise StoryIndexError("Selected story origin metadata changed")
     # Compare only selected records; raw hashes bind each read to full admission.
@@ -437,7 +438,7 @@ def _validate_records(
             original = json.loads(raw)
             actual_digest = _record_digest(record.to_record())
             if actual_digest != _record_digest(original):
-                apply_main_story_source_audio_policy({}, [original])
+                apply_main_story_source_audio_policy(source_metadata.copy(), [original])
                 if actual_digest != _record_digest(original):
                     raise StoryIndexError(
                         f"Selected story origin record changed: {record.line_id!r}"

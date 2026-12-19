@@ -26,6 +26,35 @@ from vntts.source_audio_semantics import (
 
 
 class MainStorySourceAudioPolicyTest(unittest.TestCase):
+    def test_generic_main_story_does_not_inherit_the_installed_game_policy(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "story-index.jsonl"
+            story = write_story_index_document(
+                path,
+                {"game": "Visual novel", "game_id": "novel", "language": "en"},
+                [
+                    {
+                        "record_type": "line",
+                        "line_id": "novel:1",
+                        "chapter": "1",
+                        "sequence": 1,
+                        "speaker": "Lucy",
+                        "text": "Hello there.",
+                        "kind": "dialogue",
+                        "collection_kind": "main_story",
+                        "source_audio_status": "available",
+                        "speakable": True,
+                    }
+                ],
+            )
+            self.assertFalse(source_audio_semantics_need_migration(story))
+            (selection,) = inspect_story_index(path).selections
+            self.assertEqual(selection.original_audio_lines, 0)
+            self.assertEqual(selection.generation_lines, 1)
+            line = ChapterVoicePreloader.load_optional(path).line_for_id("novel:1")
+            self.assertEqual(line.source_audio_status, "available")
+            self.assertFalse(line.has_original_speech)
+
     def test_cumulative_pack_replaces_old_main_asr_without_requiring_asr_migration(
         self,
     ):

@@ -57,7 +57,6 @@ from vntts.authoring.generation_state import (
 )
 from vntts.chapter_voice_preload import (
     _has_authoritative_source_audio,
-    _source_audio_covers_full_line,
     _source_audio_evidence_payload,
     _validated_source_audio_coverage,
 )
@@ -657,10 +656,10 @@ def _story_audio_route(
         saved is not None
         and (record.line_id, record.text_sha256, record.speaker, record.chapter)
         == (saved.line_id, saved.text_sha256, saved.speaker, saved.chapter)
-        and _source_audio_covers_full_line(
-            record.document,
-            completion_contract=source.metadata.get("source_audio_completion"),
-            semantic_coverage=source_audio_coverage.get(record.line_id),
+        and _has_authoritative_source_audio(
+            record,
+            source.metadata.get("source_audio_completion"),
+            source_audio_coverage,
         )
     ):
         return "original"
@@ -670,10 +669,8 @@ def _story_audio_route(
     coverage = (
         pack.source_audio_coverage if saved is not None else source_audio_coverage
     )
-    if _source_audio_covers_full_line(
-        effective.document,
-        completion_contract=completion_document.metadata.get("source_audio_completion"),
-        semantic_coverage=coverage.get(record.line_id),
+    if _has_authoritative_source_audio(
+        effective, completion_document.metadata.get("source_audio_completion"), coverage
     ):
         return "original"
     if library and library.has_entry(record.line_id, record.text_sha256):
@@ -1624,7 +1621,7 @@ def _load_incremental_base(
     selected_ids = {record.line_id for record in selected_story.records}
     if source_audio_asr_needs_migration(base_story) and any(
         record.line_id not in selected_ids
-        and not has_full_main_story_source_audio(record.document)
+        and not has_full_main_story_source_audio(record.document, reverse_story=True)
         and record.document.get("source_audio_completeness") == "full"
         and record.document.get("source_audio_semantic_evidence_entry_id") is not None
         for record in base_story.records

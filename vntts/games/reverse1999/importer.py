@@ -916,7 +916,7 @@ class Reverse1999GameImporter:
                 from vntts.games.reverse1999.source_audio import declares_source_audio
 
                 if any(
-                    declares_source_audio(record.document)
+                    declares_source_audio(record.document, reverse_story=True)
                     for record in selected_records
                 ):
                     raise GameContentImportError(_MISSING_EXTRACTOR)

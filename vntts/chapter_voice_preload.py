@@ -28,10 +28,10 @@ from vntts.cleanup import temporary_directory
 from vntts.dialog import is_symbol_only_text, symbol_text_key
 from vntts.document_identity import is_lowercase_sha256
 from vntts.games.reverse1999.source_audio import (
-    apply_main_story_source_audio_policy,
-    effective_source_audio,
     has_full_main_story_source_audio,
+    project_source_audio,
     require_source_audio_support,
+    uses_source_audio_policy,
 )
 from vntts.json_types import decode_json
 from vntts.path_safety import copy_regular_file, open_regular_text, read_regular_bytes
@@ -50,8 +50,6 @@ from vntts.story_text_matching import (
 )
 
 if TYPE_CHECKING:
-    from r1999extractor.source_audio_duration import SourceAudioTiming
-
     from vntts.dialogue_search import DialogueStore
     from vntts.reading.map_text import MapTextIndex
 
@@ -268,6 +266,7 @@ class ChapterVoicePreloader:
     ) -> ChapterVoicePreloader:
         rows: list[ChapterDialogue] = []
         completion_contract = str(document.get("source_audio_completion") or "").strip()
+        reverse_story = uses_source_audio_policy(document)
         dialogue = document.get("dialogue", ())
         for raw_entry in dialogue if isinstance(dialogue, Sequence) else ():
             if not isinstance(raw_entry, Mapping):
@@ -297,6 +296,7 @@ class ChapterVoicePreloader:
                 source_audio_authoritative,
             ) = _source_audio_extension(
                 entry,
+                reverse_story=reverse_story,
                 completion_contract=completion_contract or None,
             )
             rows.append(
@@ -399,10 +399,13 @@ class ChapterVoicePreloader:
         document: StoryIndexDocument | None,
     ) -> tuple[ChapterDialogue, ...]:
         lines: Sequence[object] = indexed_lines
+        reverse_story = uses_source_audio_policy(metadata)
         main_story_originals = {
             record.line_id
             for record in (() if document is None else document.records)
-            if has_full_main_story_source_audio(record.document)
+            if has_full_main_story_source_audio(
+                record.document, reverse_story=reverse_story
+            )
         }
         needs_source_audio_bridge = bool(
             lines and not hasattr(lines[0], "source_audio_status")
@@ -425,6 +428,7 @@ class ChapterVoicePreloader:
             source_audio_by_line_id = {
                 line.line_id: _source_audio_extension(
                     line.document,
+                    reverse_story=reverse_story,
                     completion_contract=completion_contract,
                     semantic_coverage=coverage.get(line.line_id),
                 )
@@ -1748,7 +1752,8 @@ def _source_audio_status(entry: Mapping[str, object]) -> str:
 
 def _verified_source_audio_timing(
     entry: Mapping[str, object], *, completion_contract: str | None = None
-) -> tuple["SourceAudioTiming", float] | None:
+) -> tuple[float, float] | None:
+    """Return measured speech duration and the wait including any trailing cues."""
     value = entry.get("source_audio_duration_seconds")
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -1794,38 +1799,27 @@ def _verified_source_audio_timing(
         or wait < value
     ):
         return None
-    try:
-        from r1999extractor.source_audio_duration import SourceAudioTiming
-    except ModuleNotFoundError:
-        require_source_audio_support()
-        raise
-
-    timing = SourceAudioTiming(
-        value, media_id, media_sha256, sample_rate, sample_count, decoder
-    )
-    return timing, float(wait)
+    return value, float(wait)
 
 
 def _source_audio_completeness(
     entry: Mapping[str, object],
-    timing: "SourceAudioTiming",
+    duration: float,
     semantic_coverage: str | None,
 ) -> str:
-    if has_full_main_story_source_audio(entry):
-        return "full"
     if semantic_coverage is not None:
         return semantic_coverage
-    # The extractor skips ASR when the measured clip cannot fit the dialogue.
-    if entry.get("source_audio_completeness") == "partial":
-        from r1999extractor.source_audio_duration import (
-            classify_source_audio_completeness,
+    # Duration can rule out a full reading, but cannot prove that the words match.
+    if (
+        entry.get("source_audio_completeness") == "partial"
+        and entry.get("source_audio_completeness_reason")
+        == "duration-too-short-for-displayed-text"
+    ):
+        words = re.findall(
+            r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*", str(entry.get("text"))
         )
-
-        verdict, reason = classify_source_audio_completeness(entry.get("text"), timing)
-        if (
-            verdict == "partial"
-            and entry.get("source_audio_completeness_reason") == reason
-        ):
+        minimum = max(len(words) / 6, sum(map(len, words)) / 24)
+        if duration + 0.05 < minimum:
             return "partial"
     return "unknown"
 
@@ -1833,14 +1827,11 @@ def _source_audio_completeness(
 def _source_audio_extension(
     entry: Mapping[str, object],
     *,
+    reverse_story: bool,
     completion_contract: str | None = None,
     semantic_coverage: str | None = None,
 ) -> SourceAudioExtension:
-    source = effective_source_audio(entry)
-    if source is not None and source is not entry:
-        projected = dict(entry)
-        apply_main_story_source_audio_policy({}, [projected])
-        entry = projected
+    entry = project_source_audio(entry, reverse_story=reverse_story)
     source_audio_id = (
         str(entry.get("source_audio_id") or entry.get("source_voice_id") or "").strip()
         or None
@@ -1851,8 +1842,12 @@ def _source_audio_extension(
     )
     if verified is None:
         return _source_audio_status(entry), source_audio_id, None, "unknown", False
-    timing, wait = verified
-    completeness = _source_audio_completeness(entry, timing, semantic_coverage)
+    duration, wait = verified
+    if semantic_coverage is None and has_full_main_story_source_audio(
+        entry, reverse_story=reverse_story
+    ):
+        semantic_coverage = "full"
+    completeness = _source_audio_completeness(entry, duration, semantic_coverage)
     return (
         _source_audio_status(entry),
         source_audio_id,
@@ -1884,10 +1879,13 @@ def _validated_source_audio_coverage(
 ) -> dict[str, str]:
     if document is None:
         return {}
+    reverse_story = uses_source_audio_policy(document.metadata)
     coverage = {
         record.line_id: "full"
         for record in document.records
-        if has_full_main_story_source_audio(record.document)
+        if has_full_main_story_source_audio(
+            record.document, reverse_story=reverse_story
+        )
     }
     if "source_audio_semantics" in document.metadata:
         require_source_audio_support()
@@ -1916,33 +1914,23 @@ def _validated_source_audio_coverage(
     return coverage
 
 
-def _source_audio_covers_full_line(
-    entry: Mapping[str, object],
-    *,
-    completion_contract: str | None,
-    semantic_coverage: str | None,
-) -> bool:
-    if has_full_main_story_source_audio(entry):
-        return True
-    status, _source_id, _duration, completeness, _authoritative = (
-        _source_audio_extension(
-            entry,
-            completion_contract=completion_contract,
-            semantic_coverage=semantic_coverage,
-        )
-    )
-    return status == "available" and completeness == "full"
-
-
 def _has_authoritative_source_audio(
     record: StoryIndexRecord,
     completion_contract: str | None,
     coverage: Mapping[str, str],
 ) -> bool:
-    return coverage.get(record.line_id) == "full" and _source_audio_covers_full_line(
-        record.document,
-        completion_contract=completion_contract,
-        semantic_coverage="full",
+    # Only verified main-story originals and bound transcript evidence can skip TTS.
+    if coverage.get(record.line_id) != "full":
+        return False
+    if has_full_main_story_source_audio(record.document, reverse_story=True):
+        return True
+    entry = project_source_audio(record.document, reverse_story=True)
+    return (
+        _source_audio_status(entry) == "available"
+        and _verified_source_audio_timing(
+            entry, completion_contract=completion_contract
+        )
+        is not None
     )
 
 
@@ -1953,7 +1941,8 @@ def _load_source_audio_extensions(
     result: dict[str, SourceAudioExtension] = {}
     try:
         with open_regular_text(path, encoding="utf-8") as stream:
-            next(stream, None)
+            metadata = _string_mapping(decode_json(next(stream, "{}")))
+            reverse_story = uses_source_audio_policy(metadata)
             for row in stream:
                 record = _string_mapping(decode_json(row))
                 line_id = str(record.get("line_id") or "").strip()
@@ -1961,6 +1950,7 @@ def _load_source_audio_extensions(
                     continue
                 result[line_id] = _source_audio_extension(
                     record,
+                    reverse_story=reverse_story,
                     completion_contract=completion_contract,
                 )
     except OSError, TypeError, ValueError:

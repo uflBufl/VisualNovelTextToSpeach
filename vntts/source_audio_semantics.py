@@ -244,7 +244,9 @@ def source_audio_asr_needs_migration(document: StoryIndexDocument) -> bool:
         and not semantic_preprocessing_is_current(evidence)
         and any(
             record.document.get("source_audio_semantic_evidence_entry_id") is not None
-            and not has_full_main_story_source_audio(record.document)
+            and not has_full_main_story_source_audio(
+                record.document, reverse_story=True
+            )
             for record in document.records
         )
     )
@@ -785,8 +787,8 @@ def merge_source_audio_semantics(
     metadata = deepcopy(catalog.metadata)
     records = deepcopy(records)
     metadata.pop("selection_origin", None)
-    metadata.pop("source_audio_semantics", None)
     apply_main_story_source_audio_policy(metadata, records)
+    metadata.pop("source_audio_semantics", None)
     for story in stories:
         for key in ("source_audio_completion", "source_audio_timing"):
             if key in story.metadata:

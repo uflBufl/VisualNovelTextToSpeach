@@ -51,11 +51,18 @@ class PregenerationSetupTest(unittest.TestCase):
                 ),
             ):
                 admitted = inspect_story_index(source)
+                settings = AppSettings(story_index=str(source))
+                self.assertTrue(discover_game_content(settings, environment={}).content)
                 with patch.dict("sys.modules", {"r1999extractor": None}):
                     with self.assertRaisesRegex(
                         PregenerationSetupError, "Reverse: 1999"
                     ):
                         open_reading_catalog(source)
+                    discovery = discover_game_content(settings, environment={})
+                    self.assertNotIn(
+                        source, [item.story_index for item in discovery.content]
+                    )
+                    self.assertIn("Reverse: 1999", " ".join(discovery.errors))
                 self.assertEqual(inspect_story_index(source).game_id, admitted.game_id)
 
     def test_canonical_identity_roundtrips_through_jobs_and_selected_content(self):

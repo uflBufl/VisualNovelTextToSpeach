@@ -1,5 +1,6 @@
 import io
 import json
+import sys
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -13,11 +14,13 @@ from vntts_artifacts.game_pack import GamePackError
 from vntts_artifacts.story_index import (
     load_story_index,
     load_story_index_document,
+    write_story_index_document,
 )
 from vntts_artifacts.voice_manifest import write_voice_manifest
 
 from tests.story_fixtures import write_synthetic_game_pack
 from vntts.chapter_voice_preload import ChapterVoicePreloader
+from vntts.document_identity import sha256_file
 from vntts.game_pack import apply_game_pack, import_game_pack, main
 from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.settings import AppSettings, load_app_settings
@@ -131,6 +134,69 @@ class GamePackImportTest(unittest.TestCase):
                 self.assertRaisesRegex(GamePackError, "Reverse: 1999 support"),
             ):
                 import_game_pack(pack_path)
+
+    def test_import_without_extractor_respects_story_audio_provenance(self):
+        available = {"source_audio_status": "available"}
+        for game_id, game, source_audio, needs_support in (
+            ("synthetic-game", "Synthetic Game", available, False),
+            ("reverse1999", "Synthetic Game", available, True),
+            ("synthetic-game", "Reverse: 1999", available, True),
+            (
+                "synthetic-game",
+                "Synthetic Game",
+                {
+                    "line_id": "reverse1999:100631:59",
+                    "story_audio_cues": [
+                        {
+                            "cue_index": 1,
+                            "audio_status": "installed",
+                            "source_audio_status": "available",
+                            "source_audio_id": "610018168",
+                            "source_bank": "plotvoc_chapter6.bnk",
+                            "source_event": "play_plotvoc_chapter6_line59",
+                        }
+                    ],
+                },
+                True,
+            ),
+        ):
+            with (
+                self.subTest(game_id=game_id, game=game, audio=source_audio),
+                TemporaryDirectory() as directory,
+            ):
+                root = Path(directory)
+                pack_path, *_unused = write_synthetic_game_pack(
+                    root, include_generated=False
+                )
+                story = load_story_index_document(root / "story-index.jsonl")
+                write_story_index_document(
+                    story.path,
+                    {**story.metadata, "game": game},
+                    [
+                        {
+                            **story.records[0].to_record(),
+                            "collection_kind": "main_story",
+                            **source_audio,
+                        }
+                    ],
+                )
+                manifest = json.loads(pack_path.read_text(encoding="utf-8"))
+                manifest["game"]["id"] = game_id
+                manifest["components"]["story_index"]["sha256"] = sha256_file(
+                    story.path
+                )
+                atomic_write_json(pack_path, manifest)
+
+                with patch.dict(sys.modules, {"r1999extractor": None}):
+                    if needs_support:
+                        with self.assertRaisesRegex(
+                            GamePackError, "Reverse: 1999 support"
+                        ):
+                            import_game_pack(pack_path)
+                    else:
+                        imported = import_game_pack(pack_path)
+                        self.assertEqual(imported.story_index, story.path)
+                        self.assertIsNone(imported.source_audio_semantic_evidence)
 
     def test_import_rejects_story_replaced_during_semantic_preflight(self):
         for include_semantics in (False, True):
