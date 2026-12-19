@@ -355,7 +355,7 @@ class StoryRecognition:
                 preloader.select_line_id(resolution.line.line_id)
             lease.owner = self.owner_locked()
         if resolution.line is not None:
-            app._request_original_speech(resolution.line)
+            app.audio_routing.request_original(resolution.line)
         return resolution
 
     def _read_speaker(self, result: OCRResult) -> tuple[str, float]:

@@ -216,7 +216,7 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
             )
         )
         self.assertIsNotNone(accepted)
-        return controller._prepare_live_chunk(accepted)
+        return controller.audio_routing.prepare_chunk(accepted)
 
     def test_full_originals_in_other_chapters_do_not_compete_with_unvoiced_line(self):
         unvoiced = story_line("unvoiced")
@@ -441,7 +441,7 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
                     audio_source_policy=policy
                 )
                 with patch.object(controller, "_refresh_prepared_audio"):
-                    backend = controller._create_generated_audio_backend(live)
+                    backend = controller.audio_routing.create_backend(live)
                 self.assertIsInstance(backend, GeneratedAudioFallbackBackend)
                 controller.speech_backend = backend
                 backend.set_live_mode_active(True)
@@ -461,7 +461,7 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
             audio_source_policy="live-tts-only"
         )
         with patch.object(controller, "_refresh_prepared_audio"):
-            backend = controller._create_generated_audio_backend(live)
+            backend = controller.audio_routing.create_backend(live)
         self.assertIsInstance(backend, GeneratedAudioFallbackBackend)
         self.assertIsNone(backend.library)
         backend.set_live_mode_active(True)

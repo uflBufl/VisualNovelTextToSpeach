@@ -12,7 +12,7 @@ import numpy as np
 from tests.audio.output_fixtures import FakeAudioOutput
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
-from vntts.controller import AppController, PreparedLiveChunkRoutes
+from vntts.controller import AppController
 from vntts.generated_audio import (
     AudioRouteTrace,
     GeneratedAudioFallbackBackend,
@@ -22,6 +22,7 @@ from vntts.generated_audio import (
     PendingGeneratedAudioRoute,
     PreparedGeneratedAudio,
 )
+from vntts.reading.audio_routing import PreparedLiveChunkRoutes
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
 from vntts.speaker_announcements import MOSS_ANNOUNCEMENT_INSTRUCTION
@@ -123,6 +124,13 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
         backend.voice_override = lambda _character: True
         self.assertTrue(backend.needs_live_voice_for_observation("Ada", "Hello."))
 
+    def test_observation_probe_does_not_wait_on_catalog_publication(self):
+        backend = self.create_backend()
+        with patch.object(backend, "generated_preflight_lock") as lock:
+            self.assertTrue(backend.has_resolved_route_in_live_mode("Ada", "Hello."))
+            self.assertFalse(backend.needs_live_voice_for_observation("Ada", "Hello."))
+            lock.__enter__.assert_not_called()
+
     def test_probe_never_temporarily_writes_the_live_cursor(self):
         class ReadOnlyCursor(ChapterVoicePreloader):
             def __setattr__(self, name, value):
@@ -134,6 +142,8 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
 
         backend = self.create_backend()
         backend.line_resolver = ReadOnlyCursor((self.line,))
+        self.assertTrue(backend.has_resolved_route_in_live_mode("Ada", "Hello."))
+        self.assertFalse(backend.will_use_source_audio("Ada", "Hello."))
         self.assertFalse(backend.needs_live_voice_for_observation("Ada", "Hello."))
         backend.line_resolver = ReadOnlyCursor(
             (self.line, replace(self.line, line_id="copy", chapter="other"))
@@ -272,7 +282,7 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
         )
         backend.prepare_route = Mock(return_value=dialogue)
         chunk = SpeechChunk(1, "Ada", "Hello.", ordinal=1, line_id="line")
-        routes = controller._prepare_live_chunk(chunk)
+        routes = controller.audio_routing.prepare_chunk(chunk)
         self.assertIs(routes.dialogue, dialogue)
         backend.library.find_speaker_announcement.assert_called_once_with(
             "recording", "digest", "Ada"
@@ -391,14 +401,14 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
                 chunk = SpeechChunk(1, "Ada", "Hello.", ordinal=1)
                 with (
                     patch.object(
-                        controller,
-                        "_materialize_live_route",
-                        side_effect=lambda route, _chunk: route,
+                        controller.audio_routing,
+                        "materialize_route",
+                        side_effect=lambda route, _cancelled: route,
                     ),
                     self.assertLogs("vntts.controller", level="WARNING") as logs,
                 ):
-                    controller._prepare_live_chunk(chunk)
-                    controller._prepare_live_chunk(chunk)
+                    controller.audio_routing.prepare_chunk(chunk)
+                    controller.audio_routing.prepare_chunk(chunk)
                 expected = 1 if isinstance(failure, TTSConfigurationError) else 2
                 self.assertEqual(live.prepare_playback.call_count, expected)
                 self.assertEqual(self.errors, [])
@@ -435,9 +445,9 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
         chunk = SpeechChunk(1, "Ada", "Hello.", ordinal=1)
         with (
             patch.object(
-                controller,
-                "_materialize_live_route",
-                side_effect=lambda route, _chunk: route,
+                controller.audio_routing,
+                "materialize_route",
+                side_effect=lambda route, _cancelled: route,
             ),
             patch.object(
                 controller,
@@ -445,14 +455,14 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
                 return_value=PlaybackOutcome(PlaybackStatus.COMPLETED, 0.0),
             ) as play,
         ):
-            self.assertIs(controller._prepare_live_chunk(chunk), dialogue)
+            self.assertIs(controller.audio_routing.prepare_chunk(chunk), dialogue)
             self.assertTrue(controller._play_live_chunk(chunk, dialogue))
         self.assertIs(play.call_args.args[2], dialogue)
         self.assertEqual(self.errors, [])
         controller.speech_backend = backend.live_backend
         backend.live_backend.prepare_playback.side_effect = failure
         with self.assertRaises(TTSConfigurationError) as caught:
-            controller._prepare_live_chunk(chunk)
+            controller.audio_routing.prepare_chunk(chunk)
         self.assertIs(caught.exception, failure)
 
     def test_cancelled_or_successful_prime_cleans_up_without_warning(self):

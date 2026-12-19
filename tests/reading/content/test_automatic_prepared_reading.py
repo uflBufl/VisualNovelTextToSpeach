@@ -75,7 +75,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         self.live.prepare_playback.return_value = PreparedPlayback(
             object(), 0.0, 0.0, None, "live"
         )
-        self.backend = self.controller._create_generated_audio_backend(self.live)
+        self.backend = self.controller.audio_routing.create_backend(self.live)
         self.controller.speech_backend = self.backend
         self.backend.set_live_mode_active(True)
 
@@ -126,7 +126,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
             with self.subTest(backend=type(backend).__name__):
                 self.controller.speech_backend = backend
                 resolve.return_value = game_voice
-                self.controller._prepare_live_chunk(chunk)
+                self.controller.audio_routing.prepare_chunk(chunk)
                 trace = self.controller.last_audio_route_trace.support_details()
                 self.assertEqual(
                     trace["voice_reference_id"], "voice:horropedia:reference-1"
@@ -134,7 +134,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
                 self.assertEqual(trace["line_id"], line_id)
                 self.assertNotIn("horropedia", self.controller.pending_unknown_speakers)
                 resolve.return_value = None
-                self.controller._prepare_live_chunk(chunk)
+                self.controller.audio_routing.prepare_chunk(chunk)
                 self.assertEqual(
                     self.controller.last_audio_route_trace.voice_reference_id,
                     "voice:narrator:built-in",
@@ -142,22 +142,24 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
                 self.controller.pending_unknown_speakers.clear()
                 resolve.reset_mock()
                 registry.set_assignment("Horropedia", "default")
-                self.controller._prepare_live_chunk(chunk)
+                self.controller.audio_routing.prepare_chunk(chunk)
                 self.assertEqual(
                     self.controller.last_audio_route_trace.voice_reference_id,
                     "voice:narrator:built-in",
                 )
                 registry.set_assignment("Horropedia", "preset:anna")
-                self.controller._prepare_live_chunk(chunk)
+                self.controller.audio_routing.prepare_chunk(chunk)
                 self.assertEqual(
                     self.controller.last_audio_route_trace.voice_reference_id,
                     "voice:anna:built-in",
                 )
                 registry.assignments.clear()
-                self.controller._prepare_live_chunk(replace(chunk, line_id=None))
+                self.controller.audio_routing.prepare_chunk(
+                    replace(chunk, line_id=None)
+                )
                 resolve.assert_not_called()
                 cloning.return_value = False
-                self.controller._prepare_live_chunk(chunk)
+                self.controller.audio_routing.prepare_chunk(chunk)
                 self.assertEqual(
                     self.controller.last_audio_route_trace.voice_reference_id,
                     "voice:narrator:built-in",
@@ -198,7 +200,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
             "library_for",
             side_effect=AssertionError("unchanged routes rebuilt"),
         ):
-            backend = self.controller._create_generated_audio_backend(self.live)
+            backend = self.controller.audio_routing.create_backend(self.live)
         self.assertIs(self.discovery.call_args.kwargs["previous"], inventory)
         self.assertIs(backend.library, library)
         self.assertIs(backend.line_resolver, preloader)
@@ -210,7 +212,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         voices.settings = self.controller.settings
         voices.library = Mock()
         self.capture.return_value = voices
-        backend = self.controller._create_generated_audio_backend(self.live)
+        backend = self.controller.audio_routing.create_backend(self.live)
         self.assertIsNot(backend.library, old_library)
         self.assertIs(self.controller.current_voice_snapshot, voices)
 
@@ -246,7 +248,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
                     preloader.select_line_id(previous_line)
                 admitted, line = self.resolve(self.text)
                 self.assertEqual(line.line_id, self.line_id)
-                route = self.controller._prepare_live_chunk(
+                route = self.controller.audio_routing.prepare_chunk(
                     SpeechChunk(
                         1,
                         admitted.character,
@@ -282,10 +284,10 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         self.assertIsNotNone(queued)
         _, identified = self.resolve(self.text)
         self.assertEqual(identified.line_id, self.line_id)
-        first = self.controller._prepare_live_chunk(queued)
+        first = self.controller.audio_routing.prepare_chunk(queued)
         self.assertIsInstance(first, LiveTTSRoute)
         self.assertEqual(first.trace.match_result, "unresolved-at-admission")
-        following = self.controller._prepare_live_chunk(
+        following = self.controller.audio_routing.prepare_chunk(
             SpeechChunk(
                 2, identified.speaker, identified.text, line_id=identified.line_id
             )
@@ -329,7 +331,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         self.assertEqual(queued.prepared_audio.line_id, recorded.line_id)
         self.assertIsNone(self.controller.chapter_voice_preloader.current_match)
 
-        route = self.controller._prepare_live_chunk(queued)
+        route = self.controller.audio_routing.prepare_chunk(queued)
 
         self.assertIsInstance(route, GeneratedAudioRoute)
         self.assertIsNone(route.trace.line_id)
@@ -360,7 +362,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         self.snapshot = PreparedAudioSnapshot()
         self.controller._refresh_prepared_audio(force=True)
 
-        route = self.controller._prepare_live_chunk(queued)
+        route = self.controller.audio_routing.prepare_chunk(queued)
 
         self.assertIsInstance(route, GeneratedAudioRoute)
         self.assertIs(queued.prepared_audio, reserved)
@@ -392,7 +394,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         self.voices.matches.return_value = True
         self.controller._refresh_prepared_audio(force=True)
 
-        route = self.controller._prepare_live_chunk(queued)
+        route = self.controller.audio_routing.prepare_chunk(queued)
 
         self.assertIsInstance(route, LiveTTSRoute)
         self.assertIsNone(route.trace.line_id)
@@ -410,7 +412,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
                 self.assertIsNotNone(queued)
                 self.assertIsNone(queued.prepared_audio)
 
-                route = self.controller._prepare_live_chunk(queued)
+                route = self.controller.audio_routing.prepare_chunk(queued)
 
                 self.assertIsInstance(route, LiveTTSRoute)
                 self.assertIsNone(route.trace.line_id)
@@ -427,7 +429,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
             self.controller.chapter_voice_preloader.current_match.chapter, line.chapter
         )
         self.assertIsInstance(
-            self.controller._prepare_live_chunk(
+            self.controller.audio_routing.prepare_chunk(
                 SpeechChunk(1, line.speaker, line.text, line_id=line.line_id)
             ),
             GeneratedAudioRoute,
@@ -447,7 +449,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
             changed.library,
             projection=self.controller.voice_assignments.project_current_voices.return_value,
         )
-        route = self.controller._prepare_live_chunk(
+        route = self.controller.audio_routing.prepare_chunk(
             SpeechChunk(1, line.speaker, line.text, line_id=line.line_id)
         )
         self.assertIsInstance(route, LiveTTSRoute)
@@ -588,7 +590,9 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         self.snapshot = PreparedAudioSnapshot()
         self.controller._refresh_prepared_audio(force=True)
         self.assertIsInstance(
-            self.controller._prepare_live_chunk(SpeechChunk(1, "Ada", self.text)),
+            self.controller.audio_routing.prepare_chunk(
+                SpeechChunk(1, "Ada", self.text)
+            ),
             LiveTTSRoute,
         )
         pack = self.root / "game-pack.json"

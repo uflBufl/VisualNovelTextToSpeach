@@ -76,7 +76,9 @@ class PublishedPackPlaybackTest(unittest.TestCase):
                 audio_source_policy=settings.audio_source_policy,
                 audio_output=output,
             )
-            backend.voice_override = AppController(settings)._has_manual_voice_override
+            backend.voice_override = AppController(
+                settings
+            ).audio_routing.has_manual_voice_override
             backend.set_live_mode_active(True)
             source = backend.prepare_route(original.speaker, original.text)
             generated = backend.prepare_route("Narrator", "Prepared line generated.")

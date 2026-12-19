@@ -110,10 +110,10 @@ class AnecdoteSpeechTest(unittest.TestCase):
                 "live:test",
             ),
         )
-        audio = controller._prepare_live_dialogue(
+        audio = controller.audio_routing.prepare_live_dialogue(
             backend, "X", 'He smiles. "Hello."', "reverse1999:hero-story-plot:1"
         )
-        self.assertTrue(controller._has_resolved_dialogue_voice(audio))
+        self.assertTrue(controller.audio_routing.has_resolved_voice(audio))
 
     def test_live_voice_parts_play_in_order_and_stop_on_interrupted_aside(self):
         controller = AppController(AppSettings())
@@ -132,7 +132,9 @@ class AnecdoteSpeechTest(unittest.TestCase):
         controller.speech_backend = backend
         text = '"All clear." He looks around. "Wait!"'
         chunk = SpeechChunk(1, "X", text, line_id="reverse1999:hero-story-plot:1")
-        audio = controller._prepare_live_dialogue(backend, "X", text, chunk.line_id)
+        audio = controller.audio_routing.prepare_live_dialogue(
+            backend, "X", text, chunk.line_id
+        )
         reader = Mock()
         reader.is_playback_current.return_value = True
         controller._resolve_voice_label = Mock(return_value="voice")
@@ -142,5 +144,7 @@ class AnecdoteSpeechTest(unittest.TestCase):
             [call.args[0].payload for call in backend.play_prepared.call_args_list],
             [("X", "All clear."), ("Narrator", "He looks around.")],
         )
-        plain = controller._prepare_live_dialogue(backend, "X", text, "other")
+        plain = controller.audio_routing.prepare_live_dialogue(
+            backend, "X", text, "other"
+        )
         self.assertEqual(plain.payload, ("X", text))

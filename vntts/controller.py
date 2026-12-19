@@ -4,37 +4,31 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, ExitStack, nullcontext
-from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from threading import Event, Lock, RLock
 from time import monotonic
-from typing import Literal, Protocol, TypeGuard, cast, runtime_checkable
+from typing import Literal, Protocol, TypeGuard, runtime_checkable
 from uuid import uuid4
 
 from PIL import Image
 
-from vntts.anecdote_speech import ANECDOTE_LINE_PREFIX, anecdote_voice_parts
+from vntts.anecdote_speech import ANECDOTE_LINE_PREFIX
 from vntts.audio.control import AudioDeviceChangedError, PcmAdmissionRejected
 from vntts.audio.lifecycle import audio_lifecycle_context
 from vntts.audio.observer import observe_playback_start
 from vntts.audio.playback import (
     PreparedPlayback,
-    PreparedVoiceSequence,
     ReplayAudio,
     SilentPlayback,
-    materialize_voice_sequence,
     outcome_for_prepared,
     play_voice_sequence,
-    prepare_spoken_text,
-    prepare_voice_sequence,
     replay_audio_capture_context,
     spoken_text_for_backend,
 )
 from vntts.authoring.audio_events import (
-    fish_audio_event_text,
     spoken_text_for_tts,
 )
 from vntts.capture.screenshot import get_screenshot_directory
@@ -75,7 +69,6 @@ from vntts.dialog_capture import (
     read_dialog_safely,
     report_runtime_error,
 )
-from vntts.games import GameContentImportCancelled, GameContentImportError
 from vntts.games.reverse1999.anecdote_actions import (
     AnecdoteScript,
     advance_anecdote,
@@ -130,12 +123,21 @@ from vntts.profiles import (
 )
 from vntts.reading.anecdote_documents import visible_document
 from vntts.reading.areas import CaptureCalibration
+from vntts.reading.audio_diagnostics import (
+    DiagnosticRouteMetrics,
+    ReadingAudioDiagnostics,
+)
+from vntts.reading.audio_routing import (
+    PreparedLiveChunkRoutes,
+    ReadingAudioRouting,
+    SpeakerAnnouncementRoute,
+    live_materializer,
+)
 from vntts.reading.auto_advance import DialogueAdvancer
 from vntts.reading.auto_advance_policy import (
     auto_advance_allowed,
     auto_advance_key_labels,
 )
-from vntts.reading.content.catalog import ReadingCatalog
 from vntts.reading.content.discovery import (
     PreparedAudioSnapshot,
     discover_prepared_audio,
@@ -155,8 +157,6 @@ from vntts.reading.live import (
 from vntts.reading.recognition import StoryObservationLease, StoryRecognition
 from vntts.reading.sequence.cursor import (
     LiveSequenceEvent,
-    LiveSequencePlan,
-    LiveSequencePlanError,
     StoryCursor,
     StoryCursorError,
     StoryCursorSnapshot,
@@ -203,10 +203,7 @@ from vntts.settings import (
 )
 from vntts.speaker_announcements import announcement_cue, announcement_label
 from vntts.speech.backends.coqui.engine import TTSEngine
-from vntts.speech.backends.fish.context import fish_context_instructions
-from vntts.speech.backends.fish.model import fish_gguf_requested
 from vntts.speech.backends.pocket import model as pocket_model
-from vntts.speech.backends.streaming import PreparedStreamingSpeech
 from vntts.speech.contracts import SpeechBackend
 from vntts.speech.errors import TTSConfigurationError
 from vntts.speech.worker.factories import (
@@ -234,20 +231,6 @@ from vntts.voices import (
 AUTO_ADVANCE_DISPATCHED_STATUS = "Auto advance key sent; waiting for dialogue change"
 AUTO_ADVANCE_CONFIRMED_STATUS = "Auto advance confirmed by new dialogue"
 AUTO_ADVANCE_HIDDEN_STATUS = "Waiting for dialogue to return"
-
-
-@dataclass(frozen=True)
-class _ChunkCancellation:
-    cancelled: Callable[[], bool]
-
-    def is_set(self) -> bool:
-        return self.cancelled()
-
-
-_chunk_cancellation: ContextVar[_ChunkCancellation | None] = ContextVar(
-    "chunk_cancellation", default=None
-)
-_anecdote_speech: ContextVar[bool] = ContextVar("anecdote_speech", default=False)
 
 
 class _DialogReadFuture(Protocol):
@@ -299,12 +282,6 @@ class _VoiceRouter(Protocol):
     def warm_up(self, *, progress: Callable[[int, int, str], None]) -> int: ...
 
 
-class _ContextualSpeechBackend(Protocol):
-    def prepare_playback(
-        self, character: str, text: str, *, instruction: str
-    ) -> PreparedPlayback: ...
-
-
 class _CaptureTarget(Protocol):
     def get_geometry(self) -> WindowGeometry | None: ...
     def is_focused(self) -> bool: ...
@@ -313,32 +290,6 @@ class _CaptureTarget(Protocol):
 class _SpeechBackpressure(Protocol):
     def observe_playback(self, *, underflowed: bool) -> tuple[int, bool]: ...
     def reset(self) -> int: ...
-
-
-class _DiagnosticRouteMetrics(Protocol):
-    @property
-    def synthesis_ms(self) -> float | None: ...
-
-    @property
-    def playback_ms(self) -> float | None: ...
-
-    @property
-    def first_audio_ms(self) -> float | None: ...
-
-    @property
-    def cache_source(self) -> str | None: ...
-
-    @property
-    def audio_source(self) -> str | None: ...
-
-
-@dataclass(frozen=True)
-class _RouteDiagnosticMetrics:
-    synthesis_ms: float | None
-    playback_ms: float | None
-    first_audio_ms: float | None
-    cache_source: str | None
-    audio_source: str | None
 
 
 class _LiveSequenceChapter(Protocol):
@@ -396,28 +347,6 @@ def _is_typed_playback_backend(value: object) -> TypeGuard[TypedPlaybackBackend]
 
 def _is_story_cursor(value: object) -> TypeGuard[_StoryCursor]:
     return isinstance(value, _StoryCursor)
-
-
-def _diagnostic_route_metrics(value: object) -> _DiagnosticRouteMetrics | None:
-    if isinstance(
-        value,
-        (RouteDecision, PreparedPlayback),
-    ):
-        trace = getattr(value, "trace", None)
-        return _RouteDiagnosticMetrics(
-            synthesis_ms=value.synthesis_ms,
-            playback_ms=getattr(value, "playback_ms", None),
-            first_audio_ms=value.first_audio_ms,
-            cache_source=value.cache_source,
-            audio_source=(
-                value.audio_source
-                if isinstance(value, PreparedPlayback)
-                else trace.effective_source
-                if isinstance(trace, AudioRouteTrace)
-                else None
-            ),
-        )
-    return None
 
 
 def _silent_sequence_successor(
@@ -629,43 +558,6 @@ def create_dialog_read_scheduler(
     return _ScheduledDialogRead(submit, deliver, live_reader, shutdown_requested)
 
 
-class _MaterializeAudio(Protocol):
-    def __call__(
-        self, prepared: PreparedPlayback, /, *, cancellation: Callable[[], bool]
-    ) -> PreparedPlayback: ...
-
-
-def _live_materializer(backend: object) -> _MaterializeAudio | None:
-    if isinstance(backend, GeneratedAudioFallbackBackend):
-        backend = backend.live_backend
-    materialize = getattr(backend, "materialize_prepared", None)
-    return materialize if callable(materialize) else None
-
-
-def _materialize_live_audio(
-    prepared: PreparedPlayback,
-    materialize: _MaterializeAudio | None,
-    cancellation: Callable[[], bool],
-) -> PreparedPlayback | None:
-    if isinstance(prepared.payload, SilentPlayback):
-        return prepared
-    if materialize is None:
-        return None
-    return materialize_voice_sequence(
-        prepared, lambda part: materialize(part, cancellation=cancellation)
-    )
-
-
-SpeakerAnnouncementRoute = LiveTTSRoute | GeneratedAudioRoute
-
-
-@dataclass(frozen=True)
-class PreparedLiveChunkRoutes:
-    dialogue: object
-    speaker_announcement: SpeakerAnnouncementRoute | None = None
-    announced_speaker: str | None = None
-
-
 @dataclass(frozen=True)
 class SequenceEventLease:
     event_id: str
@@ -837,10 +729,8 @@ class AppController:
         )
         self.unknown_speaker_handler = unknown_speaker_handler
         self.error_handler = error_handler
-        self._fish_context_cache: dict[tuple[int, int], dict[str, str]] = {}
-        self._fish_settings_context: (
-            tuple[object, object, LiveSequencePlan | None] | None
-        ) = None
+        self.audio_diagnostics = ReadingAudioDiagnostics(self)
+        self.audio_routing = ReadingAudioRouting(self)
         self.recognition = StoryRecognition(self)
         self._initialize_live_sequence_state()
         self.capture_target = self._create_capture_target()
@@ -1255,307 +1145,12 @@ class AppController:
             "tracker_options": tracker_options,
         }
 
-    def _has_manual_voice_override(self, character: str) -> bool:
-        if is_unattributed_speaker(character):
-            return False
-        return bool(is_narrator(character) and self.settings.force_live_narrator)
-
     def _set_backend_live_mode(self, active: bool) -> None:
         if not active:
             self.reading_content.cancel_pending()
         configure = getattr(self.speech_backend, "set_live_mode_active", None)
         if callable(configure):
             configure(active)
-
-    def _configure_generated_audio_backend(self) -> bool:
-        if self.speech_backend is None:
-            return False
-        live_backend = (
-            self.speech_backend.live_backend
-            if isinstance(self.speech_backend, GeneratedAudioFallbackBackend)
-            else self.speech_backend
-        )
-        self.speech_backend = live_backend
-        generated_backend = self._create_generated_audio_backend(live_backend)
-        if generated_backend is None:
-            return False
-        self.speech_backend = generated_backend
-        return True
-
-    def _create_generated_audio_backend(
-        self, live_backend: SpeechBackend | None
-    ) -> GeneratedAudioFallbackBackend | None:
-        policy = self.settings.audio_source_policy
-        live_name = (
-            self.settings.speech_backend if live_backend is None else live_backend.name
-        )
-        self._refresh_prepared_audio(force=True, reuse_inventory=True)
-        has_original = self.chapter_voice_preloader.has_original_speech
-        if policy == "live-tts-only" and not has_original:
-            logging.getLogger(__name__).info("Using live TTS only (%s)", live_name)
-            return None
-        if (
-            not self.settings.story_index
-            and not self.automatic_prepared_reading
-            and not has_original
-        ):
-            self.status_handler(
-                "Audio fallback disabled: configure a story index for stable line IDs"
-            )
-            return None
-        library = None if policy == "live-tts-only" else self.prepared_audio_library
-        if policy == "prefer-generated" and library is None and not has_original:
-            self.status_handler(
-                f"Generated audio unavailable; using live TTS ({live_name})"
-            )
-            return None
-        generated_backend = self.generated_audio_backend_factory(
-            live_backend,
-            library,
-            self.chapter_voice_preloader,
-            volume=self.settings.output_volume_percent / 100,
-            speed=self.settings.speech_rate_percent / 100,
-            audio_source_policy=policy,
-        )
-        generated_backend.voice_override = self._has_manual_voice_override
-        generated_backend.prepare_live_dialogue = self._prepare_live_dialogue
-        generated_backend.source_audio_resolver = self._prepare_original_speech
-        generated_backend.progress_wait_status = self.status_handler
-        logging.getLogger(__name__).info(
-            "Audio routing configured: policy=%s, backend=%s", policy, live_name
-        )
-        return generated_backend
-
-    def _prepare_original_speech(self, line: ChapterDialogue) -> ChapterDialogue:
-        backend, settings, reader = self.speech_backend, self.settings, self.live_reader
-        cancellation = (
-            reader.stop_event
-            if isinstance(reader, LiveDialogReader)
-            else self.shutdown_requested
-        )
-        catalog = self._reading_catalog_for(line)
-        if catalog is not None:
-            try:
-                measured = self.reading_content.prepare_original(
-                    catalog, line, cancellation, self.status_handler
-                )
-            except GameContentImportCancelled:
-                raise
-            except GameContentImportError:
-                logging.getLogger(__name__).warning(
-                    "Original speech timing unavailable; retaining game speech",
-                    exc_info=True,
-                )
-                measured = line
-            if (
-                cancellation.is_set()
-                or self.speech_backend is not backend
-                or self.settings is not settings
-                or self.live_reader is not reader
-            ):
-                raise GameContentImportCancelled(
-                    "Reading source-audio analysis cancelled"
-                )
-            return measured
-        return line
-
-    def _prepare_live_dialogue(
-        self, backend: SpeechBackend, character: str, text: str, line_id: str | None
-    ) -> PreparedPlayback:
-        # Whole-line audio selection has already run. Keep one playback
-        # and history entry while preparing each live voice independently.
-        if _anecdote_speech.get() or (line_id or "").startswith(ANECDOTE_LINE_PREFIX):
-            parts = anecdote_voice_parts(character, text)
-            if parts:
-                return prepare_voice_sequence(
-                    tuple(
-                        self._prepare_voice_part(
-                            backend, role, part, line_id if role == character else None
-                        )
-                        for role, part in parts
-                    )
-                )
-        return self._prepare_voice_part(backend, character, text, line_id)
-
-    def _prepare_voice_part(
-        self, backend: SpeechBackend, character: str, text: str, line_id: str | None
-    ) -> PreparedPlayback:
-        snapshot = self.prepared_audio_snapshot
-        if (
-            backend.name == "pocket-tts"
-            and line_id
-            and snapshot is not None
-            and not is_narrator(character)
-        ):
-            registry = getattr(backend, "registry", None)
-            prepare_with_voice: (
-                Callable[[str, str, CharacterVoice], PreparedPlayback] | None
-            ) = getattr(backend, "prepare_playback_with_voice", None)
-            role = normalize_character_name(character)
-            if (
-                callable(prepare_with_voice)
-                and isinstance(registry, CharacterVoiceRegistry)
-                and role not in self.narrator_fallback_speakers
-                and role not in registry.assignments
-                and role not in registry.voices
-                and pocket_model.pocket_model_ready(self.settings.effective_tts_model)
-            ):
-                for catalog in snapshot.catalogs:
-                    line = catalog.store.line_for_id(line_id)
-                    if line is None or normalize_character_name(line.speaker) != role:
-                        continue
-                    references = catalog.live_voice_references
-                    if references is None:
-                        continue
-                    reader = self.live_reader
-                    voice = references.resolve(
-                        line.speaker,
-                        cancellation=_chunk_cancellation.get()
-                        or (
-                            reader.stop_event
-                            if reader is not None
-                            else self.shutdown_requested
-                        ),
-                    )
-                    if voice is not None:
-                        return replace(
-                            prepare_with_voice(character, text, voice),
-                            voice_label=f"{voice.source_character or voice.character}; voice ID: {voice.speaker}",
-                        )
-                    break
-        if backend.name == "fish-s2-pro" and not fish_gguf_requested(
-            getattr(backend, "model_name", None)
-        ):
-            instruction = self._fish_context_instruction(text, line_id)
-            if instruction is not None:
-                return cast(_ContextualSpeechBackend, backend).prepare_playback(
-                    character, text, instruction=instruction
-                )
-        return backend.prepare_playback(character, text)
-
-    def _fish_context_instruction(self, text: str, line_id: str | None) -> str | None:
-        if line_id is None:
-            return None
-        with self.story_cursor_lock:
-            preloader = self.chapter_voice_preloader
-            line = preloader.line_for_id(line_id)
-            if line is None or text not in {
-                line.text,
-                spoken_text_for_tts(line.text),
-                fish_audio_event_text(line.text),
-            }:
-                return None
-            plan = self.live_sequence_plan
-            if (
-                plan is None
-                and self.settings.live_sequence_plan
-                and self.settings.story_index
-            ):
-                cached = self._fish_settings_context
-                if cached is None or cached[:2] != (self.settings, preloader):
-                    try:
-                        loaded = self.live_sequence_plan_factory(
-                            self.settings.live_sequence_plan, self.settings.story_index
-                        )
-                        plan = loaded if isinstance(loaded, LiveSequencePlan) else None
-                    except OSError, ValueError, LiveSequencePlanError:
-                        plan = None
-                    self._fish_settings_context = self.settings, preloader, plan
-                else:
-                    plan = cached[2]
-            if isinstance(plan, LiveSequencePlan):
-                return self._fish_context_for_line(plan, preloader, line)
-            snapshot = self.prepared_audio_snapshot
-            if snapshot is None:
-                return None
-            sources = [
-                source
-                for source in snapshot.sources
-                if source.context_plan is not None
-                and (candidate := source.preloader.line_for_id(line_id)) is not None
-                and (candidate.speaker, candidate.text, candidate.text_sha256)
-                == (line.speaker, line.text, line.text_sha256)
-            ]
-            catalog = self._reading_catalog_for(line)
-            if catalog is not None:
-                sources = [
-                    source
-                    for source in sources
-                    if source.content_sha256 == catalog.revision.source_sha256
-                ]
-            if len({source.scope for source in sources}) != 1:
-                return None
-            contexts = {
-                self._fish_context_for_line(source.context_plan, source.preloader, line)
-                for source in sources
-                if source.context_plan is not None
-            }
-            return next(iter(contexts)) if len(contexts) == 1 else None
-
-    def _fish_context_for_line(
-        self,
-        plan: LiveSequencePlan,
-        preloader: ChapterVoicePreloader,
-        line: ChapterDialogue,
-    ) -> str | None:
-        key = id(plan), id(preloader)
-        contexts = self._fish_context_cache.get(key)
-        if contexts is None:
-            rows = []
-            for event in plan.events.values():
-                if not event.line_id or plan.event_for_line(event.line_id) != event:
-                    continue
-                candidate = preloader.line_for_id(event.line_id)
-                if (
-                    candidate is not None
-                    and candidate.chapter == event.chapter
-                    and candidate.text_sha256
-                    == sha256(candidate.text.encode("utf-8")).hexdigest()
-                ):
-                    rows.append(candidate)
-            contexts = fish_context_instructions(plan, rows)
-            self._fish_context_cache[key] = contexts
-        return contexts.get(line.line_id or "")
-
-    def _reading_catalog_for(self, line: ChapterDialogue) -> ReadingCatalog | None:
-        snapshot = self.prepared_audio_snapshot
-        if snapshot is not None:
-            for catalog in snapshot.catalogs:
-                row = catalog.store.line_for_id(line.line_id or "")
-                if row is not None and (
-                    row.speaker,
-                    row.text,
-                    row.source_audio_id,
-                    row.source_audio_status,
-                ) == (
-                    line.speaker,
-                    line.text,
-                    line.source_audio_id,
-                    line.source_audio_status,
-                ):
-                    return catalog
-        return None
-
-    def _request_original_speech(self, line: ChapterDialogue) -> None:
-        reader = self.live_reader
-        if not isinstance(reader, LiveDialogReader) or not reader.is_running:
-            return
-        if not any(
-            row.source_audio_main_story and not row.has_full_source_audio
-            for row in self.chapter_voice_preloader.chapter_rows(line.chapter)
-        ):
-            return
-        catalog = self._reading_catalog_for(line)
-        if catalog is None:
-            return
-        try:
-            self.reading_content.request_originals(
-                catalog, line.chapter, reader.stop_event, self.status_handler
-            )
-        except GameContentImportCancelled:
-            return
-        except Exception as error:
-            self.error_handler(error)
 
     def update_recording_preference(self, selected: AppSettings) -> None:
         """Rebind recordings on the next observation without restarting speech."""
@@ -1685,7 +1280,7 @@ class AppController:
                 return
             if check_archive:
                 self._prepared_audio_checked_at = now
-            self._fish_context_cache.clear()
+            self.audio_routing.invalidate_context()
             self.prepared_audio_snapshot = snapshot
             self.prepared_audio_inventory = inventory
             self.reading_content.retain_catalogs(snapshot.catalogs)
@@ -2787,8 +2382,7 @@ class AppController:
             return self._load_live_sequence_plan_locked()
 
     def _load_live_sequence_plan_locked(self) -> bool:
-        self._fish_context_cache.clear()
-        self._fish_settings_context = None
+        self.audio_routing.invalidate_context()
         self._sequence_continuation_owner: tuple[object, object] | None = None
         self._sequence_continuation_line_ids: dict[str, tuple[str, ...]] = {}
         self.live_sequence_plan = None
@@ -2980,7 +2574,7 @@ class AppController:
                 guidance = "Watching for the next recognized dialogue."
         else:
             guidance = "Waiting for canonical playback to complete."
-        expected_audio_route = self._expected_sequence_audio_route(event, line)
+        expected_audio_route = self.audio_routing.expected_route(event, line)
         trace = getattr(self, "last_audio_route_trace", None)
         actual_audio_route = "-"
         if (
@@ -3025,42 +2619,6 @@ class AppController:
                 if event is not None
                 else None
             ),
-        )
-
-    def _expected_sequence_audio_route(
-        self, event: LiveSequenceEvent | None, line: ChapterDialogue | None
-    ) -> str:
-        if event is None:
-            return "Waiting for a canonical event"
-        if event.kind == "silent":
-            return "No speech (silent event)"
-        if line is None:
-            return "Unavailable canonical line"
-        if line.has_full_source_audio:
-            return "Original game audio"
-        if self.settings.audio_source_policy == "live-tts-only":
-            return (
-                "No TTS for symbols" if is_symbol_only_text(line.text) else "Live TTS"
-            )
-        backend = getattr(self, "speech_backend", None)
-        if isinstance(backend, GeneratedAudioFallbackBackend):
-            library = backend.library
-            if (
-                library is not None
-                and line.line_id
-                and line.text_sha256
-                and library.index.find(
-                    line.line_id,
-                    line.text_sha256,
-                    verify_file=False,
-                )
-                is not None
-            ):
-                return "Generated audio (manifest declaration)"
-        return (
-            "No TTS for symbols"
-            if is_symbol_only_text(line.text)
-            else "Live TTS fallback"
         )
 
     def _publish_live_sequence_status(self) -> LiveSequenceStatus:
@@ -3243,11 +2801,20 @@ class AppController:
                         if self.recognition.owner_locked() != owner:
                             lease.stale = True
                             return None
-                        reserved = bool(
+                        eligible = (
                             transition.supports_successor
                             and self._expected_sequence_prefix_line_locked() == expected
-                            and self._reserve_generated_prefix(expected)
                         )
+                    # Reserving may decode a WAV or wait on catalog publication.
+                    # Stop and frame changes must still be able to revoke the lease.
+                    reserved = eligible and self.audio_routing.reserve_prefix(expected)
+                    with self.story_cursor_lock:
+                        if self.recognition.owner_locked() != owner or (
+                            reserved
+                            and self._expected_sequence_prefix_line_locked() != expected
+                        ):
+                            lease.stale = True
+                            return None
                         self._report_sequence_prefix_gate_locked(
                             "owned-prefix-accepted"
                             if reserved
@@ -3583,12 +3150,7 @@ class AppController:
             reason = "generated-backend-unavailable"
         elif backend.library is None:
             reason = "generated-library-unavailable"
-        elif (
-            backend.library.index.find(
-                line.line_id, line.text_sha256, verify_file=False
-            )
-            is None
-        ):
+        elif not backend.declares_generated_audio(line):
             reason = "generated-entry-unavailable"
         else:
             reason = "owned-successor-eligible"
@@ -3626,19 +3188,6 @@ class AppController:
         )
         self._publish_live_sequence_status()
         return True
-
-    def _reserve_generated_prefix(self, line: ChapterDialogue) -> bool:
-        backend = self.speech_backend
-        if (
-            not isinstance(backend, GeneratedAudioFallbackBackend)
-            or backend.library is None
-        ):
-            return False
-        try:
-            return bool(backend.reserve_generated_line_for_early_playback(line))
-        except Exception as error:
-            self.error_handler(error)
-            return False
 
     def live_sequence_anchor_options(self) -> tuple[tuple[str, str], ...]:
         with self.story_cursor_lock:
@@ -4142,20 +3691,7 @@ class AppController:
         if chunk.explicit_replay:
             return chunk
         if not self._live_sequence_audio_active():
-            backend = self.speech_backend
-            if self.automatic_prepared_reading and isinstance(
-                backend, GeneratedAudioFallbackBackend
-            ):
-                candidates = self.chapter_voice_preloader.equivalent_speech_candidates(
-                    chunk.character, chunk.text, line_id=chunk.line_id
-                )
-                return replace(
-                    chunk,
-                    prepared_audio=backend.reserve_equivalent_audio(
-                        chunk.character, candidates
-                    ),
-                )
-            return chunk
+            return self.audio_routing.reserve_equivalent(chunk)
         with self.story_cursor_lock:
             cursor = self.story_cursor
             event = None if cursor is None else cursor.current_event
@@ -4262,7 +3798,7 @@ class AppController:
     ) -> bool:
         backend = self.speech_backend
         executor = self.speech_executor
-        can_generate = _live_materializer(backend) is not None
+        can_generate = live_materializer(backend) is not None
         can_reserve = bool(
             isinstance(backend, GeneratedAudioFallbackBackend)
             and backend.library is not None
@@ -4316,7 +3852,7 @@ class AppController:
             outcome = "stale"
         else:
             try:
-                outcome = self._prepare_sequence_successor_audio(backend, line)
+                outcome = self.audio_routing.prepare_successor(backend, line)
             except Exception as error:
                 outcome = "failed"
                 self.error_handler(error)
@@ -4355,65 +3891,6 @@ class AppController:
         with self.sequence_prefetch_lock:
             self.sequence_prefetch_keys.discard(key)
         return outcome
-
-    def _prepare_sequence_successor_audio(
-        self,
-        backend: SpeechBackend | GeneratedAudioFallbackBackend,
-        line: ChapterDialogue,
-    ) -> str:
-        prepared: PreparedPlayback | None
-        if isinstance(backend, GeneratedAudioFallbackBackend):
-            if backend.reserve_generated_line_for_early_playback(line):
-                return "reserved"
-            route = backend.prepare_route(line.speaker, line.text, line_id=line.line_id)
-            if not isinstance(route, (LiveFallbackRoute, LiveTTSRoute)):
-                return "unavailable"
-            prepared = route.prepared
-            materialize = _live_materializer(backend)
-        else:
-            spoken_text, prepared = prepare_spoken_text(line.text, backend=backend)
-            materialize = _live_materializer(backend)
-            if prepared is None:
-                if materialize is None:
-                    raise TypeError("Live backend cannot materialize prepared audio")
-                prepared = self._prepare_live_dialogue(
-                    backend, line.speaker, spoken_text, line.line_id
-                )
-        audio = _materialize_live_audio(
-            prepared, materialize, lambda: not self.game_focused
-        )
-        if audio is None:
-            return "unavailable"
-        return "prepared" if audio.generation_completed else "stale"
-
-    def _materialize_live_route(self, route: object, chunk: SpeechChunk) -> object:
-        if not self._live_sequence_audio_active():
-            return route
-        if isinstance(route, (LiveFallbackRoute, LiveTTSRoute)):
-            prepared = route.prepared
-        elif isinstance(route, PreparedPlayback):
-            prepared = route
-        else:
-            return route
-        audio = _materialize_live_audio(
-            prepared,
-            _live_materializer(self.speech_backend),
-            lambda: (
-                self.live_reader is not None
-                and not self.live_reader.is_playback_current(chunk)
-            ),
-        )
-        if audio is None or isinstance(prepared.payload, SilentPlayback):
-            return route
-        if isinstance(route, (LiveFallbackRoute, LiveTTSRoute)):
-            return replace(
-                route,
-                prepared=audio,
-                synthesis_ms=audio.synthesis_ms,
-                first_audio_ms=audio.first_audio_ms,
-                cache_source=audio.cache_source,
-            )
-        return audio
 
     def _finish_sequence_playback(
         self,
@@ -4522,37 +3999,15 @@ class AppController:
             return False
         if key in self.narrator_fallback_speakers and not live_preflight:
             return False
-        resolved_route_check = getattr(
-            self.speech_backend,
-            "has_resolved_route_in_live_mode",
-            None,
-        )
-        if (
-            text
-            and (live_preflight or self.is_live_running)
-            and callable(resolved_route_check)
-            and resolved_route_check(character, text) is True
-        ):
-            return False
-        source_audio_check = getattr(
-            self.speech_backend,
-            "will_use_source_audio",
-            None,
-        )
         return not (
             text
-            and callable(source_audio_check)
-            and source_audio_check(character, text) is True
+            and self.audio_routing.resolves_voice(
+                character, text, live=live_preflight or self.is_live_running
+            )
         )
 
-    def _observation_needs_live_voice(self, character: str, text: str) -> bool:
-        if not spoken_text_for_backend(text, self.speech_backend):
-            return False
-        check = getattr(self.speech_backend, "needs_live_voice_for_observation", None)
-        return not (callable(check) and check(character, text) is False)
-
     def _prime_observed_voice(self, character: str, text: str | None = None) -> bool:
-        if text and not self._observation_needs_live_voice(character, text):
+        if text and not self.audio_routing.needs_live_voice(character, text):
             return False
         prime = getattr(self.speech_backend, "prime", None)
         if not callable(prime) or self.speech_executor is None:
@@ -4582,7 +4037,7 @@ class AppController:
         return True
 
     def _prime_likely_chapter_voice(self, character: str, text: str) -> bool:
-        if self.voice_router is None or not self._observation_needs_live_voice(
+        if self.voice_router is None or not self.audio_routing.needs_live_voice(
             character, text
         ):
             return False
@@ -5240,7 +4695,7 @@ class AppController:
     def _publish_diagnostic(
         self,
         snapshot: DiagnosticSnapshot,
-        route_metrics: _DiagnosticRouteMetrics | None = None,
+        route_metrics: DiagnosticRouteMetrics | None = None,
         audio_source: str | None = None,
         *,
         notify: bool = True,
@@ -5260,7 +4715,7 @@ class AppController:
         self,
         snapshot: DiagnosticSnapshot,
         pipeline_metrics: LivePipelineMetrics | None,
-        route_metrics: _DiagnosticRouteMetrics | None,
+        route_metrics: DiagnosticRouteMetrics | None,
         audio_source: str | None,
     ) -> DiagnosticSnapshot:
         snapshot = replace(
@@ -5294,109 +4749,6 @@ class AppController:
                 or "Not selected",
             )
         return snapshot
-
-    def _prepare_live_chunk(self, chunk: SpeechChunk) -> object:
-        prepared = None
-        one_shot_reader = self.live_reader
-        cancellation = None
-        if chunk.one_shot and one_shot_reader is not None:
-            # The previous live capture workers still own their set stop_event.
-            cancellation = _ChunkCancellation(
-                lambda: (
-                    self.shutdown_requested.is_set()
-                    or self.live_reader is not one_shot_reader
-                    or not one_shot_reader.is_playback_current(chunk)
-                )
-            )
-        cancellation_token = _chunk_cancellation.set(cancellation)
-        anecdote_token = _anecdote_speech.set(chunk.anecdote)
-        try:
-            prepare_route = getattr(self.speech_backend, "prepare_route", None)
-            prepare_playback = getattr(self.speech_backend, "prepare_playback", None)
-            if callable(prepare_route):
-                prepared = (
-                    prepare_route(
-                        chunk.character,
-                        chunk.text,
-                        line_id=chunk.line_id,
-                        resolve_unidentified=not self.automatic_prepared_reading,
-                        prepared_audio=chunk.prepared_audio,
-                        first_observed_at=(
-                            None if chunk.explicit_replay else chunk.first_observed_at
-                        ),
-                    )
-                    if isinstance(self.speech_backend, GeneratedAudioFallbackBackend)
-                    else prepare_route(chunk.character, chunk.text)
-                )
-            elif callable(prepare_playback):
-                spoken_text, prepared = prepare_spoken_text(
-                    chunk.text, backend=self.speech_backend
-                )
-                if prepared is None:
-                    prepared = self._prepare_live_dialogue(
-                        cast(SpeechBackend, self.speech_backend),
-                        chunk.character,
-                        spoken_text,
-                        chunk.line_id,
-                    )
-            else:
-                raise TypeError("Speech backend does not implement prepare_playback()")
-            prepared = self._materialize_live_route(prepared, chunk)
-            reader = self.live_reader
-            if not self.shutdown_requested.is_set() and (
-                reader is None or reader.is_playback_current(chunk)
-            ):
-                if not self._has_resolved_dialogue_voice(prepared):
-                    self._offer_unknown_speaker_mapping(chunk.character, chunk.text)
-            try:
-                announcement, announced_speaker = self._prepare_speaker_announcement(
-                    chunk, prepared
-                )
-                if isinstance(announcement, LiveTTSRoute):
-                    materialized_announcement = self._materialize_live_route(
-                        announcement,
-                        chunk,
-                    )
-                    if not isinstance(materialized_announcement, LiveTTSRoute):
-                        raise TypeError("Speaker announcement route was not preserved")
-                    announcement = materialized_announcement
-            except Exception as error:
-                announcement, announced_speaker = None, None
-                self._report_speaker_announcement_error(error)
-            self.last_audio_source_description = self._describe_audio_source(prepared)
-            trace = self._build_audio_route_trace(chunk, prepared)
-            self.last_audio_route_trace = trace
-            try:
-                self.route_trace_handler(trace)
-            except Exception as error:
-                self.error_handler(error)
-            self._record_pipeline_route(chunk, trace)
-            self._publish_live_sequence_status()
-            if (
-                isinstance(prepared, LiveTTSRoute)
-                and prepared.trace.match_result == "no-match"
-                and prepared.trace.line_id is None
-                and chunk.line_id is None
-                and not chunk.explicit_replay
-                and self.live_reader is not None
-            ):
-                self.live_reader.allow_unheard_replacement(chunk)
-            return (
-                PreparedLiveChunkRoutes(
-                    prepared,
-                    speaker_announcement=announcement,
-                    announced_speaker=announced_speaker,
-                )
-                if announcement is not None
-                else prepared
-            )
-        finally:
-            _anecdote_speech.reset(anecdote_token)
-            _chunk_cancellation.reset(cancellation_token)
-            self._refresh_diagnostic_metrics(
-                _diagnostic_route_metrics(prepared),
-                self._describe_audio_source(prepared) if prepared is not None else None,
-            )
 
     def _play_live_chunk(self, chunk: SpeechChunk, audio: object) -> bool:
         reader = self.live_reader
@@ -5433,7 +4785,7 @@ class AppController:
             ):
                 self._finish_sequence_playback(sequence_lease, None)
                 return False
-        source = self._describe_audio_source(audio)
+        source = self.audio_diagnostics.describe_source(audio)
         source_audio_lead_seconds = float(
             getattr(audio, "source_audio_lead_seconds", 0.0) or 0.0
         )
@@ -5693,7 +5045,7 @@ class AppController:
                     # Looking up a display name must not interrupt prepared audio.
                     voice = None
             reader.set_playback_audio(
-                chunk, self._describe_audio_source(route), voice or ""
+                chunk, self.audio_diagnostics.describe_source(route), voice or ""
             )
 
         def pending_dispatch(route: RouteDecision) -> bool:
@@ -5855,7 +5207,7 @@ class AppController:
                     return None, None
                 prepared = self._prepare_live_speaker_announcement(label)
                 source = "live-accessibility-announcement"
-                reference = self._voice_reference_identifier(
+                reference = self.audio_diagnostics.voice_reference_identifier(
                     "Narrator", prepared.payload
                 )
             else:
@@ -5945,21 +5297,6 @@ class AppController:
             f"Speaker announcement unavailable; continuing dialogue: {error}"
         )
 
-    @staticmethod
-    def _has_resolved_dialogue_voice(route: object) -> bool:
-        prepared = route.prepared if isinstance(route, LiveTTSRoute) else route
-        if not isinstance(prepared, PreparedPlayback):
-            return False
-        if isinstance(prepared.payload, PreparedVoiceSequence):
-            return any(
-                AppController._has_resolved_dialogue_voice(part)
-                for part in prepared.payload.parts
-            )
-        reference = getattr(prepared.payload, "voice_reference_id", None)
-        return isinstance(reference, str) and not reference.startswith(
-            "voice:narrator:"
-        )
-
     def _speaker_announcement_candidate(
         self, mode: str, visible_speaker: str, dialogue_route: object
     ) -> str | None:
@@ -5973,7 +5310,7 @@ class AppController:
                     else dialogue_route.decision.requested_voice_character
                 )
             if isinstance(dialogue_route, (LiveTTSRoute, PreparedPlayback)):
-                if self._has_resolved_dialogue_voice(dialogue_route):
+                if self.audio_routing.has_resolved_voice(dialogue_route):
                     return None
                 return (
                     "Unknown"
@@ -6129,231 +5466,9 @@ class AppController:
                 else "Audio playback stable; live speech prefetch restored"
             )
 
-    def _describe_audio_source(self, prepared: object) -> str:
-        if isinstance(prepared, AudioEventOmissionRoute):
-            return "Authorized silent audio event omission"
-        if isinstance(prepared, PendingGeneratedAudioRoute):
-            return f"Waiting for prepared audio (line {prepared.line_id})"
-        if (
-            isinstance(prepared, (GeneratedAudioRoute, LiveFallbackRoute, LiveTTSRoute))
-            and prepared.source_audio_lead_seconds > 0
-        ):
-            following = self._describe_audio_source(
-                replace(prepared, source_audio_lead_seconds=0.0)
-            )
-            return (
-                f"Original game cue ({prepared.source_audio_lead_seconds:.2f}s including post-roll), "
-                f"then {following}"
-            )
-        if isinstance(prepared, LiveFallbackRoute) and not isinstance(
-            prepared.prepared.payload, SilentPlayback
-        ):
-            return (
-                "Authorized live fallback "
-                f"({prepared.decision.provider}/{prepared.decision.model})"
-            )
-        if isinstance(
-            prepared,
-            (SourceAudioRoute, GeneratedAudioRoute, LiveFallbackRoute, LiveTTSRoute),
-        ):
-            prepared = prepared.prepared
-        if isinstance(prepared, PreparedPlayback):
-            prepared = prepared.payload
-        if isinstance(prepared, SilentPlayback):
-            return "No spoken text"
-        if isinstance(prepared, PreparedSourceAudioPassThrough):
-            completion = (
-                f", completion {prepared.completion_seconds:.2f}s"
-                if prepared.completion_seconds is not None
-                else ", completion unavailable"
-            )
-            return f"Original game audio (line {prepared.line_id}{completion})"
-        if isinstance(prepared, PreparedGeneratedAudio):
-            identity = prepared.recorded_voice
-            source = (
-                f"source voice: {identity['source_character']}"
-                + (
-                    f"; voice ID: {identity['speaker']}"
-                    if identity["speaker"] != identity["source_character"]
-                    else ""
-                )
-                if identity is not None
-                else "source voice: unknown (not recorded)"
-            )
-            return (
-                f"Generated audio (line {prepared.line_id})\n"
-                f"Recorded with: {prepared.provider or 'engine not recorded'}; "
-                f"model: {prepared.model or 'not recorded'}; "
-                f"voice role: {prepared.voice_character or 'not recorded'}; {source}"
-            )
-        if isinstance(prepared, PreparedStreamingSpeech):
-            source = {
-                "fresh-generation": "fresh generation",
-                "memory-cache": "memory cache",
-                "persistent-cache": "persistent cache",
-            }.get(prepared.cache_source, prepared.cache_source)
-            return f"MOSS {source} (voice {prepared.voice_key})"
-        backend = (
-            self.speech_backend.live_backend
-            if isinstance(self.speech_backend, GeneratedAudioFallbackBackend)
-            else self.speech_backend
-        )
-        name = getattr(backend, "name", self.settings.speech_backend)
-        return f"Live TTS ({name})"
-
-    def _record_pipeline_route(
-        self, chunk: SpeechChunk, trace: AudioRouteTrace
-    ) -> None:
-        occurred_at = monotonic()
-        try:
-            self.pipeline_event_handler(
-                "route-decision",
-                chunk.generation,
-                occurred_at,
-                effective_source=trace.effective_source,
-                match_result=trace.match_result,
-                fallback_reason=trace.fallback_reason,
-                line_id=trace.line_id,
-                audio_line_id=trace.audio_line_id,
-                artifact_preflight_state=trace.artifact_preflight_state,
-                chunk_id=trace.chunk_id,
-                chunk_ordinal=trace.chunk_ordinal,
-                chunk_characters=trace.chunk_characters,
-            )
-            self.pipeline_event_handler(
-                "voice-resolution",
-                chunk.generation,
-                occurred_at,
-                voice_reference_id=trace.voice_reference_id,
-                chunk_id=trace.chunk_id,
-                chunk_ordinal=trace.chunk_ordinal,
-                chunk_characters=trace.chunk_characters,
-            )
-        except Exception as error:
-            self.error_handler(error)
-
-    def _build_audio_route_trace(
-        self, chunk: SpeechChunk, prepared: object
-    ) -> AudioRouteTrace:
-        route = prepared.trace if isinstance(prepared, RouteDecision) else None
-        if route is None:
-            line, match_result = self._resolve_trace_line(chunk)
-            if not isinstance(prepared, PreparedPlayback):
-                raise TypeError("Speech backend returned an untyped prepared payload")
-            effective_source = prepared.audio_source
-            if self.settings.audio_source_policy == "live-tts-only":
-                fallback_reason = "policy-live-tts-only"
-                artifact_state = "not-requested-live-tts-policy"
-            elif not self.settings.story_index:
-                fallback_reason = "story-index-not-configured"
-                artifact_state = "story-index-not-configured"
-            else:
-                fallback_reason = "audio-route-wrapper-unavailable"
-                artifact_state = "audio-artifact-unavailable"
-            route = AudioRouteTrace(
-                None,
-                effective_source,
-                match_result,
-                fallback_reason,
-                None,
-                line.line_id if line is not None else None,
-                artifact_state,
-            )
-        prepared_payload = (
-            None
-            if isinstance(
-                prepared, (PendingGeneratedAudioRoute, AudioEventOmissionRoute)
-            )
-            else prepared.prepared
-            if isinstance(
-                prepared,
-                (
-                    SourceAudioRoute,
-                    GeneratedAudioRoute,
-                    LiveFallbackRoute,
-                    LiveTTSRoute,
-                ),
-            )
-            else prepared
-        )
-        if isinstance(prepared_payload, PreparedPlayback):
-            prepared_payload = prepared_payload.payload
-        voice_reference_id = (
-            None
-            if prepared_payload is None
-            or isinstance(
-                prepared_payload,
-                (PreparedGeneratedAudio, PreparedSourceAudioPassThrough),
-            )
-            else self._voice_reference_identifier(chunk.character, prepared_payload)
-        )
-        return replace(
-            route,
-            generation=chunk.generation,
-            voice_reference_id=voice_reference_id,
-            chunk_id=chunk.chunk_id,
-            chunk_ordinal=chunk.ordinal,
-            chunk_characters=len(chunk.text),
-        )
-
-    def _resolve_trace_line(
-        self, chunk: SpeechChunk
-    ) -> tuple[ChapterDialogue | None, str]:
-        resolve = getattr(
-            self.chapter_voice_preloader, "resolve_exact_with_result", None
-        )
-        if callable(resolve):
-            resolved = resolve(chunk.character, chunk.text)
-            if (
-                isinstance(resolved, tuple)
-                and len(resolved) == 2
-                and (resolved[0] is None or isinstance(resolved[0], ChapterDialogue))
-                and isinstance(resolved[1], str)
-            ):
-                return resolved[0], resolved[1]
-        line = self.chapter_voice_preloader.resolve_exact(
-            chunk.character,
-            chunk.text,
-        )
-        return line, "exact" if line is not None else "no-match"
-
-    def _voice_reference_identifier(
-        self, character: str, prepared: object
-    ) -> str | None:
-        resolved = getattr(prepared, "voice_reference_id", None)
-        if isinstance(resolved, str):
-            return resolved
-        voice_key = str(getattr(prepared, "voice_key", "")).strip()
-        registry = getattr(self.voice_router, "registry", None)
-        voice = registry.resolve(character) if registry is not None else None
-        if voice is not None and voice.references:
-            key = voice_key or normalize_character_name(voice.character)
-            return f"voice:{key}:reference-1"
-        live_backend = (
-            self.speech_backend.live_backend
-            if isinstance(self.speech_backend, GeneratedAudioFallbackBackend)
-            else self.speech_backend
-        )
-        if (
-            voice is None
-            and voice_key == "narrator"
-            and getattr(live_backend, "name", None) == "moss-tts"
-            and getattr(live_backend, "narrator_reference", None)
-        ):
-            return "voice:narrator:reference-1"
-        narrator = normalize_character_name(character) in {"", "narrator"}
-        if voice is None and narrator and self.settings.tts_speaker_wav:
-            return f"voice:{voice_key or 'narrator'}:reference-1"
-        if voice_key:
-            return f"voice:{voice_key}:built-in"
-        if voice is not None:
-            return f"speaker:{voice.speaker}"
-        narrator_speaker = getattr(self.voice_router, "narrator_speaker", None)
-        return f"speaker:{narrator_speaker}" if narrator_speaker else None
-
     def _refresh_diagnostic_metrics(
         self,
-        route_metrics: _DiagnosticRouteMetrics | None = None,
+        route_metrics: DiagnosticRouteMetrics | None = None,
         audio_source: str | None = None,
     ) -> None:
         reader = self.live_reader

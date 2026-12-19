@@ -1373,7 +1373,7 @@ class LiveReplayRunner:
             frame_routed=frame_routed,
             frame_observed=frame_observed,
             line_id_resolver=line_id_resolver,
-            prepare_chunk=controller._prepare_live_chunk,
+            prepare_chunk=controller.audio_routing.prepare_chunk,
             play_prepared=play,
             accept_chunk=controller._accept_live_chunk,
             reject_chunk=controller._reject_live_chunk,

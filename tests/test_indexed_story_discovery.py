@@ -251,7 +251,7 @@ class IndexedStoryDiscoveryTests(unittest.TestCase):
         self.assertIs(resolution.ocr_result, raw)
         self.assertIsNone(resolution.line)
         self.assertEqual(preloader.current_match.sequence, fixture.previous.sequence)
-        controller._request_original_speech.assert_not_called()
+        controller.audio_routing.request_original.assert_not_called()
 
     def test_exact_foreign_line_is_discovered_without_catalog_iteration(self):
         fixture, controller = self.controller()

@@ -273,7 +273,7 @@ class AudioEventOmissionTests(unittest.TestCase):
             chunk = SpeechChunk(
                 1, queue_item.speaker, queue_item.text, line_id=queue_item.line_id
             )
-            selected = controller._prepare_live_chunk(chunk)
+            selected = controller.audio_routing.prepare_chunk(chunk)
             played = controller._play_live_chunk(chunk, selected)
             base_state_after = (
                 base / "generated-audio/generation-state.sqlite3"

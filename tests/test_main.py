@@ -28,7 +28,7 @@ from vntts.chapter_voice_preload import (
     ChapterMatch,
     ChapterVoicePreloader,
 )
-from vntts.controller import PreparedLiveChunkRoutes, SequenceEventLease
+from vntts.controller import SequenceEventLease
 from vntts.diagnostics import DiagnosticSnapshot
 from vntts.generated_audio import (
     AudioRouteTrace,
@@ -74,6 +74,7 @@ from vntts.main import (
 from vntts.ocr.layout import detect_standalone_ellipsis_frame
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
+from vntts.reading.audio_routing import PreparedLiveChunkRoutes
 from vntts.reading.live import (
     AdaptiveSpeechBackpressure,
     CanonicalDialogRoute,
@@ -1185,7 +1186,7 @@ class MainTest(unittest.TestCase):
             controller.chapter_voice_preloader,
             audio_output=Mock(),
         )
-        wrapper.has_generated_line = Mock(return_value=True)
+        wrapper.reserve_generated_line_for_early_playback = Mock(return_value=True)
         controller.speech_backend = wrapper
         line = ChapterDialogue(
             "early", "chapter", 1, "Rhiannon", "The complete generated dialogue.", None
@@ -1206,7 +1207,7 @@ class MainTest(unittest.TestCase):
             "The complete generated",
             prefer_synthesis=True,
         )
-        wrapper.has_generated_line.assert_called_once_with(line)
+        wrapper.reserve_generated_line_for_early_playback.assert_called_once_with(line)
 
     def test_artifact_policy_does_not_expand_prefix_without_verified_wav(self):
         controller = AppController(
@@ -1230,7 +1231,7 @@ class MainTest(unittest.TestCase):
         controller.chapter_voice_preloader.resolve_unique_prefix = Mock(
             return_value=line
         )
-        wrapper.has_generated_line = Mock(return_value=False)
+        wrapper.reserve_generated_line_for_early_playback = Mock(return_value=False)
         controller.speech_backend = wrapper
 
         resolver = controller._get_live_configuration()["tracker_options"][
@@ -1327,13 +1328,15 @@ class MainTest(unittest.TestCase):
         backend = GeneratedAudioFallbackBackend(
             live_backend, Mock(), preloader, audio_output=Mock()
         )
-        backend.has_generated_line = Mock(side_effect=lambda line: line == first)
+        backend.reserve_generated_line_for_early_playback = Mock(
+            side_effect=lambda line: line == first
+        )
         controller.speech_backend = backend
 
         self.assertIsNone(
             controller.recognition.resolve_early_dialogue("Hotelier", prefix)
         )
-        backend.has_generated_line.assert_not_called()
+        backend.reserve_generated_line_for_early_playback.assert_not_called()
 
     def test_controller_can_skip_startup_voice_warmup(self):
         tts = Mock()
@@ -1610,7 +1613,7 @@ class MainTest(unittest.TestCase):
 
                 def prepare_live():
                     controller.speech_backend = live
-                    controller._configure_generated_audio_backend()
+                    controller.audio_routing.configure_backend()
 
                 prepare = Mock(side_effect=prepare_live)
                 with patch(
@@ -1674,8 +1677,8 @@ class MainTest(unittest.TestCase):
                 prepare_live = Mock()
                 with (
                     patch.object(
-                        controller,
-                        "_create_generated_audio_backend",
+                        controller.audio_routing,
+                        "create_backend",
                         return_value=backend,
                     ),
                     patch(
@@ -1770,8 +1773,8 @@ class MainTest(unittest.TestCase):
                 prepare = Mock(side_effect=AssertionError("Unexpected fallback"))
                 with (
                     patch.object(
-                        controller,
-                        "_create_generated_audio_backend",
+                        controller.audio_routing,
+                        "create_backend",
                         return_value=backend,
                     ),
                     patch(
@@ -3017,11 +3020,11 @@ class MainTest(unittest.TestCase):
 
         assigned = controller.assign_voice("Narrator", "preset:alba")
         self.assertEqual(voice_library.binding("Narrator").source_id, "preset:alba")
-        self.assertFalse(controller._has_manual_voice_override("Narrator"))
+        self.assertFalse(controller.audio_routing.has_manual_voice_override("Narrator"))
         forced = controller.set_force_live_narrator(True)
-        self.assertTrue(controller._has_manual_voice_override("Narrator"))
+        self.assertTrue(controller.audio_routing.has_manual_voice_override("Narrator"))
         generated_first = controller.set_force_live_narrator(False)
-        self.assertFalse(controller._has_manual_voice_override("Narrator"))
+        self.assertFalse(controller.audio_routing.has_manual_voice_override("Narrator"))
         restored = controller.clear_voice_assignment("Narrator")
 
         self.assertFalse(assigned.force_live_narrator)
@@ -4718,7 +4721,9 @@ class MainTest(unittest.TestCase):
             preloader,
             audio_output=Mock(),
         )
-        generated_backend.has_generated_line = Mock(return_value=True)
+        generated_backend.reserve_generated_line_for_early_playback = Mock(
+            return_value=True
+        )
         controller.speech_backend = generated_backend
         controller.live_reader = Mock(active_generation=7)
         controller.live_reader.state_lock = RLock()
@@ -4761,7 +4766,7 @@ class MainTest(unittest.TestCase):
                 "Rhiannon", "Second canonical line that remains stable."
             ),
         )
-        generated_backend.has_generated_line.assert_called_once_with(
+        generated_backend.reserve_generated_line_for_early_playback.assert_called_once_with(
             preloader.dialogue[1]
         )
         controller._offer_unknown_speaker_mapping.assert_not_called()
@@ -5480,7 +5485,7 @@ class MainTest(unittest.TestCase):
             preloader,
             audio_output=Mock(),
         )
-        backend.has_generated_line = Mock(return_value=True)
+        backend.reserve_generated_line_for_early_playback = Mock(return_value=True)
         controller.speech_backend = backend
         controller.speech_executor = Mock()
         controller.story_cursor.anchor_event("event-1")
@@ -5497,14 +5502,16 @@ class MainTest(unittest.TestCase):
         self.assertEqual(event_id.event_id, "event-1")
         submitted = controller.speech_executor.submit.call_args.args
         self.assertEqual(submitted[0](*submitted[1:]), "reserved")
-        backend.has_generated_line.assert_called_once_with(preloader.dialogue[1])
+        backend.reserve_generated_line_for_early_playback.assert_called_once_with(
+            preloader.dialogue[1]
+        )
         self.assertEqual(pipeline[-1][0][0], "sequence-successor-prefetch")
         self.assertEqual(pipeline[-1][1]["line_id"], "reverse1999:1:2")
         self.assertEqual(pipeline[-1][1]["outcome"], "reserved")
 
         pending = PreparedPlayback(object(), None, None, None, "moss-tts:fresh")
         materialized = replace(pending, generation_completed=True)
-        backend.has_generated_line.return_value = False
+        backend.reserve_generated_line_for_early_playback.return_value = False
         backend.prepare_route = Mock(
             return_value=LiveTTSRoute(
                 pending,
@@ -5592,7 +5599,7 @@ class MainTest(unittest.TestCase):
 
         live_backend.materialize_prepared.side_effect = materialize
 
-        prepared = controller._prepare_live_chunk(chunk)
+        prepared = controller.audio_routing.prepare_chunk(chunk)
 
         live_backend.materialize_prepared.assert_called_once_with(
             pending, cancellation=ANY
@@ -6788,11 +6795,13 @@ class MainTest(unittest.TestCase):
         self.assertEqual(controller.pending_unknown_speakers, set())
 
         controller._dialog_observed("Selone", "A completed dialogue.")
-        controller._prepare_live_chunk(
+        controller.audio_routing.prepare_chunk(
             SpeechChunk(1, "Selone", "A completed dialogue.")
         )
         self.assertEqual(offered, ["Selone"])
-        controller._prepare_live_chunk(SpeechChunk(2, "Selone", "Another dialogue."))
+        controller.audio_routing.prepare_chunk(
+            SpeechChunk(2, "Selone", "Another dialogue.")
+        )
         self.assertEqual(offered, ["Selone"])
 
     def test_cancelled_preparation_does_not_offer_a_voice(self):
@@ -6813,7 +6822,7 @@ class MainTest(unittest.TestCase):
 
         backend.prepare_playback = prepare
         controller.speech_backend = backend
-        controller._prepare_live_chunk(chunk)
+        controller.audio_routing.prepare_chunk(chunk)
 
         self.assertEqual(offered, [])
         self.assertEqual(controller.pending_unknown_speakers, set())
@@ -6834,7 +6843,7 @@ class MainTest(unittest.TestCase):
         chunk = reader._admit_chunk(SpeechChunk(1, "Selone", "A one-time read."))
         self.assertIsNotNone(chunk)
 
-        controller._prepare_live_chunk(chunk)
+        controller.audio_routing.prepare_chunk(chunk)
 
         self.assertEqual(offered, ["Selone"])
 
@@ -7415,7 +7424,7 @@ class MainTest(unittest.TestCase):
         self.assertTrue(controller._dialog_observed("Selone", "Line"))
         self.assertEqual(offered, [])
         controller.speech_backend = StubTypedPlaybackBackend()
-        controller._prepare_live_chunk(SpeechChunk(1, "Selone", "Line"))
+        controller.audio_routing.prepare_chunk(SpeechChunk(1, "Selone", "Line"))
         self.assertEqual(offered, ["Selone"])
         self.assertIsNone(preloader.current_match)
         controller._live_sequence_audio_active = Mock(return_value=True)
@@ -7495,7 +7504,9 @@ class MainTest(unittest.TestCase):
         )
         controller._dispatch_live_playback(reader, chunk, prepared)
         reader.set_playback_audio.assert_called_once_with(
-            chunk, controller._describe_audio_source(prepared), "Station announcer"
+            chunk,
+            controller.audio_diagnostics.describe_source(prepared),
+            "Station announcer",
         )
 
     def test_live_underflow_temporarily_disables_then_restores_prefetch(self):
@@ -7586,14 +7597,17 @@ class MainTest(unittest.TestCase):
         controller.reading_content.prepare_original.side_effect = (
             GameContentImportError("Original audio could not be decoded")
         )
-        with patch.object(controller, "_reading_catalog_for", return_value=Mock()):
-            with self.assertLogs("vntts.controller", level="WARNING"):
-                self.assertIs(controller._prepare_original_speech(line), line)
+        with patch.object(controller.audio_routing, "catalog_for", return_value=Mock()):
+            with self.assertLogs(
+                "vntts.reading.audio_routing", level="WARNING"
+            ) as logs:
+                self.assertIs(controller.audio_routing.prepare_original(line), line)
+            self.assertIn("retaining game speech", logs.output[0])
             controller.reading_content.prepare_original.side_effect = (
                 GameContentImportCancelled("Cancelled")
             )
             with self.assertRaises(GameContentImportCancelled):
-                controller._prepare_original_speech(line)
+                controller.audio_routing.prepare_original(line)
 
     def test_ocr_test_accepts_original_speech_without_completion_timing(self):
         from tests.audio.output_fixtures import FakeAudioOutput
@@ -7632,7 +7646,7 @@ class MainTest(unittest.TestCase):
             source_audio_lead_seconds=1.6,
         )
 
-        description = controller._describe_audio_source(route)
+        description = controller.audio_diagnostics.describe_source(route)
 
         self.assertIn("Original game cue (1.60s including post-roll)", description)
         self.assertIn("then", description)
@@ -8148,7 +8162,7 @@ class MainTest(unittest.TestCase):
         live_backend.capabilities = SpeechBackendCapabilities(True, True, False)
         controller.speech_backend = live_backend
 
-        self.assertTrue(controller._configure_generated_audio_backend())
+        self.assertTrue(controller.audio_routing.configure_backend())
         controller.speech_backend.set_live_mode_active(True)
         route = controller.speech_backend.prepare_route("???", text)
 
@@ -8172,7 +8186,7 @@ class MainTest(unittest.TestCase):
         live_backend = Mock()
         controller.speech_backend = live_backend
 
-        self.assertFalse(controller._configure_generated_audio_backend())
+        self.assertFalse(controller.audio_routing.configure_backend())
 
         self.assertIs(controller.speech_backend, live_backend)
         discovery_factory.assert_not_called()
@@ -8200,7 +8214,7 @@ class MainTest(unittest.TestCase):
         live_backend.name = "moss-tts"
         controller.speech_backend = live_backend
 
-        self.assertFalse(controller._configure_generated_audio_backend())
+        self.assertFalse(controller.audio_routing.configure_backend())
 
         self.assertIs(controller.speech_backend, live_backend)
         discovery_factory.assert_called_once()
@@ -8602,7 +8616,9 @@ class MainTest(unittest.TestCase):
         controller.voice_router = Mock(registry=registry)
         controller.speech_backend = StubTypedPlaybackBackend()
 
-        controller._prepare_live_chunk(SpeechChunk(9, "Rhiannon", "I, erhm ..."))
+        controller.audio_routing.prepare_chunk(
+            SpeechChunk(9, "Rhiannon", "I, erhm ...")
+        )
 
         self.assertEqual(len(traces), 1)
         trace = traces[0]
@@ -8666,7 +8682,7 @@ class MainTest(unittest.TestCase):
                 with patch.object(
                     controller, "_live_sequence_audio_active", return_value=True
                 ):
-                    prepared = controller._prepare_live_chunk(chunk)
+                    prepared = controller.audio_routing.prepare_chunk(chunk)
                 payload = prepared.prepared if wrapped else prepared
                 self.assertIsInstance(payload.payload, SilentPlayback)
                 outcome = controller._dispatch_live_playback(reader, chunk, prepared)
@@ -8713,7 +8729,7 @@ class MainTest(unittest.TestCase):
             row.speaker, row.text, row.line_id
         )[0]
         chunk = controller._accept_live_chunk(chunk)
-        prepared = controller._prepare_live_chunk(chunk)
+        prepared = controller.audio_routing.prepare_chunk(chunk)
         self.assertTrue(controller._play_live_chunk(chunk, prepared))
         lease = SequenceEventLease("event-1", controller.story_cursor.occurrence_id)
         self.assertEqual(controller.sequence_event_terminal_routes, {lease: "silence"})
@@ -8734,7 +8750,7 @@ class MainTest(unittest.TestCase):
         controller.speech_backend = backend
         controller.voice_router = Mock(registry=CharacterVoiceRegistry())
         chunk = SpeechChunk(1, "Ada", "?", ordinal=1, line_id="symbol")
-        prepared = controller._prepare_live_chunk(chunk)
+        prepared = controller.audio_routing.prepare_chunk(chunk)
         self.assertIsInstance(prepared, PreparedLiveChunkRoutes)
         self.assertIsInstance(prepared.dialogue.payload, SilentPlayback)
         self.assertIsNotNone(prepared.speaker_announcement)
@@ -8754,11 +8770,11 @@ class MainTest(unittest.TestCase):
         cue = SpeechChunk(1, "Ada", "*whimper*", ordinal=1)
         mixed = SpeechChunk(2, "Ada", "*whimper* ... Doris ...", ordinal=1)
 
-        silent = controller._prepare_live_chunk(cue)
+        silent = controller.audio_routing.prepare_chunk(cue)
         self.assertIsInstance(silent.payload, SilentPlayback)
         self.assertEqual(backend.prepare_calls, [])
         offered.assert_not_called()
-        prepared = controller._prepare_live_chunk(mixed)
+        prepared = controller.audio_routing.prepare_chunk(mixed)
         self.assertIsInstance(prepared, PreparedLiveChunkRoutes)
         self.assertEqual(
             backend.prepare_calls, [("Ada", "... Doris..."), ("Narrator", "Ada:")]
@@ -8843,7 +8859,7 @@ class MainTest(unittest.TestCase):
                     chunk = SpeechChunk(
                         1, "Rhiannon", "A line.", ordinal=1, line_id="line-id"
                     )
-                    prepared = controller._prepare_live_chunk(chunk)
+                    prepared = controller.audio_routing.prepare_chunk(chunk)
                     self.assertIsInstance(prepared, PreparedLiveChunkRoutes)
                     self.assertTrue(controller._play_live_chunk(chunk, prepared))
                     self.assertEqual(
@@ -8907,7 +8923,7 @@ class MainTest(unittest.TestCase):
                     speaker_announcement_mode="off"
                 )
                 with self.assertRaisesRegex(TypeError, "untyped prepared"):
-                    controller._prepare_live_chunk(chunk)
+                    controller.audio_routing.prepare_chunk(chunk)
 
     def test_speaker_change_announcement_is_separate_live_audio_and_not_repeated(self):
         statuses = []
@@ -8930,12 +8946,12 @@ class MainTest(unittest.TestCase):
         controller.live_reader.wait_until_playable.return_value = True
 
         first = SpeechChunk(1, "Rhiannon", "First line.", ordinal=1)
-        prepared = controller._prepare_live_chunk(first)
+        prepared = controller.audio_routing.prepare_chunk(first)
         result = controller._play_live_chunk(first, prepared)
-        same_speaker = controller._prepare_live_chunk(
+        same_speaker = controller.audio_routing.prepare_chunk(
             SpeechChunk(2, "Rhiannon", "Second line.", ordinal=1)
         )
-        changed_speaker = controller._prepare_live_chunk(
+        changed_speaker = controller.audio_routing.prepare_chunk(
             SpeechChunk(3, "Hotelier", "Welcome.", ordinal=1)
         )
 
@@ -9219,10 +9235,10 @@ class MainTest(unittest.TestCase):
         controller.live_reader.wait_until_playable.return_value = True
         chunk = SpeechChunk(1, "Rhiannon", "Line.", ordinal=1)
 
-        prepared = controller._prepare_live_chunk(chunk)
+        prepared = controller.audio_routing.prepare_chunk(chunk)
         result = controller._play_live_chunk(chunk, prepared)
         retry_chunk = SpeechChunk(2, "Rhiannon", "Next line.", ordinal=1)
-        retry_prepared = controller._prepare_live_chunk(retry_chunk)
+        retry_prepared = controller.audio_routing.prepare_chunk(retry_chunk)
         retry_result = controller._play_live_chunk(retry_chunk, retry_prepared)
 
         self.assertTrue(result)
@@ -9287,7 +9303,7 @@ class MainTest(unittest.TestCase):
         controller.live_reader.wait_until_playable.return_value = True
         chunk = SpeechChunk(1, "Rhiannon", "Line.", ordinal=1)
 
-        prepared = controller._prepare_live_chunk(chunk)
+        prepared = controller.audio_routing.prepare_chunk(chunk)
         result = controller._play_live_chunk(chunk, prepared)
 
         self.assertTrue(result)
@@ -9311,7 +9327,7 @@ class MainTest(unittest.TestCase):
         )
         controller.speech_backend = backend
 
-        prepared = controller._prepare_live_chunk(
+        prepared = controller.audio_routing.prepare_chunk(
             SpeechChunk(1, "Rhiannon", "Line.", ordinal=1)
         )
 
@@ -9339,10 +9355,10 @@ class MainTest(unittest.TestCase):
         controller.voice_router = Mock(registry=registry)
         controller.speech_backend = StubTypedPlaybackBackend()
 
-        controller._prepare_live_chunk(
+        controller.audio_routing.prepare_chunk(
             SpeechChunk(9, "Rhiannon", "First chunk.", ordinal=1)
         )
-        controller._prepare_live_chunk(
+        controller.audio_routing.prepare_chunk(
             SpeechChunk(9, "Rhiannon", "Second chunk.", ordinal=2)
         )
 

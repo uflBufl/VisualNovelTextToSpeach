@@ -14,7 +14,6 @@ from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayba
 from vntts.capture.provenance import CaptureProvenance
 from vntts.controller import (
     AppController,
-    PreparedLiveChunkRoutes,
     create_dialog_read_scheduler,
 )
 from vntts.diagnostics import DiagnosticSnapshot
@@ -25,6 +24,7 @@ from vntts.generated_audio import (
     PreparedGeneratedAudio,
 )
 from vntts.ocr.result import OCRResult
+from vntts.reading.audio_routing import PreparedLiveChunkRoutes
 from vntts.reading.live import LiveDialogReader
 from vntts.settings import AppSettings
 
@@ -103,7 +103,7 @@ class OneShotHistoryTests(unittest.TestCase):
             playback_executor=playback,
             capture_frame=Mock(),
             recognize_frame=Mock(),
-            prepare_chunk=controller._prepare_live_chunk,
+            prepare_chunk=controller.audio_routing.prepare_chunk,
             play_prepared=controller._play_live_chunk,
             report_error=errors.append,
             first_pcm_on_prepare=False,

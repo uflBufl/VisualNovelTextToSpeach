@@ -61,9 +61,9 @@ class FishReadingContextTests(unittest.TestCase):
             line = preloader.line_for_id("synthetic:chapter-1:3")
             expected = fish_context_instructions(plan, preloader.dialogue)[line.line_id]
             self.assertEqual(
-                controller._prepare_sequence_successor_audio(backend, line), "prepared"
+                controller.audio_routing.prepare_successor(backend, line), "prepared"
             )
-            controller._prepare_live_chunk(
+            controller.audio_routing.prepare_chunk(
                 SpeechChunk(1, line.speaker, line.text, line_id=line.line_id)
             )
             self.assertEqual(
@@ -76,17 +76,17 @@ class FishReadingContextTests(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             controller, backend, _, _, preloader = self.controller(Path(temporary))
             line = preloader.line_for_id("synthetic:chapter-1:3")
-            controller._fish_context_instruction = Mock()
+            controller.audio_routing.fish_context_instruction = Mock()
             for model in (MODEL_GGUF_IDENTITY, MODEL_GGUF_Q8_IDENTITY):
                 backend.model_name = model
                 backend.prepare_playback.reset_mock()
-                controller._prepare_live_dialogue(
+                controller.audio_routing.prepare_live_dialogue(
                     backend, line.speaker, line.text, line.line_id
                 )
                 backend.prepare_playback.assert_called_once_with(
                     line.speaker, line.text
                 )
-            controller._fish_context_instruction.assert_not_called()
+            controller.audio_routing.fish_context_instruction.assert_not_called()
 
     def test_generic_and_partial_text_and_other_engines_stay_contextless(self):
         with TemporaryDirectory() as temporary:
@@ -103,7 +103,7 @@ class FishReadingContextTests(unittest.TestCase):
                 with self.subTest(text=text, line_id=line_id, engine=engine):
                     backend.name = engine
                     backend.prepare_playback.reset_mock()
-                    controller._prepare_live_dialogue(
+                    controller.audio_routing.prepare_live_dialogue(
                         backend, line.speaker, text, line_id
                     )
                     backend.prepare_playback.assert_called_once_with(line.speaker, text)
@@ -122,7 +122,7 @@ class FishReadingContextTests(unittest.TestCase):
             controller.live_sequence_plan_factory = Mock(return_value=plan)
             line = preloader.line_for_id("synthetic:chapter-1:3")
             for _ in range(2):
-                controller._prepare_live_dialogue(
+                controller.audio_routing.prepare_live_dialogue(
                     backend, line.speaker, line.text, line.line_id
                 )
             self.assertTrue(backend.prepare_playback.call_args.kwargs["instruction"])
@@ -141,7 +141,9 @@ class FishReadingContextTests(unittest.TestCase):
             backend = GeneratedAudioFallbackBackend(
                 live, library, preloader, audio_output=Mock()
             )
-            backend.prepare_live_dialogue = controller._prepare_live_dialogue
+            backend.prepare_live_dialogue = (
+                controller.audio_routing.prepare_live_dialogue
+            )
             route = backend.prepare_route(line.speaker, line.text, line_id=line.line_id)
             self.assertIsInstance(route, PendingGeneratedAudioRoute)
             decision = LiveFallbackDecision(
@@ -202,7 +204,7 @@ class FishReadingContextTests(unittest.TestCase):
                 content_sha256="revision",
             )
             controller.prepared_audio_snapshot = PreparedAudioSnapshot((source,))
-            controller._prepare_live_dialogue(
+            controller.audio_routing.prepare_live_dialogue(
                 backend, line.speaker, line.text, line.line_id
             )
             self.assertTrue(backend.prepare_playback.call_args.kwargs["instruction"])
@@ -213,7 +215,7 @@ class FishReadingContextTests(unittest.TestCase):
             controller.prepared_audio_snapshot = PreparedAudioSnapshot(
                 (source, conflicting)
             )
-            controller._prepare_live_dialogue(
+            controller.audio_routing.prepare_live_dialogue(
                 backend, line.speaker, line.text, line.line_id
             )
             backend.prepare_playback.assert_called_once_with(line.speaker, line.text)

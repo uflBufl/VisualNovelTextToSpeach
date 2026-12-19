@@ -9,8 +9,9 @@ from tests.pocket_model_fixtures import pocket_model_readiness
 from tests.test_main import RecordingAnnouncementBackend
 from vntts.audio.observer import playback_started_context
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, ReplayAudio
-from vntts.controller import AppController, PreparedLiveChunkRoutes
+from vntts.controller import AppController
 from vntts.history import DialogueHistory
+from vntts.reading.audio_routing import PreparedLiveChunkRoutes
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
@@ -73,7 +74,7 @@ class LiveDialogueHistoryTest(unittest.TestCase):
         ):
             self.controller._dialog_observed(chunk.character, text)
         self.controller._dialog_observed(chunk.character, chunk.text)
-        self.controller._prepare_live_chunk(chunk)
+        self.controller.audio_routing.prepare_chunk(chunk)
         self.assertEqual(self.texts(), [])
 
         self.play(chunk, audible=False)
@@ -176,7 +177,7 @@ class LiveDialogueHistoryTest(unittest.TestCase):
             speaker_announcement_mode="all-speakers"
         )
         chunk = SpeechChunk(1, "Ada", "A dialogue line.", ordinal=1)
-        prepared = self.controller._prepare_live_chunk(chunk)
+        prepared = self.controller.audio_routing.prepare_chunk(chunk)
         self.assertIsInstance(prepared, PreparedLiveChunkRoutes)
         played = []
 

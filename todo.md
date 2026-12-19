@@ -2,7 +2,6 @@
 
 ## Universal visual novel reading
 
-- [ ] Move audio routing out of the controller. Check original audio, prepared audio and live synthesis across cancellation, late results, pause, stop and replay.
 - [ ] Move navigation state and sequence transitions out of the controller. Verify fresh evidence before dispatch and preserve manual choices across pause, stop and replay.
 - [ ] Give saved voice choices and capture settings a single recoverable commit per user action. Verify restart at interrupted writes and preserve headless decisions, existing SQLite state and portable packs.
 - [ ] Separate playback contracts from Stories generation and specialist authoring. Load preparation UI on demand. Check import boundaries, live fallback, published audio and packaged entry points.

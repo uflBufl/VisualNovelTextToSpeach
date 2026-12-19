@@ -8,7 +8,7 @@ from vntts_artifacts.generated_audio import text_sha256
 from vntts.audio.control import AudioDeviceChangedError, PcmAdmissionRejected
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
-from vntts.controller import AppController, PreparedLiveChunkRoutes
+from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.generated_audio import (
     AudioRouteTrace,
@@ -19,6 +19,7 @@ from vntts.generated_audio import (
     SourceAudioRoute,
 )
 from vntts.ocr.result import OCRResult
+from vntts.reading.audio_routing import PreparedLiveChunkRoutes
 from vntts.reading.live import RecognizedDialog
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
@@ -34,6 +35,76 @@ def prepared():
 
 
 class ControllerUnheardReplacementTest(unittest.TestCase):
+    def test_audio_diagnostics_leave_the_story_cursor_and_matching_evidence_alone(self):
+        controller = self.controller()
+        line = ChapterDialogue(
+            "line", "chapter", 1, "Ada", "Hello.", text_sha256("Hello.")
+        )
+        resolver = ChapterVoicePreloader((line,))
+        controller.chapter_voice_preloader = resolver
+        diagnostics = resolver.last_resolution_diagnostics.copy()
+
+        result = controller.audio_diagnostics.build_trace(
+            SpeechChunk(1, "Ada", "Hello."), prepared()
+        )
+
+        self.assertEqual(result.line_id, "line")
+        self.assertIsNone(resolver.current_match)
+        self.assertEqual(resolver.last_resolution_diagnostics, diagnostics)
+
+    def test_expected_source_keeps_game_speech_without_completion_timing(self):
+        controller = self.controller()
+        line = ChapterDialogue(
+            "line",
+            "chapter",
+            1,
+            "Ada",
+            "Hello.",
+            text_sha256("Hello."),
+            source_audio_status="available",
+            source_audio_main_story=True,
+        )
+        backend = Mock(spec=GeneratedAudioFallbackBackend)
+        controller.speech_backend = backend
+        self.assertEqual(
+            controller.audio_routing.expected_route(
+                SimpleNamespace(kind="speech"), line
+            ),
+            "Original game audio",
+        )
+        backend.declares_generated_audio.assert_not_called()
+
+    def test_late_preparation_cannot_publish_over_a_new_reader_or_stopped_chunk(self):
+        for reason in ("replaced", "stopped", "shutdown"):
+            with self.subTest(reason=reason):
+                controller = self.controller()
+                controller._prepare_speaker_announcement = Mock()
+                controller._refresh_diagnostic_metrics = Mock()
+                controller.route_trace_handler = Mock()
+                controller.last_audio_source_description = "Current source"
+                current = controller.last_audio_route_trace = trace("exact", "new")
+                route = LiveTTSRoute(prepared(), trace(), None, None)
+
+                def prepare(*_args):
+                    if reason == "replaced":
+                        controller.live_reader = Mock()
+                    elif reason == "stopped":
+                        controller.live_reader.is_playback_current.return_value = False
+                    else:
+                        controller.shutdown_requested.set()
+                    return route
+
+                controller.speech_backend = SimpleNamespace(prepare_route=prepare)
+                controller.audio_routing.prepare_chunk(SpeechChunk(1, "Ada", "Stale."))
+                controller._prepare_speaker_announcement.assert_not_called()
+                controller.route_trace_handler.assert_not_called()
+                controller._refresh_diagnostic_metrics.assert_not_called()
+                controller.live_reader.allow_unheard_replacement.assert_not_called()
+                self.assertIs(controller.last_audio_route_trace, current)
+                self.assertEqual(
+                    controller.last_audio_source_description, "Current source"
+                )
+
     def test_route_receives_observation_time_except_on_explicit_replay(self):
         for replay in (False, True):
             with self.subTest(replay=replay):
@@ -44,17 +115,19 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
                     prepared(), trace(), None, None
                 )
                 controller.speech_backend = backend
-                controller._materialize_live_route = lambda route, _chunk: route
+                controller.audio_routing.materialize_route = lambda route, _cancelled: (
+                    route
+                )
                 controller._prepare_speaker_announcement = Mock(
                     return_value=(None, None)
                 )
-                controller._record_pipeline_route = Mock()
+                controller.audio_diagnostics._record_pipeline_route = Mock()
                 controller._publish_live_sequence_status = Mock()
                 controller._refresh_diagnostic_metrics = Mock()
                 chunk = SpeechChunk(
                     1, "Ada", "Hello.", first_observed_at=10.0, explicit_replay=replay
                 )
-                controller._prepare_live_chunk(chunk)
+                controller.audio_routing.prepare_chunk(chunk)
                 self.assertEqual(
                     backend.prepare_route.call_args.kwargs["first_observed_at"],
                     None if replay else 10.0,
@@ -169,19 +242,21 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
                 controller.speech_backend = SimpleNamespace(
                     prepare_route=Mock(return_value=route)
                 )
-                controller._materialize_live_route = Mock(
+                controller.audio_routing.materialize_route = Mock(
                     side_effect=lambda value, _: value
                 )
                 controller._prepare_speaker_announcement = Mock(
                     return_value=(None, None)
                 )
-                controller._describe_audio_source = Mock(return_value="test")
-                controller._build_audio_route_trace = Mock(return_value=trace())
+                controller.audio_diagnostics.describe_source = Mock(return_value="test")
+                controller.audio_diagnostics.build_trace = Mock(return_value=trace())
                 controller.route_trace_handler = Mock()
-                controller._record_pipeline_route = Mock()
+                controller.audio_diagnostics._record_pipeline_route = Mock()
                 controller._publish_live_sequence_status = Mock()
                 controller._refresh_diagnostic_metrics = Mock()
-                self.assertIs(controller._prepare_live_chunk(active_chunk), route)
+                self.assertIs(
+                    controller.audio_routing.prepare_chunk(active_chunk), route
+                )
                 if eligible:
                     controller.live_reader.allow_unheard_replacement.assert_called_once_with(
                         active_chunk

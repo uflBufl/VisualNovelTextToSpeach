@@ -9,7 +9,6 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager
 from contextvars import copy_context
 from dataclasses import dataclass, field
 from functools import partial
-from itertools import chain
 from pathlib import Path
 from threading import Event, Lock, Thread
 from typing import TYPE_CHECKING, Callable, Protocol, TypeGuard, runtime_checkable
@@ -558,7 +557,7 @@ class RuntimeLifecycleComponent:
                 raise TypeError("Speech backend does not implement typed voice routing")
             controller.voice_router = controller.tts
             controller.speech_backend = controller.tts
-        controller._configure_generated_audio_backend()
+        controller.audio_routing.configure_backend()
         if self._start_prepared_audio_fallback():
             return True
         return self._warm_voice_router()
@@ -590,50 +589,9 @@ class RuntimeLifecycleComponent:
             if not callable(load) or not callable(load_in_background):
                 raise TypeError("Deferred speech backend has no startup owner")
             routed = controller.speech_backend
-            ready = False
-            if isinstance(routed, GeneratedAudioFallbackBackend):
-                if controller.automatic_prepared_reading:
-                    ready = bool(
-                        routed.library is not None and routed.library.index.entries
-                    )
-                    if ready and controller.settings.force_live_narrator:
-                        assert routed.library is not None
-                        ready = any(
-                            (
-                                line := controller.chapter_voice_preloader.line_for_id(
-                                    entry.line_id
-                                )
-                            )
-                            is not None
-                            and not controller._has_manual_voice_override(line.speaker)
-                            for entry in routed.library.index.entries
-                        )
-                else:
-                    ready_candidates = chain(
-                        controller.chapter_voice_preloader.store.iter_original_rows(),
-                        (
-                            line
-                            for entry in (
-                                routed.library.index.entries
-                                if routed.library is not None
-                                else ()
-                            )
-                            if (
-                                line := controller.chapter_voice_preloader.line_for_id(
-                                    entry.line_id
-                                )
-                            )
-                            is not None
-                        ),
-                    )
-                    ready = any(
-                        not controller._has_manual_voice_override(line.speaker)
-                        and (
-                            routed.will_use_source_audio(line.speaker, line.text)
-                            or routed.has_generated_line(line)
-                        )
-                        for line in ready_candidates
-                    )
+            ready = isinstance(
+                routed, GeneratedAudioFallbackBackend
+            ) and controller.audio_routing.has_prepared_content(routed)
             if ready:
                 assert isinstance(routed, GeneratedAudioFallbackBackend)
                 if self._prepared_speaker_announcements_needed(routed):
@@ -693,7 +651,7 @@ class RuntimeLifecycleComponent:
                 return True
             if line.has_original_speech or (
                 fallback_role is not None
-                and controller._has_manual_voice_override(line.speaker)
+                and controller.audio_routing.has_manual_voice_override(line.speaker)
             ):
                 continue
             return True
@@ -762,7 +720,7 @@ class RuntimeLifecycleComponent:
             line_id_resolver=controller._live_sequence_line_id,
             accept_chunk=controller._accept_live_chunk,
             reject_chunk=controller._reject_live_chunk,
-            prepare_chunk=controller._prepare_live_chunk,
+            prepare_chunk=controller.audio_routing.prepare_chunk,
             play_prepared=controller._play_live_chunk,
             report_error=controller.error_handler,
             shutdown_requested=controller.shutdown_requested,
@@ -864,7 +822,7 @@ class RuntimeLifecycleComponent:
         )
         controller._load_live_sequence_plan()
         controller._load_live_speaker_corpus()
-        controller._configure_generated_audio_backend()
+        controller.audio_routing.configure_backend()
         controller.refresh_corrections()
         controller._close_capture_source()
         controller.capture_target = controller._create_capture_target()
@@ -2216,7 +2174,7 @@ class DiagnosticsComponent:
     ) -> None:
         controller = self.controller
         backend = (
-            controller._create_generated_audio_backend(None)
+            controller.audio_routing.create_backend(None)
             if prepare_live is not None
             else controller.speech_backend
         )
@@ -2273,8 +2231,8 @@ class DiagnosticsComponent:
                 raise RuntimeError(
                     "Audio playback did not complete. Read the line again."
                 )
-        controller.last_audio_source_description = controller._describe_audio_source(
-            None
+        controller.last_audio_source_description = (
+            controller.audio_diagnostics.describe_source(None)
         )
 
     def _play_test_generated_route(
@@ -2296,8 +2254,8 @@ class DiagnosticsComponent:
                 "This story line intentionally has no speech. Show another line "
                 "to test audio output."
             )
-        controller.last_audio_source_description = controller._describe_audio_source(
-            route
+        controller.last_audio_source_description = (
+            controller.audio_diagnostics.describe_source(route)
         )
         controller.last_audio_route_trace = route.trace
         with self._interruptible_test_output(backend):

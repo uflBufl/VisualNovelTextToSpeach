@@ -632,7 +632,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         reader.line_id_resolver = controller._live_sequence_line_id
         reader.accept_chunk = controller._accept_live_chunk
         reader.reject_chunk = controller._reject_live_chunk
-        reader.prepare_chunk = controller._prepare_live_chunk
+        reader.prepare_chunk = controller.audio_routing.prepare_chunk
         reader.play_prepared = controller._play_live_chunk
         reader.recognize_frame = controller.recognition.recognize_frame
         reader.auto_advance = controller._sequence_auto_advance_dialog
@@ -833,7 +833,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             if event is None
             else controller._canonical_sequence_line_locked(event.event_id)
         )
-        controller._reserve_generated_prefix = Mock(return_value=True)
+        controller.audio_routing.reserve_prefix = Mock(return_value=True)
         self.dispatch_first_event(controller)
         return controller, lines, harness
 
@@ -988,9 +988,9 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         for text in ("T", "The door", "The door was open!"):
             self.assertFalse(controller._dialog_observed("Ada", text))
             self.assertEqual(controller.story_cursor.snapshot(), origin)
-        controller._reserve_generated_prefix.assert_not_called()
+        controller.audio_routing.reserve_prefix.assert_not_called()
         self.assertTrue(controller._dialog_observed("Ada", "The door was open! W"))
-        controller._reserve_generated_prefix.assert_called_once_with(lines[1])
+        controller.audio_routing.reserve_prefix.assert_called_once_with(lines[1])
         self.assertEqual(controller.story_cursor.current_event_id, "event-2")
         self.assertEqual(controller.sequence_prefix_confirmation_event_id, "event-2")
         self.assertFalse(controller._sequence_auto_advance_dialog())
@@ -1003,8 +1003,43 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         origin = controller.story_cursor.snapshot()
         controller.sequence_prefix_dispatch_lease = None
         self.assertFalse(controller._dialog_observed("Ada", "The door was open! We"))
-        controller._reserve_generated_prefix.assert_not_called()
+        controller.audio_routing.reserve_prefix.assert_not_called()
         self.assertEqual(controller.story_cursor.snapshot(), origin)
+
+    def test_blocked_audio_reservation_allows_stop_to_revoke_the_prefix(self):
+        controller, _, _ = self.expected_prefix_harness(
+            ("Good morning.", "The door was open!", "Goodbye.")
+        )
+        origin = controller.story_cursor.snapshot()
+        entered, release = Event(), Event()
+        accepted = []
+
+        def reserve(_line):
+            entered.set()
+            return release.wait(3)
+
+        controller.audio_routing.reserve_prefix.side_effect = reserve
+        worker = Thread(
+            target=lambda: accepted.append(
+                controller._dialog_observed("Ada", "The door")
+            )
+        )
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            self.assertTrue(controller.story_cursor_lock.acquire(timeout=0.5))
+            try:
+                controller.sequence_prefix_dispatch_lease = None
+                controller.recognition.invalidate()
+            finally:
+                controller.story_cursor_lock.release()
+        finally:
+            release.set()
+            worker.join(3)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(accepted, [False])
+        self.assertEqual(controller.story_cursor.snapshot(), origin)
+        self.assertIsNone(controller.sequence_prefix_confirmation_event_id)
 
     def test_prefix_reservation_cannot_outlive_dispatch_lease(self):
         controller, lines, _ = self.expected_prefix_harness(
@@ -1016,9 +1051,9 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             controller.sequence_prefix_dispatch_lease = None
             return True
 
-        controller._reserve_generated_prefix.side_effect = reserve_and_revoke
+        controller.audio_routing.reserve_prefix.side_effect = reserve_and_revoke
         self.assertFalse(controller._dialog_observed("Ada", "The door"))
-        controller._reserve_generated_prefix.assert_called_once_with(lines[1])
+        controller.audio_routing.reserve_prefix.assert_called_once_with(lines[1])
         self.assertEqual(controller.story_cursor.snapshot(), origin)
         self.assertIsNone(controller.sequence_prefix_confirmation_event_id)
 
@@ -1310,7 +1345,9 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                     focus_verified=True
                 )
                 self.assertEqual(harness.played, [lines[1].text])
-                controller._reserve_generated_prefix.assert_called_once_with(lines[1])
+                controller.audio_routing.reserve_prefix.assert_called_once_with(
+                    lines[1]
+                )
                 harness.push(
                     "Ada", lines[2].text, background="next", fingerprint="next"
                 )

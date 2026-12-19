@@ -284,6 +284,115 @@ class GeneratedAudioTest(unittest.TestCase):
                 )
                 live.prepare_playback.assert_called_once_with("Ada", "Hello.")
 
+    def test_nondefault_speed_never_waits_for_or_uses_a_pending_recording(self):
+        library = Mock(runtime_progress=True)
+        library.find_audio_event_omission.return_value = None
+        library.find_live_fallback.return_value = None
+        library.find_with_preflight.return_value = (None, "missing")
+        live = self.create_live_backend()
+        resolver = self.create_resolver()
+        backend = GeneratedAudioFallbackBackend(
+            live, library, resolver, audio_output=FakeAudioOutput()
+        )
+        pending = backend.prepare_route("Ada", "Hello.")
+        self.assertIsInstance(pending, PendingGeneratedAudioRoute)
+
+        backend.set_speed(1.2, delegate=False)
+        library.find_with_preflight.reset_mock()
+        self.assertFalse(backend.has_resolved_route_in_live_mode("Ada", "Hello."))
+        self.assertTrue(backend.needs_live_voice_for_observation("Ada", "Hello."))
+        self.assertFalse(
+            backend.reserve_generated_line_for_early_playback(resolver.dialogue[0])
+        )
+        self.assertFalse(backend.declares_generated_audio(resolver.dialogue[0]))
+        for route in (
+            backend.prepare_route("Ada", "Hello."),
+            backend.resolved_pending_route(pending),
+        ):
+            self.assertIsInstance(route, LiveTTSRoute)
+            self.assertIn(
+                "generated-audio-skipped-nondefault-speed", route.trace.fallback_reason
+            )
+        library.find_with_preflight.assert_not_called()
+        library.index.find.assert_not_called()
+
+    def test_native_partial_cue_probes_agree_with_playback_route(self):
+        for text, renders_events, uses_generated in (
+            ("*gasp* Hello.", True, False),
+            ("*gasp* Hello.", False, True),
+            ("Hello.", True, True),
+        ):
+            with self.subTest(text=text, renders_events=renders_events):
+                live = self.create_live_backend()
+                live.name = "fish-s2-pro"
+                resolver = self.create_resolver(
+                    text=text,
+                    source_audio_status="available",
+                    source_audio_completeness="partial",
+                    source_audio_authoritative=True,
+                )
+                line = resolver.dialogue[0]
+                prepared = PreparedGeneratedAudio(
+                    "game:1",
+                    text_sha256(text),
+                    np.zeros(1, dtype=np.float32),
+                    24_000,
+                    audio_events_rendered=renders_events,
+                )
+                library = Mock(runtime_progress=True)
+                library.find_audio_event_omission.return_value = None
+                library.find_live_fallback.return_value = None
+                library.find_with_preflight.return_value = (
+                    prepared,
+                    "generated-audio-entry-ready",
+                )
+                backend = GeneratedAudioFallbackBackend(
+                    live, library, resolver, audio_output=FakeAudioOutput()
+                )
+
+                entry = SimpleNamespace(
+                    document={
+                        "provider": "fish-s2-pro",
+                        "text_transform": "fish-audio-events-v1"
+                        if renders_events
+                        else "short-trailing-ellipsis-v1",
+                    }
+                )
+                library.index.find.return_value = entry
+                library.reserve.return_value = SimpleNamespace(entry=entry)
+                self.assertEqual(backend.declares_generated_audio(line), uses_generated)
+                library.index.find.assert_called_once_with(
+                    line.line_id, line.text_sha256, verify_file=False
+                )
+                self.assertEqual(
+                    backend.reserve_equivalent_audio("Ada", [line]) is not None,
+                    uses_generated,
+                )
+                library.find_with_preflight.assert_not_called()
+                with self.subTest(probe="resolved route"):
+                    self.assertEqual(
+                        backend.has_resolved_route_in_live_mode("Ada", text),
+                        uses_generated,
+                    )
+                with self.subTest(probe="live voice"):
+                    self.assertEqual(
+                        backend.needs_live_voice_for_observation("Ada", text),
+                        not uses_generated,
+                    )
+                with self.subTest(probe="early reservation"):
+                    self.assertEqual(
+                        backend.reserve_generated_line_for_early_playback(line),
+                        uses_generated,
+                    )
+                self.assertIsNone(resolver.current_match)
+                live.prepare_playback.assert_not_called()
+
+                route = backend.prepare_route("Ada", text, line_id="game:1")
+
+                self.assertIsInstance(
+                    route, GeneratedAudioRoute if uses_generated else LiveTTSRoute
+                )
+
     def test_native_partial_cue_keeps_prepared_fish_dialogue_without_tags(self):
         text = "Hello."
         prepared = PreparedGeneratedAudio(
@@ -750,7 +859,7 @@ class GeneratedAudioTest(unittest.TestCase):
             router = initialize_voice_router(tts, settings, voice_library=voices)
             controller = AppController(settings, voice_library=voices)
             controller.voice_router = router
-            self.assertFalse(controller._has_manual_voice_override("Ada"))
+            self.assertFalse(controller.audio_routing.has_manual_voice_override("Ada"))
             self.assertFalse(controller._speaker_requires_voice_decision("Hotelier"))
             router.speak("Ada", "Missing recording.")
             tts.speak.assert_called_with(
@@ -787,7 +896,9 @@ class GeneratedAudioTest(unittest.TestCase):
                         audio_source_policy=policy,
                         audio_output=FakeAudioOutput(),
                     )
-                    backend.voice_override = controller._has_manual_voice_override
+                    backend.voice_override = (
+                        controller.audio_routing.has_manual_voice_override
+                    )
                     backend.set_live_mode_active(True)
                     self.assertIsInstance(
                         backend.prepare_route("Ada", "Hello."), expected
@@ -811,7 +922,7 @@ class GeneratedAudioTest(unittest.TestCase):
             prepared = library.find("game:1", text_sha256("Hello."))
             self.assertEqual(prepared.model, "recorded-model")
             controller = AppController(AppSettings(speech_backend="pocket-tts"))
-            label = controller._describe_audio_source(prepared)
+            label = controller.audio_diagnostics.describe_source(prepared)
             self.assertIn("recorded-model", label)
             self.assertNotIn("pocket-tts", label)
             self.assertIn("source voice: unknown (not recorded)", label)
@@ -863,7 +974,7 @@ class GeneratedAudioTest(unittest.TestCase):
                 "game:1", text_sha256("Hello.")
             )
             controller = AppController(AppSettings())
-            label = controller._describe_audio_source(prepared)
+            label = controller.audio_diagnostics.describe_source(prepared)
             self.assertIn("Recorded Ada", label)
             self.assertIn("recorded-ada", label)
             self.assertNotIn("b" * 12, label)
@@ -977,7 +1088,7 @@ class GeneratedAudioTest(unittest.TestCase):
                     admitted = controller._accept_live_chunk(chunks[0])
                     self.assertIsNotNone(admitted)
 
-                    route = controller._prepare_live_chunk(admitted)
+                    route = controller.audio_routing.prepare_chunk(admitted)
 
                     self.assertIsInstance(route, GeneratedAudioRoute)
                     self.assertEqual(route.trace.line_id, target.line_id)
@@ -1977,7 +2088,9 @@ class GeneratedAudioTest(unittest.TestCase):
         )
 
         self.assertTrue(backend.has_resolved_route_in_live_mode("Ada", "Hello."))
-        resolver.resolve_exact_with_result.assert_called_once_with("Ada", "Hello.")
+        resolver.resolve_exact_with_result.assert_called_once_with(
+            "Ada", "Hello.", update_context=False
+        )
         self.assertIsNone(resolver.current_match)
 
     def test_early_prefix_requires_verified_audio_and_carries_reserved_bytes(self):
@@ -1993,7 +2106,9 @@ class GeneratedAudioTest(unittest.TestCase):
                 audio_output=FakeAudioOutput(),
             )
 
-            self.assertTrue(backend.has_generated_line(resolver.dialogue[0]))
+            self.assertTrue(
+                backend.reserve_generated_line_for_early_playback(resolver.dialogue[0])
+            )
             audio.unlink()
             route = backend.prepare_route("Ada", "Hello.")
 
@@ -2015,7 +2130,9 @@ class GeneratedAudioTest(unittest.TestCase):
             )
             audio.unlink()
 
-            self.assertFalse(backend.has_generated_line(resolver.dialogue[0]))
+            self.assertFalse(
+                backend.reserve_generated_line_for_early_playback(resolver.dialogue[0])
+            )
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "POSIX FIFO admission")
     def test_special_generated_wav_is_missing_before_decode(self):

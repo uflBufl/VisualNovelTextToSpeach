@@ -89,7 +89,7 @@ class ReadingCatalogTests(unittest.TestCase):
         live = Mock()
         live.name = "live-test"
         live.capabilities = SpeechBackendCapabilities(False, False, True)
-        backend = controller._create_generated_audio_backend(live)
+        backend = controller.audio_routing.create_backend(live)
         backend.audio_output = FakeAudioOutput()
         controller.speech_backend = backend
         backend.set_live_mode_active(True)
@@ -355,4 +355,4 @@ class ReadingCatalogTests(unittest.TestCase):
                 ),
             ):
                 with self.assertRaises(GameContentImportCancelled):
-                    controller._prepare_original_speech(original)
+                    controller.audio_routing.prepare_original(original)

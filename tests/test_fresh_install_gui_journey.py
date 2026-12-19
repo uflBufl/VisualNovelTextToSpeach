@@ -541,7 +541,7 @@ def _second_process(root):
             ),
         )
         runtime.speech_backend = live
-        if not runtime._configure_generated_audio_backend():
+        if not runtime.audio_routing.configure_backend():
             raise AssertionError("Production controller did not enable prepared audio")
         backend = runtime.speech_backend
         route = backend.prepare_route(

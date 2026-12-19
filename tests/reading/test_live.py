@@ -3882,13 +3882,14 @@ class LiveDialogReaderTest(unittest.TestCase):
             PlaybackStatus,
             PreparedPlayback,
         )
-        from vntts.controller import AppController, PreparedLiveChunkRoutes
+        from vntts.controller import AppController
         from vntts.generated_audio import (
             GeneratedAudioFallbackBackend,
             LiveFallbackRoute,
             LiveTTSRoute,
             PendingGeneratedAudioRoute,
         )
+        from vntts.reading.audio_routing import PreparedLiveChunkRoutes
         from vntts.settings import AppSettings
 
         for transition, interruptible in product(

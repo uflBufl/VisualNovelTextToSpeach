@@ -22,6 +22,7 @@ from vntts.game_audio_decoder import DecoderSetupCancelled
 from vntts.games.reverse1999.voices import LiveGameVoiceReferences
 from vntts.generated_audio import GeneratedAudioFallbackBackend, GeneratedAudioLibrary
 from vntts.ocr.corrections import OCRCorrectionStore
+from vntts.reading.audio_routing import ReadingAudioRouting
 from vntts.settings import AppSettings
 from vntts.speech.backends.coqui.backend import XTTSVoiceRouterBackend
 from vntts.speech.backends.moss.cpp_installation import MossCppInstallRequired
@@ -324,7 +325,9 @@ class ControllerComponentsTest(unittest.TestCase):
     def test_automatic_start_uses_prepared_metadata_without_reading_recordings(self):
         routed = Mock(spec=GeneratedAudioFallbackBackend)
         routed.library = SimpleNamespace(index=SimpleNamespace(entries=[object()]))
-        routed.has_generated_line.side_effect = AssertionError("Recording read")
+        routed.reserve_generated_line_for_early_playback.side_effect = AssertionError(
+            "Recording read"
+        )
         routed.will_use_source_audio.side_effect = AssertionError("Story scan")
         backend = Mock(deferred_startup=True)
         controller = SimpleNamespace(
@@ -335,6 +338,7 @@ class ControllerComponentsTest(unittest.TestCase):
             _warmup_progress=Mock(),
             status_handler=Mock(),
         )
+        controller.audio_routing = ReadingAudioRouting(controller)
         lifecycle = RuntimeLifecycleComponent(controller)
         self.assertTrue(lifecycle._start_prepared_audio_fallback())
         backend.load.assert_not_called()
@@ -350,7 +354,9 @@ class ControllerComponentsTest(unittest.TestCase):
         routed.library = SimpleNamespace(
             index=SimpleNamespace(entries=[SimpleNamespace(line_id="narrator")])
         )
-        routed.has_generated_line.side_effect = AssertionError("Recording read")
+        routed.reserve_generated_line_for_early_playback.side_effect = AssertionError(
+            "Recording read"
+        )
         routed.will_use_source_audio.side_effect = AssertionError("Story scan")
         backend = Mock(deferred_startup=True)
         lines = {
@@ -363,10 +369,10 @@ class ControllerComponentsTest(unittest.TestCase):
             automatic_prepared_reading=True,
             settings=AppSettings(force_live_narrator=True, warm_up_voices=False),
             chapter_voice_preloader=SimpleNamespace(line_for_id=lines.get),
-            _has_manual_voice_override=lambda speaker: speaker == "Narrator",
             _warmup_progress=Mock(),
             status_handler=Mock(),
         )
+        controller.audio_routing = ReadingAudioRouting(controller)
         lifecycle = RuntimeLifecycleComponent(controller)
         self.assertFalse(lifecycle._start_prepared_audio_fallback())
         backend.load.assert_called_once_with()
@@ -436,7 +442,9 @@ class ControllerComponentsTest(unittest.TestCase):
         )
         if routed.library is not None:
             routed.library.has_speaker_announcement.return_value = False
-        routed.has_generated_line.side_effect = AssertionError("Recording read")
+        routed.reserve_generated_line_for_early_playback.side_effect = AssertionError(
+            "Recording read"
+        )
         routed.will_use_source_audio.return_value = original
         controller = SimpleNamespace(
             tts=backend,
@@ -444,7 +452,6 @@ class ControllerComponentsTest(unittest.TestCase):
             automatic_prepared_reading=not source_only,
             settings=AppSettings(speaker_announcement_mode=mode, warm_up_voices=False),
             chapter_voice_preloader=ChapterVoicePreloader((line,)),
-            _has_manual_voice_override=Mock(return_value=False),
             _warmup_progress=Mock(),
             status_handler=Mock(),
             shutdown_requested=Event(),
@@ -453,6 +460,8 @@ class ControllerComponentsTest(unittest.TestCase):
             _speaker_announcement_configuration=Mock(return_value=("configuration",)),
             _report_speaker_announcement_error=Mock(),
         )
+        controller.audio_routing = ReadingAudioRouting(controller)
+        controller.audio_routing.has_manual_voice_override = Mock(return_value=False)
         return controller, backend
 
     def test_prepared_start_waits_only_for_applicable_speaker_announcements(self):
@@ -514,7 +523,7 @@ class ControllerComponentsTest(unittest.TestCase):
                 controller, _backend = self._prepared_announcement_startup(
                     mode, fallback=True
                 )
-                controller._has_manual_voice_override.return_value = True
+                controller.audio_routing.has_manual_voice_override.return_value = True
                 lifecycle = RuntimeLifecycleComponent(controller)
                 self.assertEqual(
                     lifecycle._prepared_speaker_announcements_needed(
@@ -616,7 +625,7 @@ class ControllerComponentsTest(unittest.TestCase):
         harness = AutoAdvanceFakeFrameHarness()
         reader = harness.reader
         controller.live_reader = reader
-        reader.prepare_chunk = controller._prepare_live_chunk
+        reader.prepare_chunk = controller.audio_routing.prepare_chunk
         voice = LiveGameVoiceReferences(Mock())
         voice._resolved["alice"] = None
         line = SimpleNamespace(speaker="Alice", text="Hello", line_id="line")

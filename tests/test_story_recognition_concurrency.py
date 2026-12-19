@@ -70,7 +70,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
         )
         controller.automatic_prepared_reading = True
         controller.live_reader = AutoAdvanceFakeFrameHarness().reader
-        controller._request_original_speech = Mock()
+        controller.audio_routing.request_original = Mock()
         controller._prime_observed_voice = Mock()
         controller._prime_likely_chapter_voice = Mock()
         controller._offer_unknown_speaker_mapping = Mock(return_value=False)
@@ -217,7 +217,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
         self.assertIs(resolution.line, self.target)
         self.assertTrue(resolution.line.has_full_source_audio)
         self.assertEqual(preloader.current_match.sequence, self.target.sequence)
-        controller._request_original_speech.assert_called_once_with(self.target)
+        controller.audio_routing.request_original.assert_called_once_with(self.target)
 
     def test_genuine_chapter_miss_still_discovers_another_chapter(self):
         controller = self.controller()
@@ -256,7 +256,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                 self.assertEqual(
                     controller.chapter_voice_preloader.current_match, before
                 )
-                controller._request_original_speech.assert_not_called()
+                controller.audio_routing.request_original.assert_not_called()
                 if path == "ordinary":
                     self.assertEqual(results[0].match_result, "stale-observation")
                     self.assertIsNone(results[0].line)
@@ -317,7 +317,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                 self.assertEqual(owner.last_resolution_diagnostics, {"owner": "before"})
                 if occurrence is not None:
                     self.assertEqual(controller.story_cursor.occurrence_id, occurrence)
-                controller._request_original_speech.assert_not_called()
+                controller.audio_routing.request_original.assert_not_called()
 
     def test_sequence_resync_rejects_late_observation_of_the_next_event(self):
         controller = self.controller(sequence=True)
@@ -365,7 +365,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                 self.assertEqual(
                     controller.chapter_voice_preloader.current_match, before
                 )
-                controller._request_original_speech.assert_not_called()
+                controller.audio_routing.request_original.assert_not_called()
 
     def test_stale_frame_resolution_cannot_start_fresh_name_resolution(self):
         for change in ("stop", "resync", "corrections"):
@@ -419,7 +419,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                         controller.story_cursor.current_event_id, "previous"
                     )
                     self.assertEqual(controller.story_cursor.occurrence_id, occurrence)
-                controller._request_original_speech.assert_not_called()
+                controller.audio_routing.request_original.assert_not_called()
 
     def test_prepared_audio_refresh_cannot_rebind_an_old_live_frame(self):
         for change in ("stop", "resync", "chapter"):
@@ -470,7 +470,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                     preloader.last_resolution_diagnostics, {"owner": "before"}
                 )
                 controller._publish_diagnostic.assert_not_called()
-                controller._request_original_speech.assert_not_called()
+                controller.audio_routing.request_original.assert_not_called()
 
     def test_current_live_frame_can_match_against_refreshed_story_index(self):
         controller = self.controller()
@@ -499,7 +499,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
         self.assertEqual(
             refreshed_preloader.current_match.sequence, self.target.sequence
         )
-        controller._request_original_speech.assert_called_once_with(self.target)
+        controller.audio_routing.request_original.assert_called_once_with(self.target)
 
     def test_scope_bootstrap_matching_releases_status_and_stop_lock(self):
         controller = self.controller()
@@ -588,4 +588,4 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                 self.assertEqual(controller.story_cursor.current_event_id, "previous")
                 self.assertEqual(controller.story_cursor.occurrence_id, occurrence)
                 controller.dialog_handler.assert_not_called()
-                controller._request_original_speech.assert_not_called()
+                controller.audio_routing.request_original.assert_not_called()
