@@ -9,7 +9,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from re import Match
-from typing import Protocol, TypeAlias
+from typing import Protocol, TypeAlias, cast
 
 from vntts_artifacts.voice_generation_queue import VoiceGenerationQueue
 from vntts_artifacts.voice_manifest import VoiceManifestError
@@ -40,6 +40,7 @@ from vntts.authoring.failure_repair import (
     FailureRepairPolicyError,
 )
 from vntts.authoring.generation_state import (
+    StateItems,
     generation_state_sha256,
     load_generation_queue_snapshot,
     load_generation_state_from_snapshot,
@@ -84,6 +85,7 @@ from vntts.authoring.workspace_foundation import (
     safe_relative_path,
 )
 from vntts.authoring.workspace_state import (
+    audit_workspace_recordings,
     cached_workspace_generation_state,
     load_stable_workspace_generation_state,
     share_workspace_generation_state,
@@ -154,11 +156,13 @@ def _load_workspace_scoped(workspace_directory: str | Path) -> WorkspaceLoad:
     narrator, run_config, queue_digest = _validate_workspace_layout(
         directory, workspace, snapshot, expected_import_id, expected_seed
     )
+    _validate_workspace_input_config(directory, workspace, snapshot)
     state, state_sha256, queue_signature = _load_workspace_validation_state(
         directory, workspace
     )
-    _validate_workspace_input_config(directory, workspace, snapshot)
-    validate_workspace_state_extensions(directory, workspace, state)
+    validate_workspace_state_extensions(
+        directory, workspace, state, recordings_audited=state is not None
+    )
     _validate_workspace_config_identity(
         workspace, match, expected_import_id, narrator, run_config
     )
@@ -384,6 +388,17 @@ def _load_workspace_validation_state(
     if requires_stable_workspace_state(workspace):
         cached = cached_workspace_generation_state(directory, workspace)
         if cached is not None:
+            # The UI snapshot binds rows, not live files. Recheck all owners,
+            # including recordings added after the config rebase.
+            if workspace.get("config_rebase") is not None:
+                try:
+                    audit_workspace_recordings(
+                        directory / "generated-audio",
+                        cast(StateItems, cached[1]["items"]),
+                        {},
+                    )
+                except BulkGenerationError as error:
+                    raise AuthoringWorkbenchError(str(error)) from error
             return cached[1], cached[3], None
         signature = reusable_file_signature(directory / "queue.jsonl")
         _queue, state, _payload, state_sha256 = _stable_workspace_state(
@@ -409,6 +424,10 @@ def _load_workspace_validation_state(
                 queue,
                 workspace_queue_sha256(workspace, error_type=AuthoringWorkbenchError),
                 state_document=state_document,
+                validate_files=False,
+            )
+            audit_workspace_recordings(
+                state_path.parent, cast(StateItems, state["items"]), {}
             )
             if (
                 generation_state_sha256(state_path, error_type=AuthoringWorkbenchError)
@@ -454,6 +473,8 @@ def validate_workspace_state_extensions(
     directory: Path,
     workspace: WorkspaceDocument,
     state: GenerationState | None,
+    *,
+    recordings_audited: bool = False,
 ) -> None:
     """Check all provenance overlays against the current workspace state."""
     _validate_workspace_offline_fallback_state(directory, workspace, state=state)
@@ -463,13 +484,13 @@ def validate_workspace_state_extensions(
         validate_audio_event_composition_workspace(directory, workspace)
     except AudioEventWorkspaceError as error:
         raise AuthoringWorkbenchError(str(error)) from error
+    if workspace.get("config_rebase") is not None:
+        from vntts.authoring.config_rebase import validate_config_rebase_workspace
+
+        validate_config_rebase_workspace(
+            directory, workspace, state, recordings_audited=recordings_audited
+        )
     extensions = (
-        (
-            "config_rebase",
-            "vntts.authoring.config_rebase",
-            "validate_config_rebase_workspace",
-            True,
-        ),
         (
             "explicit_fallback_merge",
             "vntts.authoring.explicit_fallback_merge",
@@ -694,7 +715,9 @@ def validate_workspace_provenance_extensions(
     _validate_workspace_input_config(directory, workspace, import_snapshot)
     with shared_workspace_state_reads(fresh=True):
         _, persisted, _, _ = _stable_workspace_state(directory, workspace, "staged")
-        validate_workspace_state_extensions(directory, workspace, persisted)
+        validate_workspace_state_extensions(
+            directory, workspace, persisted, recordings_audited=True
+        )
 
 
 def _validate_workspace_carry_forward(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import cast
@@ -169,6 +170,16 @@ class _RebaseValidationContext:
     target_reference_sha256s: set[str]
     retired_variants: Sequence[JsonObject]
     known_role_reuse: object
+    wav_digests: dict[Path, str] = dataclass_field(default_factory=dict)
+
+    def wav_digest(self, path: Path) -> str | None:
+        # Archived takes and caller-supplied projections need their own reads.
+        # Share only inside this ledger scan and only at the resolved path.
+        if path not in self.wav_digests:
+            if not path.is_file():
+                return None
+            self.wav_digests[path] = sha256_file(path)
+        return self.wav_digests[path]
 
 
 def rebase_workspace_config(
@@ -895,22 +906,34 @@ def _mark_rebase_leases_committed(leases: Sequence[GenerationLease]) -> None:
         lease.mark_committed()
 
 
+def _load_audited_rebase_state(directory: Path) -> JsonObject:
+    output = directory / "generated-audio"
+    state = load_generation_state(
+        output / "generation-state.sqlite3",
+        directory / "queue.jsonl",
+        validate_files=False,
+    )
+    audit_workspace_recordings(output, cast(StateItems, state["items"]), {})
+    return state
+
+
 def validate_config_rebase_workspace(
     directory: str | Path,
     workspace: Mapping[str, object],
     state: JsonObject | None = None,
+    *,
+    recordings_audited: bool = False,
 ) -> None:
     """Validate self-contained config-rebase authority and exact item projection."""
     ledger = _validated_rebase_ledger(workspace)
     if ledger is None:
         return
     root = Path(directory).resolve()
-    # Caller-supplied state may be a projection or a stale snapshot.
-    recordings_audited = state is None
+    # Only the current audio audit can vouch for a supplied state's digests.
+    # A checked queue alone says nothing about changes to the recordings.
     if state is None:
-        state = load_generation_state(
-            root / "generated-audio/generation-state.sqlite3", root / "queue.jsonl"
-        )
+        state = _load_audited_rebase_state(root)
+        recordings_audited = True
     _validate_rebase_items(
         root, workspace, ledger, state, recordings_audited=recordings_audited
     )
@@ -1402,7 +1425,7 @@ def _validate_rebase_current_projection(
     extension = {key: value for key, value in record.items() if key != "queue_id"}
     if successor_state == REBASE_PENDING_KNOWN_ROLE_REUSE:
         _validate_pending_rebase_history(
-            record, queue_id, current, source_item, context.source_root
+            record, queue_id, current, source_item, context
         )
         return
     if not isinstance(current, dict):
@@ -1437,14 +1460,14 @@ def _validate_pending_rebase_history(
     queue_id: str,
     current: object,
     source_item: Mapping[str, object],
-    source_root: Path,
+    context: _RebaseValidationContext,
 ) -> None:
     if isinstance(current, dict) and "config_rebase" in current:
         raise AuthoringWorkbenchError(
             f"Config rebase pending item retained terminal history for {queue_id!r}"
         )
     historical = contained_workspace_path(
-        source_root / "generated-audio",
+        context.source_root / "generated-audio",
         safe_workspace_relative_path(
             source_item.get("path"), "Config rebase pending-history WAV"
         ),
@@ -1452,8 +1475,7 @@ def _validate_pending_rebase_history(
     )
     if (
         historical.is_symlink()
-        or not historical.is_file()
-        or sha256_file(historical) != record["audio_sha256"]
+        or context.wav_digest(historical) != record["audio_sha256"]
     ):
         raise AuthoringWorkbenchError(
             f"Config rebase pending-history WAV changed for {queue_id!r}"
@@ -1580,7 +1602,7 @@ def _validate_rebase_current_audio(
             safe_workspace_relative_path(current.get("path"), "Config rebase WAV"),
             "Config rebase WAV",
         )
-        digest = sha256_file(audio) if audio.is_file() else None
+        digest = context.wav_digest(audio)
     if digest != record["audio_sha256"]:
         raise AuthoringWorkbenchError(f"Config rebase WAV changed for {queue_id!r}")
 
@@ -1636,10 +1658,7 @@ def validate_config_rebase_publication_authority(
             raise BulkGenerationError(
                 "Config rebase state is not the canonical workspace state"
             )
-        current = load_generation_state(
-            canonical_state_path,
-            directory / "queue.jsonl",
-        )
+        current = _load_audited_rebase_state(directory)
         if current != state:
             raise BulkGenerationError(
                 "Config rebase state changed while publication was prepared"

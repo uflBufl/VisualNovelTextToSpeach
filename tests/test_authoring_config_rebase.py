@@ -19,6 +19,7 @@ from vntts_artifacts.voice_generation_queue import (
 )
 
 import vntts.authoring.config_rebase as config_rebase_module
+import vntts.authoring.workspace_authority as workspace_authority
 import vntts.voices as voices
 from tests.authoring_fixtures import (
     assert_single_voice_route_load,
@@ -49,10 +50,17 @@ from vntts.authoring.generation_fallback import (
 from vntts.authoring.generation_manifest import approved_manifest_entries
 from vntts.authoring.generation_review import review_generation_item
 from vntts.authoring.queue_extension import publish_additive_generation_queue
+from vntts.authoring.reviewed_waveform_publication import (
+    create_reviewed_waveform_publication_workspace,
+)
 from vntts.authoring.workbench import (
     AuthoringWorkbenchError,
     create_resume_workspace,
     load_workspace_authority,
+)
+from vntts.authoring.workspace_state import (
+    cached_workspace_generation_state,
+    shared_workspace_state_reads,
 )
 
 
@@ -1047,6 +1055,135 @@ class AuthoringConfigRebaseTest(unittest.TestCase):
             with self.assertRaisesRegex(AuthoringWorkbenchError, "file_sha256"):
                 rebase_workspace_config(source, target, root / "rebased")
             self.assertEqual(list((root / "rebased").iterdir()), [])
+
+    def test_rebase_reads_shared_pending_history_once_per_validation(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        _, source, target = _prepare(root, item_count=2, review_status="rejected")
+        database = source / "generated-audio/generation-state.sqlite3"
+        state = generation_database.read_state(database)
+        shared = _share_recording(database.parent, state["items"])
+        for item in state["items"].values():
+            item["review_status"] = "rejected"
+        replace_generation_state(database, state)
+        with patch.object(
+            config_rebase_module,
+            "_known_role_reuse_requeues_rejection",
+            return_value=True,
+        ):
+            base = rebase_workspace_config(source, target, root / "rebased").directory
+            history = (
+                base / "provenance/config-rebase/source-root/generated-audio" / shared
+            )
+            with patch.object(
+                path_safety,
+                "open_regular_candidate",
+                wraps=path_safety.open_regular_candidate,
+            ) as opens:
+                load_workspace_authority(base)
+            self.assertEqual(
+                [Path(c.args[0]) for c in opens.call_args_list].count(history), 1
+            )
+            history.write_bytes(b"modified")
+            with self.assertRaisesRegex(
+                AuthoringWorkbenchError, "pending-history WAV changed"
+            ):
+                load_workspace_authority(base)
+
+    def test_rebased_recordings_are_read_once_per_audit_and_rechecked_at_publish(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        _, source, target = _prepare(root, item_count=2)
+        database = source / "generated-audio/generation-state.sqlite3"
+        state = generation_database.read_state(database)
+        items = state["items"]
+        shared = _share_recording(database.parent, items)
+        for item in items.values():
+            item.update(status="approved", review_status="approved")
+        replace_generation_state(database, state)
+        rebased = root / "rebased"
+        destinations = root / "published"
+        acquire = path_safety.open_regular_candidate
+        opened = []
+
+        def track(path, flags):
+            candidate = Path(path)
+            if candidate.name == Path(shared).name:
+                if candidate.is_relative_to(rebased):
+                    opened.append("base")
+                elif candidate.is_relative_to(destinations):
+                    opened.append("successor")
+            return acquire(path, flags)
+
+        with patch.object(path_safety, "open_regular_candidate", track):
+            base = rebase_workspace_config(source, target, rebased).directory
+            self.assertEqual(opened, ["base"])
+            opened.clear()
+            load_workspace_authority(base)
+            self.assertEqual(opened, ["base"])
+            opened.clear()
+            result = create_reviewed_waveform_publication_workspace(base, destinations)
+            self.assertEqual(opened, ["base", "successor", "base"])
+            with shared_workspace_state_reads():
+                for _ in range(2):
+                    opened.clear()
+                    load_workspace_authority(result.directory)
+                    self.assertEqual(opened, ["successor"])
+
+        persisted = base / "generated-audio/generation-state.sqlite3"
+        state = generation_database.read_state(persisted)
+        second = list(state["items"].values())[1]
+        second["quality"]["sample_count"] += 1
+        replace_generation_state(persisted, state)
+        with self.assertRaisesRegex(AuthoringWorkbenchError, "sample_count mismatch"):
+            load_workspace_authority(base)
+
+    def test_rebase_rechecks_wavs_even_when_the_ui_has_the_exact_state(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        fixture, source, target = _prepare(root, item_count=2)
+        base = rebase_workspace_config(source, target, root / "rebased").directory
+        database = base / "generated-audio/generation-state.sqlite3"
+        later = next(
+            key
+            for key in generation_database.read_state(database)["items"]
+            if key != fixture["queue_id"]
+        )
+        review_generation_item(database, later, "approved")
+        published = create_reviewed_waveform_publication_workspace(
+            base, root / "published"
+        ).directory
+        with shared_workspace_state_reads():
+            _, workspace, _ = load_workspace_authority(published)
+            _, state, _, _ = cached_workspace_generation_state(published, workspace)
+            for key in (fixture["queue_id"], later):
+                wav = published / "generated-audio" / state["items"][key]["path"]
+                original = wav.read_bytes()
+                stat = wav.stat()
+                wav.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+                os.utime(wav, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+                if key == fixture["queue_id"]:
+                    with self.assertRaisesRegex(AuthoringWorkbenchError, "WAV changed"):
+                        validate_config_rebase_workspace(published, workspace, state)
+                with self.assertRaisesRegex(
+                    AuthoringWorkbenchError, "checksum mismatch"
+                ):
+                    load_workspace_authority(published)
+                wav.write_bytes(original)
+
+    def test_rebase_audits_audio_after_reading_input_controls(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        fixture, source, target = _prepare(root)
+        base = rebase_workspace_config(source, target, root / "rebased").directory
+        wav = _source_wav(base, fixture["queue_id"])
+        validate = workspace_authority._validate_workspace_input_config
+
+        def swap(*args):
+            validate(*args)
+            wav.write_bytes(b"changed")
+
+        with (
+            patch.object(workspace_authority, "_validate_workspace_input_config", swap),
+            self.assertRaisesRegex(AuthoringWorkbenchError, "checksum mismatch"),
+        ):
+            load_workspace_authority(base)
 
     def test_rebase_reuses_only_freshly_audited_wav_digests(self):
         with TemporaryDirectory() as directory:

@@ -1181,8 +1181,9 @@ class AuthoringWorkbenchTest(unittest.TestCase):
             observed = []
 
             def replace_after_validation_starts(
-                path, _queue, _digest, *, state_document=None
+                path, _queue, _digest, *, state_document=None, validate_files=True
             ):
+                self.assertFalse(validate_files)
                 observed.append(state_document)
                 replacement.replace(path)
                 return (

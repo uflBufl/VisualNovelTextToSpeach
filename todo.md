@@ -16,9 +16,8 @@
 ## Stories generation performance
 
 - [ ] On Windows, profile repeated SQLite opens during selected generation. Only retain a connection if an in-place restore can be detected even when file size, mtime and the SQLite header are unchanged. Verify with a replaced cancellation record.
-- [ ] After a config rebase, reuse WAV digests in `_validate_rebase_current_audio` only from the current recording audit. Verify one read per terminal WAV during load and transfer. Detect a later file swap even with cached UI or caller-supplied state and keep publication checks independent.
 - [ ] At the next shared queue library update, expose a byte or stream loader using its existing parser. Replace the temporary file in `load_generation_queue_snapshot` and verify equivalent queue identity and malformed-input errors.
-- [ ] Trace `_validate_voice_input` and the subsequent workbench read together. Reuse the authority's typed catalog where input identity is unchanged, retaining independent checks at publication and generation. Test a file swap between validation and display.
+- [ ] Reuse the verified voice manifest, typed catalog and reference hashes across `_validate_voice_input`, `_validate_rebase_voice_authority` and `_inspection_voice_routing` during one workbench refresh. Check plain and rebased stories, a file swap before display and independent checks at publication and generation.
 - [ ] Reuse the checked manifest and reference hashes in `reviewed_waveform_publication`, `reviewed_rejection_fallback` and `known_role_reuse`. Preserve the legacy narrator rules, strict queue ID overrides and independent publication checks. Compare ledger identities and test changed inputs.
 - [ ] For local model directories, measure duplicate reads in `sha256_control_path` and `_control_directory_files` within one snapshot. Derive the tree digest from a single inventory where safe. Preserve the check across engine startup and verify changes during enumeration, empty trees, Unicode and file replacement.
 

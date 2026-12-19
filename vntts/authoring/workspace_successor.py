@@ -103,7 +103,7 @@ class SuccessorBase:
                 inactive=True,
             )
             validate_workspace_state_extensions(
-                self.directory, self.document, self.state
+                self.directory, self.document, self.state, recordings_audited=True
             )
 
     def existing_result(
