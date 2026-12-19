@@ -275,7 +275,7 @@ class ReadingStartupController(QObject):
             "automatically when ready"
         )
         tray.reading_controls.refresh_playback()
-        self.runner.start(self.initialize, generation, reading)
+        self.runner.start(tray.session_owner.start, generation, settings=reading)
 
     def attach(
         self,
@@ -335,17 +335,6 @@ class ReadingStartupController(QObject):
                 tray.toggle_live(window_checked=True)
             return True
         return False
-
-    def initialize(self, generation: int, settings: AppSettings) -> bool:
-        """Run in the worker using the settings captured by the UI thread."""
-        tray = self.tray
-        loaded = tray.controller.settings
-        if isinstance(loaded, AppSettings) and (
-            reading_pack_identity(loaded) != reading_pack_identity(settings)
-            or not _can_reuse_runtime(loaded, settings)
-        ):
-            return tray.session_owner.start(generation, settings=settings)
-        return tray.session_owner.start(generation)
 
     def finished(self, ready: bool | None, error: Exception | None) -> None:
         tray = self.tray

@@ -2705,7 +2705,7 @@ class TrayApplicationTest(unittest.TestCase):
                     )
                 else:
                     start.assert_called_once()
-                    self.assertEqual(start.call_args.args[2], saved)
+                    self.assertEqual(start.call_args.kwargs["settings"], saved)
                     controller.apply_settings.assert_not_called()
                 self.assertEqual(controller.settings, saved)
                 self.assertEqual(tray.settings, saved)
@@ -3128,7 +3128,7 @@ class TrayApplicationTest(unittest.TestCase):
                 patch.object(tray, "schedule_hotkeys"),
             ):
                 tray.prepare_reading()
-                self.assertEqual(start.call_args.args[2], ordinary)
+                self.assertEqual(start.call_args.kwargs["settings"], ordinary)
                 controller.settings = ordinary
                 tray.reading_startup.finished(True, None)
             self.assertIsNone(tray.preparation_reading.selected)
@@ -4718,7 +4718,7 @@ class TrayApplicationTest(unittest.TestCase):
                 patch.object(
                     tray.reading_startup.runner,
                     "start",
-                    side_effect=lambda *_args: calls.append("load"),
+                    side_effect=lambda *_args, **_kwargs: calls.append("load"),
                 ),
                 patch.object(tray, "schedule_hotkeys"),
                 patch.object(tray, "toggle_live") as start,
@@ -10720,7 +10720,7 @@ class TrayApplicationTest(unittest.TestCase):
         generation = tray._begin_controller_lifecycle()
         tray.lifecycle.reading_start = ReadingStart(generation, start_live=True)
         tray.reading_startup.runner.start(
-            tray.reading_startup.initialize, generation, original
+            tray.session_owner.start, generation, settings=original
         )
         chosen = WindowInfo(42, "Chosen game", 123)
         with (
@@ -12003,19 +12003,20 @@ class TrayApplicationTest(unittest.TestCase):
             tray.shutdown()
 
     def test_hotkey_registration_is_deferred_on_the_qt_thread(self):
-        controller = Mock()
+        settings = AppSettings()
+        controller = Mock(settings=settings)
         controller.start.return_value = True
         tray_application = TrayApplication(
             self.application,
-            AppSettings(),
+            settings,
             controller_factory=Mock(return_value=controller),
         )
 
         with patch("vntts.app.QTimer.singleShot") as single_shot:
             generation = tray_application._begin_controller_lifecycle()
             tray_application.lifecycle.reading_start = ReadingStart(generation)
-            ready = tray_application.reading_startup.initialize(
-                generation, tray_application._runtime_settings()
+            ready = tray_application.session_owner.start(
+                generation, settings=tray_application._runtime_settings()
             )
             tray_application.reading_startup.finished(ready, None)
 
@@ -12274,21 +12275,36 @@ class TrayApplicationTest(unittest.TestCase):
             setup.assert_not_called()
         tray.shutdown()
 
-    def test_cold_reading_checks_requested_window_and_leaves_engine_only_setup_available(
-        self,
-    ):
+    def test_cold_reading_starts_with_the_checked_window_and_recognition_settings(self):
         tray, controller, pool = self._cold_reading_tray()
-        requested = tray.settings.updated(
-            capture_mode="window", game_window_title="New game"
+        self.addCleanup(tray.shutdown)
+        tray.settings = controller.settings = tray.settings.updated(
+            capture_mode="window", game_window_title="Previous game"
         )
-        with patch.object(tray.reading_startup.runner, "start") as initialize:
+        requested = tray.settings.updated(
+            game_window_title="New game", ocr_language="rus", speech_rate_percent=125
+        )
+        started = []
+        controller.start.side_effect = lambda: (
+            started.append(controller.settings) or True
+        )
+        with patch.object(tray, "schedule_hotkeys"):
             tray.prepare_reading(start_live=True, reading_settings=requested)
             controller.check_reading_window.assert_called_once_with(
                 "New game", retry=False
             )
-            initialize.assert_called_once()
-        tray._finish_controller_lifecycle(tray.session_owner.generation)
-        controller.check_reading_window.reset_mock()
+            pool.run_next()
+            self.application.processEvents()
+        controller.prepare_reading_recognition.assert_called_once_with(
+            requested, cancellation=ANY
+        )
+        self.assertEqual(started, [requested])
+        controller.shutdown.assert_not_called()
+        controller.toggle_live.assert_called_once_with()
+        self.assertEqual(controller.settings, requested)
+
+    def test_cold_engine_setup_does_not_require_a_capture_window(self):
+        tray, controller, pool = self._cold_reading_tray()
         controller.check_reading_window.side_effect = WindowNotFoundError("Gone")
         with patch.object(tray.reading_startup.runner, "start") as initialize:
             tray.prepare_reading()

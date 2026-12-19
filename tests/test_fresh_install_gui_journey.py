@@ -473,7 +473,7 @@ def _second_process(root):
     if not snapshot.sources:
         raise AssertionError("Restart did not discover saved prepared audio")
 
-    controller = Mock(is_ready=False, is_live_running=False)
+    controller = Mock(settings=settings, is_ready=False, is_live_running=False)
     controller.start.return_value = True
     tray = TrayApplication(
         application,
