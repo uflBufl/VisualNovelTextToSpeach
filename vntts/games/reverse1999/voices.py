@@ -1,4 +1,4 @@
-"""Resolve installed-game character references without preparing a story."""
+"""Resolve Reverse: 1999 character references without preparing a story."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from vntts.game_audio_decoder import (
     DecoderSetupCancelled,
     DecoderSetupError,
 )
+from vntts.games import GameContentImportCancelled, GameContentImportError
 from vntts.reference_quality import analyze_reference_bytes
 from vntts.voices import (
     CharacterVoice,
@@ -22,7 +23,7 @@ from vntts.voices import (
 )
 
 if TYPE_CHECKING:
-    from vntts.game_content_importer import Reverse1999GameImporter
+    from vntts.games.reverse1999.importer import Reverse1999GameImporter
 
 logger = logging.getLogger(__name__)
 
@@ -54,10 +55,6 @@ class LiveGameVoiceReferences:
                     StoryVoiceCandidateError,
                 )
 
-                from vntts.game_content_importer import (
-                    GameContentImportCancelled,
-                    GameContentImportError,
-                )
             except ImportError as error:
                 logger.warning("Installed-game voices unavailable: %s", error)
                 self._resolved[role] = None

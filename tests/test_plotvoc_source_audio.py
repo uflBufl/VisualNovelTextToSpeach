@@ -10,7 +10,7 @@ from vntts_artifacts.voice_manifest import write_voice_manifest
 
 from vntts.authoring.queue_builder import plan_generation_queue
 from vntts.chapter_voice_preload import ChapterVoicePreloader
-from vntts.game_content_importer import Reverse1999GameImporter
+from vntts.games.reverse1999.importer import Reverse1999GameImporter
 from vntts.pregeneration.jobs.setup import open_reading_catalog
 from vntts.reading.content.dialogue_store import PreparedDialogueStore
 from vntts.source_audio_semantics import (

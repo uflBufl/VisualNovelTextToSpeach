@@ -25,7 +25,7 @@ from vntts.pregeneration.jobs.voices import (
 from vntts.speech.backends.pocket import model as pocket_model
 
 if TYPE_CHECKING:
-    from vntts.game_voice_inventory import GameVoiceReferenceSession
+    from vntts.games.reverse1999.voice_inventory import GameVoiceReferenceSession
 from vntts.reference_quality import (
     analyze_reference_bytes,
     cloning_duration_rejection_reason,

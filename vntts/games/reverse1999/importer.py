@@ -1,4 +1,4 @@
-"""Bounded subprocess adapter for supported game-specific content importers."""
+"""Import Reverse: 1999 content and prepare installed-game voice references."""
 
 from __future__ import annotations
 
@@ -23,18 +23,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, TypeAlias
 
 from durable_file import atomic_write_json
-from r1999extractor import STORY_TEXT_POLICY, index_checksums
-from r1999extractor.reverse1999_config import (
-    Reverse1999ConfigError,
-    find_game_config_directory,
-)
-from r1999extractor.reverse1999_voice_import import find_game_audio_directory
-from r1999extractor.source_audio_policy import (
-    SOURCE_AUDIO_COMPLETENESS_POLICY,
-    apply_main_story_source_audio_policy,
-    has_full_main_story_source_audio,
-)
-from r1999extractor.story_index import find_game_resource_root
 from vntts_artifacts.story_index import (
     StoryIndexDocument,
     StoryIndexError,
@@ -65,8 +53,10 @@ from vntts.document_identity import (
     sha256_file,
 )
 from vntts.game_audio_decoder import Cancellation, ProgressCallback, ensure_game_decoder
+from vntts.games import GameContentImportCancelled, GameContentImportError
+from vntts.games.reverse1999 import GAME_ID, GAME_NAME, extractor_available
+from vntts.games.reverse1999.map_content import include_map_content
 from vntts.json_types import decode_json
-from vntts.map_content import include_map_content
 from vntts.path_safety import (
     contained_regular_file,
     open_regular_text,
@@ -110,16 +100,8 @@ from vntts.voices import (
 )
 
 if TYPE_CHECKING:
-    from vntts.game_voice_inventory import GameVoiceReferenceSession
+    from vntts.games.reverse1999.voice_inventory import GameVoiceReferenceSession
     from vntts.pregeneration.jobs.voices import VoiceCatalog
-
-
-class GameContentImportError(PregenerationSetupError):
-    """A supported game importer could not produce usable story content."""
-
-
-class GameContentImportCancelled(GameContentImportError):
-    """The user cancelled the exact importer process."""
 
 
 @dataclass(frozen=True)
@@ -138,6 +120,7 @@ _CandidateRevisions: TypeAlias = tuple[
     SourceSignature, SourceSignature | None, SourceSignature
 ]
 _NARRATOR_TRANSCRIPT_WORD = re.compile(r"[a-z]+(?:['’][a-z]+)?")
+_MISSING_EXTRACTOR = "Reverse: 1999 import support is not installed in this build."
 # The extractor owns the disk cache. Remember successful calls while the same
 # process, command line and published game indexes are in use.
 _prepared_candidates = BoundedCache[
@@ -159,6 +142,11 @@ def _candidate_index_revisions(
         )
     except OSError, StoryIndexError:
         return None
+
+
+def _require_extractor() -> None:
+    if not extractor_available():
+        raise GameContentImportError(_MISSING_EXTRACTOR)
 
 
 @dataclass(frozen=True)
@@ -227,8 +215,8 @@ class GameImportRecorder(Protocol):
 
 
 class Reverse1999GameImporter:
-    provider_id: str = "reverse1999"
-    display_name: str = "Reverse: 1999"
+    provider_id: str = GAME_ID
+    display_name: str = GAME_NAME
 
     def __init__(
         self,
@@ -299,24 +287,15 @@ class Reverse1999GameImporter:
     def availability(self) -> ImporterAvailability:
         command = self.command()
         if command is None:
-            return ImporterAvailability(
-                False,
-                "Reverse: 1999 import support is not installed in this build.",
-            )
+            return ImporterAvailability(False, _MISSING_EXTRACTOR)
         return ImporterAvailability(True, "Installed game import is available.")
 
     def command(self) -> tuple[str, ...] | None:
         if self._configured_command:
             return self._configured_command
-        try:
-            module_available = (
-                importlib.util.find_spec("r1999extractor.bootstrap") is not None
-            )
-        except ImportError, ModuleNotFoundError, ValueError:
-            module_available = False
+        if not extractor_available():
+            return None
         if getattr(sys, "frozen", False):
-            if not module_available:
-                return None
             return (
                 sys.executable,
                 "--game-content-import-worker",
@@ -325,9 +304,7 @@ class Reverse1999GameImporter:
         executable = shutil.which("r1999-bootstrap")
         if executable:
             return (executable,)
-        if module_available:
-            return (sys.executable, "-m", "r1999extractor.bootstrap")
-        return None
+        return (sys.executable, "-m", "r1999extractor.bootstrap")
 
     def import_installed(
         self,
@@ -377,6 +354,12 @@ class Reverse1999GameImporter:
                 else self._previous_installation()
             )
             if roots is None and self._configured_command is None:
+                from r1999extractor.reverse1999_config import find_game_config_directory
+                from r1999extractor.reverse1999_voice_import import (
+                    find_game_audio_directory,
+                )
+                from r1999extractor.story_index import find_game_resource_root
+
                 # The extractor can discover the story, config and audio in
                 # separate resource trees. Share its choices with the map pass.
                 resources = find_game_resource_root()
@@ -457,6 +440,9 @@ class Reverse1999GameImporter:
             roots = roots or self._previous_installation()
             if roots is not None:
                 with self._stage("map-content"):
+                    _require_extractor()
+                    from r1999extractor.reverse1999_config import Reverse1999ConfigError
+
                     try:
                         include_map_content(story_index, roots[1])
                     except (
@@ -508,7 +494,11 @@ class Reverse1999GameImporter:
         cancel_event: Cancellation | None,
         progress: Callable[[SourceAudioProgress], None] | None = None,
     ) -> None:
-        from vntts.game_voice_inventory import index_voice_reference_durations
+        if not extractor_available():
+            return
+        from vntts.games.reverse1999.voice_inventory import (
+            index_voice_reference_durations,
+        )
 
         def advance(processed: int, total: int) -> None:
             self._raise_if_cancelled(cancel_event, message="Game import was cancelled")
@@ -532,8 +522,10 @@ class Reverse1999GameImporter:
     def installed_story_changed(self) -> bool:
         """Check known source metadata without scanning or parsing game archives."""
         story_index = self.output_root / "reverse1999" / "story-index.jsonl"
-        if not story_index.is_file():
+        if not story_index.is_file() or not extractor_available():
             return False
+        from r1999extractor import STORY_TEXT_POLICY
+
         try:
             metadata = _read_story_metadata(story_index)
         except OSError, ValueError:
@@ -577,6 +569,8 @@ class Reverse1999GameImporter:
 
     def _saved_story_inputs_changed(self, story_index: Path, saved: object) -> bool:
         """Validate persisted source signatures before using them for refresh."""
+        from r1999extractor.source_audio_policy import SOURCE_AUDIO_COMPLETENESS_POLICY
+
         try:
             if not isinstance(saved, dict):
                 raise ValueError("Invalid saved import inputs")
@@ -637,6 +631,8 @@ class Reverse1999GameImporter:
     def _remember_story_inputs(
         self, story_index: Path, roots: InstallationRoots
     ) -> None:
+        from r1999extractor.source_audio_policy import SOURCE_AUDIO_COMPLETENESS_POLICY
+
         try:
             inputs = {
                 str(path): self._file_signature(path)
@@ -776,7 +772,7 @@ class Reverse1999GameImporter:
         scan_progress: Callable[[SourceAudioProgress], None] | None = None,
     ) -> Path | None:
         """Prepare only candidate references needed by the selected stories."""
-        if job.game != self.display_name:
+        if job.game != self.display_name or not extractor_available():
             return None
         with self._stage("voice-candidates-selection"):
             roles = _candidate_roles(
@@ -899,7 +895,18 @@ class Reverse1999GameImporter:
             return None
         with self._stage("source-audio-semantic-preflight"):
             self._raise_if_cancelled(cancel_event)
-            document = self._selected_source_audio_snapshot(job)
+            has_extractor = extractor_available()
+            if has_extractor:
+                document = self._selected_source_audio_snapshot(job)
+            else:
+                try:
+                    document = load_verified_story_index_document(
+                        job.story_index, job.story_index_sha256
+                    )
+                except (OSError, StoryIndexError, ValueError) as error:
+                    raise GameContentImportError(
+                        f"Unable to inspect selected source audio: {error}"
+                    ) from error
             source = document.path
             selected = set(job.selected_line_ids)
             selected_records = tuple(
@@ -910,6 +917,15 @@ class Reverse1999GameImporter:
             chapters = tuple(sorted({record.chapter for record in selected_records}))
             if not chapters:
                 raise GameContentImportError("Choose at least one story stage first")
+            if not has_extractor:
+                from vntts.games.reverse1999.source_audio import declares_source_audio
+
+                if any(
+                    declares_source_audio(record.document)
+                    for record in selected_records
+                ):
+                    raise GameContentImportError(_MISSING_EXTRACTOR)
+                return None
             if not any(
                 record.source_audio_status == "available" for record in selected_records
             ):
@@ -1007,6 +1023,13 @@ class Reverse1999GameImporter:
     ) -> Path:
         """Prepare one admitted main-story chapter without a generation job."""
         self._raise_if_cancelled(cancel_event)
+        _require_extractor()
+        from r1999extractor.source_audio_policy import (
+            SOURCE_AUDIO_COMPLETENESS_POLICY,
+            apply_main_story_source_audio_policy,
+            has_full_main_story_source_audio,
+        )
+
         bank_index = self.output_root / "reverse1999" / "english-bank-index.json"
         try:
             fingerprint = {
@@ -1075,6 +1098,10 @@ class Reverse1999GameImporter:
     def _reading_source_audio_is_current(
         timed_story: Path, selected: Sequence[StoryIndexRecord]
     ) -> bool:
+        from r1999extractor.source_audio_policy import (
+            apply_main_story_source_audio_policy,
+        )
+
         timed = load_story_index_document(timed_story)
         identity_fields = (
             "line_id",
@@ -1166,6 +1193,8 @@ class Reverse1999GameImporter:
         return decoder, bank_index
 
     def _timed_story_requires_asr(self, timed_story: Path, selected: set[str]) -> bool:
+        from r1999extractor.source_audio_policy import has_full_main_story_source_audio
+
         try:
             timed_document = load_story_index_document(timed_story)
         except (OSError, StoryIndexError, ValueError) as error:
@@ -1325,6 +1354,8 @@ class Reverse1999GameImporter:
         return (sys.executable, "-m", module) if module_available else None
 
     def _semantic_output_root(self, job: PregenerationJob) -> Path:
+        from r1999extractor.source_audio_policy import SOURCE_AUDIO_COMPLETENESS_POLICY
+
         return (
             self.output_root
             / "reverse1999"
@@ -1338,6 +1369,8 @@ class Reverse1999GameImporter:
     def _semantic_evidence_is_current(
         story: Path, document: StoryIndexDocument, selected: set[str]
     ) -> bool:
+        from r1999extractor.source_audio_policy import has_full_main_story_source_audio
+
         selected_available = tuple(
             record
             for record in document.records
@@ -1462,6 +1495,10 @@ class Reverse1999GameImporter:
         *,
         cached_only: bool,
     ) -> tuple[tuple[str, ...], frozenset[str]]:
+        if not extractor_available():
+            if cached_only:
+                return (), frozenset()
+            raise GameContentImportError(_MISSING_EXTRACTOR)
         story_index = self.output_root / "reverse1999" / "narrator-index.jsonl"
         bank_index = story_index.parent / "english-bank-index.json"
         narrator_banks = story_index.parent / "narrator-banks.json"
@@ -1510,12 +1547,18 @@ class Reverse1999GameImporter:
         )
         return names, automatic
 
-    _cached_narrator_source_sha256 = staticmethod(
-        lru_cache(maxsize=8)(index_checksums.verified_index_sha256)
-    )
+    @staticmethod
+    @lru_cache(maxsize=8)
+    def _cached_narrator_source_sha256(path: Path, signature: SourceSignature) -> str:
+        from r1999extractor.index_checksums import verified_index_sha256
+
+        checksum: str = verified_index_sha256(path, signature)
+        return checksum
 
     @classmethod
     def _narrator_source_sha256(cls, path: Path, signature: SourceSignature) -> str:
+        from r1999extractor import index_checksums
+
         # The in-memory cache needs the same change-time guarantee as the sidecar.
         checksum: Callable[[Path, SourceSignature], str] = (
             cls._cached_narrator_source_sha256
@@ -1762,6 +1805,7 @@ class Reverse1999GameImporter:
         return bool(reasons)
 
     def narrator_references(self, character: str) -> tuple[NarratorReference, ...]:
+        _require_extractor()
         from r1999extractor.narrator_references import NarratorReferenceSession
 
         root = self.output_root / "reverse1999"
@@ -1801,7 +1845,7 @@ class Reverse1999GameImporter:
                 progress=progress,
             )
 
-        from vntts.game_voice_inventory import GameVoiceReferenceSession
+        from vntts.games.reverse1999.voice_inventory import GameVoiceReferenceSession
 
         policy = reference_admission_policy(speech_backend)
         self._raise_if_cancelled(cancel_event, message="Voice selection was cancelled")
@@ -1870,6 +1914,7 @@ class Reverse1999GameImporter:
         if not narrator and command is None:
             raise GameContentImportError(self.availability().message)
         if narrator:
+            _require_extractor()
             with self._stage("decoder-preparation"):
                 decoder = ensure_game_decoder(
                     cancellation=cancel_event,
@@ -2287,6 +2332,7 @@ def _covering_voice_catalog(
     backend: str,
     cancel_event: Cancellation | None,
 ) -> CoveringVoiceCatalog | None:
+    from r1999extractor import index_checksums
     from r1999extractor.player_voice_cache import CANDIDATE_ADMISSION_POLICY_VERSION
     from r1999extractor.story_voice_candidates import REPORT_SCHEMA, REPORT_VERSION
 

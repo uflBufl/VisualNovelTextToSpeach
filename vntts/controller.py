@@ -83,6 +83,8 @@ from vntts.dialog_capture import (
     recognize_live_frame,
     report_runtime_error,
 )
+from vntts.games import GameContentImportCancelled, GameContentImportError
+from vntts.games.reverse1999.layout import anecdote_click_window_matches
 from vntts.generated_audio import (
     AudioEventOmissionRoute,
     AudioRouteTrace,
@@ -209,7 +211,6 @@ from vntts.settings import (
     AppSettings,
     capture_target_identity,
     is_live_sequence_audio_mode,
-    is_reverse1999_window,
 )
 from vntts.speaker_announcements import announcement_cue, announcement_label
 from vntts.speech.backends.coqui.engine import TTSEngine
@@ -1454,11 +1455,6 @@ class AppController:
         return generated_backend
 
     def _prepare_original_speech(self, line: ChapterDialogue) -> ChapterDialogue:
-        from vntts.game_content_importer import (
-            GameContentImportCancelled,
-            GameContentImportError,
-        )
-
         backend, settings, reader = self.speech_backend, self.settings, self.live_reader
         cancellation = (
             reader.stop_event
@@ -1533,13 +1529,14 @@ class AppController:
                 and pocket_model.pocket_model_ready(self.settings.effective_tts_model)
             ):
                 for catalog in snapshot.catalogs:
-                    if catalog.game_id != "reverse1999":
-                        continue
                     line = catalog.store.line_for_id(line_id)
                     if line is None or normalize_character_name(line.speaker) != role:
                         continue
+                    references = catalog.live_voice_references
+                    if references is None:
+                        continue
                     reader = self.live_reader
-                    voice = catalog.live_voice_references.resolve(
+                    voice = references.resolve(
                         line.speaker,
                         cancellation=_chunk_cancellation.get()
                         or (
@@ -1668,8 +1665,6 @@ class AppController:
         return None
 
     def _request_original_speech(self, line: ChapterDialogue) -> None:
-        from vntts.game_content_importer import GameContentImportCancelled
-
         reader = self.live_reader
         if not isinstance(reader, LiveDialogReader) or not reader.is_running:
             return
@@ -6227,8 +6222,7 @@ class AppController:
                     target, WindowCaptureTarget
                 ):
                     return AutoAdvanceAttempt(False, "layout-navigation-disabled")
-                window = target.selected_window or target.last_window
-                if window is None or not is_reverse1999_window("window", window.title):
+                if not anecdote_click_window_matches(target):
                     click = ClickContinueResult(False, "click-game-window-mismatch")
                 elif (
                     frame.provenance is None

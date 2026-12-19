@@ -11,12 +11,6 @@ from textwrap import wrap
 from typing import Any
 
 from durable_file import atomic_output_path
-from r1999extractor.reverse1999_config import (
-    load_encrypted_json,
-    parse_data_document,
-    parse_language_document,
-)
-from r1999extractor.story_index import classify_speakable_english
 from vntts_artifacts.hashing import text_sha256
 
 from vntts.path_safety import open_regular_binary
@@ -45,6 +39,12 @@ type Row = dict[str, Any]
 
 
 def _load_tables(root: Path) -> tuple[dict[str, str], Tables]:
+    from r1999extractor.reverse1999_config import (
+        load_encrypted_json,
+        parse_data_document,
+        parse_language_document,
+    )
+
     tables: dict[str, list[list[Any]]] = {}
     for path in sorted(root.glob("datacfg_*.dat")):
         raw = load_encrypted_json(path)
@@ -124,6 +124,8 @@ class _Object:
     def note(
         self, source: str, key: int, body: str, *, heading: str = ""
     ) -> Iterator[Row]:
+        from r1999extractor.story_index import classify_speakable_english
+
         chapter = f"map:note:{source}:{key}"
         parts = [
             text
@@ -239,6 +241,8 @@ def _map_objects(
 def _content(
     tables: Tables, language: Mapping[str, str], assets: Mapping[str, _Parent]
 ) -> tuple[list[Row], dict[str, _Object], list[tuple[str, str]]]:
+    from r1999extractor.story_index import classify_speakable_english
+
     fragments = {row[0]: row for row in tables.get(_FRAGMENT, []) if len(row) > 4}
     groups = {
         str(row[0]) for row in tables.get("json_dialog_group", []) if len(row) > 1

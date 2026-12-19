@@ -15,7 +15,7 @@ from unittest.mock import Mock, patch
 from tests.error_logging_fixtures import isolated_application_error_log
 from vntts import support
 from vntts.async_ui import _Task
-from vntts.game_content_importer import GameContentImportCancelled
+from vntts.games import GameContentImportCancelled
 from vntts.pregeneration.jobs.setup import PregenerationJobStore
 from vntts.settings import AppSettings
 

@@ -16,24 +16,44 @@ from tests.story_fixtures import (
     write_synthetic_game_pack,
 )
 from tests.symlink_support import symlink_or_skip
+from vntts.games.reverse1999 import catalog as reverse_catalog
 from vntts.pregeneration.jobs.setup import (
     PregenerationJob,
     PregenerationJobStore,
     PregenerationSetupError,
     _cached_story_index,
     _cached_story_index_document,
-    _is_outdated_reverse1999_index,
     _story_selections,
     discover_game_content,
     estimate_preparation,
     inspect_story_index,
     load_verified_story_index_document,
+    open_reading_catalog,
 )
 from vntts.settings import AppSettings
 from vntts.versioned_json import write_versioned_json
 
 
 class PregenerationSetupTest(unittest.TestCase):
+    def test_removing_game_support_cannot_reuse_cached_original_speech(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = write_story_index(root / "content")
+            with (
+                patch("vntts.pregeneration.jobs.setup.story_catalog_minimum_bytes", 0),
+                patch(
+                    "vntts.pregeneration.jobs.setup.get_local_data_directory",
+                    return_value=root,
+                ),
+            ):
+                admitted = inspect_story_index(source)
+                with patch.dict("sys.modules", {"r1999extractor": None}):
+                    with self.assertRaisesRegex(
+                        PregenerationSetupError, "Reverse: 1999"
+                    ):
+                        open_reading_catalog(source)
+                self.assertEqual(inspect_story_index(source).game_id, admitted.game_id)
+
     def test_canonical_identity_roundtrips_through_jobs_and_selected_content(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -169,7 +189,7 @@ class PregenerationSetupTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "story-index.jsonl"
             path.write_bytes(b"\xff")
-            self.assertFalse(_is_outdated_reverse1999_index(path))
+            self.assertFalse(reverse_catalog.is_outdated(path))
 
     def test_verified_story_parse_is_reused_by_checksum(self):
         with TemporaryDirectory() as temporary_directory:

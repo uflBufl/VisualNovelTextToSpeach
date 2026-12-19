@@ -16,7 +16,6 @@ from vntts.calibration import DialogRegionOverlay  # noqa: E402
 from vntts.durable_settings import DurableSettingsMixin  # noqa: E402
 from vntts.ocr.regions import (
     DialogRegion,
-    anecdote_scene_region,
     get_story_region,
     save_dialog_region,
     save_story_region,
@@ -180,7 +179,8 @@ class StoryAreaSetupTest(unittest.TestCase):
                 self.assertEqual(overlay.canvas.areas.scene, saved)
                 overlay.scene_toggle.click()
                 self.assertEqual(
-                    overlay.canvas.areas.scene, saved or anecdote_scene_region
+                    overlay.canvas.areas.scene,
+                    saved or DialogRegion(0.04, 0.10, 0.92, 0.85),
                 )
 
     def test_dialogue_only_tries_the_line_without_changing_permissions(self):

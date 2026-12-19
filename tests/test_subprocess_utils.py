@@ -7,7 +7,8 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from unittest.mock import Mock, call, patch
 
-from vntts import game_content_importer
+from vntts.games import GameContentImportCancelled
+from vntts.games.reverse1999 import importer as game_content_importer
 from vntts.pregeneration.contract import OfflineGenerationCancelled
 from vntts.pregeneration.jobs import generation
 from vntts.reading.sequence import prepare as prepared_sequence
@@ -41,7 +42,7 @@ class TerminateProcessTest(unittest.TestCase):
                 ),
                 (
                     game_content_importer,
-                    game_content_importer.GameContentImportCancelled,
+                    GameContentImportCancelled,
                     lambda factory, event: (
                         game_content_importer.Reverse1999GameImporter(
                             output_root=directory,
@@ -126,7 +127,7 @@ class TerminateProcessTest(unittest.TestCase):
                 ),
                 (
                     game_content_importer,
-                    game_content_importer.GameContentImportCancelled,
+                    GameContentImportCancelled,
                     lambda event: importer._run(["publisher"], event),
                 ),
                 (

@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from vntts.reference_story import is_voiced_story_reference
+from vntts.games.reverse1999.reference_story import is_voiced_story_reference
 
 
 class ReferenceStoryTest(unittest.TestCase):
@@ -48,6 +48,14 @@ class ReferenceStoryTest(unittest.TestCase):
             with self.subTest(change=change):
                 self.path.write_text(json.dumps({**self.row, **change}))
                 self.assertFalse(self.matches())
+
+    def test_unavailable_extractor_cannot_attest_a_matching_game_reference(self):
+        self.path.write_text(json.dumps(self.row))
+        with patch(
+            "vntts.games.reverse1999.reference_story.extractor_available",
+            return_value=False,
+        ):
+            self.assertFalse(self.matches())
 
     def test_event_dialogue_requires_a_verified_event_source_and_voice_cue(self):
         event = {
@@ -108,9 +116,16 @@ class ReferenceStoryTest(unittest.TestCase):
         catalog = self.root / "story.sqlite3"
         catalog.touch()
         with (
-            patch("vntts.reference_story._story_catalog_path", return_value=catalog),
-            patch("vntts.reference_story.StoryCatalog.record_locations") as lookup,
-            patch("vntts.reference_story._unindexed_references") as fallback,
+            patch(
+                "vntts.games.reverse1999.reference_story._story_catalog_path",
+                return_value=catalog,
+            ),
+            patch(
+                "vntts.games.reverse1999.reference_story.StoryCatalog.record_locations"
+            ) as lookup,
+            patch(
+                "vntts.games.reverse1999.reference_story._unindexed_references"
+            ) as fallback,
         ):
             lookup.return_value = (
                 ("story:7", len(header), len(raw), hashlib.sha256(raw).hexdigest()),

@@ -29,7 +29,7 @@ from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from tests.voice_manifest_fixtures import write_manifest  # noqa: E402
 from vntts.app import TrayApplication  # noqa: E402
 from vntts.controller import AppController  # noqa: E402
-from vntts.game_content_importer import ImporterAvailability  # noqa: E402
+from vntts.games.reverse1999.importer import ImporterAvailability  # noqa: E402
 from vntts.generated_audio import (  # noqa: E402
     GeneratedAudioFallbackBackend,
     GeneratedAudioRoute,

@@ -105,8 +105,8 @@ from vntts.durable_settings import (
     remembered_game_content,
 )
 from vntts.fatal_crashes import configure_fatal_crash_log
-from vntts.game_content_importer import Reverse1999GameImporter
 from vntts.game_narrator_ui import GameNarratorDialog
+from vntts.games.reverse1999.importer import Reverse1999GameImporter
 from vntts.generated_audio import AudioRouteTrace
 from vntts.history import DialogueHistory
 from vntts.history_ui import DialogueHistoryDialog

@@ -12,13 +12,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from durable_file import atomic_write_json
-from r1999extractor.source_audio_matching import (
-    _expand_contraction,
-    classify_source_audio_text,
-)
 
 from vntts.application_directories import get_local_data_directory
 from vntts.authoring.asr_model import WHISPER_TINY_EN
+from vntts.games.reverse1999 import extractor_available
 from vntts.path_safety import read_regular_text
 from vntts.speech.content_advice import normalize_speech_text, transcript_discrepancy
 
@@ -110,12 +107,19 @@ def cached_observation(digest: str) -> str | None:
 
 
 def _matching_subtitle(subtitle: str, observed: str, seconds: float | None) -> bool:
-    if classify_source_audio_text(subtitle, observed)[0] == "full":
-        return True
     expected_words = normalize_speech_text(subtitle)
     heard_words = normalize_speech_text(observed)
     if "".join(expected_words) == "".join(heard_words):
         return True
+    has_extractor = extractor_available()
+    if has_extractor:
+        from r1999extractor.source_audio_matching import (
+            _expand_contraction,
+            classify_source_audio_text,
+        )
+
+        if classify_source_audio_text(subtitle, observed)[0] == "full":
+            return True
     # A short cue can cover just a few words of a longer on-screen subtitle.
     # Require supporting speech evidence as well as an implausibly fast reading.
     if (
@@ -126,10 +130,14 @@ def _matching_subtitle(subtitle: str, observed: str, seconds: float | None) -> b
     ):
         return False
 
-    def expanded(words: tuple[str, ...]) -> str:
-        return " ".join(part for word in words for part in _expand_contraction(word))
-
-    difference = transcript_discrepancy(expanded(expected_words), expanded(heard_words))
+    if has_extractor:
+        subtitle = " ".join(
+            part for word in expected_words for part in _expand_contraction(word)
+        )
+        observed = " ".join(
+            part for word in heard_words for part in _expand_contraction(word)
+        )
+    difference = transcript_discrepancy(subtitle, observed)
     return difference["status"] != "material"
 
 
@@ -168,11 +176,11 @@ def resolve_candidate_transcript(
     transcriber: ReferenceTranscriber | None = None,
 ) -> VoiceCandidate:
     """Resolve a selected candidate off the UI thread, never the whole catalog."""
-    from vntts.reference_story import is_voiced_story_reference
-
     subtitles = candidate.source_excerpts
     if candidate.reference_transcript is not None or not subtitles:
         return candidate
+    from vntts.games.reverse1999.reference_story import is_voiced_story_reference
+
     if len(subtitles) == 1 and is_voiced_story_reference(
         candidate.source_line_ids, candidate.source_bank, subtitles[0]
     ):

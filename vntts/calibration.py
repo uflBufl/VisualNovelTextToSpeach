@@ -51,11 +51,11 @@ from vntts.async_ui import LatestTaskRunner
 from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
 from vntts.capture.window import WindowCaptureError, WindowGeometry
 from vntts.diagnostics_ui import DiagnosticsDialog
+from vntts.games.reverse1999.layout import anecdote_scene_region
 from vntts.ocr.assets import RecognitionFilesUnavailable
 from vntts.ocr.regions import (
     CaptureRegionNeedsCalibration,
     DialogRegion,
-    anecdote_scene_region,
     default_dialog_region,
     get_dialog_region,
     get_dialog_region_file,

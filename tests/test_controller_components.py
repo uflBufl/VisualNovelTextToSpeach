@@ -19,9 +19,9 @@ from vntts.controller_components import (
     RuntimeLifecycleComponent,
 )
 from vntts.game_audio_decoder import DecoderSetupCancelled
+from vntts.games.reverse1999.voices import LiveGameVoiceReferences
 from vntts.generated_audio import GeneratedAudioFallbackBackend, GeneratedAudioLibrary
 from vntts.ocr.corrections import OCRCorrectionStore
-from vntts.reading.content.game_voice import LiveGameVoiceReferences
 from vntts.settings import AppSettings
 from vntts.speech.backends.coqui.backend import XTTSVoiceRouterBackend
 from vntts.speech.backends.moss.cpp_installation import MossCppInstallRequired
@@ -771,6 +771,34 @@ if __name__ == "__main__":
 
 
 class RuntimeLifecycleTest(unittest.TestCase):
+    def test_reverse_scene_detection_can_take_priority_over_dialogue(self):
+        settings = AppSettings(
+            capture_mode="window",
+            game_window_title=" reverse: 1999 ",
+            discover_text_layouts=True,
+            detect_anecdotes=True,
+            read_map_content=False,
+        )
+        controller = Mock()
+        lifecycle = RuntimeLifecycleComponent(controller)
+        for overrides, prefer_dialogue in (
+            ({}, False),
+            ({"detect_anecdotes": False, "read_map_content": True}, False),
+            ({"detect_anecdotes": False}, True),
+            ({"discover_text_layouts": False}, True),
+            ({"capture_mode": "screen"}, True),
+            ({"game_window_title": "Reverse: 1999 launcher"}, True),
+        ):
+            with self.subTest(overrides=overrides):
+                controller.settings = settings.updated(**overrides)
+                self.assertTrue(lifecycle._configure_dialog_read(Path("screenshots")))
+                self.assertEqual(
+                    controller.dialog_read_scheduler_factory.call_args.kwargs[
+                        "prefer_dialogue"
+                    ],
+                    prefer_dialogue,
+                )
+
     def test_only_installed_english_sparse_model_is_enabled(self):
         controller = SimpleNamespace(
             settings=AppSettings(ocr_language="eng"),

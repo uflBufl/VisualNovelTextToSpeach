@@ -9,11 +9,8 @@ from threading import Event, Timer
 
 import psutil
 
-from vntts.game_content_importer import (
-    GameContentImportCancelled,
-    GameContentImportError,
-    Reverse1999GameImporter,
-)
+from vntts.games import GameContentImportCancelled, GameContentImportError
+from vntts.games.reverse1999.importer import Reverse1999GameImporter
 
 
 class SourceAudioPublisherCleanupTests(unittest.TestCase):

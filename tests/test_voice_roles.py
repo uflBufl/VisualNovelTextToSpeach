@@ -151,7 +151,7 @@ class CharacterLoadingTest(unittest.TestCase):
                 SimpleNamespace(playback_speakers=("Guard",), speakers=()),
             ),
         )
-        importer = self.enterContext(patch("vntts.voice_roles.Reverse1999GameImporter"))
+        importer = self.enterContext(patch("vntts.voice_roles.reading_importer"))
         importer.return_value.cached_character_voices.return_value = (
             ("X", "Regulus", "Guard"),
             {"x", "regulus", "guard"},
@@ -197,7 +197,7 @@ class CharacterLoadingTest(unittest.TestCase):
             )
         )
         with (
-            patch("vntts.voice_roles.Reverse1999GameImporter") as importer,
+            patch("vntts.voice_roles.reading_importer") as importer,
             patch.object(CharacterVoiceRegistry, "from_file", return_value=registry),
             self.assertLogs("vntts.voice_roles", level="ERROR"),
         ):
@@ -237,7 +237,7 @@ class CharacterLoadingTest(unittest.TestCase):
                 SimpleNamespace(playback_speakers=("The Traveler",), speakers=()),
             ),
         )
-        importer = self.enterContext(patch("vntts.voice_roles.Reverse1999GameImporter"))
+        importer = self.enterContext(patch("vntts.voice_roles.reading_importer"))
         importer.return_value.cached_character_voices.return_value = (("Alice",), set())
         self.library.link_person("Alice", "The Traveler")
 

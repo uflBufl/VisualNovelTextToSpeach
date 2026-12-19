@@ -13,7 +13,7 @@ from threading import Event
 from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
-    from vntts.game_voice_inventory import GameVoiceReferenceSession
+    from vntts.games.reverse1999.voice_inventory import GameVoiceReferenceSession
 
 from PySide6.QtCore import (
     QEvent,
@@ -63,7 +63,6 @@ from vntts.game_audio_decoder import (
     confirm_decoder_setup,
     find_game_decoder,
 )
-from vntts.game_content_importer import GameContentImportError, Reverse1999GameImporter
 from vntts.game_narrator import (
     bind_voice_library_selection,
     game_character_inventory_plan,
@@ -72,6 +71,9 @@ from vntts.game_narrator import (
     merge_voice_plans,
     narrator_preview_plan,
 )
+from vntts.games import GameContentImportError
+from vntts.games.reverse1999.importer import Reverse1999GameImporter
+from vntts.games.reverse1999.voices import LiveGameVoiceReferences
 from vntts.inline_notice import InlineNotice
 from vntts.model_download_ui import ModelSetup
 from vntts.pregeneration.jobs.voices import (
@@ -98,7 +100,6 @@ from vntts.pregeneration.ui.audition import (
     VoiceAuditionPanel,
     VoiceAuditionUIError,
 )
-from vntts.reading.content.game_voice import LiveGameVoiceReferences
 from vntts.reference_transcripts import (
     TRANSCRIPT_BACKENDS,
     resolve_candidate_transcript,

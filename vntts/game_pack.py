@@ -17,6 +17,10 @@ from vntts_artifacts.story_index import (
 
 from vntts.cli import print_json
 from vntts.document_identity import sha256_file
+from vntts.games.reverse1999.source_audio import (
+    declares_source_audio,
+    require_source_audio_support,
+)
 from vntts.path_safety import (
     contained_path,
     read_regular_bytes,
@@ -183,13 +187,14 @@ def _source_audio_semantic_evidence(pack: GamePack) -> Path | None:
             story = _load_bound_story_index(
                 pack.story_index.path, pack.story_index.sha256
             )
-            story_metadata = story.metadata.get("source_audio_semantics")
+            if isinstance(story.metadata.get("source_audio_semantics"), dict):
+                raise GamePackError(
+                    "Game pack story semantic decisions have no evidence component"
+                )
+            if any(declares_source_audio(record.document) for record in story.records):
+                require_source_audio_support()
         except (StoryIndexError, OSError) as error:
             raise GamePackError(str(error)) from error
-        if isinstance(story_metadata, dict):
-            raise GamePackError(
-                "Game pack story semantic decisions have no evidence component"
-            )
         return None
     if not isinstance(extension, dict) or set(extension) != {
         "path",

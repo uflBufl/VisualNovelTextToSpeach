@@ -92,10 +92,26 @@ class ReferenceTranscriptTest(unittest.TestCase):
         )
         self.assertEqual(choose_reference_text(("Hello!",), None, 1.5), "Hello!")
 
+    def test_subtitle_matching_without_the_extractor(self):
+        with patch(
+            "vntts.reference_transcripts.extractor_available", return_value=False
+        ):
+            self.assertEqual(
+                choose_reference_text(("Take care, Themis!",), "Take care, Temis", 3),
+                "Take care, Themis!",
+            )
+            self.assertEqual(
+                choose_reference_text(
+                    ("She will arrive before the first train.",), "No, I refuse!", 3
+                ),
+                "No, I refuse!",
+            )
+
     def test_skip_original_for_confirmed_story_or_user_text_including_clear(self):
         read = Mock()
         with patch(
-            "vntts.reference_story.is_voiced_story_reference", return_value=True
+            "vntts.games.reverse1999.reference_story.is_voiced_story_reference",
+            return_value=True,
         ):
             for supplied in (None, "", "Edited words."):
                 candidate = replace(self.candidate, reference_transcript=supplied)

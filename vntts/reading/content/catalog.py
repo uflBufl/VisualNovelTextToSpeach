@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from vntts.chapter_voice_preload import ChapterDialogue
 from vntts.content_revision import ContentRevision
@@ -12,7 +13,10 @@ from vntts.dialogue_search import (
     DialogueStore,
     MemoryDialogueStore,
 )
-from vntts.reading.content.game_voice import LiveGameVoiceReferences
+from vntts.games import reading_importer
+
+if TYPE_CHECKING:
+    from vntts.games.reverse1999.voices import LiveGameVoiceReferences
 
 
 @dataclass(frozen=True)
@@ -28,12 +32,13 @@ class ReadingCatalog:
         return self.revision.source_path
 
     @cached_property
-    def live_voice_references(self) -> LiveGameVoiceReferences:
-        from vntts.game_content_importer import Reverse1999GameImporter
+    def live_voice_references(self) -> LiveGameVoiceReferences | None:
+        importer = reading_importer(self.game_id, output_root=self.audio_root)
+        if importer is None:
+            return None
+        from vntts.games.reverse1999.voices import LiveGameVoiceReferences
 
-        return LiveGameVoiceReferences(
-            Reverse1999GameImporter(output_root=self.audio_root)
-        )
+        return LiveGameVoiceReferences(importer)
 
     @cached_property
     def store(self) -> DialogueStore:

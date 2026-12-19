@@ -12,7 +12,6 @@ from pathlib import Path, PurePosixPath
 from time import perf_counter, process_time
 from typing import Protocol, cast
 
-from r1999extractor.source_audio_policy import has_full_main_story_source_audio
 from vntts_artifacts.game_pack import GamePackError, write_game_pack
 from vntts_artifacts.generated_audio import (
     GeneratedAudioDocument,
@@ -73,6 +72,7 @@ from vntts.document_identity import (
     sha256_file,
 )
 from vntts.game_pack import GamePackImport, import_game_pack
+from vntts.games.reverse1999.source_audio import has_full_main_story_source_audio
 from vntts.generated_audio import GeneratedAudioLibrary, speaker_recordings
 from vntts.generation_database import (
     read_audio_paths,

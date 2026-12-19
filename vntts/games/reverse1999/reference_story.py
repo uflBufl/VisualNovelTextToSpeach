@@ -7,17 +7,12 @@ from collections.abc import Mapping
 from functools import lru_cache
 from pathlib import Path
 
-from r1999extractor.index_checksums import verified_index_sha256
-from r1999extractor.source_audio_policy import (
-    classify_story_audio_cue,
-    effective_source_audio,
-    has_full_main_story_source_audio,
-)
 from vntts_artifacts.story_index import StoryIndexError
 
 from vntts.application_directories import get_local_data_directory
 from vntts.chapter_voice_preload import _source_audio_evidence_payload
 from vntts.content_revision import SourceSignature, source_signature
+from vntts.games.reverse1999 import extractor_available
 from vntts.path_safety import open_regular_binary
 from vntts.pregeneration.jobs.setup import _story_catalog_path
 from vntts.story_catalog import StoryCatalog
@@ -25,6 +20,8 @@ from vntts.voices import is_narrator, synthesis_character_for_line
 
 
 def _voiced_event(row: Mapping[str, object], source: Mapping[str, object]) -> bool:
+    from r1999extractor.source_audio_policy import classify_story_audio_cue
+
     if (
         row.get("source_audio_completeness") == "partial"
         or classify_story_audio_cue(source) != "voice_candidate"
@@ -45,6 +42,11 @@ def _voiced_event(row: Mapping[str, object], source: Mapping[str, object]) -> bo
 
 
 def _reference(raw: bytes) -> tuple[str, str, str] | None:
+    from r1999extractor.source_audio_policy import (
+        effective_source_audio,
+        has_full_main_story_source_audio,
+    )
+
     row = json.loads(raw)
     if row.get("record_type") != "line":
         return None
@@ -71,6 +73,8 @@ def _unindexed_references(
 
 @lru_cache(maxsize=2)
 def _catalog(path: Path, signature: SourceSignature) -> tuple[StoryCatalog, str, str]:
+    from r1999extractor.index_checksums import verified_index_sha256
+
     checksum = verified_index_sha256(path, signature)
     evidence = hashlib.sha256(_source_audio_evidence_payload(path)).hexdigest()
     return StoryCatalog(_story_catalog_path(checksum, evidence)), checksum, evidence
@@ -89,6 +93,7 @@ def is_voiced_story_reference(
         or line_ids[0].startswith("playable-voice:")
         or not source_bank
         or not subtitle.strip()
+        or not extractor_available()
     ):
         return False
     if root is None:

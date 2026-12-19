@@ -7,10 +7,10 @@ from unittest.mock import patch
 
 from vntts_artifacts import write_story_index_document
 
-from vntts.map_content import include_map_content
+from vntts.games.reverse1999 import catalog as reverse_catalog
+from vntts.games.reverse1999.map_content import include_map_content
 from vntts.pregeneration.jobs.setup import (
     PregenerationJobStore,
-    _is_outdated_reverse1999_index,
     inspect_story_index,
 )
 
@@ -93,7 +93,10 @@ class MapContentImportTest(unittest.TestCase):
         )
 
     def _import(self, language, tables):
-        with patch("vntts.map_content._load_tables", return_value=(language, tables)):
+        with patch(
+            "vntts.games.reverse1999.map_content._load_tables",
+            return_value=(language, tables),
+        ):
             include_map_content(self.index, self.configs)
         metadata, *lines = map(json.loads, self.index.read_bytes().splitlines())
         return metadata, lines
@@ -118,7 +121,7 @@ class MapContentImportTest(unittest.TestCase):
                     "json_explore_story": [[8, 41, None, None, None, None, "text"]],
                 }
                 self._import(language, tables if with_note else {})
-                self.assertFalse(_is_outdated_reverse1999_index(self.index))
+                self.assertFalse(reverse_catalog.is_outdated(self.index))
                 content = inspect_story_index(self.index)
                 ids = {s.selection_id for s in content.selections}
                 expected = {"chapter:101"}
@@ -252,7 +255,7 @@ class MapContentImportTest(unittest.TestCase):
         self.assertEqual(metadata["audio_status_counts"], {"no_audio": 1 + len(notes)})
 
         first_import = self.index.read_bytes()
-        with patch("vntts.map_content._load_tables") as load_tables:
+        with patch("vntts.games.reverse1999.map_content._load_tables") as load_tables:
             include_map_content(self.index, self.configs)
         load_tables.assert_not_called()
         self.assertEqual(self.index.read_bytes(), first_import)

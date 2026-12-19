@@ -61,8 +61,8 @@ from vntts.authoring.cli_generation import (  # noqa: E402
 )
 from vntts.current_voice import CurrentVoiceSnapshot  # noqa: E402
 from vntts.dashboard_ui import ControlDashboard  # noqa: E402
-from vntts.game_content_importer import GameContentImportError  # noqa: E402
 from vntts.game_narrator_ui import GameNarratorDialog  # noqa: E402
+from vntts.games import GameContentImportError  # noqa: E402
 from vntts.pregeneration.contract import OfflineGenerationCancelled  # noqa: E402
 from vntts.pregeneration.jobs.generation import OfflineGenerationProgress  # noqa: E402
 from vntts.pregeneration.jobs.pipeline import GenerationRequest  # noqa: E402
@@ -146,7 +146,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 return_value=Path(self._voice_library_directory.name) / "data",
             ),
             patch(
-                "vntts.game_content_importer.Reverse1999GameImporter.prepare_voice_candidates",
+                "vntts.games.reverse1999.importer.Reverse1999GameImporter.prepare_voice_candidates",
                 return_value=None,
             ),
         )

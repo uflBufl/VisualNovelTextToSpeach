@@ -2297,7 +2297,7 @@ class TrayApplicationTest(unittest.TestCase):
     ):
         self.enterContext(
             patch(
-                "vntts.game_content_importer.Reverse1999GameImporter.narrator_characters",
+                "vntts.games.reverse1999.importer.Reverse1999GameImporter.narrator_characters",
                 return_value=(),
             )
         )

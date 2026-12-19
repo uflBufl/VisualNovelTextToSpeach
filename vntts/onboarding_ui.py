@@ -77,6 +77,7 @@ from vntts.game_pack import (
     apply_game_pack,
     game_pack_component_paths,
 )
+from vntts.games.reverse1999.layout import anecdote_calibration_enabled
 from vntts.hotkey_ui import HotkeyRecorder, hotkey_recording_errors
 from vntts.inline_notice import InlineNotice
 from vntts.macos_ui import MacOSPermissionsDialog
@@ -104,7 +105,6 @@ from vntts.settings import (
     capture_target_identity,
     content_file_exists,
     content_path_import_errors,
-    is_reverse1999_window,
     resolve_content_path,
 )
 from vntts.speech.backends.moss.profiles import default_moss_tts_model
@@ -1615,9 +1615,10 @@ class CalibrationPage(QWizardPage):
             dialogue,
             scene,
             settings.discover_text_layouts,
-            anecdotes=settings.detect_anecdotes
-            and is_reverse1999_window(
-                settings.capture_mode, settings.game_window_title
+            anecdotes=anecdote_calibration_enabled(
+                settings.capture_mode,
+                settings.game_window_title,
+                detect_anecdotes=settings.detect_anecdotes,
             ),
         )
         self.status_notice.show_message(
@@ -1751,9 +1752,10 @@ class CalibrationPage(QWizardPage):
                 capture_region=self.capture_region,
                 story_region=self.story_region,
                 discover_text_layouts=settings.discover_text_layouts,
-                anecdotes=settings.detect_anecdotes
-                and is_reverse1999_window(
-                    settings.capture_mode, settings.game_window_title
+                anecdotes=anecdote_calibration_enabled(
+                    settings.capture_mode,
+                    settings.game_window_title,
+                    detect_anecdotes=settings.detect_anecdotes,
                 ),
                 language=settings.ocr_language,
                 minimum_confidence=settings.ocr_minimum_confidence,

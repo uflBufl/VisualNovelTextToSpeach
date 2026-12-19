@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from vntts.async_ui import LatestTaskRunner
-from vntts.game_content_importer import GameContentImportCancelled
+from vntts.games import GameContentImportCancelled
 from vntts.pregeneration.jobs.restoration import refresh_story_job
 from vntts.pregeneration.jobs.setup import (
     ContentDiscovery,

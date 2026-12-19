@@ -28,7 +28,7 @@ from vntts.application_directories import get_local_data_directory
 from vntts.async_ui import LatestTaskRunner
 from vntts.audio.ui.player import QtPcmPlayer
 from vntts.game_audio_decoder import DecoderSetupRequired, confirm_decoder_setup
-from vntts.game_content_importer import (
+from vntts.games.reverse1999.importer import (
     Reverse1999GameImporter,
 )
 from vntts.generation_database import state_path as generation_state_path

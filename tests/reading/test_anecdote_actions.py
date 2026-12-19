@@ -774,7 +774,9 @@ class AnecdoteActionsTest(unittest.TestCase):
 
     def test_click_failure_never_falls_back_to_key(self):
         target = self.controller.capture_target = Mock(spec=WindowCaptureTarget)
-        target.selected_window = SimpleNamespace(title="Reverse: 1999")
+        target.window_title = "Reverse: 1999"
+        target.selected_window = None
+        target.last_window = SimpleNamespace(title=" reverse: 1999 ")
         image = self.frame.image
         self.reader.latest_frame = replace(
             self.frame,
@@ -798,8 +800,10 @@ class AnecdoteActionsTest(unittest.TestCase):
             self.assertEqual(attempt.reason, "click-window-list-unavailable")
             self.assertTrue(attempt.retryable_before_dispatch)
             click.assert_called_once()
-            target.selected_window.title = "Another window"
-            self.assertFalse(self.controller._send_advance_input())
+            target.selected_window = SimpleNamespace(title="Another window")
+            attempt = self.controller._send_advance_input()
+            self.assertFalse(attempt)
+            self.assertEqual(attempt.reason, "click-game-window-mismatch")
             target.selected_window.title = "Reverse: 1999"
             self.controller.settings = self.controller.settings.updated(
                 detect_anecdotes=False

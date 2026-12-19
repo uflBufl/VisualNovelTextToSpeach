@@ -10,11 +10,9 @@ from r1999extractor.story_voice_candidates import StoryVoiceCandidateError
 
 from tests.pregeneration.job_fixtures import clean_wav_bytes
 from vntts.game_audio_decoder import DecoderSetupCancelled
-from vntts.game_content_importer import (
-    GameContentImportCancelled,
-    Reverse1999GameImporter,
-)
-from vntts.reading.content.game_voice import LiveGameVoiceReferences
+from vntts.games import GameContentImportCancelled
+from vntts.games.reverse1999.importer import Reverse1999GameImporter
+from vntts.games.reverse1999.voices import LiveGameVoiceReferences
 
 
 class LiveGameVoiceReferencesTest(unittest.TestCase):
@@ -141,7 +139,7 @@ class LiveGameVoiceReferencesTest(unittest.TestCase):
         self.importer.narrator_references.side_effect = StoryVoiceCandidateError(
             "No suitable spoken references"
         )
-        with self.assertLogs("vntts.reading.content.game_voice", level="WARNING"):
+        with self.assertLogs("vntts.games.reverse1999.voices", level="WARNING"):
             self.assertIsNone(self.resolve())
         self.assertIsNone(self.resolve())
         self.importer.narrator_references.assert_called_once()
@@ -167,7 +165,7 @@ class LiveGameVoiceReferencesTest(unittest.TestCase):
 
     def test_unreadable_reference_keeps_fallback(self):
         self.manifest.with_name("reference.wav").write_bytes(b"not a WAV")
-        with self.assertLogs("vntts.reading.content.game_voice", level="WARNING"):
+        with self.assertLogs("vntts.games.reverse1999.voices", level="WARNING"):
             self.assertIsNone(self.resolve())
 
 

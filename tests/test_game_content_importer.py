@@ -23,7 +23,7 @@ from vntts_artifacts import load_story_index_document, write_story_index_documen
 from vntts_artifacts.atomic_io import atomic_write_json
 from vntts_artifacts.file_integrity import sha256_file
 
-import vntts.game_content_importer as importer_module
+import vntts.games.reverse1999.importer as importer_module
 from tests.story_fixtures import (
     write_content,
     write_source_audio_semantic_evidence,
@@ -34,9 +34,8 @@ from tests.voice_manifest_fixtures import write_player_candidate_manifest
 from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.content_revision import ContentRevision, source_signature
 from vntts.document_identity import canonical_document_sha256
-from vntts.game_content_importer import (
-    GameContentImportCancelled,
-    GameContentImportError,
+from vntts.games import GameContentImportCancelled, GameContentImportError
+from vntts.games.reverse1999.importer import (
     Reverse1999GameImporter,
     _cached_playable_voice_roles,
     resolve_reverse1999_installation,
@@ -270,7 +269,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
         config = TemporaryDirectory()
         self.addCleanup(config.cleanup)
         override = patch(
-            "vntts.game_content_importer.get_config_directory",
+            "vntts.games.reverse1999.importer.get_config_directory",
             return_value=Path(config.name),
         )
         override.start()
@@ -653,7 +652,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                     importer, "_run", side_effect=RuntimeError("extractor failed")
                 ),
                 patch(
-                    "vntts.game_content_importer.os.replace",
+                    "vntts.games.reverse1999.importer.os.replace",
                     side_effect=OSError("rollback failed"),
                 ),
             ):
@@ -1071,7 +1070,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
 
             with (
                 patch(
-                    "vntts.game_content_importer.ensure_game_decoder",
+                    "vntts.games.reverse1999.importer.ensure_game_decoder",
                     return_value=root / "vgmstream-cli",
                 ),
                 patch.object(importer, "_publisher_command", return_value=("worker",)),
@@ -1184,7 +1183,8 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                     os.environ, {"EXISTING": "preserved", **override}, clear=True
                 ),
                 patch(
-                    "vntts.game_content_importer.os.cpu_count", return_value=cpu_count
+                    "vntts.games.reverse1999.importer.os.cpu_count",
+                    return_value=cpu_count,
                 ),
                 patch.object(sys, "frozen", frozen, create=True),
             ):
@@ -1438,7 +1438,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                     "r1999extractor.narrator_references.NarratorReferenceSession",
                 ) as listing,
                 patch(
-                    "vntts.game_content_importer.ensure_game_decoder",
+                    "vntts.games.reverse1999.importer.ensure_game_decoder",
                     return_value=root / "decoder",
                 ) as decoder,
                 patch.object(
@@ -1475,7 +1475,10 @@ class Reverse1999GameImporterTest(unittest.TestCase):
 
     def test_narrator_upgrade_reuses_previously_imported_custom_installation(self):
         self.enterContext(
-            patch("vntts.map_content._load_tables", return_value=({}, {}))
+            patch(
+                "vntts.games.reverse1999.map_content._load_tables",
+                return_value=({}, {}),
+            )
         )
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -1577,17 +1580,23 @@ class Reverse1999GameImporterTest(unittest.TestCase):
             write_content(importer.output_root / "reverse1999")
 
         with (
-            patch.object(
-                importer_module, "find_game_resource_root", return_value=resources
+            patch(
+                "r1999extractor.story_index.find_game_resource_root",
+                return_value=resources,
             ),
-            patch.object(
-                importer_module, "find_game_config_directory", return_value=configs
+            patch(
+                "r1999extractor.reverse1999_config.find_game_config_directory",
+                return_value=configs,
             ),
-            patch.object(
-                importer_module, "find_game_audio_directory", return_value=audio
+            patch(
+                "r1999extractor.reverse1999_voice_import.find_game_audio_directory",
+                return_value=audio,
             ),
             patch.object(importer, "_run", side_effect=finish),
-            patch("vntts.map_content._load_tables", return_value=({}, {})) as load,
+            patch(
+                "vntts.games.reverse1999.map_content._load_tables",
+                return_value=({}, {}),
+            ) as load,
         ):
             content = importer.import_installed()
         load.assert_called_once_with(configs)
@@ -1597,7 +1606,10 @@ class Reverse1999GameImporterTest(unittest.TestCase):
 
     def test_explicit_and_automatic_imports_remember_validated_roots(self):
         self.enterContext(
-            patch("vntts.map_content._load_tables", return_value=({}, {}))
+            patch(
+                "vntts.games.reverse1999.map_content._load_tables",
+                return_value=({}, {}),
+            )
         )
         for explicit in (False, True):
             with self.subTest(explicit=explicit), TemporaryDirectory() as directory:
@@ -1673,7 +1685,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                 with (
                     self.subTest(error=error),
                     patch(
-                        "vntts.game_content_importer.resolve_reverse1999_installation",
+                        "vntts.games.reverse1999.importer.resolve_reverse1999_installation",
                         return_value=(root, root, root),
                     ),
                     patch.object(importer, "_run", side_effect=error),
@@ -1910,6 +1922,37 @@ class Reverse1999GameImporterTest(unittest.TestCase):
         self.assertFalse(availability.available)
         importer.popen_factory.assert_not_called()
 
+    def test_external_launcher_does_not_make_an_uninstalled_extractor_available(self):
+        configured = ("/outside/r1999-bootstrap", "--custom")
+        with (
+            patch.object(importer_module, "extractor_available", return_value=False),
+            patch.object(importer_module.shutil, "which", return_value=configured[0]),
+        ):
+            importer = Reverse1999GameImporter()
+            self.assertIsNone(importer.command())
+            self.assertFalse(importer.availability().available)
+
+            importer = Reverse1999GameImporter(command=configured)
+            self.assertEqual(importer.command(), configured)
+            self.assertTrue(importer.availability().available)
+
+    def test_existing_story_without_selected_original_audio_can_use_local_voices(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        importer = Reverse1999GameImporter(output_root=root, popen_factory=Mock())
+        content = inspect_story_index(
+            write_story_index(root / "reverse1999"), provider_id=importer.provider_id
+        )
+        jobs = PregenerationJobStore(root / "jobs")
+        generated = jobs.create_or_resume(content, ("rhiannon",))
+        original = jobs.create_or_resume(content, ("main-1",))
+
+        with patch.object(importer_module, "extractor_available", return_value=False):
+            self.assertIsNone(importer.prepare_voice_candidates(generated))
+            self.assertIsNone(importer.prepare_source_audio_semantics(generated))
+            with self.assertRaisesRegex(GameContentImportError, "not installed"):
+                importer.prepare_source_audio_semantics(original)
+        importer.popen_factory.assert_not_called()
+
     def test_large_importer_output_is_drained_before_waiting_for_exit(self):
         cancelled = Event()
         timeout = Timer(5, cancelled.set)
@@ -2109,10 +2152,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
         importer = Reverse1999GameImporter()
 
         with (
-            patch(
-                "vntts.game_content_importer.importlib.util.find_spec",
-                return_value=object(),
-            ),
+            patch.object(importer_module, "extractor_available", return_value=True),
             patch.object(sys, "frozen", True, create=True),
         ):
             command = importer.command()
@@ -2131,7 +2171,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
             with (
                 self.subTest(executable=conflicting_executable),
                 patch(
-                    "vntts.game_content_importer.shutil.which",
+                    "vntts.games.reverse1999.importer.shutil.which",
                     return_value=conflicting_executable,
                 ),
                 patch.object(sys, "frozen", True, create=True),
@@ -2207,7 +2247,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
 
             with (
                 patch(
-                    "vntts.game_content_importer.ensure_game_decoder",
+                    "vntts.games.reverse1999.importer.ensure_game_decoder",
                     return_value=root / "tools" / "vgmstream-cli",
                 ),
                 patch("vntts.source_audio_process.RecorderJob"),
@@ -2261,7 +2301,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
 
             with (
                 patch(
-                    "vntts.game_content_importer.ensure_game_decoder",
+                    "vntts.games.reverse1999.importer.ensure_game_decoder",
                     return_value=base / "vgmstream-cli",
                 ),
                 patch.object(importer, "_run", side_effect=prepare),
@@ -2292,7 +2332,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
             )
             decoder = claims.enter_context(
                 patch(
-                    "vntts.game_content_importer.ensure_game_decoder",
+                    "vntts.games.reverse1999.importer.ensure_game_decoder",
                     return_value=output / "decoder",
                 )
             )
@@ -2364,7 +2404,9 @@ class Reverse1999GameImporterTest(unittest.TestCase):
             with (
                 patch.object(importer, "command", return_value=(sys.executable, "-m")),
                 patch("r1999extractor.player_voice_cache.player_voice_cache") as lookup,
-                patch("vntts.game_content_importer.ensure_game_decoder") as decoder,
+                patch(
+                    "vntts.games.reverse1999.importer.ensure_game_decoder"
+                ) as decoder,
                 patch.object(importer, "_run_source_audio_publisher") as publisher,
             ):
                 lookup.return_value.existing_manifest.return_value = manifest
@@ -2402,7 +2444,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
 
             with (
                 patch(
-                    "vntts.game_content_importer.ensure_game_decoder",
+                    "vntts.games.reverse1999.importer.ensure_game_decoder",
                     return_value=root / "vgmstream-cli",
                 ),
                 patch.object(
@@ -2475,7 +2517,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                     cache.write_text(json.dumps(saved_roles), encoding="utf-8")
 
                     with patch(
-                        "vntts.game_content_importer.load_story_index_snapshot",
+                        "vntts.games.reverse1999.importer.load_story_index_snapshot",
                         side_effect=AssertionError("reference index was reparsed"),
                     ):
                         self.assertEqual(
@@ -2532,7 +2574,7 @@ class ReadingSourceAudioMeasurementTest(unittest.TestCase):
         self.bank.parent.mkdir(parents=True)
         self.bank.write_text("{}")
         decoder = patch(
-            "vntts.game_content_importer.ensure_game_decoder",
+            "vntts.games.reverse1999.importer.ensure_game_decoder",
             return_value=self.root / "decoder",
         )
         decoder.start()
@@ -2632,10 +2674,11 @@ class ReadingSourceAudioMeasurementTest(unittest.TestCase):
 
         with (
             patch(
-                "vntts.game_content_importer.sha256_file", side_effect=hash_only_bank
+                "vntts.games.reverse1999.importer.sha256_file",
+                side_effect=hash_only_bank,
             ),
             patch(
-                "vntts.game_content_importer.load_verified_story_index_document",
+                "vntts.games.reverse1999.importer.load_verified_story_index_document",
                 side_effect=AssertionError("full source was reloaded"),
             ),
         ):
@@ -2706,7 +2749,7 @@ class ReadingSourceAudioMeasurementTest(unittest.TestCase):
         self.worker.side_effect = change_after_publish
         with (
             patch(
-                "vntts.game_content_importer.sha256_file", wraps=sha256_file
+                "vntts.games.reverse1999.importer.sha256_file", wraps=sha256_file
             ) as hashed,
             patch.object(
                 self.importer,

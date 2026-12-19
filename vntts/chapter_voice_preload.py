@@ -15,15 +15,6 @@ from typing import TYPE_CHECKING, TypeAlias
 from weakref import finalize
 
 from durable_file import atomic_output_path
-from r1999extractor.source_audio_duration import (
-    SourceAudioTiming,
-    classify_source_audio_completeness,
-)
-from r1999extractor.source_audio_policy import (
-    apply_main_story_source_audio_policy,
-    effective_source_audio,
-    has_full_main_story_source_audio,
-)
 from vntts_artifacts.story_index import (
     StoryIndexDocument,
     StoryIndexError,
@@ -36,6 +27,12 @@ from vntts.bounded_cache import BoundedCache
 from vntts.cleanup import temporary_directory
 from vntts.dialog import is_symbol_only_text, symbol_text_key
 from vntts.document_identity import is_lowercase_sha256
+from vntts.games.reverse1999.source_audio import (
+    apply_main_story_source_audio_policy,
+    effective_source_audio,
+    has_full_main_story_source_audio,
+    require_source_audio_support,
+)
 from vntts.json_types import decode_json
 from vntts.path_safety import copy_regular_file, open_regular_text, read_regular_bytes
 from vntts.source_audio_semantics import (
@@ -53,6 +50,8 @@ from vntts.story_text_matching import (
 )
 
 if TYPE_CHECKING:
+    from r1999extractor.source_audio_duration import SourceAudioTiming
+
     from vntts.dialogue_search import DialogueStore
     from vntts.reading.map_text import MapTextIndex
 
@@ -1749,7 +1748,7 @@ def _source_audio_status(entry: Mapping[str, object]) -> str:
 
 def _verified_source_audio_timing(
     entry: Mapping[str, object], *, completion_contract: str | None = None
-) -> tuple[SourceAudioTiming, float] | None:
+) -> tuple["SourceAudioTiming", float] | None:
     value = entry.get("source_audio_duration_seconds")
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -1795,6 +1794,12 @@ def _verified_source_audio_timing(
         or wait < value
     ):
         return None
+    try:
+        from r1999extractor.source_audio_duration import SourceAudioTiming
+    except ModuleNotFoundError:
+        require_source_audio_support()
+        raise
+
     timing = SourceAudioTiming(
         value, media_id, media_sha256, sample_rate, sample_count, decoder
     )
@@ -1803,7 +1808,7 @@ def _verified_source_audio_timing(
 
 def _source_audio_completeness(
     entry: Mapping[str, object],
-    timing: SourceAudioTiming,
+    timing: "SourceAudioTiming",
     semantic_coverage: str | None,
 ) -> str:
     if has_full_main_story_source_audio(entry):
@@ -1812,6 +1817,10 @@ def _source_audio_completeness(
         return semantic_coverage
     # The extractor skips ASR when the measured clip cannot fit the dialogue.
     if entry.get("source_audio_completeness") == "partial":
+        from r1999extractor.source_audio_duration import (
+            classify_source_audio_completeness,
+        )
+
         verdict, reason = classify_source_audio_completeness(entry.get("text"), timing)
         if (
             verdict == "partial"
@@ -1880,6 +1889,8 @@ def _validated_source_audio_coverage(
         for record in document.records
         if has_full_main_story_source_audio(record.document)
     }
+    if "source_audio_semantics" in document.metadata:
+        require_source_audio_support()
     if (
         document.metadata.get("source_audio_completion")
         != VERIFIED_SOURCE_AUDIO_COMPLETION

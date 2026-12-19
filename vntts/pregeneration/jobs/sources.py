@@ -6,7 +6,7 @@ from pathlib import Path
 from threading import Event
 from time import monotonic
 
-from vntts.game_content_importer import Reverse1999GameImporter
+from vntts.games.reverse1999.importer import Reverse1999GameImporter
 from vntts.pregeneration.jobs.setup import (
     ContentDiscovery,
     GameContent,

@@ -14,6 +14,7 @@ from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.content_revision import ContentRevision
 from vntts.controller import AppController
 from vntts.current_voice import CurrentVoiceSnapshot
+from vntts.games.reverse1999.voices import LiveGameVoiceReferences
 from vntts.generated_audio import (
     GeneratedAudioFallbackBackend,
     GeneratedAudioRoute,
@@ -25,7 +26,6 @@ from vntts.reading.content.discovery import (
     PreparedAudioSnapshot,
     discover_prepared_audio,
 )
-from vntts.reading.content.game_voice import LiveGameVoiceReferences
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
 from vntts.speech.contracts import SpeechBackendCapabilities

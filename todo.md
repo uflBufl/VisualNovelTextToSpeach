@@ -2,7 +2,7 @@
 
 ## Universal visual novel reading
 
-- [ ] Isolate Reverse: 1999 extraction, voice references, layout rules and navigation behind game-specific providers. Verify basic CLI and desktop reading without the extractor and preserve explicit source authority and window checks for Reverse.
+- [ ] Move the anecdote script and click dispatch into the Reverse: 1999 provider. Preserve frame and window checks, manual interaction, safe retry and the prohibition on keyboard fallback.
 - [ ] Give dialogue, captions and game-specific readers a shared observation contract. Keep layout rules out of speech scheduling and verify transitions, duplicate suppression and manual navigation.
 - [ ] Move recognition, content matching, audio routing and navigation state out of the controller into their respective owners. Verify cancellation, late results, pause, stop and replay for each move.
 - [ ] Give saved voice choices and capture settings a single recoverable commit per user action. Verify restart at interrupted writes and preserve headless decisions, existing SQLite state and portable packs.

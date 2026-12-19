@@ -15,6 +15,7 @@ from vntts.capture.native import (
 from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
 from vntts.capture.window import WindowInfo
 from vntts.cleanup import cleanup_on_exit
+from vntts.games.reverse1999.layout import anecdote_calibration_enabled
 from vntts.hotkeys import (
     HotkeyValidationError,
     validate_hotkey_assignments,
@@ -29,7 +30,7 @@ from vntts.release_backends import (
     SPEECH_MODEL_LABELS,
     packaged_speech_backend_available,
 )
-from vntts.settings import AppSettings, is_reverse1999_window
+from vntts.settings import AppSettings
 from vntts.speech.backends.coqui.models import COQUI_MODEL_SOURCES
 from vntts.speech.runtime.paths import resolve_speech_runtime_paths
 from vntts.speech.runtime.preparation import (
@@ -165,8 +166,10 @@ class OnboardingDiagnostics:
                 "Until then, reading uses only the dialogue box.",
                 "story-area",
             )
-        if settings.detect_anecdotes and is_reverse1999_window(
-            settings.capture_mode, settings.game_window_title
+        if anecdote_calibration_enabled(
+            settings.capture_mode,
+            settings.game_window_title,
+            detect_anecdotes=settings.detect_anecdotes,
         ):
             return DiagnosticResult(
                 "Scene area",

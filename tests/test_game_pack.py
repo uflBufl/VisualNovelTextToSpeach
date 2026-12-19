@@ -121,6 +121,17 @@ class GamePackImportTest(unittest.TestCase):
             3,
         )
 
+    def test_import_requires_reverse1999_support_for_bound_semantic_evidence(self):
+        with TemporaryDirectory() as directory:
+            pack_path, *_unused = write_synthetic_game_pack(
+                Path(directory), include_semantics=True
+            )
+            with (
+                patch("vntts.games.reverse1999.find_spec", return_value=None),
+                self.assertRaisesRegex(GamePackError, "Reverse: 1999 support"),
+            ):
+                import_game_pack(pack_path)
+
     def test_import_rejects_story_replaced_during_semantic_preflight(self):
         for include_semantics in (False, True):
             with (

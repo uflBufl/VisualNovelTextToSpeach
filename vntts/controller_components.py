@@ -50,6 +50,7 @@ from vntts.dialog_capture import (
     dialog_glyphs_visible,
     fingerprint_dialog_frame,
 )
+from vntts.games.reverse1999.layout import prefer_scene_text
 from vntts.generated_audio import (
     AudioEventOmissionRoute,
     GeneratedAudioFallbackBackend,
@@ -80,7 +81,6 @@ from vntts.runtime_config import (
 from vntts.settings import (
     AppSettings,
     capture_target_identity,
-    is_reverse1999_window,
     preserve_loaded_runtime_settings,
 )
 from vntts.speaker_announcements import announcement_label
@@ -107,15 +107,6 @@ from vntts.voices import (
 )
 
 READING_STOPPED_STATUS = "Reading and speech stopped"
-
-
-def _prefer_dialogue(settings: AppSettings) -> bool:
-    # A full-page entry can also produce a confident but cropped lower line.
-    return not (
-        settings.discover_text_layouts
-        and (settings.detect_anecdotes or settings.read_map_content)
-        and is_reverse1999_window(settings.capture_mode, settings.game_window_title)
-    )
 
 
 class _LiveToggle(Protocol):
@@ -957,7 +948,7 @@ class RuntimeLifecycleComponent:
                 controller._capture_calibration, settings=settings, target=target
             ),
             frame_selector=partial(controller._select_text_layout, settings=settings),
-            prefer_dialogue=_prefer_dialogue(settings),
+            prefer_dialogue=not prefer_scene_text(settings),
             result_resolver=controller._resolve_story_ocr_text,
         )
         return True
@@ -2189,7 +2180,7 @@ class DiagnosticsComponent:
                 result_resolver=controller._resolve_story_ocr_text,
                 capture_context=capture_context,
                 frame_selector=frame_selector,
-                prefer_dialogue=_prefer_dialogue(settings),
+                prefer_dialogue=not prefer_scene_text(settings),
             )
         if result.text and not result.is_readable(settings.ocr_minimum_confidence):
             error = OCRUncertainError(

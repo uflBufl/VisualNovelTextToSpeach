@@ -6,9 +6,9 @@ from pathlib import Path
 from threading import Event
 from time import monotonic, process_time
 
-from vntts.game_content_importer import (
+from vntts.games import GameContentImportCancelled
+from vntts.games.reverse1999.importer import (
     CoveringVoiceCatalog,
-    GameContentImportCancelled,
     Reverse1999GameImporter,
 )
 from vntts.pregeneration.jobs.queue import PregenerationInputStore

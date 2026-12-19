@@ -7569,10 +7569,7 @@ class MainTest(unittest.TestCase):
         self.assertIn("advance manually", statuses[-1].casefold())
 
     def test_original_timing_failure_preserves_game_speech_and_cancellation(self):
-        from vntts.game_content_importer import (
-            GameContentImportCancelled,
-            GameContentImportError,
-        )
+        from vntts.games import GameContentImportCancelled, GameContentImportError
 
         controller = AppController(AppSettings(), tts_factory=Mock())
         line = ChapterDialogue(

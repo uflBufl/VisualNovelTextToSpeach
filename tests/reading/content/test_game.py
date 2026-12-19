@@ -8,7 +8,7 @@ from vntts_artifacts.story_index import write_story_index_document
 
 from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.content_revision import ContentRevision, source_signature
-from vntts.game_content_importer import GameContentImportCancelled
+from vntts.games import GameContentImportCancelled
 from vntts.reading.content.catalog import ReadingCatalog
 from vntts.reading.content.game import GameReadingContent
 

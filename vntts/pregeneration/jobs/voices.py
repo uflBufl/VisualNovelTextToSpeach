@@ -121,7 +121,7 @@ from vntts.voices import (
 )
 
 if TYPE_CHECKING:
-    from vntts.game_content_importer import CoveringVoiceCatalog
+    from vntts.games.reverse1999.importer import CoveringVoiceCatalog
 
 JsonObject: TypeAlias = dict[str, object]
 

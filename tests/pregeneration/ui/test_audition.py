@@ -32,7 +32,7 @@ from tests.qt_task_fixtures import (  # noqa: E402
 from tests.story_fixtures import write_story_index  # noqa: E402
 from vntts.action_icons import action_icon  # noqa: E402
 from vntts.audio.ui.player import QtPcmPlayer  # noqa: E402
-from vntts.game_content_importer import Reverse1999GameImporter  # noqa: E402
+from vntts.games.reverse1999.importer import Reverse1999GameImporter  # noqa: E402
 from vntts.person_link_suggestions import PersonLinkSuggestion  # noqa: E402
 from vntts.pregeneration.jobs.planning import PreparedCandidates  # noqa: E402
 from vntts.pregeneration.jobs.queue import PregenerationQueueError  # noqa: E402

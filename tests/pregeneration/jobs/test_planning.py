@@ -5,7 +5,7 @@ from threading import Event
 from unittest.mock import Mock, patch
 
 from tests.story_fixtures import write_story_index
-from vntts.game_content_importer import CoveringVoiceCatalog
+from vntts.games.reverse1999.importer import CoveringVoiceCatalog
 from vntts.pregeneration.jobs.planning import VoicePlanner
 from vntts.pregeneration.jobs.setup import PregenerationJobStore, inspect_story_index
 from vntts.settings import AppSettings

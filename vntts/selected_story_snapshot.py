@@ -18,7 +18,6 @@ from threading import Lock
 from types import MappingProxyType
 from typing import cast
 
-from r1999extractor.source_audio_policy import apply_main_story_source_audio_policy
 from vntts_artifacts.story_index import (
     StoryIndexDocument,
     StoryIndexError,
@@ -32,6 +31,7 @@ from vntts.application_directories import (
 from vntts.authoring.publication import rename_directory_no_replace, staged_directory
 from vntts.content_revision import SourceSignature, reusable_file_signature
 from vntts.document_identity import is_lowercase_sha256, sha256_file
+from vntts.games.reverse1999.source_audio import apply_main_story_source_audio_policy
 from vntts.path_safety import open_regular_binary, read_regular_bytes
 from vntts.source_audio_semantics import (
     SourceAudioSemanticEvidenceError,

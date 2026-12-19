@@ -4,11 +4,11 @@ from pathlib import Path
 from typing import Self, TypeAlias
 from uuid import uuid4
 
+from vntts.games.reverse1999.layout import repair_legacy_scene
 from vntts.ocr.regions import (
     CAPTURE_COORDINATE_SPACE,
     DialogRegion,
     OCRRegions,
-    anecdote_scene_region,
     get_dialog_region,
     get_global_capture_regions,
     get_ocr_regions,
@@ -21,7 +21,6 @@ from vntts.settings import (
     capture_target_identity,
     default_audio_source_policy,
     get_config_directory,
-    is_reverse1999_window,
     legacy_narrator_assignment_forces_live_tts,
     live_sequence_modes,
     normalize_audio_source_policy,
@@ -524,36 +523,9 @@ def resolve_capture_calibration(
         )
         if settings.active_profile_id is not None:
             saved_dialogue = split = None
-    return CaptureCalibration(
-        target,
-        dialogue,
-        split,
-        _fit_story_region(settings, story, dialogue, binding=binding)
-        if story is not None
-        else None,
-        saved_dialogue,
-    )
-
-
-def _fit_story_region(
-    settings: AppSettings,
-    story_region: DialogRegion,
-    dialog_region: DialogRegion,
-    *,
-    binding: tuple[str, str | None],
-) -> DialogRegion | None:
-    if story_region.contains(dialog_region):
-        return story_region
-    # Older calibrations could move the dialogue box out of its saved scene.
-    # Only repair an enabled, bound game scene. Never invent a missing binding.
-    if settings.discover_text_layouts and is_reverse1999_window(*binding):
-        repaired = story_region.enclosing(dialog_region)
-        return (
-            repaired.enclosing(anecdote_scene_region)
-            if settings.detect_anecdotes
-            else repaired
-        )
-    return None
+    if story is not None and not story.contains(dialogue):
+        story = repair_legacy_scene(settings, story, dialogue, binding=binding)
+    return CaptureCalibration(target, dialogue, split, story, saved_dialogue)
 
 
 def _validated_name(name: object) -> str:

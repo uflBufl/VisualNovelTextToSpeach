@@ -102,8 +102,6 @@ class DialogRegion:
 
 
 default_dialog_region = DialogRegion(0.0, 0.68, 1.0, 0.32)
-# The full anecdote column extends to 92.5% of the 16:9 canvas.
-anecdote_scene_region = DialogRegion(0.04, 0.10, 0.92, 0.85)
 
 
 @dataclass(frozen=True)

@@ -46,7 +46,7 @@ from PySide6.QtWidgets import (
 
 from vntts.action_icons import action_icon
 from vntts.async_ui import LatestTaskRunner
-from vntts.game_content_importer import GameContentImportError, Reverse1999GameImporter
+from vntts.games import GameContentImportError, reading_importer
 from vntts.role_portrait import role_icon, role_portraits
 from vntts.voice_library import VoiceBinding
 from vntts.voices import (
@@ -140,9 +140,10 @@ def load_characters(
         for selection in content.selections:
             roles.update(selection.playback_speakers)
             roles.update(selection.speakers)
-        if "reverse1999" in (content.provider_id, content.game_id):
+        importer = reading_importer(content.game_id or content.provider_id)
+        if importer is not None:
             try:
-                names, game_voices = Reverse1999GameImporter().cached_character_voices()
+                names, game_voices = importer.cached_character_voices()
                 roles.update(names)
             except GameContentImportError, OSError, ValueError:
                 logging.getLogger(__name__).exception("Unable to load game voices")

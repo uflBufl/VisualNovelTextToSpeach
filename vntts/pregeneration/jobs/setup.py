@@ -15,7 +15,6 @@ from string import hexdigits
 from time import perf_counter, process_time
 from typing import TYPE_CHECKING
 
-from platformdirs import user_data_path
 from vntts_artifacts.story_index import (
     StoryIndexDocument,
     StoryIndexError,
@@ -39,10 +38,13 @@ from vntts.chapter_voice_preload import (
 )
 from vntts.content_revision import SourceSignature, reusable_file_signature
 from vntts.document_identity import is_sha256, sha256_file
+from vntts.games import reverse1999
+from vntts.games.reverse1999 import catalog as reverse_catalog
 from vntts.generation_database import read_completed_queue_ids
 from vntts.generation_database import state_path as generation_state_path
 from vntts.json_types import decode_json
 from vntts.path_safety import open_regular_binary, open_regular_text, read_regular_bytes
+from vntts.pregeneration import PregenerationSetupError as PregenerationSetupError
 from vntts.pregeneration.jobs.catalog import PreparationCatalog, PreparationCatalogError
 from vntts.settings import AppSettings
 from vntts.story_catalog import LazyLineIds, StoryCatalog, StoryCatalogError
@@ -64,10 +66,6 @@ PathInput = str | os.PathLike[str]
 type _StoryGroup = tuple[
     str, str, str, int, tuple[StoryIndexRecord, ...], str | None, str | None
 ]
-
-
-class PregenerationSetupError(RuntimeError):
-    """Player-selected story content cannot be prepared safely."""
 
 
 class GenerationQueueUnavailable(PregenerationSetupError):
@@ -280,13 +278,6 @@ class PregenerationJob:
         return document
 
 
-def _adapter_game_id(game: str | None, provider_id: str | None) -> str | None:
-    # Only the installed-game adapter owns this mapping; generic providers do not.
-    if provider_id == "reverse1999" and game == "Reverse: 1999":
-        return "reverse1999"
-    return None
-
-
 def story_game_id(
     document: StoryIndexDocument, *, provider_id: str | None = None
 ) -> str | None:
@@ -295,7 +286,7 @@ def story_game_id(
     if "game_id" in document.metadata:
         if not isinstance(value, str) or not value.strip() or value != value.strip():
             raise PregenerationSetupError("Story canonical game identity is invalid")
-    adapter_id = _adapter_game_id(document.game, provider_id)
+    adapter_id = reverse_catalog.adapter_game_id(document.game, provider_id)
     if value is not None and adapter_id is not None and value != adapter_id:
         raise PregenerationSetupError(
             "Story canonical game identity conflicts with its adapter"
@@ -413,7 +404,9 @@ def _inspect_story_index(
                 _save_story_catalog(
                     content, evidence_sha256, document, progress=catalog_progress
                 )
-        content = _with_game_id(content, _adapter_game_id(content.game, provider_id))
+        content = _with_game_id(
+            content, reverse_catalog.adapter_game_id(content.game, provider_id)
+        )
         content = _with_game_id(content, game_id)
     except (OSError, StoryIndexError, ValueError, PregenerationSetupError) as error:
         logging.getLogger(__name__).exception(
@@ -440,7 +433,12 @@ def _inspect_story_index(
 
 
 def _story_catalog_path(checksum: str, evidence_sha256: str) -> Path:
-    identity = hashlib.sha256(f"{checksum}:{evidence_sha256}".encode()).hexdigest()
+    # SQLite stores original-speech decisions. After removing the provider, a
+    # cache hit must not bypass admission of a source that needs its policy.
+    key = f"{checksum}:{evidence_sha256}"
+    if not reverse1999.extractor_available():
+        key += ":text-only"
+    identity = hashlib.sha256(key.encode()).hexdigest()
     return (
         Path(get_local_data_directory())
         / "pregeneration"
@@ -915,28 +913,9 @@ def discover_game_content(
     if isinstance(settings, AppSettings) and settings.story_index:
         candidates.append((settings.story_index, "configured-story-index"))
     candidates.extend((path, "selected-story-index") for path in extra_paths)
-    configured_extractor_root = environment.get("R1999_EXTRACTOR_DATA")
-    extractor_root: Path = (
-        Path(configured_extractor_root).expanduser()
-        if configured_extractor_root
-        else Path(user_data_path("Reverse1999Extractor", appauthor=False))
-    )
-    installed_story = (
-        get_local_data_directory()
-        / "game-content"
-        / "reverse1999"
-        / "reverse1999"
-        / "story-index.jsonl"
-    )
-    extractor_story = extractor_root / "reverse1999" / "story-index.jsonl"
-    trusted_game_paths = {installed_story.resolve(), extractor_story.resolve()}
-    candidates.append(
-        (
-            installed_story,
-            "reverse1999",
-        )
-    )
-    candidates.append((extractor_story, "reverse1999"))
+    known_indexes = reverse_catalog.index_paths(get_local_data_directory(), environment)
+    trusted_game_paths = {path.resolve() for path in known_indexes}
+    candidates.extend((path, reverse1999.GAME_ID) for path in known_indexes)
 
     discovered: list[GameContent] = []
     errors: list[str] = []
@@ -952,7 +931,7 @@ def discover_game_content(
                 )
             continue
         seen.add(path)
-        if _is_outdated_reverse1999_index(path):
+        if reverse_catalog.is_outdated(path):
             logging.getLogger(__name__).warning(
                 "Ignoring outdated Reverse: 1999 story index %s", path
             )
@@ -962,7 +941,9 @@ def discover_game_content(
             )
             continue
         try:
-            provider_id = "reverse1999" if path in trusted_game_paths else provider_id
+            provider_id = (
+                reverse1999.GAME_ID if path in trusted_game_paths else provider_id
+            )
             if _has_selection_origin(path):
                 content = inspect_story_index(path, provider_id=provider_id)
             else:
@@ -1353,12 +1334,12 @@ class PregenerationJobStore:
                 )
             if (
                 job.provider_id != content.provider_id
-                and content.provider_id == "reverse1999"
+                and content.provider_id == reverse1999.GAME_ID
             ) or (job.game_id is None and content.game_id is not None):
                 job = replace(
                     job,
                     provider_id=content.provider_id
-                    if content.provider_id == "reverse1999"
+                    if content.provider_id == reverse1999.GAME_ID
                     else job.provider_id,
                     game_id=content.game_id or job.game_id,
                 )
@@ -1736,20 +1717,6 @@ def _collection_stage_groups(
         )
         for position, chapter in enumerate(stage_order, start=1)
         for stage_records in (by_chapter[chapter],)
-    )
-
-
-def _is_outdated_reverse1999_index(path: Path) -> bool:
-    try:
-        with open_regular_text(path, encoding="utf-8") as stream:
-            metadata = decode_json(next(stream))
-    except OSError, UnicodeError, StopIteration, json.JSONDecodeError:
-        return False
-    return (
-        isinstance(metadata, dict)
-        and metadata.get("game") == "Reverse: 1999"
-        and not metadata.get("collections")
-        and not metadata.get("map_content_version")
     )
 
 

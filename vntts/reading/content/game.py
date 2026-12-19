@@ -12,10 +12,10 @@ from typing import Protocol
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.content_revision import ContentRevision
 from vntts.game_audio_decoder import Cancellation, ProgressCallback
-from vntts.game_content_importer import (
+from vntts.games import (
     GameContentImportCancelled,
     GameContentImportError,
-    Reverse1999GameImporter,
+    reading_importer,
 )
 from vntts.reading.content.catalog import ReadingCatalog
 
@@ -32,8 +32,9 @@ class ReadingAudioProvider(Protocol):
 
 
 def _provider(catalog: ReadingCatalog) -> ReadingAudioProvider:
-    if catalog.game_id == Reverse1999GameImporter.provider_id:
-        return Reverse1999GameImporter(output_root=catalog.audio_root)
+    provider = reading_importer(catalog.game_id, output_root=catalog.audio_root)
+    if provider is not None:
+        return provider
     raise GameContentImportError("Original speech timing is unavailable for this game")
 
 

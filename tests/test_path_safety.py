@@ -19,7 +19,6 @@ from vntts import (
     asset_integrity,
     chapter_voice_preload,
     game_audio_decoder,
-    game_content_importer,
     model_assets,
     path_safety,
     support,
@@ -41,6 +40,8 @@ from vntts.authoring.generation_manifest import (
     BulkGenerationError,
     safe_generation_relative_path,
 )
+from vntts.games.reverse1999 import catalog as reverse_catalog
+from vntts.games.reverse1999 import importer as game_content_importer
 from vntts.live_replay import _read_contained_file
 from vntts.live_replay_sequence_seal import SequenceReplaySealError, _read_regular_file
 from vntts.ocr import benchmark as ocr_benchmark
@@ -53,7 +54,6 @@ from vntts.path_safety import (
     read_regular_text,
     safe_relative_path,
 )
-from vntts.pregeneration.jobs import setup
 from vntts.pregeneration.playback import audition
 from vntts.pregeneration.ui import audition as audition_ui
 from vntts.reading.speaker_corpus import LiveSpeakerCorpus
@@ -618,7 +618,7 @@ class TextDocumentAdmissionTest(unittest.TestCase):
                     None,
                 ),
                 (
-                    lambda: setup._is_outdated_reverse1999_index(path),
+                    lambda: reverse_catalog.is_outdated(path),
                     True,
                     None,
                     False,
@@ -654,7 +654,7 @@ class TextDocumentAdmissionTest(unittest.TestCase):
             self.assertEqual(set(extensions), {"line-1", "line-2"})
             cases = (
                 (game_content_importer, "_read_story_metadata", metadata, 1),
-                (setup, "_is_outdated_reverse1999_index", True, 1),
+                (reverse_catalog, "is_outdated", True, 1),
                 (legacy_import, "_load_jsonl_metadata_optional", metadata, 1),
                 (chapter_voice_preload, "_load_source_audio_extensions", extensions, 4),
             )

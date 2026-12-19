@@ -14,8 +14,8 @@ from r1999extractor.story_audio import wwise_event_id
 from r1999extractor.story_voice_candidates import BankSnapshot, StoryVoiceCandidateError
 
 from tests.pregeneration.job_fixtures import clean_wav_bytes
-from vntts.game_content_importer import Reverse1999GameImporter
-from vntts.game_voice_inventory import GameVoiceReferenceSession
+from vntts.games.reverse1999.importer import Reverse1999GameImporter
+from vntts.games.reverse1999.voice_inventory import GameVoiceReferenceSession
 from vntts.voices import CharacterVoiceRegistry
 
 
@@ -104,8 +104,10 @@ class GameVoiceReferenceSessionTest(unittest.TestCase):
         ]
         self.write_inputs()
         with (
-            patch("vntts.game_voice_inventory.snapshot_bank") as snapshot,
-            patch("vntts.game_voice_inventory.decode_reference_data") as decode,
+            patch("vntts.games.reverse1999.voice_inventory.snapshot_bank") as snapshot,
+            patch(
+                "vntts.games.reverse1999.voice_inventory.decode_reference_data"
+            ) as decode,
         ):
             session = self.session()
             (reference,) = session.references
@@ -160,8 +162,10 @@ class GameVoiceReferenceSessionTest(unittest.TestCase):
         importer = Reverse1999GameImporter(output_root=self.root)
         self.addCleanup(importer.close)
         with (
-            patch("vntts.game_voice_inventory.snapshot_bank") as snapshot,
-            patch("vntts.game_voice_inventory.decode_reference_data") as decode,
+            patch("vntts.games.reverse1999.voice_inventory.snapshot_bank") as snapshot,
+            patch(
+                "vntts.games.reverse1999.voice_inventory.decode_reference_data"
+            ) as decode,
             patch.object(importer, "_bank_index_is_stale", return_value=False),
             patch.object(
                 importer,
@@ -171,7 +175,7 @@ class GameVoiceReferenceSessionTest(unittest.TestCase):
         ):
             importer.narrator_characters()
             with patch(
-                "vntts.game_voice_inventory._wem_duration",
+                "vntts.games.reverse1999.voice_inventory._wem_duration",
                 side_effect=AssertionError("audio reread"),
             ):
                 importer.narrator_characters()
@@ -201,10 +205,11 @@ class GameVoiceReferenceSessionTest(unittest.TestCase):
         runner = Mock()
         with (
             patch(
-                "vntts.game_voice_inventory.snapshot_bank", return_value=self.snapshot
+                "vntts.games.reverse1999.voice_inventory.snapshot_bank",
+                return_value=self.snapshot,
             ),
             patch(
-                "vntts.game_voice_inventory.decode_reference_data",
+                "vntts.games.reverse1999.voice_inventory.decode_reference_data",
                 side_effect=self.decode,
             ) as decode,
         ):
@@ -226,11 +231,11 @@ class GameVoiceReferenceSessionTest(unittest.TestCase):
             self.assertIs(decode.call_args.kwargs["runner"], runner)
             with (
                 patch(
-                    "vntts.game_voice_inventory.snapshot_bank",
+                    "vntts.games.reverse1999.voice_inventory.snapshot_bank",
                     side_effect=AssertionError("bank reread"),
                 ),
                 patch(
-                    "vntts.game_voice_inventory.analyze_reference_bytes",
+                    "vntts.games.reverse1999.voice_inventory.analyze_reference_bytes",
                     side_effect=AssertionError("WAV reanalyzed"),
                 ),
             ):
@@ -258,10 +263,11 @@ class GameVoiceReferenceSessionTest(unittest.TestCase):
         original = session.references[0].source_id
         with (
             patch(
-                "vntts.game_voice_inventory.snapshot_bank", return_value=self.snapshot
+                "vntts.games.reverse1999.voice_inventory.snapshot_bank",
+                return_value=self.snapshot,
             ),
             patch(
-                "vntts.game_voice_inventory.decode_reference_data",
+                "vntts.games.reverse1999.voice_inventory.decode_reference_data",
                 side_effect=self.decode,
             ),
         ):
@@ -291,10 +297,11 @@ class GameVoiceReferenceSessionTest(unittest.TestCase):
 
         with (
             patch(
-                "vntts.game_voice_inventory.snapshot_bank", return_value=self.snapshot
+                "vntts.games.reverse1999.voice_inventory.snapshot_bank",
+                return_value=self.snapshot,
             ),
             patch(
-                "vntts.game_voice_inventory.decode_reference_data",
+                "vntts.games.reverse1999.voice_inventory.decode_reference_data",
                 side_effect=short_decode,
             ),
         ):
@@ -325,7 +332,10 @@ class GameVoiceReferenceSessionTest(unittest.TestCase):
         session = self.session()
         source_id = session.references[0].source_id
         snapshot = BankSnapshot(self.bank, self.bank_digest, {11: b"exact media"}, {})
-        with patch("vntts.game_voice_inventory.snapshot_bank", return_value=snapshot):
+        with patch(
+            "vntts.games.reverse1999.voice_inventory.snapshot_bank",
+            return_value=snapshot,
+        ):
             with self.assertRaisesRegex(StoryVoiceCandidateError, "route changed"):
                 session.prepare(source_id, decoder=self.decoder)
         (self.output / "narrator-index.jsonl").write_text("changed", encoding="utf-8")
@@ -351,9 +361,12 @@ class GameVoiceReferenceSessionTest(unittest.TestCase):
             {wwise_event_id("voice_1"): (11,)},
         )
         with (
-            patch("vntts.game_voice_inventory.snapshot_bank", return_value=snapshot),
             patch(
-                "vntts.game_voice_inventory.decode_reference_data",
+                "vntts.games.reverse1999.voice_inventory.snapshot_bank",
+                return_value=snapshot,
+            ),
+            patch(
+                "vntts.games.reverse1999.voice_inventory.decode_reference_data",
                 side_effect=self.decode,
             ) as decode,
         ):
@@ -371,10 +384,11 @@ class GameVoiceReferenceSessionTest(unittest.TestCase):
 
         with (
             patch(
-                "vntts.game_voice_inventory.snapshot_bank", return_value=self.snapshot
+                "vntts.games.reverse1999.voice_inventory.snapshot_bank",
+                return_value=self.snapshot,
             ),
             patch(
-                "vntts.game_voice_inventory.decode_reference_data",
+                "vntts.games.reverse1999.voice_inventory.decode_reference_data",
                 side_effect=delayed_decode,
             ) as decode,
             ThreadPoolExecutor(max_workers=2) as pool,
@@ -406,7 +420,7 @@ class GameVoiceReferenceSessionTest(unittest.TestCase):
         session = self.session()
         self.bank.unlink()
         os.mkfifo(self.bank)
-        with patch("vntts.game_voice_inventory.snapshot_bank") as snapshot:
+        with patch("vntts.games.reverse1999.voice_inventory.snapshot_bank") as snapshot:
             with self.assertRaisesRegex(RuntimeError, "regular file"):
                 session.prepare(session.references[0].source_id, decoder=self.decoder)
             snapshot.assert_not_called()

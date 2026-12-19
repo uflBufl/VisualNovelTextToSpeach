@@ -31,7 +31,7 @@ from tests.qt_task_fixtures import (  # noqa: E402
 )
 from vntts.dashboard_ui import ControlDashboard  # noqa: E402
 from vntts.document_identity import sha256_file  # noqa: E402
-from vntts.game_content_importer import Reverse1999GameImporter  # noqa: E402
+from vntts.games.reverse1999.importer import Reverse1999GameImporter  # noqa: E402
 from vntts.pregeneration.jobs.pack import OfflinePreparationChanges  # noqa: E402
 from vntts.pregeneration.jobs.setup import (  # noqa: E402
     ContentDiscovery,

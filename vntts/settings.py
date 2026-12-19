@@ -148,10 +148,6 @@ def capture_target_identity(
     )
 
 
-def is_reverse1999_window(mode: str, title: str | None) -> bool:
-    return capture_target_identity(mode, title) == ("window", "reverse: 1999")
-
-
 def reconcile_capture_target(
     original: "AppSettings", candidate: "AppSettings"
 ) -> tuple["AppSettings", bool]:

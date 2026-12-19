@@ -37,8 +37,8 @@ from tests.story_fixtures import (  # noqa: E402
     write_story_episodes,
     write_story_index,
 )
-from vntts.game_content_importer import (  # noqa: E402
-    GameContentImportCancelled,
+from vntts.games import GameContentImportCancelled  # noqa: E402
+from vntts.games.reverse1999.importer import (  # noqa: E402
     ImporterAvailability,
     Reverse1999GameImporter,
 )

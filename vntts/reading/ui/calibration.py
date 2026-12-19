@@ -19,9 +19,9 @@ from vntts.calibration import (
 )
 from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
 from vntts.capture.window import WindowGeometry
+from vntts.games.reverse1999.layout import anecdote_calibration_enabled
 from vntts.ocr.regions import CaptureRegionNeedsCalibration
 from vntts.reading.areas import ReadingAreas
-from vntts.settings import is_reverse1999_window
 
 if TYPE_CHECKING:
     from vntts.app import TrayApplication
@@ -246,8 +246,9 @@ class ReadingCalibration(QObject):
             capture_region=dialogue,
             story_region=scene,
             discover_text_layouts=enabled,
-            anecdotes=detect_anecdotes
-            and is_reverse1999_window(edit.binding.mode, edit.binding.title),
+            anecdotes=anecdote_calibration_enabled(
+                edit.binding.mode, edit.binding.title, detect_anecdotes=detect_anecdotes
+            ),
             story_recognizer=partial(
                 self.tray.controller.preview_story_area,
                 minimum_confidence=minimum,

@@ -36,6 +36,7 @@ from vntts.capture.ui.picker import GameWindowPicker
 from vntts.configuration_apply import EDIT_READING_AREAS
 from vntts.data_folder_ui import DataFolderPanel
 from vntts.game_pack import game_pack_component_paths
+from vntts.games.reverse1999.layout import anecdote_calibration_enabled
 from vntts.hotkey_ui import HotkeyRecorder, hotkey_recording_errors
 from vntts.inline_notice import NoticeFrame
 from vntts.model_download_ui import ModelSetup
@@ -55,7 +56,6 @@ from vntts.settings import (
     audio_source_policy_labels,
     capture_target_identity,
     content_path_setting_names,
-    is_reverse1999_window,
     resolve_content_path,
     theme_modes,
 )
@@ -1078,8 +1078,9 @@ class SettingsDialog(QDialog):
         self.area_summary.update_areas(
             *self.capture_areas(),
             self.scene_enabled(),
-            anecdotes=self.detect_anecdotes.isChecked()
-            and is_reverse1999_window(*self.area_target()),
+            anecdotes=anecdote_calibration_enabled(
+                *self.area_target(), detect_anecdotes=self.detect_anecdotes.isChecked()
+            ),
         )
         self.speak_anecdote_hints.setEnabled(self.detect_anecdotes.isChecked())
         self.update_auto_advance_controls()

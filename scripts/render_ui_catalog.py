@@ -2547,7 +2547,7 @@ def _render_stories(
     from vntts.diagnostics import DiagnosticSnapshot
     from vntts.diagnostics_ui import DiagnosticsDialog
     from vntts.document_identity import sha256_file
-    from vntts.game_content_importer import ImporterAvailability
+    from vntts.games.reverse1999.importer import ImporterAvailability
     from vntts.history import DialogueHistory
     from vntts.history_ui import DialogueHistoryDialog
     from vntts.ocr.regions import DialogRegion

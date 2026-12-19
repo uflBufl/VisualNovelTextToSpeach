@@ -14,10 +14,7 @@ from tests.story_fixtures import write_synthetic_game_pack
 from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.current_voice import CurrentVoiceSnapshot
-from vntts.game_content_importer import (
-    GameContentImportCancelled,
-    GameContentImportError,
-)
+from vntts.games import GameContentImportCancelled, GameContentImportError
 from vntts.generated_audio import LiveTTSRoute, SourceAudioRoute
 from vntts.ocr.result import OCRResult
 from vntts.reading.content.discovery import (

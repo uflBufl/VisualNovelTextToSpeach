@@ -10,19 +10,6 @@ from pathlib import Path
 from typing import Literal, NotRequired, TypeAlias, TypedDict, cast
 
 from durable_file import atomic_write_json
-from r1999extractor.source_audio_matching import (
-    BOUNDED_SEMANTIC_EVIDENCE_METHOD,
-    SOURCE_AUDIO_COMPARISON,
-    _protected_word,
-    classify_source_audio_text,
-)
-from r1999extractor.source_audio_matching import (
-    normalize_semantic_text as _normalize_semantic_text,
-)
-from r1999extractor.source_audio_policy import (
-    apply_main_story_source_audio_policy,
-    has_full_main_story_source_audio,
-)
 from rapidfuzz.distance import Levenshtein
 from vntts_artifacts.story_index import (
     StoryIndexDocument,
@@ -36,6 +23,12 @@ from vntts.document_identity import (
     is_lowercase_sha256,
     sha256_file,
 )
+from vntts.games.reverse1999 import extractor_available
+from vntts.games.reverse1999.source_audio import (
+    SOURCE_AUDIO_SUPPORT_REQUIRED,
+    apply_main_story_source_audio_policy,
+    has_full_main_story_source_audio,
+)
 from vntts.json_types import decode_json, has_schema_version
 from vntts.json_types import is_json_object as _is_json_document
 from vntts.path_safety import read_regular_bytes
@@ -44,6 +37,9 @@ SEMANTIC_EVIDENCE_SCHEMA = "r1999.source-audio-semantic-evidence"
 SEMANTIC_EVIDENCE_VERSION = 1
 SEMANTIC_EVIDENCE_METHOD = "local-asr-exact-normalized-transcript"
 SEMANTIC_EVIDENCE_PREPROCESSING = "mono-pcm16-resample-poly-16000-v1"
+# These identifiers belong to the persisted evidence format.
+BOUNDED_SEMANTIC_EVIDENCE_METHOD = "local-asr-bounded-transcript-v1"
+SOURCE_AUDIO_COMPARISON = "english-contractions-bounded-word-errors-v1"
 SEMANTIC_EVIDENCE_METHODS = (
     SEMANTIC_EVIDENCE_METHOD,
     BOUNDED_SEMANTIC_EVIDENCE_METHOD,
@@ -90,8 +86,15 @@ class SourceAudioSemanticEvidenceError(RuntimeError):
     """Semantic source-audio evidence is missing, stale or malformed."""
 
 
+def _require_semantic_verifier() -> None:
+    if not extractor_available():
+        raise SourceAudioSemanticEvidenceError(SOURCE_AUDIO_SUPPORT_REQUIRED)
+
+
 def _interior_asr_match(expected: str, observed: str) -> bool:
     """Allow one local spelling or word-boundary error inside a long utterance."""
+    from r1999extractor.source_audio_matching import _protected_word
+
     words = expected.split()
     heard = observed.split()
     if len(heard) < 9 or len(words) - len(heard) not in (0, 1):
@@ -165,7 +168,15 @@ def _semantic_document_sha256(document: object) -> str:
 
 
 def normalize_semantic_text(text: object) -> str:
-    return cast(str, _normalize_semantic_text(text))
+    try:
+        from r1999extractor.source_audio_matching import (
+            normalize_semantic_text as normalize,
+        )
+    except ModuleNotFoundError:
+        _require_semantic_verifier()
+        raise
+
+    return cast(str, normalize(text))
 
 
 def semantic_text_sha256(text: object) -> str:
@@ -353,6 +364,7 @@ def reset_stale_source_audio_semantics(
 def validate_source_audio_semantic_evidence(
     document: object,
 ) -> SourceAudioSemanticEvidence:
+    _require_semantic_verifier()
     if (
         not _is_json_document(document)
         or document.get("schema") != SEMANTIC_EVIDENCE_SCHEMA
@@ -451,6 +463,8 @@ def _validate_semantic_evidence_entry(
         "full" if observed_sha256 == normalized_text_sha256 else "partial"
     )
     if method == BOUNDED_SEMANTIC_EVIDENCE_METHOD:
+        from r1999extractor.source_audio_matching import classify_source_audio_text
+
         expected_text = entry.get("normalized_expected_text")
         if (
             not isinstance(expected_text, str)
