@@ -4,13 +4,13 @@ from PySide6.QtCore import QObject, QSignalBlocker, Signal
 from PySide6.QtWidgets import QLineEdit
 
 from vntts.model_download_ui import ModelSetup
-from vntts.model_picker_ui import InstalledModelPicker
 from vntts.pregeneration.jobs.voices import resolve_pregeneration_settings
 from vntts.release_backends import speech_model_profile, speech_model_selection
 from vntts.settings import AppSettings, AppSettingsChanges
 from vntts.speech.backends.coqui.models import DEFAULT_XTTS
 from vntts.speech.backends.moss.profiles import default_moss_tts_model
 from vntts.speech.ui.catalog import ModelCatalogPanel
+from vntts.speech.ui.model_picker import InstalledModelPicker
 
 
 class _ModelChoice:

@@ -23,7 +23,6 @@ from vntts.action_icons import set_action_icon
 from vntts.game_source_menu import GameSourceMenu
 from vntts.inline_notice import InlineNotice
 from vntts.model_download_ui import ModelSetup
-from vntts.model_picker_ui import InstalledModelPicker, ModelPickerRow
 from vntts.pregeneration.jobs.setup import GameContent, StorySelection
 from vntts.pregeneration.ui.selection import (
     LibrarySearch,
@@ -34,6 +33,7 @@ from vntts.pregeneration.ui.selection import (
     story_count_label,
     story_title,
 )
+from vntts.speech.ui.model_picker import InstalledModelPicker, ModelPickerRow
 from vntts.speech.ui.pocket_setup import PocketSetupControl
 from vntts.theme import set_style_flag
 

@@ -77,7 +77,6 @@ from vntts.hotkey_ui import HotkeyRecorder, hotkey_recording_errors
 from vntts.inline_notice import InlineNotice
 from vntts.macos_ui import MacOSPermissionsDialog
 from vntts.model_download_ui import POCKET_BACKEND, ModelSetup
-from vntts.model_picker_ui import InstalledModelPicker, ModelPickerRow
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.ui.language import OcrLanguagePicker
 from vntts.onboarding import (
@@ -107,6 +106,7 @@ from vntts.settings import (
 from vntts.speech.backends.moss.profiles import default_moss_tts_model
 from vntts.speech.presentation import speech_configuration_rows
 from vntts.speech.ui.catalog import ReadingModelDialog
+from vntts.speech.ui.model_picker import InstalledModelPicker, ModelPickerRow
 from vntts.theme import (
     add_section_heading,
     heading_label,
