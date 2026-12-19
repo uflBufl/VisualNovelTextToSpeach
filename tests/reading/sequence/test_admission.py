@@ -186,11 +186,9 @@ class PreparedSequenceAdmissionTest(unittest.TestCase):
                     status_handler=lambda *_args: None,
                 )
                 self.addCleanup(recovered.shutdown)
-                self.assertIsNotNone(recovered.story_cursor)
-                self.assertEqual(recovered.live_sequence_plan.path, self.output)
-                self.assertEqual(
-                    recovered.live_sequence_plan.story_index_path, self.story
-                )
+                self.assertIsNotNone(recovered.navigation.cursor)
+                self.assertEqual(recovered.navigation.plan.path, self.output)
+                self.assertEqual(recovered.navigation.plan.story_index_path, self.story)
 
     def test_foreign_decoder_failures_reject_cache_and_publish_valid_replacement(self):
         from vntts.reading.sequence.cursor import (

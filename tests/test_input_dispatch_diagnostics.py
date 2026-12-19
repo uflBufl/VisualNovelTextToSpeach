@@ -195,7 +195,7 @@ class InputDispatchDiagnosticsTest(unittest.TestCase):
                             else "off",
                         )
                         reader.set_auto_advance(
-                            controller._live_auto_advance_callback()
+                            controller.navigation.advance.callback()
                         )
                     reader._run_auto_advance(
                         reader.active_generation, input_origin="user-diagnostic"
@@ -210,8 +210,8 @@ class InputDispatchDiagnosticsTest(unittest.TestCase):
             auto_advance_enabled=True, capture_mode="window"
         )
         chunk = fixture.accept(controller, lines[0])
-        lease = controller._begin_sequence_playback(chunk)
-        controller._finish_sequence_playback(
+        lease = controller.navigation.playback.begin(chunk)
+        controller.navigation.playback.finish(
             lease, PlaybackOutcome(PlaybackStatus.COMPLETED, 1.0, audio_source="live")
         )
         controller._is_game_focused = lambda: True
@@ -230,7 +230,7 @@ class InputDispatchDiagnosticsTest(unittest.TestCase):
             return SimpleNamespace(advance=advance)
 
         with patch("vntts.controller.DialogueAdvancer", side_effect=construct):
-            outcome = controller._sequence_auto_advance_dialog()
+            outcome = controller.navigation.advance.dispatch()
         self.assertTrue(outcome)
         matching = [
             e

@@ -84,7 +84,7 @@ from vntts.capture.window import (  # noqa: E402
     WindowNotFoundError,
 )
 from vntts.cli import CLIReportResult  # noqa: E402
-from vntts.controller import AppController, LiveSequenceStatus  # noqa: E402
+from vntts.controller import AppController  # noqa: E402
 from vntts.controller_components import (  # noqa: E402
     READING_STOPPED_STATUS,
     LiveSessionComponent,
@@ -129,7 +129,10 @@ from vntts.pregeneration.ui.failures import PreparationFailuresPanel  # noqa: E4
 from vntts.profiles import GameProfileStore  # noqa: E402
 from vntts.reading.areas import ReadingAreas  # noqa: E402
 from vntts.reading.live import LiveDialogReader, ScreenObservation  # noqa: E402
-from vntts.reading.sequence.status import SequenceUnavailableReason  # noqa: E402
+from vntts.reading.sequence.status import (
+    LiveSequenceStatus,  # noqa: E402
+    SequenceUnavailableReason,  # noqa: E402
+)
 from vntts.reading.status import RuntimeControlState  # noqa: E402
 from vntts.reading.tracking import SpeechChunk  # noqa: E402
 from vntts.reading.ui.preparation import reading_pack_identity  # noqa: E402
@@ -2919,7 +2922,7 @@ class TrayApplicationTest(unittest.TestCase):
                     tray.preparation_reading.bind()
                     backend = controller.speech_backend
                     wait_callback = backend.progress_wait_request
-                    controller.story_cursor_lock = Lock()
+                    controller.navigation.lock = Lock()
                     controller.set_auto_advance_enabled.side_effect = (
                         LiveSessionComponent(controller).set_auto_advance_enabled
                     )
@@ -2945,7 +2948,7 @@ class TrayApplicationTest(unittest.TestCase):
                     controller.toggle_live.assert_not_called()
                     controller.live_reader.start.assert_not_called()
                     controller.live_reader.stop.assert_not_called()
-                    controller._load_live_sequence_plan.assert_not_called()
+                    controller.navigation.load_plan.assert_not_called()
                     self.assertTrue(tray.reading_controls.state().ready)
                     self.assertFalse(tray.lifecycle.busy)
                     self.assertIs(controller.speech_backend, backend)
@@ -3826,7 +3829,7 @@ class TrayApplicationTest(unittest.TestCase):
             ("Chapter 1, sequence 1 - Ada: First [event-1]", "event-1"),
             ("Chapter 1, sequence 2 - Bea: Second [event-2]", "event-2"),
         )
-        controller.story_cursor.current_event_id = "event-2"
+        controller.navigation.cursor.current_event_id = "event-2"
         controller.get_live_sequence_status.return_value = LiveSequenceStatus(
             "audio-manual", "locked", event_id="event-2"
         )
@@ -14653,7 +14656,7 @@ class TrayApplicationTest(unittest.TestCase):
 
         sequence_status = controller.get_live_sequence_status()
         with (
-            patch.object(controller, "story_cursor", Mock()),
+            patch.object(controller.navigation, "cursor", Mock()),
             patch.object(
                 controller, "get_live_sequence_status", return_value=sequence_status
             ),

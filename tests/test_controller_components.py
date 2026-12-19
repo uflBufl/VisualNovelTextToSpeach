@@ -103,13 +103,13 @@ class ControllerComponentsTest(unittest.TestCase):
         controller = AppController(AppSettings())
         controller.live_reader = Mock()
         controller.live_reader.start.return_value = True
-        controller.story_cursor = Mock()
+        controller.navigation.cursor = Mock()
         controller.speech_backend = Mock()
-        with patch.object(controller, "_publish_live_sequence_status"):
+        with patch.object(controller.navigation, "publish_status"):
             self.assertTrue(controller.resume_paused_live())
 
         controller.live_reader.start.assert_called_once_with(paused=True)
-        controller.story_cursor.reset.assert_not_called()
+        controller.navigation.cursor.reset.assert_not_called()
         controller.speech_backend.set_live_mode_active.assert_called_once_with(True)
 
     def test_restoring_paused_ocr_reading_keeps_the_visible_dialogue_mode(self):
@@ -693,7 +693,7 @@ class ControllerComponentsTest(unittest.TestCase):
         self.assertEqual(backend.prepare_playback.call_count, 2)
 
     def test_emergency_stop_cancels_pending_one_time_read(self):
-        controller = Mock(story_cursor_lock=RLock())
+        controller = Mock()
         controller.schedule_dialog_read.cancel.return_value = True
         controller.live_reader.emergency_stop.return_value = False
 
@@ -732,7 +732,7 @@ class ControllerComponentsTest(unittest.TestCase):
         controller.schedule_dialog_read.cancel.assert_called_once_with()
 
     def test_auto_advance_toggle_does_not_report_routine_status(self):
-        controller = Mock(story_cursor_lock=RLock())
+        controller = Mock()
         controller.settings = AppSettings(
             capture_mode="window", live_sequence_mode="off"
         )
@@ -753,7 +753,7 @@ class ControllerComponentsTest(unittest.TestCase):
             ("window", "audio-manual", "never sends advance keys"),
         ):
             with self.subTest(capture_mode=capture_mode, sequence_mode=sequence_mode):
-                controller = Mock(story_cursor_lock=RLock())
+                controller = Mock()
                 controller.settings = AppSettings(
                     capture_mode=capture_mode,
                     live_sequence_mode=sequence_mode,
@@ -767,7 +767,7 @@ class ControllerComponentsTest(unittest.TestCase):
 
                 self.assertFalse(controller.settings.auto_advance_enabled)
                 controller.live_reader.set_auto_advance.assert_called_once_with(
-                    controller._live_auto_advance_callback.return_value
+                    controller.navigation.advance.callback.return_value
                 )
                 self.assertIn(
                     expected_reason,

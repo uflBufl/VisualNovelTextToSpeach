@@ -382,7 +382,7 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
 
     def test_reader_evidence_is_read_without_holding_controller_matching_lock(self):
         lock = Lock()
-        self.controller.story_cursor_lock = lock
+        self.controller.navigation.lock = lock
         reader = Mock(
             spec=LiveDialogReader,
             stop_event=Event(),

@@ -261,7 +261,7 @@ class ReadingCatalogTests(unittest.TestCase):
                 )
                 admitted = resolution.ocr_result
                 line = resolution.line
-                chunk = controller._accept_live_chunk(
+                chunk = controller.navigation.playback.accept_chunk(
                     SpeechChunk(
                         ordinal,
                         admitted.character,

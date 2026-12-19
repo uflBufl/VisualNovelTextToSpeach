@@ -99,7 +99,7 @@ class ReadingAudioDiagnostics:
         except Exception as error:
             app.error_handler(error)
         self._record_pipeline_route(chunk, trace)
-        app._publish_live_sequence_status()
+        app.navigation.publish_status()
         return source
 
     def describe_source(self, prepared: object) -> str:

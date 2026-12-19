@@ -2,8 +2,8 @@
 
 from tests.qt_task_fixtures import ManualThreadPool
 from tests.reading.ui.test_preparation_lifecycle import ReadingTrayTestCase
-from vntts.controller import LiveSequenceStatus
 from vntts.pregeneration.state import PreparationStage
+from vntts.reading.sequence.status import LiveSequenceStatus
 
 
 class ReadingControlsTest(ReadingTrayTestCase):

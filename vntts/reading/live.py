@@ -4,11 +4,12 @@ from collections.abc import Callable, Iterable
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from contextlib import ExitStack
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from functools import partial
 from threading import TIMEOUT_MAX, Condition, Event, Lock, RLock, Timer
 from time import monotonic
-from typing import ParamSpec, Protocol, TypeAlias, TypeVar, cast
+from typing import ParamSpec, Protocol, TypeAlias, TypeVar
 from uuid import uuid4
 
 from vntts.audio.control import (
@@ -255,6 +256,66 @@ class _AdvanceRetry:
         if previous_sequence is None or sequence is None:
             return sequence is previous_sequence
         return bool(sequence > previous_sequence)
+
+
+@dataclass(frozen=True)
+class _AdvanceRequest:
+    """Evidence accepted before leaving the reader lock for an input callback."""
+
+    reader: "LiveDialogReader"
+    generation: int
+    run_id: str
+    queue_epoch: int
+    serial: int
+    frame_version: int
+    route_epoch: int
+    owner: str | None
+    retry: _AdvanceRetry | None
+
+    def owns_dialogue_locked(self) -> bool:
+        reader = self.reader
+        return (
+            reader.run_id == self.run_id
+            and reader.active_generation == self.generation
+            and reader.queue_epoch == self.queue_epoch
+            and not reader.stop_event.is_set()
+            and not reader.is_shutting_down
+            and not reader.emergency_stopped
+            and reader.auto_advance is not None
+        )
+
+    def current_locked(self) -> bool:
+        return (
+            self.owns_dialogue_locked()
+            and self.serial == self.reader._auto_advance_timer_serial
+        )
+
+    def can_send_locked(self) -> bool:
+        reader = self.reader
+        return (
+            self.current_locked()
+            and reader.frame_route_epoch == self.route_epoch
+            and reader.frame_version == self.frame_version
+            and reader._can_dispatch_locked(self.generation, self.retry)
+        )
+
+
+# Input callbacks can enter navigation, which takes the cursor lock before the
+# reader lock. Carry the original request across that unlocked handoff.
+_advance_request: ContextVar[_AdvanceRequest | None] = ContextVar(
+    "advance_request", default=None
+)
+
+
+def advance_request_current_locked(
+    reader: "LiveDialogReader | None", event_id: str | None = None
+) -> bool:
+    request = _advance_request.get()
+    return request is None or (
+        request.reader is reader
+        and (event_id is None or request.owner is None or request.owner == event_id)
+        and request.can_send_locked()
+    )
 
 
 @dataclass(frozen=True)
@@ -3755,6 +3816,17 @@ class LiveDialogReader:
                         and not self.observation_uncertain
                     )
                 )
+                request = _AdvanceRequest(
+                    self,
+                    generation,
+                    run_id,
+                    self.queue_epoch,
+                    self._auto_advance_timer_serial,
+                    frame_version,
+                    route_epoch,
+                    owner,
+                    retry,
+                )
                 report_visual_wait = (
                     not visual_ready
                     and self.auto_advance_visual_wait_generation != generation
@@ -3774,7 +3846,7 @@ class LiveDialogReader:
         if retry is not None and not visual_ready:
             return
         if not focused:
-            self._handle_auto_advance_refusal(generation, "focus-wait")
+            self._handle_auto_advance_refusal(request, "focus-wait")
             return
         if not visual_ready:
             with self.state_lock:
@@ -3801,54 +3873,50 @@ class LiveDialogReader:
             self._maybe_auto_advance()
             return
         self._send_auto_advance(
-            generation,
+            request,
             same_routed,
             same_fingerprint,
             frame_equivalence_ms,
             dialog=dialog,
-            owner=owner,
-            retry=retry,
         )
-
-    def _claim_layout_advance(
-        self, generation: int, retry: _AdvanceRetry | None = None
-    ) -> Callable[[], None] | None:
-        with self.state_lock:
-            if not self._can_dispatch_locked(generation, retry):
-                return None
-            if self.reading_session is None:
-                return lambda: None
-            return self.reading_session.claim_advance(
-                self.reading_session.tracker,
-                fresh=self._fresh_layout_confirmation_locked(),
-                retry=retry is not None,
-            )
 
     def _send_auto_advance(
         self,
-        generation: int,
+        request: _AdvanceRequest,
         same_routed: bool,
         same_fingerprint: bool,
         frame_equivalence_ms: float,
         *,
         dialog: RecognizedDialog | None = None,
-        owner: str | None = None,
-        retry: _AdvanceRetry | None = None,
     ) -> None:
-        release_advance = self._claim_layout_advance(generation, retry)
-        if release_advance is None:
-            return
-        callback = (
-            retry.callback if retry else cast(Callable[[], object], self.auto_advance)
-        )
+        generation, retry = request.generation, request.retry
+        with self.state_lock:
+            if not request.can_send_locked():
+                return
+            release_advance = (
+                self.reading_session.claim_advance(
+                    self.reading_session.tracker,
+                    fresh=self._fresh_layout_confirmation_locked(),
+                    retry=retry is not None,
+                )
+                if self.reading_session is not None
+                else lambda: None
+            )
+            if release_advance is None:
+                return
+            callback = retry.callback if retry else self.auto_advance
+            assert callback is not None
+        token = _advance_request.set(request)
         try:
             response = callback()
         except Exception as error:
             # A failed OS call may already have sent input; never repeat it.
             if retry is None:
-                self._handle_auto_advance_refusal(generation, "callback-blocked")
+                self._handle_auto_advance_refusal(request, "callback-blocked")
             self.report_error(error)
             return
+        finally:
+            _advance_request.reset(token)
         if isinstance(response, AutoAdvanceAttempt):
             advanced: object = response.dispatched
             refusal_reason = response.reason
@@ -3860,6 +3928,10 @@ class LiveDialogReader:
             dispatch_id = None
             retry_callback = callback
         if advanced is False:
+            with self.state_lock:
+                if not request.current_locked():
+                    release_advance()
+                    return
             if retry is not None:
                 # The original press still awaits confirmation and owns its lease.
                 self._report_auto_advance_gate(
@@ -3873,6 +3945,9 @@ class LiveDialogReader:
                 # The native guard stopped before mouse-down. Re-enter normal
                 # capture and OCR once, never replay the old coordinates.
                 with self.state_lock:
+                    if not request.current_locked():
+                        release_advance()
+                        return
                     recheck = (
                         self.require_visible_auto_advance
                         and self._advance_input_origin == "automatic"
@@ -3889,126 +3964,131 @@ class LiveDialogReader:
                     self._maybe_auto_advance()
                     return
             self._handle_auto_advance_refusal(
-                generation, refusal_reason, release_advance=release_advance
+                request,
+                refusal_reason,
+                release_advance=release_advance,
             )
             return
-        dispatched = None
         with self.state_lock:
-            if generation == self.active_generation:
-                self.auto_advance_focus_wait_generation = None
-                self.auto_advance_visual_wait_generation = None
-                attempt = 2 if retry is not None else 1
-                if self.auto_advance_timer is not None:
-                    self.auto_advance_timer.cancel()
-                self.auto_advance_attempts = attempt
-                self.last_auto_advance_dispatched_generation = generation
-                self._last_input_dispatch = (
-                    (generation, dispatch_id) if dispatch_id is not None else None
-                )
-                self._advance_requested_generation = None
-                self._advance_requested_at = None
-                self._advance_requested_frame = None
-                self._reset_pending_transition(self.last_observation)
-                self._advance_retry = None
-                if (
-                    attempt == 1
-                    and dialog is not None
-                    and self._advance_input_origin == "automatic"
-                    and not observation_for(self.latest_frame).uses_click
-                    and retry_callback is not None
-                ):
-                    self._advance_retry = _AdvanceRetry(
-                        retry_callback,
-                        dialog,
-                        owner,
-                        _AdvanceRetry.context(self.latest_frame),
-                    )
-                self.pending_auto_advance_generation = generation
-                self._requires_cursor_confirmation = (
-                    isinstance(response, AutoAdvanceAttempt)
-                    and response.requires_cursor_confirmation
-                )
-                self.pipeline_metrics = replace(
-                    self.pipeline_metrics,
-                    last_auto_advance_dispatched_at=monotonic(),
-                )
-                self._auto_advance_timer_serial += 1
-                timer = Timer(
-                    self.auto_advance_confirmation_timeout_seconds,
-                    self._auto_advance_confirmation_expired,
-                    args=(
-                        generation,
-                        attempt,
-                        False,
-                        self._auto_advance_timer_serial,
-                    ),
-                )
-                timer.daemon = True
-                self.auto_advance_timer = timer
-                dispatched = attempt, timer
-        if dispatched is not None:
-            attempt, timer = dispatched
-            self._report_pipeline_event(
-                "key-dispatch",
-                generation,
-                monotonic(),
-                attempt=attempt,
-                routed_frame_equivalent=bool(same_routed and not same_fingerprint),
-                frame_equivalence_ms=frame_equivalence_ms,
+            if not request.owns_dialogue_locked():
+                return
+            # A sent key cannot be unsent. If Pause has already been released,
+            # a newly scheduled timer still must not press the same key again.
+            self.last_auto_advance_dispatched_generation = generation
+            if not request.current_locked() and not self.paused:
+                return
+            self.auto_advance_focus_wait_generation = None
+            self.auto_advance_visual_wait_generation = None
+            attempt = 2 if retry is not None else 1
+            if self.auto_advance_timer is not None:
+                self.auto_advance_timer.cancel()
+            self.auto_advance_attempts = attempt
+            self._last_input_dispatch = (
+                (generation, dispatch_id) if dispatch_id is not None else None
             )
-            self._report_auto_advance_state("dispatched", generation, attempt)
-            timer.start()
+            self._advance_requested_generation = None
+            self._advance_requested_at = None
+            self._advance_requested_frame = None
+            self._reset_pending_transition(self.last_observation)
+            self._advance_retry = None
+            if (
+                not self.paused
+                and attempt == 1
+                and dialog is not None
+                and self._advance_input_origin == "automatic"
+                and not observation_for(self.latest_frame).uses_click
+                and retry_callback is not None
+            ):
+                self._advance_retry = _AdvanceRetry(
+                    retry_callback,
+                    dialog,
+                    request.owner,
+                    _AdvanceRetry.context(self.latest_frame),
+                )
+            self.pending_auto_advance_generation = generation
+            self._requires_cursor_confirmation = (
+                isinstance(response, AutoAdvanceAttempt)
+                and response.requires_cursor_confirmation
+            )
+            self.pipeline_metrics = replace(
+                self.pipeline_metrics,
+                last_auto_advance_dispatched_at=monotonic(),
+            )
+            if self.paused:
+                # Resume monitors the existing press without retrying it.
+                return
+            self._auto_advance_timer_serial += 1
+            timer = Timer(
+                self.auto_advance_confirmation_timeout_seconds,
+                self._auto_advance_confirmation_expired,
+                args=(
+                    generation,
+                    attempt,
+                    False,
+                    self._auto_advance_timer_serial,
+                ),
+            )
+            timer.daemon = True
+            self.auto_advance_timer = timer
+        self._report_pipeline_event(
+            "key-dispatch",
+            generation,
+            monotonic(),
+            attempt=attempt,
+            routed_frame_equivalent=bool(same_routed and not same_fingerprint),
+            frame_equivalence_ms=frame_equivalence_ms,
+        )
+        self._report_auto_advance_state("dispatched", generation, attempt)
+        timer.start()
 
     def _handle_auto_advance_refusal(
         self,
-        generation: int,
+        request: _AdvanceRequest,
         refusal_reason: str | None,
         *,
         release_advance: Callable[[], None] = lambda: None,
     ) -> None:
-        if refusal_reason == "reading-control-barrier":
-            with self.state_lock:
+        generation = request.generation
+        if refusal_reason is None and not self._is_focused():
+            refusal_reason = "focus-wait"
+        with self.state_lock:
+            if not request.current_locked():
                 release_advance()
-            self._report_auto_advance_gate(generation, "reading-control-barrier")
-            # Resume rearms Pause; Clear and Stop retain their own barriers.
-            return
-        if refusal_reason == "focus-wait" or (
-            refusal_reason is None and not self._is_focused()
-        ):
-            with self.state_lock:
+                return
+            if refusal_reason == "reading-control-barrier":
                 release_advance()
-                report_focus_wait = (
-                    self.auto_advance_focus_wait_generation != generation
-                )
+            elif refusal_reason == "focus-wait":
+                release_advance()
+                report_wait = self.auto_advance_focus_wait_generation != generation
                 self.auto_advance_focus_wait_generation = generation
+            elif refusal_reason == "visual-wait":
+                release_advance()
+                report_wait = self.auto_advance_visual_wait_generation != generation
+                self.auto_advance_visual_wait_generation = generation
+            else:
+                self.failed_auto_advance_generation = generation
+                self._cancel_auto_advance_locked()
+
+        if refusal_reason == "reading-control-barrier":
+            self._report_auto_advance_gate(generation, refusal_reason)
+            return
+        if refusal_reason == "focus-wait":
             self._report_auto_advance_gate(
                 generation, "game-focus-lost-before-dispatch", focused=False
             )
-            if report_focus_wait:
-                self._report_auto_advance_state("focus-wait", generation, 0)
-            self._maybe_auto_advance()
         elif refusal_reason == "visual-wait":
-            with self.state_lock:
-                release_advance()
-                report_visual_wait = (
-                    self.auto_advance_visual_wait_generation != generation
-                )
-                self.auto_advance_visual_wait_generation = generation
             self._report_auto_advance_gate(
                 generation, "canonical-full-text-not-confirmed"
             )
-            if report_visual_wait:
-                self._report_auto_advance_state("visual-wait", generation, 0)
-            self._maybe_auto_advance()
         else:
             self._report_auto_advance_gate(
                 generation, refusal_reason or "callback-blocked"
             )
-            with self.state_lock:
-                if generation == self.active_generation:
-                    self.failed_auto_advance_generation = generation
-                    self._cancel_auto_advance_locked()
             self._report_auto_advance_state("blocked", generation, 0)
+            return
+        if report_wait:
+            self._report_auto_advance_state(refusal_reason, generation, 0)
+        self._maybe_auto_advance()
 
     def _awaiting_confirmation_locked(self, generation: int) -> bool:
         return self.pending_auto_advance_generation == generation and (

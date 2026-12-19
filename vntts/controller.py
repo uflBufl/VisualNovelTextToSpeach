@@ -1,16 +1,15 @@
 """Application controller and live-reading orchestration."""
 
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, ExitStack, nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from functools import partial
-from hashlib import sha256
 from pathlib import Path
 from threading import Event, Lock, RLock
 from time import monotonic
-from typing import Literal, Protocol, TypeGuard, runtime_checkable
+from typing import Literal, Protocol, TypeGuard
 from uuid import uuid4
 
 from PIL import Image
@@ -39,12 +38,8 @@ from vntts.capture.window import (
     WindowInfo,
 )
 from vntts.chapter_voice_preload import (
-    ChapterDialogue,
     ChapterVoicePreloader,
-    StoryMatchingCancelled,
-    StoryObservationMatch,
 )
-from vntts.chapter_voice_preload import _normalize as _normalize_story_text
 from vntts.controller_components import (
     DiagnosticsComponent,
     LiveSessionComponent,
@@ -131,7 +126,6 @@ from vntts.reading.audio_routing import (
     PreparedLiveChunkRoutes,
     ReadingAudioRouting,
     SpeakerAnnouncementRoute,
-    live_materializer,
 )
 from vntts.reading.auto_advance import DialogueAdvancer
 from vntts.reading.auto_advance_policy import (
@@ -154,19 +148,15 @@ from vntts.reading.live import (
     ScreenObservation,
     SilentDialogRoute,
 )
-from vntts.reading.recognition import StoryObservationLease, StoryRecognition
+from vntts.reading.recognition import StoryRecognition
+from vntts.reading.sequence.contracts import SequencePlan
 from vntts.reading.sequence.cursor import (
-    LiveSequenceEvent,
-    StoryCursor,
-    StoryCursorError,
-    StoryCursorSnapshot,
-    StoryCursorState,
     load_live_sequence_plan,
 )
+from vntts.reading.sequence.navigation import ReadingNavigation
 from vntts.reading.sequence.status import (
+    LiveSequenceStatus,
     SequenceUnavailableReason,
-    load_sequence_unavailable_reason,
-    sequence_unavailable_notice,
 )
 from vntts.reading.snapshot import read_live_snapshot as read_live_snapshot
 from vntts.reading.speaker_corpus import LiveSpeakerCorpus
@@ -182,13 +172,7 @@ from vntts.reading.status import (
     FOCUS_RESTORED_PAUSED,
     OUTPUT_CHANGED,
 )
-from vntts.reading.story_matching import resolve_complete_exact_line
 from vntts.reading.tracking import SpeechChunk
-from vntts.reading.transition import (
-    ReadingTransition,
-    TransitionKind,
-    decide_transition,
-)
 from vntts.runtime_config import (
     LiveConfiguration,
     LiveTrackerOptions,
@@ -199,7 +183,6 @@ from vntts.runtime_config import (
 from vntts.settings import (
     AppSettings,
     capture_target_identity,
-    is_live_sequence_audio_mode,
 )
 from vntts.speaker_announcements import announcement_cue, announcement_label
 from vntts.speech.backends.coqui.engine import TTSEngine
@@ -292,102 +275,10 @@ class _SpeechBackpressure(Protocol):
     def reset(self) -> int: ...
 
 
-class _LiveSequenceChapter(Protocol):
-    chapter: str
-    entry_event_ids: Sequence[str]
-    event_ids: Sequence[str]
-
-
-class _LiveSequencePlanContract(Protocol):
-    events: Mapping[str, LiveSequenceEvent]
-    chapters: Sequence[_LiveSequenceChapter]
-
-    def event_for_line(self, line_id: str) -> LiveSequenceEvent | None: ...
-
-
-@runtime_checkable
-class _StoryCursor(Protocol):
-    plan: _LiveSequencePlanContract
-    current_event_id: str | None
-    occurrence_id: int
-    reason: str | None
-    state: StoryCursorState
-    current_event: LiveSequenceEvent | None
-    can_auto_advance: bool
-    can_confirm_visual_transition: bool
-
-    def snapshot(self) -> StoryCursorSnapshot: ...
-    def reset(self, reason: str) -> None: ...
-    def desynchronize(self, reason: str) -> None: ...
-    def bounded_visible_successors(
-        self, *, maximum_visible_depth: int = 3, maximum_nodes: int = 24
-    ) -> tuple[LiveSequenceEvent, ...]: ...
-    def deterministic_visual_successor(self) -> LiveSequenceEvent | None: ...
-    def deterministic_upcoming_visible_event(self) -> LiveSequenceEvent | None: ...
-    def deterministic_manual_successor(self) -> LiveSequenceEvent | None: ...
-    def anchor_event(
-        self, event_id: str, reason: str | None = None
-    ) -> StoryCursorSnapshot: ...
-    def begin_playback(self) -> StoryCursorSnapshot: ...
-    def finish_playback(
-        self, *, successful: bool = True, failure_reason: str = "playback-failed"
-    ) -> StoryCursorSnapshot: ...
-    def dispatch_advance(self) -> StoryCursorSnapshot: ...
-    def observe_line(self, line_id: str) -> StoryCursorSnapshot: ...
-    def observe_bounded_line(
-        self, line_id: str, allowed_event_ids: Sequence[str]
-    ) -> StoryCursorSnapshot: ...
-
-
 def _is_typed_playback_backend(value: object) -> TypeGuard[TypedPlaybackBackend]:
     return callable(getattr(value, "prepare_playback", None)) and callable(
         getattr(value, "play_prepared", None)
     )
-
-
-def _is_story_cursor(value: object) -> TypeGuard[_StoryCursor]:
-    return isinstance(value, _StoryCursor)
-
-
-def _silent_sequence_successor(
-    cursor: _StoryCursor, text: str, *, shadow: bool
-) -> LiveSequenceEvent | None:
-    if not is_symbol_only_text(text):
-        return None
-    # Shadow tracking also follows an unambiguous path without playing audio.
-    current = cursor.current_event
-    if (
-        shadow
-        and cursor.state != StoryCursorState.PLAYING
-        and current is not None
-        and current.control in {"automatic", "passive"}
-    ):
-        event = cursor.deterministic_upcoming_visible_event()
-    else:
-        event = cursor.deterministic_visual_successor()
-    return event if event is not None and event.kind == "silent" else None
-
-
-@dataclass(frozen=True)
-class LiveSequenceStatus:
-    mode: str
-    state: str
-    chapter: str | None = None
-    sequence: int | None = None
-    event_id: str | None = None
-    line_id: str | None = None
-    speaker: str | None = None
-    text: str | None = None
-    reason: str | None = None
-    next_event_count: int = 0
-    recovery_required: bool = False
-    guidance: str = ""
-    expected_audio_route: str = "-"
-    actual_audio_route: str = "-"
-    ocr_activity: str = "-"
-    expected_candidate_count: int = 0
-    story_title: str | None = None
-    indexed_current_event_id: str | None = None
 
 
 type _DeliverDialog = Callable[[str, str, CapturedDialogFrame | None], object]
@@ -558,15 +449,7 @@ def create_dialog_read_scheduler(
     return _ScheduledDialogRead(submit, deliver, live_reader, shutdown_requested)
 
 
-@dataclass(frozen=True)
-class SequenceEventLease:
-    event_id: str
-    occurrence_id: int
-
-
 class AppController:
-    last_sequence_prefix_gate: tuple[object, ...] | None
-
     settings: AppSettings
     capture_target: _CaptureTarget | None
     capture_executor: _Executor | None
@@ -575,14 +458,6 @@ class AppController:
     playback_executor: _Executor | None
     chapter_voice_preloader: ChapterVoicePreloader
     live_reader: LiveDialogReader | None
-    live_sequence_plan: _LiveSequencePlanContract | None
-    story_cursor: _StoryCursor | None
-    story_cursor_lock: RLock
-    indexed_current_recovery: (
-        tuple[ChapterDialogue, str, object, int, object | None] | None
-    )
-    explicit_sequence_anchor_pending: bool
-    sequence_prefix_dispatch_lease: SequenceEventLease | None
     speech_backend: SpeechBackend | GeneratedAudioFallbackBackend | None
     tts: VoiceEngine | _VoiceRouter | None
     voice_router: _VoiceRouter | None
@@ -642,7 +517,7 @@ class AppController:
         route_trace_handler: Callable[[AudioRouteTrace], object] | None = None,
         pipeline_event_handler: Callable[..., object] | None = None,
         live_sequence_plan_factory: Callable[
-            [str, str], _LiveSequencePlanContract
+            [str, str], SequencePlan
         ] = load_live_sequence_plan,
         voice_library: VoiceLibrary | None = None,
         profile_store: GameProfileStore | None = None,
@@ -712,12 +587,6 @@ class AppController:
         self.live_reader_session_id: str | None = None
         self.pipeline_event_handler = self._record_pipeline_event
         self.live_sequence_plan_factory = live_sequence_plan_factory
-        self.sequence_unavailable_reason: SequenceUnavailableReason | None = None
-        self._sequence_unavailable_context: tuple[object, ...] | None = None
-        self.sequence_prefetch_lock = Lock()
-        self.sequence_prefetch_keys: set[tuple[object, ...]] = set()
-        self.sequence_event_terminal_routes: dict[SequenceEventLease, str] = {}
-        self.sequence_advance_leases: set[SequenceEventLease] = set()
         self.tts_factory = tts_factory
         self.status_handler = status_handler
         self.playback_state_handler = playback_state_handler or (lambda: None)
@@ -732,7 +601,8 @@ class AppController:
         self.audio_diagnostics = ReadingAudioDiagnostics(self)
         self.audio_routing = ReadingAudioRouting(self)
         self.recognition = StoryRecognition(self)
-        self._initialize_live_sequence_state()
+        self.navigation = ReadingNavigation(self)
+        self.navigation.load_plan()
         self.capture_target = self._create_capture_target()
         self.live_dialog_layout = DialogLayoutSession()
         self.caption_discovery_lock = RLock()
@@ -921,7 +791,7 @@ class AppController:
         reader = self.live_reader
         if reader is None or self.shutdown_requested.is_set():
             return False
-        self._start_live_sequence_session(preserve_position=True)
+        self.navigation.start_session(preserve_position=True)
         running = reader.start(paused=True)
         if running:
             self._set_backend_live_mode(True)
@@ -933,8 +803,7 @@ class AppController:
 
     def can_start_live_from_ocr(self) -> bool:
         return (
-            not self._live_sequence_audio_active()
-            and not self.settings.live_speaker_corpus
+            not self.navigation.audio_active() and not self.settings.live_speaker_corpus
         )
 
     def start_live_from_ocr(self, *, paused: bool = False) -> bool:
@@ -1121,7 +990,7 @@ class AppController:
             "complete_dialogue_only": (
                 self.settings.audio_source_policy != "live-tts-only"
                 or self.chapter_voice_preloader.has_original_speech
-                or self._live_sequence_audio_active()
+                or self.navigation.audio_active()
                 or self.automatic_prepared_reading
             ),
         }
@@ -1154,7 +1023,7 @@ class AppController:
 
     def update_recording_preference(self, selected: AppSettings) -> None:
         """Rebind recordings on the next observation without restarting speech."""
-        with self.story_cursor_lock:
+        with self.navigation.lock:
             self.settings = self.settings.with_offline_preferences(selected)
 
     def _refresh_prepared_audio(
@@ -1171,7 +1040,7 @@ class AppController:
         if not any(
             (settings.game_window_title, settings.story_index, settings.game_pack)
         ):
-            with self.story_cursor_lock:
+            with self.navigation.lock:
                 if self.settings is not settings or (cancelled and cancelled()):
                     return
                 self.prepared_audio_snapshot = None
@@ -1264,7 +1133,7 @@ class AppController:
                 if isinstance(backend, GeneratedAudioFallbackBackend)
                 else nullcontext()
             ),
-            self.story_cursor_lock,
+            self.navigation.lock,
         ):
             if (
                 self.shutdown_requested.is_set()
@@ -1327,7 +1196,7 @@ class AppController:
     def refresh_corrections(self) -> None:
         store = OCRCorrectionStore.load(self.correction_store.path)
         corrections = store.dictionary_for(self.settings.active_profile_id)
-        with self.story_cursor_lock:
+        with self.navigation.lock:
             self.correction_store = store
             self.correction_dictionary = corrections
 
@@ -1634,7 +1503,7 @@ class AppController:
             return script.documents_after.get(line_id, ())
         # A heading shared by several chapters can still lead to an unambiguous
         # document. Only the title and body on screen can confirm which one.
-        with self.story_cursor_lock:
+        with self.navigation.lock:
             matching = self.chapter_voice_preloader.matching_snapshot()
         return tuple(
             dict.fromkeys(
@@ -1772,7 +1641,7 @@ class AppController:
             or not result.is_readable(self.settings.ocr_minimum_confidence)
         ):
             return False
-        with self.story_cursor_lock:
+        with self.navigation.lock:
             preloader = self.chapter_voice_preloader.matching_snapshot()
         line, _ = preloader.resolve_indexed_complete(
             result.character, result.text, update_context=False
@@ -1784,7 +1653,7 @@ class AppController:
     def _map_text_enabled(self, enabled: bool | None = None) -> bool:
         return bool(
             (self.settings.read_map_content if enabled is None else enabled)
-            and not self._live_sequence_audio_active()
+            and not self.navigation.audio_active()
             and self.chapter_voice_preloader.map_text
         )
 
@@ -1929,7 +1798,7 @@ class AppController:
     ) -> tuple[str, str] | None:
         # A shared heading alone doesn't identify a chapter. Once the dots
         # are visible, rule out only alternatives known to start with a word.
-        with self.story_cursor_lock:
+        with self.navigation.lock:
             matching = self.chapter_voice_preloader.matching_snapshot()
         candidates = matching.equivalent_speech_candidates(
             completed.character, completed.text
@@ -2091,7 +1960,7 @@ class AppController:
         reader = self.live_reader
         if not isinstance(reader, LiveDialogReader):
             return None
-        return reader.run_id, self._stable_live_frame_owner()
+        return reader.run_id, self.navigation.transitions.stable_frame_owner()
 
     def _bind_live_frame_evidence(
         self,
@@ -2101,7 +1970,7 @@ class AppController:
         _character: str | None,
         _text: str,
     ) -> None:
-        with self.story_cursor_lock:
+        with self.navigation.lock:
             reader = self.live_reader
             context = self._live_frame_evidence_context()
             if isinstance(reader, LiveDialogReader) and context is not None:
@@ -2198,1766 +2067,59 @@ class AppController:
             return None
         return UncertainFrameRecorder(self.settings.ocr_diagnostics_directory)
 
-    def _finish_observed_dialogue(self) -> bool:
-        with self.story_cursor_lock:
-            if (
-                self.story_cursor is not None
-                and is_live_sequence_audio_mode(self.settings.live_sequence_mode)
-                and self.story_cursor.state
-                not in {
-                    StoryCursorState.UNSYNCHRONIZED,
-                    StoryCursorState.ANCHORING,
-                }
-            ):
-                return False
-        self.dialog_handler("Narrator", "")
-        return True
-
     def _dialog_observed(
         self, character: str | None, text: str
     ) -> DialogObservationDecision:
         if self.shutdown_requested.is_set():
             return False
-        with self.story_cursor_lock:
-            self.recognition.invalidate()
-            self.indexed_current_recovery = None
+        with self.navigation.lock:
+            self.navigation.invalidate_observation_locked()
             lease = self.recognition.lease_locked()
         if not text:
-            return self._finish_observed_dialogue()
+            return self.navigation.transitions.finish_dialogue()
         observed_character = character or "Narrator"
         character = self.recognition.canonical_character(character, text, lease=lease)
-        canonical_routing = False
-        early_prefix = False
-        owned_confirmation = False
-        sequence_observation = self._observe_live_sequence(character, text, lease=lease)
-        with self.story_cursor_lock:
-            if self.recognition.lease_locked(lease).stale:
-                return False
-            if sequence_observation is not None and (
-                self.story_cursor is None
-                or self.story_cursor.snapshot() != sequence_observation[0]
-            ):
-                return False
-            if self._live_sequence_audio_active():
-                if self.story_cursor is None:
-                    return False
-                if sequence_observation is None:
-                    # An unresolved typewriter prefix cannot authorize speech;
-                    # a later exact frame can still establish the anchor.
-                    return False
-                else:
-                    snapshot, observed_line, _match_result = sequence_observation
-                    early_prefix = _match_result == "expected-owned-prefix"
-                    owned_confirmation = _match_result in {
-                        "expected-owned-prefix",
-                        "expected-owned-exact",
-                    }
-                    if snapshot.state == StoryCursorState.DESYNCHRONIZED:
-                        return False
-                    plan = self.live_sequence_plan
-                    if plan is None:
-                        return False
-                    event = (
-                        None
-                        if snapshot.current_event_id is None
-                        else plan.events.get(snapshot.current_event_id)
-                    )
-                    if (
-                        event is not None
-                        and event.kind == "silent"
-                        and observed_line is None
-                    ):
-                        if not self._mark_sequence_silence_locked(event.event_id):
-                            return False
-                        self.dialog_handler(character or "Narrator", text)
-                        return SilentDialogRoute(event.event_id)
-                    line = self._canonical_sequence_line_locked(
-                        None if event is None else event.event_id,
-                        observed_line_id=(
-                            None if observed_line is None else observed_line.line_id
-                        ),
-                    )
-                    if (
-                        event is None
-                        or not event.is_speech
-                        or line is None
-                        or event.line_id != line.line_id
-                    ):
-                        if event is not None and event.is_speech and line is None:
-                            self.story_cursor.desynchronize(
-                                "canonical-line-integrity-failed"
-                            )
-                            self._publish_live_sequence_status()
-                        return False
-                    self.chapter_voice_preloader.select_line_id(line.line_id)
-                    character, text = line.speaker, line.text
-                    canonical_routing = True
+        route = self.navigation.transitions.route_dialogue(character, text, lease)
+        if route is False or isinstance(route, SilentDialogRoute):
+            return route
+        match_result = None
+        if isinstance(route, tuple):
+            line, match_result = route
+            character, text = line.speaker, line.text
         self._prime_observed_voice(character, text)
-        if not owned_confirmation:
+        if match_result not in {"expected-owned-prefix", "expected-owned-exact"}:
             self._prime_likely_chapter_voice(character, text)
         self.dialog_handler(character or "Narrator", text)
-        if early_prefix:
+        if match_result == "expected-owned-prefix":
             return CanonicalDialogRoute(character, text)
         return (
             (character, text)
-            if canonical_routing or character != observed_character
+            if isinstance(route, tuple) or character != observed_character
             else True
         )
 
-    def _canonical_sequence_line_locked(
-        self, event_id: str | None, *, observed_line_id: str | None = None
-    ) -> ChapterDialogue | None:
-        """Return the checksum-bound story payload owned by one plan event.
-
-        OCR and visual tracking may identify an event, but they are never speech
-        payload authorities. Every sequence speech route crosses this boundary
-        and receives speaker/text from the story index selected by the plan's
-        line identity.
-        """
-        plan = self.live_sequence_plan
-        if plan is None or event_id is None:
-            return None
-        event = plan.events.get(str(event_id))
-        if event is None or not event.is_speech or not event.line_id:
-            return None
-        if observed_line_id is not None and str(observed_line_id) != event.line_id:
-            return None
-        if plan.event_for_line(event.line_id) != event:
-            return None
-        line = self.chapter_voice_preloader.line_for_id(event.line_id)
-        if line is None or not line.text_sha256:
-            return None
-        if sha256(line.text.encode("utf-8")).hexdigest() != line.text_sha256:
-            return None
-        return line
-
-    def _sequence_cursor_for_lease_locked(
-        self, lease: SequenceEventLease
-    ) -> _StoryCursor | None:
-        cursor = self.story_cursor
-        if (
-            cursor is None
-            or cursor.current_event_id != lease.event_id
-            or cursor.occurrence_id != lease.occurrence_id
-        ):
-            return None
-        return cursor
-
-    def _seal_sequence_route_locked(
-        self, cursor: _StoryCursor, lease: SequenceEventLease, route: str
-    ) -> bool:
-        existing = self.sequence_event_terminal_routes.setdefault(lease, route)
-        if existing != route:
-            cursor.desynchronize("conflicting-terminal-audio-route")
-            self._publish_live_sequence_status()
-            return False
-        return True
-
-    def _start_live_sequence_session(self, *, preserve_position: bool = False) -> None:
-        with self.story_cursor_lock:
-            self.sequence_admitted_chunks.clear()
-            self.sequence_playback_leases.clear()
-            self.sequence_prefix_dispatch_lease = None
-            cursor = self.story_cursor
-            if cursor is None:
-                return
-            if self.explicit_sequence_anchor_pending:
-                self.explicit_sequence_anchor_pending = False
-            elif not preserve_position:
-                cursor.reset("live-session-started")
-            self._publish_live_sequence_status()
-
-    def _mark_sequence_silence_locked(self, event_id: str) -> bool:
-        cursor = self.story_cursor
-        if cursor is None or cursor.current_event_id != event_id:
-            return False
-        event = cursor.current_event
-        if event is None or event.kind != "silent":
-            return False
-        lease = SequenceEventLease(event.event_id, cursor.occurrence_id)
-        return self._seal_sequence_route_locked(cursor, lease, "silence")
-
-    def _load_live_sequence_plan(self) -> bool:
-        with self.story_cursor_lock:
-            return self._load_live_sequence_plan_locked()
-
-    def _load_live_sequence_plan_locked(self) -> bool:
-        self.audio_routing.invalidate_context()
-        self._sequence_continuation_owner: tuple[object, object] | None = None
-        self._sequence_continuation_line_ids: dict[str, tuple[str, ...]] = {}
-        self.live_sequence_plan = None
-        self.story_cursor = None
-        reason_context = (
-            self.settings.active_profile_id,
-            self.settings.game_pack,
-            self.settings.story_index,
-            self.settings.live_sequence_plan,
-            self.settings.generated_audio_manifest,
-        )
-        if reason_context != self._sequence_unavailable_context:
-            self.sequence_unavailable_reason = (
-                load_sequence_unavailable_reason(self.settings.game_pack)
-                if not self.settings.live_sequence_plan
-                else None
-            )
-            self._sequence_unavailable_context = reason_context
-        self.explicit_sequence_anchor_pending = False
-        self.sequence_prefix_confirmation_event_id = None
-        self.sequence_prefix_dispatch_lease = None
-        with self.sequence_prefetch_lock:
-            self.sequence_prefetch_keys.clear()
-        self.sequence_event_terminal_routes.clear()
-        self.sequence_admitted_chunks.clear()
-        self.sequence_playback_leases.clear()
-        self.sequence_advance_leases.clear()
-        if self.settings.live_sequence_mode == "off":
-            self._publish_live_sequence_status()
-            return False
-        if (
-            self.settings.live_sequence_mode == "audio-auto"
-            and not self.settings.live_sequence_plan
-            and not self.settings.story_index
-        ):
-            self._publish_live_sequence_status()
-            return False
-        if not self.settings.live_sequence_plan:
-            self.status_handler(
-                "Sequence-first rollout disabled: configure a live sequence plan"
-            )
-            self._publish_live_sequence_status()
-            return False
-        if not self.settings.story_index:
-            self.status_handler(
-                "Sequence-first rollout disabled: configure its story index"
-            )
-            self._publish_live_sequence_status()
-            return False
-        try:
-            plan = self.live_sequence_plan_factory(
-                self.settings.live_sequence_plan,
-                self.settings.story_index,
-            )
-            cursor = StoryCursor(plan)
-            if not _is_story_cursor(cursor):
-                raise TypeError(
-                    "Live sequence cursor factory returned an invalid cursor"
-                )
-        except Exception as error:
-            logging.getLogger(__name__).exception(
-                "Unable to load live sequence plan %s with story index %s",
-                self.settings.live_sequence_plan,
-                self.settings.story_index,
-            )
-            self.status_handler(f"Sequence-first rollout disabled: {error}")
-            self._publish_live_sequence_status()
-            return False
-        self.live_sequence_plan = plan
-        self.story_cursor = cursor
-        self.status_handler(
-            f"Sequence-first {self.settings.live_sequence_mode} ready: "
-            f"{len(plan.events)} planned events"
-        )
-        self._publish_live_sequence_status()
-        return True
-
-    def _live_sequence_audio_active(self) -> bool:
-        return bool(
-            self.story_cursor is not None
-            and is_live_sequence_audio_mode(self.settings.live_sequence_mode)
-        )
-
     def get_live_sequence_status(self) -> LiveSequenceStatus:
-        with self.story_cursor_lock:
-            return self._get_live_sequence_status_locked()
+        return self.navigation.status()
 
     def set_sequence_unavailable_reason(
         self, reason: SequenceUnavailableReason | None
     ) -> None:
-        with self.story_cursor_lock:
-            self.sequence_unavailable_reason = (
-                reason if not self.settings.live_sequence_plan else None
-            )
-            self._publish_live_sequence_status()
-
-    def _sequence_ocr_activity(self, state: StoryCursorState) -> str:
-        recognized_frames = 0
-        live_reader = getattr(self, "live_reader", None)
-        if live_reader is not None:
-            recognized_frames = live_reader.get_pipeline_metrics().recognized_frames
-        if state in {
-            StoryCursorState.UNSYNCHRONIZED,
-            StoryCursorState.ANCHORING,
-        }:
-            ocr_activity = (
-                f"Full OCR anchoring; {recognized_frames} frame(s) recognized"
-            )
-        elif state in {
-            StoryCursorState.DESYNCHRONIZED,
-            StoryCursorState.MANUAL,
-        }:
-            ocr_activity = (
-                f"Recovery OCR available; {recognized_frames} frame(s) recognized"
-            )
-        else:
-            ocr_activity = f"OCR observing visible dialogue; {recognized_frames} frame(s) recognized"
-        return ocr_activity
-
-    def _get_live_sequence_status_locked(self) -> LiveSequenceStatus:
-        cursor = self.story_cursor
-        mode = self.settings.live_sequence_mode
-        if cursor is None:
-            reason = self.sequence_unavailable_reason
-            notice = sequence_unavailable_notice(reason)
-            return LiveSequenceStatus(
-                mode,
-                "off" if mode == "off" else "unavailable",
-                reason=reason.value if reason is not None else None,
-                guidance=(
-                    notice
-                    if notice
-                    else "Sequence-first routing is off."
-                    if mode == "off"
-                    else "Configure a valid story index and live sequence plan."
-                ),
-            )
-        snapshot = cursor.snapshot()
-        event = cursor.current_event
-        line = (
-            None
-            if event is None or event.line_id is None
-            else self.chapter_voice_preloader.line_for_id(event.line_id)
-        )
-        recovery_required = False
-        if snapshot.state == StoryCursorState.UNSYNCHRONIZED:
-            guidance = (
-                "Waiting for one exact OCR anchor. You can set the visible story "
-                "position manually."
-            )
-        elif snapshot.state == StoryCursorState.PLAYING:
-            guidance = (
-                "Canonical audio is playing; watching for the next visible dialogue."
-            )
-        elif snapshot.reason == "audio-output-changed":
-            guidance = "Audio output changed during this line. Continue manually in the game when ready."
-        elif snapshot.reason == "playback-failed":
-            recovery_required = True
-            guidance = (
-                "Playback failed. Replay or set the visible story position before "
-                "continuing."
-            )
-        elif snapshot.state == StoryCursorState.DESYNCHRONIZED:
-            recovery_required = True
-            guidance = "Story position lost. Choose the line shown in the game."
-        elif snapshot.state == StoryCursorState.MANUAL:
-            guidance = (
-                "Make the in-game decision. Reading resumes automatically when the "
-                "next dialogue appears."
-            )
-        elif (
-            snapshot.state == StoryCursorState.WAITING_TRANSITION
-            and cursor.deterministic_manual_successor() is not None
-        ):
-            guidance = (
-                "The next planned event is a choice or manual boundary. Make the "
-                "in-game decision; reading resumes when the next dialogue appears."
-            )
-        elif event is not None and not event.successors:
-            guidance = "This is a terminal sequence event; no successor is expected."
-        elif cursor.can_confirm_visual_transition:
-            candidate = cursor.deterministic_visual_successor()
-            if candidate is None:
-                recovery_required = True
-                guidance = (
-                    "Make your choice in the game, then select the line on screen."
-                )
-            else:
-                guidance = "Watching for the next recognized dialogue."
-        else:
-            guidance = "Waiting for canonical playback to complete."
-        expected_audio_route = self.audio_routing.expected_route(event, line)
-        trace = getattr(self, "last_audio_route_trace", None)
-        actual_audio_route = "-"
-        if (
-            trace is not None
-            and snapshot.current_line_id is not None
-            and trace.line_id == snapshot.current_line_id
-        ):
-            actual_audio_route = trace.effective_source
-            if trace.fallback_reason:
-                actual_audio_route += f" ({trace.fallback_reason})"
-        recovery = self._indexed_current_recovery_locked()
-        if recovery is not None:
-            recovery_required = True
-            guidance = (
-                "The visible line is indexed outside the expected story path. "
-                "Read indexed current line uses the configured audio priority; "
-                "then continue manually in the game, or set story position."
-            )
-        expected_candidate_count = len(self._expected_live_sequence_events())
-        return LiveSequenceStatus(
-            mode,
-            snapshot.state.value,
-            chapter=event.chapter if event is not None else None,
-            sequence=event.sequence if event is not None else None,
-            event_id=snapshot.current_event_id,
-            line_id=snapshot.current_line_id,
-            speaker=line.speaker if line is not None else None,
-            text=line.text if line is not None else None,
-            reason=snapshot.reason,
-            next_event_count=len(snapshot.expected_successor_ids),
-            recovery_required=recovery_required,
-            guidance=guidance,
-            expected_audio_route=expected_audio_route,
-            actual_audio_route=actual_audio_route,
-            ocr_activity=self._sequence_ocr_activity(snapshot.state),
-            expected_candidate_count=expected_candidate_count,
-            indexed_current_event_id=recovery[1] if recovery is not None else None,
-            story_title=(
-                self.chapter_voice_preloader.story_title_for(
-                    event.chapter, event.line_id
-                )
-                if event is not None
-                else None
-            ),
-        )
-
-    def _publish_live_sequence_status(self) -> LiveSequenceStatus:
-        status = self.get_live_sequence_status()
-        try:
-            self.sequence_status_handler(status)
-        except Exception as error:
-            self.error_handler(error)
-        return status
-
-    def _chapter_sequence_line_ids_locked(self) -> tuple[str, ...]:
-        cursor, plan = self.story_cursor, self.live_sequence_plan
-        current = None if cursor is None else cursor.current_event
-        if (
-            cursor is None
-            or current is None
-            or plan is None
-            or self.settings.live_sequence_mode == "off"
-        ):
-            return ()
-        chapter_line_ids = tuple(
-            event.line_id
-            for event in plan.events.values()
-            if event.is_speech and event.chapter == current.chapter and event.line_id
-        )
-        if (
-            current.control not in {"terminal", "manual"}
-            or cursor.state == StoryCursorState.PLAYING
-        ):
-            return chapter_line_ids
-        # A producer-declared continuation permits exact observation, never advance.
-        preloader = self.chapter_voice_preloader
-        owner = self._sequence_continuation_owner
-        if owner is None or owner[0] is not plan or owner[1] is not preloader.store:
-            continuations: dict[str, list[str]] = {}
-            episode_starts: dict[str, str | None] = {}
-            for event in plan.events.values():
-                if not event.is_speech or not event.line_id:
-                    continue
-                if event.chapter not in episode_starts:
-                    line = preloader.line_for_id(event.line_id)
-                    episode_starts[event.chapter] = (
-                        line.episode_start_chapter
-                        if line is not None and line.chapter == event.chapter
-                        else None
-                    )
-                opening = episode_starts[event.chapter]
-                if opening is not None and opening != event.chapter:
-                    continuations.setdefault(opening, []).append(event.line_id)
-            self._sequence_continuation_line_ids = {
-                chapter: tuple(line_ids) for chapter, line_ids in continuations.items()
-            }
-            self._sequence_continuation_owner = (plan, preloader.store)
-        return (
-            *chapter_line_ids,
-            *self._sequence_continuation_line_ids.get(current.chapter, ()),
-        )
-
-    def _reading_transition_locked(
-        self, character: str, text: str
-    ) -> ReadingTransition:
-        cursor = self.story_cursor
-        dispatched = (
-            cursor is not None
-            and self.settings.live_sequence_mode == "audio-auto"
-            and cursor.state == StoryCursorState.WAITING_TRANSITION
-        )
-        current = (
-            self._canonical_sequence_line_locked(cursor.current_event_id)
-            if dispatched and cursor is not None
-            else self._admitted_sequence_line_locked()
-        )
-        return decide_transition(
-            character,
-            text,
-            current=current,
-            expected=self._expected_sequence_prefix_line_locked(),
-            dispatched=dispatched,
-        )
-
-    def _observe_live_sequence(
-        self,
-        character: str,
-        text: str,
-        *,
-        lease: StoryObservationLease | None = None,
-    ) -> tuple[StoryCursorSnapshot, ChapterDialogue | None, object] | None:
-        with self.story_cursor_lock:
-            lease = self.recognition.lease_locked(lease)
-            if lease.stale:
-                return None
-            cursor, plan = self.story_cursor, self.live_sequence_plan
-            if (
-                cursor is None
-                or plan is None
-                or self.settings.live_sequence_mode == "off"
-            ):
-                return None
-            event = cursor.current_event
-            if (
-                event is not None
-                and event.kind == "silent"
-                and self.settings.live_sequence_mode == "audio-auto"
-                and cursor.can_auto_advance
-                and is_symbol_only_text(text)
-            ):
-                return cursor.snapshot(), None, "expected-silent-symbols"
-            transition = self._reading_transition_locked(character, text)
-            if transition.kind is TransitionKind.AMBIGUOUS:
-                return None
-            if transition.kind is TransitionKind.CURRENT:
-                assert event is not None and transition.current is not None
-                self._confirm_sequence_prefix_locked(event, transition.current)
-                return cursor.snapshot(), transition.current, "expected-owned-exact"
-            owner_preloader = self.chapter_voice_preloader
-            previous_event_id = cursor.current_event_id
-            confirming_dispatch = cursor.state == StoryCursorState.WAITING_TRANSITION
-            initial = previous_event_id is None or cursor.state in {
-                StoryCursorState.UNSYNCHRONIZED,
-                StoryCursorState.ANCHORING,
-            }
-            candidate_events = () if initial else cursor.bounded_visible_successors()
-            silent_event = (
-                None
-                if initial
-                else _silent_sequence_successor(
-                    cursor, text, shadow=self.settings.live_sequence_mode == "shadow"
-                )
-            )
-            current = cursor.current_event
-            candidate_event_ids = tuple(
-                dict.fromkeys(
-                    (
-                        *(
-                            (current.event_id,)
-                            if current is not None and current.is_speech
-                            else ()
-                        ),
-                        *(event.event_id for event in candidate_events),
-                    )
-                )
-            )
-            candidate_line_ids = (
-                self.recognition.initial_line_ids_locked()
-                if initial
-                else tuple(
-                    plan.events[event_id].line_id
-                    for event_id in candidate_event_ids
-                    if plan.events[event_id].line_id is not None
-                )
-            )
-            chapter_line_ids = self._chapter_sequence_line_ids_locked()
-            recovery_line_ids = (
-                tuple(
-                    event.line_id for event in plan.events.values() if event.is_speech
-                )
-                if cursor.state != StoryCursorState.PLAYING
-                else ()
-            )
-            fully_observed_line_id = self.recognition.fully_observed_line_id()
-            expected = transition.expected
-            preloader = self.recognition.snapshot_locked()
-            owner = self.recognition.owner_locked()
-            lease.owner = owner
-        try:
-            observation_match = None
-            if initial:
-                line, match_result = self.recognition.resolve_initial_line(
-                    character,
-                    text,
-                    preloader=preloader,
-                    line_ids=candidate_line_ids,
-                    prefer_synthesis=False,
-                )
-            elif silent_event is not None:
-                line, match_result = None, "expected-silent-symbols"
-            else:
-                if expected is not None:
-                    with self.story_cursor_lock:
-                        if self.recognition.owner_locked() != owner:
-                            lease.stale = True
-                            return None
-                        eligible = (
-                            transition.supports_successor
-                            and self._expected_sequence_prefix_line_locked() == expected
-                        )
-                    # Reserving may decode a WAV or wait on catalog publication.
-                    # Stop and frame changes must still be able to revoke the lease.
-                    reserved = eligible and self.audio_routing.reserve_prefix(expected)
-                    with self.story_cursor_lock:
-                        if self.recognition.owner_locked() != owner or (
-                            reserved
-                            and self._expected_sequence_prefix_line_locked() != expected
-                        ):
-                            lease.stale = True
-                            return None
-                        self._report_sequence_prefix_gate_locked(
-                            "owned-prefix-accepted"
-                            if reserved
-                            else "prefix-text-mismatch"
-                            if not transition.text_matches
-                            else "prefix-speaker-mismatch"
-                            if not transition.speaker_matches
-                            else "generated-reservation-failed",
-                            line_id=expected.line_id,
-                            normalized_text_characters=len(_normalize_story_text(text)),
-                            prefix_matches=transition.text_matches,
-                            speaker_matches=transition.speaker_matches,
-                            reservation_ready=reserved,
-                        )
-                    if reserved:
-                        complete = transition.kind is TransitionKind.SUCCESSOR_COMPLETE
-                        observation_match = StoryObservationMatch(
-                            expected,
-                            "expected-owned-exact"
-                            if complete
-                            else "expected-owned-prefix",
-                            complete=complete,
-                            prefix=not complete,
-                        )
-                if observation_match is None:
-                    observation_match = preloader.resolve_observation_among(
-                        character,
-                        text,
-                        candidate_line_ids,
-                        allow_prefix=True,
-                        recover_crop_noise=True,
-                        fully_observed_line_id=fully_observed_line_id,
-                    )
-                line, match_result = observation_match.line, observation_match.method
-            chapter_line, chapter_match = (
-                resolve_complete_exact_line(
-                    preloader,
-                    character,
-                    text,
-                    chapter_line_ids,
-                    fully_observed_line_id=fully_observed_line_id,
-                )
-                if observation_match is not None and line is None
-                else (None, str(match_result))
-            )
-            recovery_line, recovery_match = (
-                preloader.resolve_exact_among(
-                    character, text, recovery_line_ids, update_context=False
-                )
-                if line is None and recovery_line_ids
-                else (None, "expected-no-match")
-            )
-        except StoryMatchingCancelled:
-            lease.stale = True
-            return None
-        with self.story_cursor_lock:
-            if self.recognition.owner_locked() != owner:
-                lease.stale = True
-                return None
-            owner_preloader.current_match = preloader.current_match
-            owner_preloader.last_resolution_diagnostics = (
-                preloader.last_resolution_diagnostics
-            )
-            if initial:
-                snapshot = (
-                    None
-                    if line is None or line.line_id is None
-                    else cursor.observe_line(line.line_id)
-                )
-            elif silent_event is not None:
-                snapshot = cursor.anchor_event(
-                    silent_event.event_id, "visual-transition-confirmed"
-                )
-                candidate_events = (silent_event,)
-            else:
-                assert observation_match is not None
-                snapshot, line, match_result = self._apply_sequence_observation_locked(
-                    cursor,
-                    observation_match,
-                    candidate_event_ids,
-                    chapter_line,
-                    chapter_match,
-                )
-            self._remember_indexed_current_recovery_locked(
-                line,
-                previous_event_id,
-                candidate_events,
-                recovery_line,
-                recovery_match,
-            )
-            candidate_miss = self._report_sequence_candidate_miss_if_needed(
-                cursor,
-                line,
-                snapshot,
-                previous_event_id,
-                candidate_events,
-                match_result,
-            )
-            lease.owner = self.recognition.owner_locked()
-            if candidate_miss or snapshot is None:
-                return None
-            generation = (
-                self.live_reader.active_generation
-                if self.live_reader is not None
-                else 0
-            )
-            if (
-                confirming_dispatch
-                and snapshot.state != StoryCursorState.DESYNCHRONIZED
-                and snapshot.current_event_id != previous_event_id
-                and self.live_reader is not None
-            ):
-                self.live_reader.confirm_pending_auto_advance()
-            self.pipeline_event_handler(
-                (
-                    "sequence-shadow"
-                    if self.settings.live_sequence_mode == "shadow"
-                    else f"sequence-{self.settings.live_sequence_mode}"
-                ),
-                generation,
-                monotonic(),
-                state=snapshot.state.value,
-                previous_event_id=previous_event_id,
-                event_id=snapshot.current_event_id,
-                line_id=None if line is None else snapshot.current_line_id,
-                next_event_count=len(snapshot.expected_successor_ids),
-                reason=snapshot.reason,
-                match_result=match_result,
-            )
-            self._publish_live_sequence_status()
-            lease.owner = self.recognition.owner_locked()
-            return snapshot, line, match_result
-
-    def _apply_sequence_observation_locked(
-        self,
-        cursor: _StoryCursor,
-        observation_match: StoryObservationMatch,
-        candidate_event_ids: tuple[str, ...],
-        chapter_line: ChapterDialogue | None,
-        chapter_match: str,
-    ) -> tuple[StoryCursorSnapshot | None, ChapterDialogue | None, object]:
-        line, match_result = observation_match.line, observation_match.method
-        chapter_event = (
-            None
-            if chapter_line is None or chapter_line.line_id is None
-            else cursor.plan.event_for_line(chapter_line.line_id)
-        )
-        resolved_event = (
-            None
-            if line is None or line.line_id is None
-            else cursor.plan.event_for_line(line.line_id)
-        )
-        observed_event = chapter_event or resolved_event
-        if (
-            observed_event is not None
-            and observed_event.event_id != cursor.current_event_id
-            and any(
-                lease.event_id == observed_event.event_id
-                for lease in self.sequence_admitted_chunks
-            )
-        ):
-            return None, None, "expected-previously-admitted-occurrence"
-        if (
-            chapter_event is not None
-            and chapter_event.event_id not in candidate_event_ids
-        ):
-            return (
-                cursor.anchor_event(
-                    chapter_event.event_id, "observation-chapter-exact"
-                ),
-                chapter_line,
-                chapter_match,
-            )
-        line = self._apply_sequence_prefix_barrier_locked(
-            cursor, observation_match, resolved_event
-        )
-        snapshot = (
-            None
-            if line is None or line.line_id is None
-            else cursor.observe_bounded_line(line.line_id, candidate_event_ids)
-        )
-        return snapshot, line, match_result
-
-    def _apply_sequence_prefix_barrier_locked(
-        self,
-        cursor: _StoryCursor,
-        observation_match: StoryObservationMatch,
-        resolved_event: LiveSequenceEvent | None,
-    ) -> ChapterDialogue | None:
-        line = observation_match.line
-        if self.settings.live_sequence_mode != "audio-auto" or line is None:
-            return line
-        if not observation_match.prefix:
-            if observation_match.complete and resolved_event is not None:
-                self._confirm_sequence_prefix_locked(resolved_event, line)
-            return line
-
-        if (
-            resolved_event is not None
-            and resolved_event.event_id == cursor.current_event_id
-            and resolved_event.event_id == self.sequence_prefix_confirmation_event_id
-        ):
-            return line
-        # Focus or the dispatch lease can change after the audio reservation.
-        if (
-            observation_match.method != "expected-owned-prefix"
-            or resolved_event is None
-            or self._dispatched_sequence_successor_locked() != resolved_event
-        ):
-            return None
-        self.sequence_prefix_confirmation_event_id = (
-            None if resolved_event is None else resolved_event.event_id
-        )
-        return line
-
-    def _confirm_sequence_prefix_locked(
-        self, event: LiveSequenceEvent, line: ChapterDialogue
-    ) -> None:
-        if self.sequence_prefix_confirmation_event_id != event.event_id:
-            return
-        self.sequence_prefix_confirmation_event_id = None
-        record_full_text = getattr(self.live_reader, "record_canonical_full_text", None)
-        if callable(record_full_text) and line.line_id is not None:
-            record_full_text(line_id=line.line_id)
-
-    def _report_sequence_prefix_gate_locked(
-        self, reason: str, **details: object
-    ) -> None:
-        cursor = self.story_cursor
-        if cursor is None:
-            return
-        identity = (
-            cursor.current_event_id,
-            cursor.occurrence_id,
-            self.live_reader.run_id if self.live_reader is not None else None,
-            reason,
-            *details.items(),
-        )
-        if identity == self.last_sequence_prefix_gate:
-            return
-        self.last_sequence_prefix_gate = identity
-        self.pipeline_event_handler(
-            "sequence-prefix-gate",
-            self.live_reader.active_generation if self.live_reader is not None else 0,
-            monotonic(),
-            event_id=cursor.current_event_id,
-            occurrence_id=cursor.occurrence_id,
-            reason=reason,
-            **details,
-        )
-
-    def _expected_sequence_prefix_line_locked(
-        self, *, report_gate: bool = False
-    ) -> ChapterDialogue | None:
-        event = self._dispatched_sequence_successor_locked(report_gate=report_gate)
-        if event is None:
-            return None
-        return self._declared_generated_sequence_line_locked(
-            event, report_gate=report_gate
-        )
-
-    def _dispatched_sequence_line_locked(self) -> ChapterDialogue | None:
-        successor = self._dispatched_sequence_successor_locked()
-        if successor is None:
-            return None
-        return self._canonical_sequence_line_locked(successor.event_id)
-
-    def _admitted_sequence_line_locked(self) -> ChapterDialogue | None:
-        cursor = self.story_cursor
-        if (
-            cursor is not None
-            and self.settings.live_sequence_mode == "audio-auto"
-            and self.game_focused
-            and cursor.state in {StoryCursorState.LOCKED, StoryCursorState.PLAYING}
-            and cursor.current_event_id is not None
-            and SequenceEventLease(cursor.current_event_id, cursor.occurrence_id)
-            in self.sequence_admitted_chunks
-        ):
-            return self._canonical_sequence_line_locked(cursor.current_event_id)
-        return None
-
-    def _dispatched_sequence_successor_locked(
-        self, *, report_gate: bool = False
-    ) -> LiveSequenceEvent | None:
-        cursor = self.story_cursor
-        if (
-            cursor is None
-            or self.settings.live_sequence_mode != "audio-auto"
-            or cursor.state != StoryCursorState.WAITING_TRANSITION
-            or cursor.current_event_id is None
-        ):
-            return None
-        reason = None
-        if not self.game_focused:
-            reason = "game-focus-not-owned"
-        elif self.sequence_prefix_dispatch_lease != SequenceEventLease(
-            cursor.current_event_id, cursor.occurrence_id
-        ):
-            reason = "dispatch-lease-not-current"
-        reader = self.live_reader
-        if reason is None and reader is not None:
-            if reader.failed_auto_advance_generation == reader.active_generation:
-                reason = "advance-confirmation-timed-out"
-            elif reader.paused is True:
-                reason = "reading-paused"
-            elif reader.emergency_stopped is True or reader.stop_event.is_set() is True:
-                reason = "reading-stopped"
-        if reason is not None:
-            if report_gate:
-                self._report_sequence_prefix_gate_locked(reason)
-            return None
-        successor = cursor.deterministic_visual_successor()
-        if successor is None and report_gate:
-            self._report_sequence_prefix_gate_locked(
-                "no-deterministic-speech-successor"
-            )
-        return successor
-
-    def _declared_generated_sequence_line_locked(
-        self, event: LiveSequenceEvent | None, *, report_gate: bool = False
-    ) -> ChapterDialogue | None:
-        if event is None or not event.is_speech:
-            if report_gate:
-                self._report_sequence_prefix_gate_locked(
-                    "no-deterministic-speech-successor"
-                )
-            return None
-        line = self._canonical_sequence_line_locked(event.event_id)
-        backend = self.speech_backend
-        if line is None:
-            reason = "canonical-line-integrity-failed"
-        elif not isinstance(backend, GeneratedAudioFallbackBackend):
-            reason = "generated-backend-unavailable"
-        elif backend.library is None:
-            reason = "generated-library-unavailable"
-        elif not backend.declares_generated_audio(line):
-            reason = "generated-entry-unavailable"
-        else:
-            reason = "owned-successor-eligible"
-        if report_gate and reason != "owned-successor-eligible":
-            self._report_sequence_prefix_gate_locked(
-                reason, target_event_id=event.event_id, line_id=event.line_id
-            )
-        return line if reason == "owned-successor-eligible" else None
-
-    def _report_sequence_candidate_miss_if_needed(
-        self,
-        cursor: _StoryCursor,
-        line: ChapterDialogue | None,
-        snapshot: StoryCursorSnapshot | None,
-        previous_event_id: str | None,
-        candidate_events: Sequence[LiveSequenceEvent],
-        match_result: object,
-    ) -> bool:
-        if line is None and snapshot is not None:
-            return False
-        if line is not None and line.line_id is not None:
-            return False
-        generation = self.live_reader.active_generation if self.live_reader else 0
-        diagnostics = dict(self.chapter_voice_preloader.last_resolution_diagnostics)
-        diagnostics.pop("match_result", None)
-        self.pipeline_event_handler(
-            "sequence-candidate-miss",
-            generation,
-            monotonic(),
-            state=cursor.state.value,
-            event_id=previous_event_id,
-            candidate_event_ids=tuple(event.event_id for event in candidate_events),
-            match_result=match_result,
-            **diagnostics,
-        )
-        self._publish_live_sequence_status()
-        return True
+        self.navigation.set_unavailable_reason(reason)
 
     def live_sequence_anchor_options(self) -> tuple[tuple[str, str], ...]:
-        with self.story_cursor_lock:
-            return self._live_sequence_anchor_options_locked()
-
-    def _live_sequence_anchor_options_locked(self) -> tuple[tuple[str, str], ...]:
-        plan = self.live_sequence_plan
-        if plan is None or not is_live_sequence_audio_mode(
-            self.settings.live_sequence_mode
-        ):
-            return ()
-        options = []
-        for chapter in plan.chapters:
-            entries = set(chapter.entry_event_ids)
-            for event_id in chapter.event_ids:
-                event = plan.events[event_id]
-                if event.kind not in {"speech", "silent"}:
-                    continue
-                line = (
-                    None
-                    if event.line_id is None
-                    else self.chapter_voice_preloader.line_for_id(event.line_id)
-                )
-                speaker = line.speaker if line is not None else "Silent"
-                text = line.text if line is not None else "silent dialogue"
-                preview = text if len(text) <= 90 else f"{text[:87]}..."
-                entry = "entry; " if event_id in entries else ""
-                label = (
-                    f"Chapter {chapter.chapter}, {entry}sequence {event.sequence} - "
-                    f"{speaker}: {preview} [{event_id}]"
-                )
-                options.append((label, event_id))
-        return tuple(options)
-
-    def _expected_live_sequence_events(self) -> tuple[LiveSequenceEvent, ...]:
-        with self.story_cursor_lock:
-            return self._expected_live_sequence_events_locked()
-
-    def _expected_live_sequence_events_locked(self) -> tuple[LiveSequenceEvent, ...]:
-        cursor = self.story_cursor
-        if cursor is None or not is_live_sequence_audio_mode(
-            self.settings.live_sequence_mode
-        ):
-            return ()
-        if cursor.state in {
-            StoryCursorState.UNSYNCHRONIZED,
-            StoryCursorState.ANCHORING,
-            StoryCursorState.PLAYING,
-        }:
-            return ()
-        if (
-            cursor.state == StoryCursorState.LOCKED
-            and not cursor.can_confirm_visual_transition
-        ):
-            return ()
-        return cursor.bounded_visible_successors()
+        return self.navigation.anchor_options()
 
     def live_sequence_expected_options(self) -> tuple[tuple[str, str], ...]:
-        with self.story_cursor_lock:
-            return self._live_sequence_expected_options_locked()
-
-    def _live_sequence_expected_options_locked(self) -> tuple[tuple[str, str], ...]:
-        options = []
-        for event in self._expected_live_sequence_events_locked():
-            line = (
-                None
-                if event.line_id is None
-                else self.chapter_voice_preloader.line_for_id(event.line_id)
-            )
-            speaker = line.speaker if line is not None else "Silent"
-            text = line.text if line is not None else "silent dialogue"
-            preview = text if len(text) <= 90 else f"{text[:87]}..."
-            options.append(
-                (
-                    f"{speaker}: {preview} (line {event.sequence})",
-                    event.event_id,
-                )
-            )
-        return tuple(options)
+        return self.navigation.expected_options()
 
     def select_expected_live_sequence_event(self, event_id: str) -> bool:
-        with self.story_cursor_lock:
-            candidates = {
-                event.event_id: event
-                for event in self._expected_live_sequence_events_locked()
-            }
-            event = candidates.get(str(event_id))
-            if self.story_cursor is None or event is None:
-                self.status_handler(
-                    "Expected story event was not selected: the candidate is stale or "
-                    "outside the current bounded path"
-                )
-                return False
-            return self._apply_explicit_live_sequence_event_locked(
-                event,
-                reason=(
-                    "visual-transition-confirmed"
-                    if event.kind == "silent"
-                    else "explicit-expected-selection"
-                ),
-                pipeline_stage="sequence-explicit-expected-selection",
-                success_message=(
-                    f"Expected story event selected: sequence {event.sequence}"
-                ),
-            )
-
-    def _apply_explicit_live_sequence_event_locked(
-        self,
-        event: LiveSequenceEvent,
-        *,
-        reason: str,
-        pipeline_stage: str,
-        success_message: str,
-    ) -> bool:
-        cursor = self.story_cursor
-        if cursor is None:
-            return False
-        previous_event_id = cursor.current_event_id
-        running = bool(self.live_reader is not None and self.live_reader.is_running)
-        line = self._canonical_sequence_line_locked(event.event_id)
-        if self._reject_missing_explicit_sequence_line(
-            event,
-            line,
-            pipeline_stage,
-            previous_event_id,
-        ):
-            return False
-        self.sequence_admitted_chunks.clear()
-        self.sequence_playback_leases.clear()
-        if running:
-            self._clear_explicit_sequence_queue()
-        cursor.anchor_event(event.event_id, reason)
-        if line is not None:
-            self.chapter_voice_preloader.select_line_id(line.line_id)
-        self.sequence_prefix_confirmation_event_id = None
-        if line is None and not self._mark_sequence_silence_locked(event.event_id):
-            return False
-        if running:
-            if not self._deliver_explicit_sequence_line(line):
-                self._report_explicit_sequence_queue_failure(
-                    cursor,
-                    event,
-                    pipeline_stage,
-                    previous_event_id,
-                )
-                return False
-        else:
-            self.explicit_sequence_anchor_pending = True
-            self.dialog_handler(
-                line.speaker if line is not None else "Narrator",
-                line.text if line is not None else "Silent dialogue",
-            )
-        self._report_explicit_live_sequence_outcome(
-            pipeline_stage,
-            previous_event_id,
-            event,
-            "accepted",
-        )
-        self._publish_live_sequence_status()
-        self.status_handler(success_message)
-        return True
-
-    def _reject_missing_explicit_sequence_line(
-        self,
-        event: LiveSequenceEvent,
-        line: ChapterDialogue | None,
-        pipeline_stage: str,
-        previous_event_id: str | None,
-    ) -> bool:
-        if not event.is_speech or line is not None:
-            return False
-        self._report_explicit_live_sequence_outcome(
-            pipeline_stage,
-            previous_event_id,
-            event,
-            "missing-canonical-line",
-        )
-        self._publish_live_sequence_status()
-        self.status_handler(
-            "Story event was not selected: its canonical line is unavailable"
-        )
-        return True
-
-    def _enqueue_explicit_sequence_line(self, line: ChapterDialogue | None) -> bool:
-        try:
-            return True if line is None else self._enqueue_selected_sequence_line(line)
-        except Exception as error:
-            self.error_handler(error)
-            return False
-
-    def _clear_explicit_sequence_queue(self) -> None:
-        reader = self.live_reader
-        if reader is not None:
-            reader.clear_queue(reason="explicit-sequence-replacement")
-
-    def _deliver_explicit_sequence_line(self, line: ChapterDialogue | None) -> bool:
-        if not self._enqueue_explicit_sequence_line(line):
-            return False
-        reader = self.live_reader
-        if reader is None:
-            return False
-        reader.bind_current_frame_route()
-        if line is None:
-            self.dialog_handler("Narrator", "Silent dialogue")
-        return True
-
-    def _report_explicit_sequence_queue_failure(
-        self,
-        cursor: _StoryCursor,
-        event: LiveSequenceEvent,
-        pipeline_stage: str,
-        previous_event_id: str | None,
-    ) -> None:
-        cursor.desynchronize("explicit-route-failed")
-        self._report_explicit_live_sequence_outcome(
-            pipeline_stage,
-            previous_event_id,
-            event,
-            "route-failed",
-        )
-        self._publish_live_sequence_status()
-        self.status_handler(
-            "Story event was selected but canonical audio could not be queued; "
-            "replay or set the visible story position"
-        )
+        return self.navigation.select_expected(event_id)
 
     def resync_live_sequence(self, event_id: str) -> bool:
-        with self.story_cursor_lock:
-            cursor = self.story_cursor
-            plan = self.live_sequence_plan
-            if (
-                cursor is None
-                or plan is None
-                or not is_live_sequence_audio_mode(self.settings.live_sequence_mode)
-            ):
-                self.status_handler(
-                    "Story position is unavailable: configure sequence-first manual "
-                    "audio"
-                )
-                return False
-            event = plan.events.get(str(event_id))
-            if event is None or event.kind not in {"speech", "silent"}:
-                self.status_handler(
-                    "Story position was not changed: invalid visible event"
-                )
-                return False
-            return self._apply_explicit_live_sequence_event_locked(
-                event,
-                reason=(
-                    "visual-transition-confirmed"
-                    if event.kind == "silent"
-                    else "explicit-user-resync"
-                ),
-                pipeline_stage="sequence-explicit-user-resync",
-                success_message=(
-                    f"Story position set to chapter {event.chapter}, "
-                    f"sequence {event.sequence}"
-                ),
-            )
-
-    def _remember_indexed_current_recovery_locked(
-        self,
-        line: ChapterDialogue | None,
-        previous_event_id: str | None,
-        candidate_events: tuple[LiveSequenceEvent, ...],
-        exact: ChapterDialogue | None,
-        exact_result: str,
-    ) -> None:
-        cursor, plan = self.story_cursor, self.live_sequence_plan
-        if (
-            line is not None
-            or cursor is None
-            or plan is None
-            or cursor.state == StoryCursorState.PLAYING
-        ):
-            return
-        if exact_result not in {"expected-exact", "expected-normalized-exact"}:
-            exact = None
-        exact_event = (
-            plan.event_for_line(exact.line_id)
-            if exact is not None and exact.line_id
-            else None
-        )
-        allowed = {event.event_id for event in candidate_events}
-        if (
-            exact is not None
-            and exact_event is not None
-            and exact_event.event_id != previous_event_id
-            and exact_event.event_id not in allowed
-        ):
-            reader = self.live_reader
-            self.indexed_current_recovery = (
-                exact,
-                exact_event.event_id,
-                getattr(reader, "run_id", None),
-                self.observation_serial,
-                getattr(reader, "observation_frame", None),
-            )
-
-    def _indexed_current_recovery_locked(
-        self,
-    ) -> tuple[ChapterDialogue, str, object, int, object | None] | None:
-        recovery = self.indexed_current_recovery
-        reader = getattr(self, "live_reader", None)
-        if (
-            recovery is None
-            or reader is None
-            or self.shutdown_requested.is_set()
-            or reader.emergency_stopped is True
-            or recovery[2] != getattr(reader, "run_id", None)
-            or recovery[3] != self.observation_serial
-        ):
-            return None
-        if isinstance(reader, LiveDialogReader):
-            with reader.state_lock:
-                latest = reader.latest_frame
-                visible = reader.latest_frame_visible
-            captured = recovery[4]
-            if (
-                not visible
-                or captured is None
-                or latest is None
-                or (
-                    captured is not latest
-                    and not reader.frame_equivalent(captured, latest)
-                )
-            ):
-                return None
-        return recovery
+        return self.navigation.resync(event_id)
 
     def read_indexed_current_dialogue(self) -> bool:
-        """Explicitly read the displayed indexed recovery; never infer a graph edge."""
-        with self.story_cursor_lock:
-            recovery = self._indexed_current_recovery_locked()
-            reader = self.live_reader
-            cursor = self.story_cursor
-            if recovery is None or reader is None or cursor is None:
-                return False
-            line, event_id, _run, _serial, _frame = recovery
-            self.indexed_current_recovery = None
-            self.sequence_prefix_dispatch_lease = None
-            self.sequence_prefix_confirmation_event_id = None
-            self.sequence_admitted_chunks.clear()
-            self.sequence_playback_leases.clear()
-            reader.clear_queue(reason="indexed-current-recovery")
-            cursor.anchor_event(event_id, "explicit-indexed-current-read")
-            self.chapter_voice_preloader.select_line_id(line.line_id)
-            accepted = self._enqueue_selected_sequence_line(
-                line, manual_continuation=True
-            )
-            if accepted:
-                reader.bind_current_frame_route()
-            else:
-                cursor.desynchronize("explicit-route-failed")
-            self._publish_live_sequence_status()
-        self.status_handler(
-            "Reading indexed current line; continue manually in the game"
-            if accepted
-            else "Indexed current line could not be queued"
-        )
-        return accepted
-
-    def _enqueue_selected_sequence_line(
-        self, line: ChapterDialogue, *, manual_continuation: bool = False
-    ) -> bool:
-        self._prime_observed_voice(line.speaker, line.text)
-        self._prime_likely_chapter_voice(line.speaker, line.text)
-        self.dialog_handler(line.speaker, line.text)
-        reader = self.live_reader
-        if reader is None:
-            return False
-        if manual_continuation:
-            return reader.enqueue(
-                line.speaker,
-                line.text,
-                line_id=line.line_id,
-                auto_advance_block_reason="explicit-current-read-manual-continuation",
-            )
-        return reader.enqueue(line.speaker, line.text, line_id=line.line_id)
-
-    def _report_explicit_live_sequence_outcome(
-        self,
-        stage: str,
-        previous_event_id: str | None,
-        event: LiveSequenceEvent,
-        outcome: str,
-    ) -> None:
-        generation = (
-            self.live_reader.active_generation if self.live_reader is not None else 0
-        )
-        self.pipeline_event_handler(
-            stage,
-            generation,
-            monotonic(),
-            previous_event_id=previous_event_id,
-            event_id=event.event_id,
-            line_id=event.line_id,
-            reason=self.story_cursor.reason if self.story_cursor is not None else None,
-            outcome=outcome,
-        )
-
-    def _stable_live_frame_owner(self) -> str | None:
-        with self.story_cursor_lock:
-            cursor = self.story_cursor
-            if cursor is None or not is_live_sequence_audio_mode(
-                self.settings.live_sequence_mode
-            ):
-                return None
-            return cursor.current_event_id
-
-    def _live_ocr_purpose(self) -> str | None:
-        """Describe the cursor context for each OCR cycle."""
-        with self.story_cursor_lock:
-            cursor = self.story_cursor
-            if not self._live_sequence_audio_active():
-                return "legacy"
-            if cursor is None:
-                return None
-            if cursor.state in {
-                StoryCursorState.UNSYNCHRONIZED,
-                StoryCursorState.ANCHORING,
-            }:
-                return "initial-anchor"
-            if cursor.state in {
-                StoryCursorState.MANUAL,
-                StoryCursorState.DESYNCHRONIZED,
-            }:
-                return "explicit-recovery"
-            if (
-                self.live_reader is not None
-                and self.live_reader.observation_uncertain is True
-                and self._current_canonical_occurrence_owned_locked()
-            ):
-                return "current-canonical-recheck"
-            if self._expected_sequence_prefix_line_locked(report_gate=True) is not None:
-                return "expected-successor-prefix"
-            reader = self.live_reader
-            if (
-                self.settings.live_sequence_mode == "audio-auto"
-                and cursor.state == StoryCursorState.WAITING_TRANSITION
-                and reader is not None
-                and reader.failed_auto_advance_generation == reader.active_generation
-                and reader.last_auto_advance_dispatched_generation
-                == reader.active_generation
-            ):
-                return "post-advance-recovery"
-            if (
-                self.settings.live_sequence_mode == "audio-auto"
-                and cursor.state == StoryCursorState.WAITING_TRANSITION
-                and (event := cursor.deterministic_visual_successor()) is not None
-                and self._declared_generated_sequence_line_locked(event) is not None
-            ):
-                return "bounded-transition-confirmation"
-            return (
-                self._bounded_successor_ocr_purpose_locked(cursor)
-                or "visible-dialogue-confirmation"
-            )
-
-    def _bounded_successor_ocr_purpose_locked(self, cursor: _StoryCursor) -> str | None:
-        if self.sequence_prefix_confirmation_event_id == cursor.current_event_id:
-            return None
-        if not cursor.can_confirm_visual_transition:
-            return None
-        candidates = cursor.bounded_visible_successors()
-        deterministic = cursor.deterministic_visual_successor()
-        if candidates and (
-            deterministic is None
-            or len(candidates) != 1
-            or candidates[0].event_id != deterministic.event_id
-        ):
-            return "bounded-branch-disambiguation"
-        return None
-
-    def _sequence_prefix_recheck_required(self) -> bool:
-        with self.story_cursor_lock:
-            return bool(
-                self.story_cursor is not None
-                and is_live_sequence_audio_mode(self.settings.live_sequence_mode)
-                and self.sequence_prefix_confirmation_event_id is not None
-                and self.sequence_prefix_confirmation_event_id
-                == self.story_cursor.current_event_id
-            )
-
-    def _live_sequence_line_id(self, character: str, text: str) -> str | None:
-        """Return the exact cursor-owned line identity for a routed observation."""
-        with self.story_cursor_lock:
-            cursor = self.story_cursor
-            if cursor is None or not is_live_sequence_audio_mode(
-                self.settings.live_sequence_mode
-            ):
-                return None
-            event = cursor.current_event
-            if event is None or not event.is_speech or event.line_id is None:
-                return None
-            line = self._canonical_sequence_line_locked(event.event_id)
-            if line is None or (line.speaker, line.text) != (character, text):
-                return None
-            return str(line.line_id)
-
-    def _accept_live_chunk(self, chunk: SpeechChunk) -> SpeechChunk | None:
-        if chunk.explicit_replay:
-            return chunk
-        if not self._live_sequence_audio_active():
-            return self.audio_routing.reserve_equivalent(chunk)
-        with self.story_cursor_lock:
-            cursor = self.story_cursor
-            event = None if cursor is None else cursor.current_event
-            if (
-                cursor is None
-                or cursor.state != StoryCursorState.LOCKED
-                or event is None
-                or not event.is_speech
-            ):
-                return None
-            line = self._canonical_sequence_line_locked(event.event_id)
-            if (
-                line is None
-                or chunk.line_id != event.line_id
-                or (chunk.character, chunk.text) != (line.speaker, line.text)
-            ):
-                return None
-            lease = SequenceEventLease(event.event_id, cursor.occurrence_id)
-            if (
-                lease in self.sequence_admitted_chunks
-                or lease in self.sequence_event_terminal_routes
-            ):
-                return None
-            accepted = replace(
-                chunk,
-                sequence_event_id=lease.event_id,
-                sequence_occurrence_id=lease.occurrence_id,
-            )
-            self.sequence_admitted_chunks[lease] = accepted
-            return accepted
-
-    def _reject_live_chunk(self, chunk: SpeechChunk) -> None:
-        if chunk.sequence_event_id is None or chunk.sequence_occurrence_id is None:
-            return
-        lease = SequenceEventLease(
-            chunk.sequence_event_id, chunk.sequence_occurrence_id
-        )
-        with self.story_cursor_lock:
-            if (
-                self.sequence_admitted_chunks.get(lease) is chunk
-                and lease not in self.sequence_playback_leases
-                and lease not in self.sequence_event_terminal_routes
-            ):
-                del self.sequence_admitted_chunks[lease]
-
-    def _begin_sequence_playback(self, chunk: SpeechChunk) -> SequenceEventLease | None:
-        successor = None
-        with self.story_cursor_lock:
-            cursor = self.story_cursor
-            if cursor is None or not is_live_sequence_audio_mode(
-                self.settings.live_sequence_mode
-            ):
-                return None
-            admitted_lease = (
-                SequenceEventLease(
-                    chunk.sequence_event_id, chunk.sequence_occurrence_id
-                )
-                if chunk.sequence_event_id is not None
-                and chunk.sequence_occurrence_id is not None
-                else None
-            )
-            if admitted_lease is not None:
-                if (
-                    self.sequence_admitted_chunks.get(admitted_lease) is not chunk
-                    or admitted_lease in self.sequence_event_terminal_routes
-                    or admitted_lease in self.sequence_playback_leases
-                ):
-                    return None
-                if self._sequence_cursor_for_lease_locked(admitted_lease) is None:
-                    self.sequence_playback_leases.add(admitted_lease)
-                    return admitted_lease
-            event = cursor.current_event
-            if (
-                cursor.state != StoryCursorState.LOCKED
-                or event is None
-                or not event.is_speech
-                or (chunk.line_id is not None and chunk.line_id != event.line_id)
-            ):
-                return None
-            line = self._canonical_sequence_line_locked(event.event_id)
-            if line is None or (line.speaker, line.text) != (
-                chunk.character,
-                chunk.text,
-            ):
-                return None
-            lease = SequenceEventLease(event.event_id, cursor.occurrence_id)
-            if lease in self.sequence_event_terminal_routes:
-                return None
-            try:
-                cursor.begin_playback()
-            except StoryCursorError:
-                self.sequence_playback_leases.discard(lease)
-                return None
-            self.sequence_playback_leases.add(lease)
-            candidate = cursor.deterministic_upcoming_visible_event()
-            if candidate is not None and candidate.is_speech and candidate.line_id:
-                successor = self._canonical_sequence_line_locked(candidate.event_id)
-            self._publish_live_sequence_status()
-        self._schedule_sequence_successor_prefetch(lease, successor)
-        return lease
-
-    def _schedule_sequence_successor_prefetch(
-        self, owner_lease: SequenceEventLease, line: ChapterDialogue | None
-    ) -> bool:
-        backend = self.speech_backend
-        executor = self.speech_executor
-        can_generate = live_materializer(backend) is not None
-        can_reserve = bool(
-            isinstance(backend, GeneratedAudioFallbackBackend)
-            and backend.library is not None
-        )
-        if (
-            line is None
-            or executor is None
-            or not isinstance(owner_lease, SequenceEventLease)
-            or not (can_generate or can_reserve)
-            or not line.line_id
-            or not line.text_sha256
-        ):
-            return False
-        key = (id(backend), owner_lease, line.line_id, line.text_sha256)
-        with self.sequence_prefetch_lock:
-            if key in self.sequence_prefetch_keys:
-                return False
-            self.sequence_prefetch_keys.add(key)
-        try:
-            executor.submit(
-                self._prefetch_sequence_successor,
-                key,
-                backend,
-                owner_lease,
-                line,
-            )
-        except RuntimeError:
-            with self.sequence_prefetch_lock:
-                self.sequence_prefetch_keys.discard(key)
-            return False
-        return True
-
-    def _prefetch_sequence_successor(
-        self,
-        key: tuple[object, ...],
-        backend: SpeechBackend | GeneratedAudioFallbackBackend,
-        owner_lease: SequenceEventLease,
-        line: ChapterDialogue,
-    ) -> str:
-        started_at = monotonic()
-        settings = self.settings
-        with self.story_cursor_lock:
-            authorized = bool(
-                backend is self.speech_backend
-                and settings is self.settings
-                and self._sequence_cursor_for_lease_locked(owner_lease) is not None
-                and self.game_focused
-                and is_live_sequence_audio_mode(self.settings.live_sequence_mode)
-            )
-        if not authorized:
-            outcome = "stale"
-        else:
-            try:
-                outcome = self.audio_routing.prepare_successor(backend, line)
-            except Exception as error:
-                outcome = "failed"
-                self.error_handler(error)
-        with self.story_cursor_lock:
-            if outcome in {"reserved", "prepared"} and (
-                backend is not self.speech_backend
-                or settings is not self.settings
-                or self._sequence_cursor_for_lease_locked(owner_lease) is None
-                or not self.game_focused
-            ):
-                outcome = "stale"
-            generation = (
-                self.live_reader.active_generation
-                if self.live_reader is not None
-                else 0
-            )
-            plan = self.live_sequence_plan
-            target = (
-                None
-                if plan is None or line.line_id is None
-                else plan.event_for_line(line.line_id)
-            )
-        try:
-            self.pipeline_event_handler(
-                "sequence-successor-prefetch",
-                generation,
-                monotonic(),
-                event_id=owner_lease.event_id,
-                target_event_id=None if target is None else target.event_id,
-                line_id=line.line_id,
-                outcome=outcome,
-                prefetch_ms=round((monotonic() - started_at) * 1000),
-            )
-        except Exception as error:
-            self.error_handler(error)
-        with self.sequence_prefetch_lock:
-            self.sequence_prefetch_keys.discard(key)
-        return outcome
-
-    def _finish_sequence_playback(
-        self,
-        lease: SequenceEventLease | None,
-        outcome: PlaybackOutcome | None,
-    ) -> bool:
-        with self.story_cursor_lock:
-            if not isinstance(lease, SequenceEventLease):
-                return False
-            cursor = self._sequence_cursor_for_lease_locked(lease)
-            admitted_playback = (
-                lease in self.sequence_playback_leases
-                and lease in self.sequence_admitted_chunks
-            )
-            self.sequence_playback_leases.discard(lease)
-            if not admitted_playback and (
-                cursor is None or cursor.state != StoryCursorState.PLAYING
-            ):
-                return False
-            successful = isinstance(outcome, PlaybackOutcome) and outcome.successful
-            audible = bool(
-                isinstance(outcome, PlaybackOutcome)
-                and isinstance(outcome.first_audio_ms, (int, float))
-                and not isinstance(outcome.first_audio_ms, bool)
-            )
-            terminal = successful or audible
-            if terminal and isinstance(outcome, PlaybackOutcome):
-                route = str(outcome.audio_source or "unknown")
-                if cursor is None:
-                    self.sequence_event_terminal_routes.setdefault(lease, route)
-                elif not self._seal_sequence_route_locked(cursor, lease, route):
-                    return False
-            if cursor is None or cursor.state != StoryCursorState.PLAYING:
-                return False
-            output_changed = (
-                outcome is not None and outcome.error_type is AudioDeviceChangedError
-            )
-            cursor.finish_playback(
-                successful=successful,
-                failure_reason="audio-output-changed"
-                if output_changed
-                else "playback-failed",
-            )
-            generation = (
-                self.live_reader.active_generation
-                if self.live_reader is not None
-                else 0
-            )
-            self.pipeline_event_handler(
-                "sequence-playback-state",
-                generation,
-                monotonic(),
-                state=cursor.state.value,
-                event_id=lease.event_id,
-                line_id=cursor.snapshot().current_line_id,
-                occurrence_id=lease.occurrence_id,
-                terminal_route=(
-                    self.sequence_event_terminal_routes.get(lease) if terminal else None
-                ),
-                outcome="interrupted"
-                if output_changed
-                else "completed"
-                if successful
-                else "failed",
-            )
-            self._publish_live_sequence_status()
-            return successful
+        return self.navigation.read_indexed_current()
 
     def _offer_unknown_speaker_mapping(
         self, character: str, text: str | None = None
@@ -4138,16 +2300,6 @@ class AppController:
             routed_character, routed_text, one_shot=True, anecdote=anecdote
         )
 
-    def _current_canonical_occurrence_owned_locked(self) -> bool:
-        cursor = self.story_cursor
-        return bool(
-            cursor is not None
-            and self._live_sequence_audio_active()
-            and cursor.state in {StoryCursorState.LOCKED, StoryCursorState.PLAYING}
-            and self._canonical_sequence_line_locked(cursor.current_event_id)
-            is not None
-        )
-
     def _ocr_uncertain(
         self,
         result: OCRResult,
@@ -4156,7 +2308,7 @@ class AppController:
         observation_is_current: Callable[[], bool] | None = None,
     ) -> None:
         with ExitStack() as cleanup:
-            with self.story_cursor_lock:
+            with self.navigation.lock:
                 reader = self.live_reader
                 with reader.state_lock if reader is not None else nullcontext():
                     if (
@@ -4164,13 +2316,7 @@ class AppController:
                         and not observation_is_current()
                     ):
                         return
-                    self.recognition.invalidate()
-                    self.indexed_current_recovery = None
-                    transition_owned = (
-                        self._dispatched_sequence_successor_locked() is not None
-                    )
-                    if not transition_owned:
-                        self.sequence_prefix_dispatch_lease = None
+                    transition_owned = self.navigation.transitions.uncertain_locked()
                     if reader is not None and not transition_owned:
                         # Uncertain OCR cannot revoke speech admitted by a trusted frame.
                         reader.invalidate_observation()
@@ -4220,166 +2366,6 @@ class AppController:
             ) and not isinstance(self.capture_target, WindowCaptureTarget)
         return self._is_game_focused()
 
-    def _live_auto_advance_callback(self) -> Callable[[], object] | None:
-        if not self.settings.auto_advance_enabled or not auto_advance_allowed(
-            self.settings.capture_mode,
-            self.settings.live_sequence_mode,
-        ):
-            return None
-        if self.settings.live_sequence_mode == "audio-auto":
-            if not self._live_sequence_audio_active():
-                return None
-            return self._sequence_auto_advance_dialog
-        return self._auto_advance_dialog
-
-    def _sequence_auto_advance_dialog(
-        self, *, retry_lease: SequenceEventLease | None = None
-    ) -> AutoAdvanceAttempt:
-        with self.story_cursor_lock:
-            cursor = self.story_cursor
-            if (
-                cursor is None
-                or self.settings.live_sequence_mode != "audio-auto"
-                or (retry_lease is None and not cursor.can_auto_advance)
-            ):
-                return AutoAdvanceAttempt(False, "cursor-not-auto-advance-eligible")
-            event = cursor.current_event
-            if event is None:
-                return AutoAdvanceAttempt(False, "cursor-not-auto-advance-eligible")
-            lease = SequenceEventLease(event.event_id, cursor.occurrence_id)
-            if lease not in self.sequence_event_terminal_routes:
-                return AutoAdvanceAttempt(False, "event-route-not-terminal")
-            if retry_lease is not None:
-                if (
-                    lease != retry_lease
-                    or lease != self.sequence_prefix_dispatch_lease
-                    or lease not in self.sequence_advance_leases
-                    or cursor.state != StoryCursorState.WAITING_TRANSITION
-                ):
-                    return AutoAdvanceAttempt(False, "dispatch-lease-not-current")
-            elif lease in self.sequence_advance_leases:
-                return AutoAdvanceAttempt(False, "event-advance-already-dispatched")
-            if self.sequence_prefix_confirmation_event_id == cursor.current_event_id:
-                return AutoAdvanceAttempt(False, "visual-wait")
-            if not self._is_game_focused():
-                return AutoAdvanceAttempt(False, "focus-wait")
-            reader = self.live_reader
-            visual_guard = self._reader_visual_dispatch_guard(reader)
-            with reader.state_lock if reader is not None else nullcontext():
-                refusal = self._reader_auto_advance_refusal_locked(reader)
-                if refusal is not None:
-                    return refusal
-                if not visual_guard():
-                    return AutoAdvanceAttempt(False, "visual-wait")
-                advanced = self._auto_advance_dialog(focus_verified=True)
-                if not advanced:
-                    return (
-                        advanced
-                        if isinstance(advanced, AutoAdvanceAttempt)
-                        else AutoAdvanceAttempt(False, "dispatch-disabled")
-                    )
-            attempt = (
-                replace(advanced, requires_cursor_confirmation=True)
-                if isinstance(advanced, AutoAdvanceAttempt)
-                else AutoAdvanceAttempt(
-                    True, "dispatched", requires_cursor_confirmation=True
-                )
-            )
-            if retry_lease is not None:
-                # This press belongs to the transition already in flight.
-                return attempt
-            self.sequence_advance_leases.add(lease)
-            try:
-                snapshot = cursor.dispatch_advance()
-            except StoryCursorError:
-                cursor.desynchronize("advance-dispatched-without-cursor-transition")
-                self._publish_live_sequence_status()
-                return AutoAdvanceAttempt(False, "cursor-dispatch-failed")
-            self.sequence_prefix_dispatch_lease = lease
-            generation = (
-                self.live_reader.active_generation
-                if self.live_reader is not None
-                else 0
-            )
-            self.pipeline_event_handler(
-                "sequence-key-dispatch-authorized",
-                generation,
-                monotonic(),
-                event_id=snapshot.current_event_id,
-                line_id=snapshot.current_line_id,
-                occurrence_id=lease.occurrence_id,
-                next_event_count=len(snapshot.expected_successor_ids),
-                dispatch_id=advanced.dispatch_id
-                if isinstance(advanced, AutoAdvanceAttempt)
-                else None,
-            )
-            self._publish_live_sequence_status()
-            successor = cursor.deterministic_visual_successor()
-            if (
-                event.is_speech
-                and successor is not None
-                and successor.is_speech
-                and successor.control != "manual"
-            ):
-                return replace(
-                    attempt,
-                    retry=partial(
-                        self._sequence_auto_advance_dialog, retry_lease=lease
-                    ),
-                )
-            return attempt
-
-    def _reader_visual_dispatch_guard(
-        self, reader: LiveDialogReader | None
-    ) -> Callable[[], bool]:
-        if reader is None or reader.require_visible_auto_advance is not True:
-            return lambda: True
-        with reader.state_lock:
-            latest, routed = reader.latest_frame, reader.routed_frame
-            run_id = reader.run_id
-            version, epoch = reader.frame_version, reader.frame_route_epoch
-        same = False
-        if latest is not None and routed is not None:
-            try:
-                same = reader.frame_equivalent(routed, latest)
-            except Exception as error:
-                same = False
-                self.error_handler(error)
-        return lambda: bool(
-            same
-            and latest is not None
-            and routed is not None
-            and reader.latest_frame_visible
-            and reader.run_id == run_id
-            and reader.frame_version == version
-            and reader.frame_route_epoch == epoch
-            and reader.latest_frame is latest
-            and reader.routed_frame is routed
-        )
-
-    @staticmethod
-    def _reader_auto_advance_refusal_locked(
-        reader: LiveDialogReader | None,
-    ) -> AutoAdvanceAttempt | None:
-        if reader is None:
-            return None
-        if reader.observation_uncertain is True:
-            return AutoAdvanceAttempt(False, "visual-wait")
-        if (
-            isinstance(reader, LiveDialogReader)
-            and not reader.layout_navigation_allowed()
-        ):
-            return AutoAdvanceAttempt(False, "layout-navigation-disabled")
-        if (
-            reader.paused is True
-            or reader.emergency_stopped is True
-            or reader.is_shutting_down is True
-            or reader.stop_event.is_set() is True
-            or reader.suppressed_generation == reader.active_generation
-        ):
-            return AutoAdvanceAttempt(False, "reading-control-barrier")
-        return None
-
     def _auto_advance_dialog(
         self, *, focus_verified: bool = False
     ) -> bool | AutoAdvanceAttempt:
@@ -4392,18 +2378,18 @@ class AppController:
             or (not focus_verified and not self._is_game_focused())
         ):
             return False
-        reader = None if focus_verified else self.live_reader
-        visual_guard = self._reader_visual_dispatch_guard(reader)
+        if focus_verified:
+            # SequenceAdvance already holds both locks and verified this request.
+            return self._send_advance_input()
+        reader = self.live_reader
+        visual_guard = self.navigation.advance.visual_guard(reader)
         with reader.state_lock if reader is not None else nullcontext():
-            refusal = self._reader_auto_advance_refusal_locked(reader)
+            refusal = self.navigation.advance.refusal_locked(reader)
             if refusal is not None:
                 return refusal
-            if not visual_guard():
+            if reader is not self.live_reader or not visual_guard():
                 return AutoAdvanceAttempt(False, "visual-wait")
-            attempt = self._send_advance_input()
-            if focus_verified:
-                return attempt
-            return replace(attempt, retry=self._auto_advance_dialog)
+            return replace(self._send_advance_input(), retry=self._auto_advance_dialog)
 
     def _input_focus_diagnostics(self, prefix: str) -> dict[str, object]:
         try:
@@ -4430,7 +2416,7 @@ class AppController:
             "dispatch_id": dispatch_id,
             "input_origin": origin,
         }
-        cursor = self.story_cursor
+        cursor = self.navigation.cursor
         if cursor is not None:
             context.update(
                 event_id=cursor.current_event_id, occurrence_id=cursor.occurrence_id
@@ -4480,23 +2466,11 @@ class AppController:
             dispatch_id,
         )
 
-    def _initialize_live_sequence_state(self) -> None:
-        self.sequence_admitted_chunks: dict[SequenceEventLease, SpeechChunk] = {}
-        self.sequence_playback_leases: set[SequenceEventLease] = set()
-        self.last_sequence_prefix_gate = None
-        self.indexed_current_recovery = None
-        self.story_cursor_lock = RLock()
-        self.live_sequence_plan = None
-        self.story_cursor = None
-        self.explicit_sequence_anchor_pending = False
-        self.sequence_prefix_confirmation_event_id = None
-        self._load_live_sequence_plan()
-
     def _possible_anecdote_action(self, completed: SpeechChunk | None) -> str | None:
         if completed is None or self.anecdote_script is None:
             return None
         hints = self.anecdote_script.hints
-        with self.story_cursor_lock:
+        with self.navigation.lock:
             preloader = self.chapter_voice_preloader.matching_snapshot()
         candidates = preloader.equivalent_speech_candidates(
             completed.character, completed.text
@@ -4571,10 +2545,10 @@ class AppController:
     ) -> None:
         if session_id is not None and session_id != self.live_reader_session_id:
             return
-        with self.story_cursor_lock:
+        with self.navigation.lock:
             awaiting_manual_boundary = bool(
-                self.story_cursor is not None
-                and self.story_cursor.deterministic_manual_successor() is not None
+                self.navigation.cursor is not None
+                and self.navigation.cursor.deterministic_manual_successor() is not None
             )
         reader = self.live_reader
         if isinstance(reader, LiveDialogReader):
@@ -4674,8 +2648,7 @@ class AppController:
                 if reader.auto_advance_blocked_generation == reader.active_generation:
                     blocked_reason = reader.auto_advance_block_reason
         if lost_focus:
-            with self.story_cursor_lock:
-                self.sequence_prefix_dispatch_lease = None
+            self.navigation.revoke_dispatch()
             focus_status = (
                 FOCUS_LOST_WITH_ADVANCE
                 if self.settings.auto_advance_enabled
@@ -4755,9 +2728,9 @@ class AppController:
         if reader is None:
             return False
         sequence_lease = (
-            None if chunk.explicit_replay else self._begin_sequence_playback(chunk)
+            None if chunk.explicit_replay else self.navigation.playback.begin(chunk)
         )
-        if self._live_sequence_playback_suppressed(reader, chunk, sequence_lease):
+        if self.navigation.playback.suppressed(reader, chunk, sequence_lease):
             return False
         announcement_interruption = None
         if isinstance(audio, PreparedLiveChunkRoutes):
@@ -4783,7 +2756,7 @@ class AppController:
             if announcement_interruption is None and not reader.wait_until_playable(
                 chunk
             ):
-                self._finish_sequence_playback(sequence_lease, None)
+                self.navigation.playback.finish(sequence_lease, None)
                 return False
         source = self.audio_diagnostics.describe_source(audio)
         source_audio_lead_seconds = float(
@@ -4877,7 +2850,7 @@ class AppController:
                 (result or audible)
                 and not chunk.explicit_replay
                 and (
-                    self._live_sequence_audio_active()
+                    self.navigation.audio_active()
                     or isinstance(
                         audio,
                         (
@@ -4909,7 +2882,7 @@ class AppController:
             return bool(result)
         finally:
             audio_lifecycle_context.reset(context_token)
-            self._finish_sequence_playback(sequence_lease, outcome)
+            self.navigation.playback.finish(sequence_lease, outcome)
             self._refresh_diagnostic_metrics(outcome, source)
 
     def _guard_original_audio_completion(
@@ -4943,32 +2916,6 @@ class AppController:
                 )
                 self.status_handler(reason)
 
-    def _live_sequence_playback_suppressed(
-        self,
-        reader: LiveDialogReader,
-        chunk: SpeechChunk,
-        sequence_lease: SequenceEventLease | None,
-    ) -> bool:
-        if (
-            chunk.explicit_replay
-            or not self._live_sequence_audio_active()
-            or chunk.line_id is None
-            or sequence_lease is not None
-        ):
-            return False
-        self.pipeline_event_handler(
-            "sequence-playback-suppressed",
-            reader.active_generation,
-            monotonic(),
-            line_id=chunk.line_id,
-            reason="cursor-does-not-own-unplayed-line",
-            outcome="suppressed",
-        )
-        self.status_handler(
-            f"Duplicate or stale canonical audio suppressed: {chunk.line_id}"
-        )
-        return True
-
     def _live_playback_guard(
         self, reader: LiveDialogReader, chunk: SpeechChunk, audio: object
     ) -> bool:
@@ -4983,22 +2930,7 @@ class AppController:
             ),
         ):
             return True
-        return self._live_visible_occurrence_current(reader, chunk)
-
-    def _live_visible_occurrence_current(
-        self, reader: LiveDialogReader, chunk: SpeechChunk
-    ) -> bool:
-        if chunk.sequence_event_id is None or chunk.sequence_occurrence_id is None:
-            return reader.active_generation == chunk.generation
-        with self.story_cursor_lock:
-            return (
-                self._sequence_cursor_for_lease_locked(
-                    SequenceEventLease(
-                        chunk.sequence_event_id, chunk.sequence_occurrence_id
-                    )
-                )
-                is not None
-            )
+        return self.navigation.playback.visible_occurrence_current(reader, chunk)
 
     def _dispatch_live_playback(
         self, reader: LiveDialogReader, chunk: SpeechChunk, audio: object

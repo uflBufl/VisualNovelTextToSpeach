@@ -17,7 +17,7 @@ from vntts.voice_library import VoiceLibrary
 
 if TYPE_CHECKING:
     from vntts.app import TrayApplication
-    from vntts.controller import LiveSequenceStatus
+    from vntts.reading.sequence.status import LiveSequenceStatus
 
 
 class ReadingControls(QObject):

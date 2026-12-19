@@ -207,7 +207,7 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
         return resolution.ocr_result, resolution.line
 
     def route(self, controller, admitted, line):
-        accepted = controller._accept_live_chunk(
+        accepted = controller.navigation.playback.accept_chunk(
             SpeechChunk(
                 1,
                 admitted.character,

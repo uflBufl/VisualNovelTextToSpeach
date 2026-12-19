@@ -34,7 +34,7 @@ from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.cleanup import cleanup_on_exit
 from vntts.cleanup import temporary_directory as owned_temporary_directory
 from vntts.cli import cli_error, cli_messages
-from vntts.controller import AppController, LiveSequenceStatus
+from vntts.controller import AppController
 from vntts.dialog_capture import (
     CapturedDialogFrame,
     DialogFrameEquivalence,
@@ -63,6 +63,7 @@ from vntts.reading.sequence.cursor import (
     LiveSequencePlan,
     StoryCursor,
 )
+from vntts.reading.sequence.status import LiveSequenceStatus
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import (
     AppSettings,
@@ -1194,7 +1195,7 @@ class LiveReplayRunner:
             ledger_event = frame_source._event_for_identity(
                 replay_frame.image.info.get("vntts_replay_declared_identity")
             )
-            if controller._sequence_prefix_recheck_required():
+            if controller.navigation.transitions.prefix_recheck_required():
                 # In the game, later typewriter frames arrive independently of
                 # whether they are routed to speech. The deterministic replay
                 # source advances only when a frame is acknowledged, so record
@@ -1243,15 +1244,15 @@ class LiveReplayRunner:
                 }
             )
             if mode == "audio-manual":
-                with controller.story_cursor_lock:
-                    cursor = controller.story_cursor
+                with controller.navigation.lock:
+                    cursor = controller.navigation.cursor
                     event = None if cursor is None else cursor.current_event
                     silent_event = event is not None and event.kind == "silent"
                 if silent_event:
                     frame_source.manual_advance()
             elif mode == "audio-auto":
-                with controller.story_cursor_lock:
-                    cursor = controller.story_cursor
+                with controller.navigation.lock:
+                    cursor = controller.navigation.cursor
                     event = None if cursor is None else cursor.current_event
                     terminal_silent = bool(
                         event is not None
@@ -1330,8 +1331,8 @@ class LiveReplayRunner:
                 if mode == "audio-manual":
                     frame_source.manual_advance()
                 elif mode == "audio-auto":
-                    with controller.story_cursor_lock:
-                        cursor = controller.story_cursor
+                    with controller.navigation.lock:
+                        cursor = controller.navigation.cursor
                         event = None if cursor is None else cursor.current_event
                         terminal = bool(event is not None and not event.successors)
                     if terminal:
@@ -1353,7 +1354,7 @@ class LiveReplayRunner:
         def line_id_resolver(character: str | None, text: str) -> str | None:
             if character is None:
                 return None
-            return controller._live_sequence_line_id(character, text)
+            return controller.navigation.playback.line_id(character, text)
 
         reader = LiveDialogReader(
             capture_executor=executors[0],
@@ -1368,21 +1369,21 @@ class LiveReplayRunner:
             ),
             frame_presence=dialog_glyphs_visible,
             frame_completion=frame_source.is_final_declared_frame,
-            stable_frame_owner=controller._stable_live_frame_owner,
-            ocr_purpose=controller._live_ocr_purpose,
+            stable_frame_owner=controller.navigation.transitions.stable_frame_owner,
+            ocr_purpose=controller.navigation.transitions.ocr_purpose,
             frame_routed=frame_routed,
             frame_observed=frame_observed,
             line_id_resolver=line_id_resolver,
             prepare_chunk=controller.audio_routing.prepare_chunk,
             play_prepared=play,
-            accept_chunk=controller._accept_live_chunk,
-            reject_chunk=controller._reject_live_chunk,
+            accept_chunk=controller.navigation.playback.accept_chunk,
+            reject_chunk=controller.navigation.playback.reject_chunk,
             report_error=errors.append,
             interrupt_speech=controller._interrupt_speech,
             dialog_observed=controller._dialog_observed,
             focus_probe=frame_source.focus_probe,
             capture_state_changed=controller._capture_state_changed,
-            auto_advance=controller._live_auto_advance_callback(),
+            auto_advance=controller.navigation.advance.callback(),
             require_visible_auto_advance=mode == "audio-auto",
             auto_advance_delay_seconds=self.interval_seconds,
             auto_advance_confirmation_timeout_seconds=_replay_confirmation_seconds(
@@ -1415,7 +1416,7 @@ class LiveReplayRunner:
             reader.stop()
             reader.wait()
             metrics = reader.get_pipeline_metrics()
-            final_cursor = controller.story_cursor
+            final_cursor = controller.navigation.cursor
             if final_cursor is None:
                 raise RuntimeError(
                     "Replay sequence did not initialize its story cursor"

@@ -87,9 +87,9 @@ from vntts.voice_roles import CharacterBrowser
 
 if TYPE_CHECKING:
     from vntts.capture.window import WindowGeometry
-    from vntts.controller import LiveSequenceStatus
     from vntts.diagnostics import DiagnosticSnapshot
     from vntts.history import DialogueHistoryEntry
+    from vntts.reading.sequence.status import LiveSequenceStatus
     from vntts.voices import CharacterVoice
 
 

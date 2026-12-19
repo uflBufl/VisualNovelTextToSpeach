@@ -61,12 +61,12 @@ class StoryRecognition:
 
     def _session_locked(self) -> tuple[object, ...]:
         app = self._app
-        cursor, reader = app.story_cursor, app.live_reader
+        cursor, reader = app.navigation.cursor, app.live_reader
         return (
             id(app.settings),
             id(app.correction_dictionary),
             app.chapter_voice_preloader.current_match,
-            id(app.live_sequence_plan),
+            id(app.navigation.plan),
             id(cursor),
             None if cursor is None else cursor.current_event_id,
             None if cursor is None else cursor.occurrence_id,
@@ -89,14 +89,14 @@ class StoryRecognition:
         app = self._app
         # Refresh may replace the index. It must never give an old frame
         # permission to match a later run, cursor occurrence or capture.
-        with app.story_cursor_lock:
+        with app.navigation.lock:
             session = self._session_locked()
 
         def cancelled() -> bool:
             return session != self._session_locked()
 
         app._refresh_prepared_audio(cancelled=cancelled)
-        with app.story_cursor_lock:
+        with app.navigation.lock:
             return StoryObservationLease(self.owner_locked(), stale=cancelled())
 
     def snapshot_locked(self) -> ChapterVoicePreloader:
@@ -224,7 +224,7 @@ class StoryRecognition:
             raw_result_observer=observe_raw_result,
         )
         character = self.canonical_character(character, text, lease=lease)
-        with app.story_cursor_lock:
+        with app.navigation.lock:
             if self.lease_locked(lease).stale:
                 raise OCRPreviewCancelled("Reading session changed during recognition")
         if (
@@ -290,7 +290,7 @@ class StoryRecognition:
             return StoryOCRResolution(result, "empty")
         if lease is None:
             lease = self._refresh_lease()
-        with app.story_cursor_lock:
+        with app.navigation.lock:
             if self.lease_locked(lease).stale:
                 return StoryOCRResolution(result, "stale-observation")
             preloader = app.chapter_voice_preloader
@@ -310,7 +310,9 @@ class StoryRecognition:
                 if speaker:
                     speaker = result.character
             confident = confidence >= app.settings.ocr_minimum_confidence
-            transition = app._reading_transition_locked(speaker, result.text)
+            transition = app.navigation.transitions.reading_transition_locked(
+                speaker, result.text
+            )
             if transition.kind is TransitionKind.AMBIGUOUS:
                 return StoryOCRResolution(result, "ambiguous-transition")
             confirmation = self._confirmation_locked(
@@ -328,9 +330,9 @@ class StoryRecognition:
                 if isinstance(backend, GeneratedAudioFallbackBackend)
                 else None,
                 automatic=app.automatic_prepared_reading,
-                has_plan=app.live_sequence_plan is not None,
+                has_plan=app.navigation.plan is not None,
                 line_ids=self._candidate_ids_locked(),
-                chapter_line_ids=app._chapter_sequence_line_ids_locked(),
+                chapter_line_ids=app.navigation.transitions._chapter_line_ids_locked(),
                 fully_observed_line_id=self.fully_observed_line_id(),
                 transition=transition.kind,
                 confirmation=confirmation,
@@ -346,7 +348,7 @@ class StoryRecognition:
         except StoryMatchingCancelled:
             lease.stale = True
             return StoryOCRResolution(result, "stale-observation")
-        with app.story_cursor_lock:
+        with app.navigation.lock:
             if self.lease_locked(lease).stale:
                 return StoryOCRResolution(result, "stale-observation")
             if resolution.diagnostics is not None:
@@ -383,7 +385,7 @@ class StoryRecognition:
 
     def _candidate_ids_locked(self) -> tuple[str, ...] | None:
         app = self._app
-        plan, cursor = app.live_sequence_plan, app.story_cursor
+        plan, cursor = app.navigation.plan, app.navigation.cursor
         preloader = app.chapter_voice_preloader
         settings = app.settings
         if plan is not None and settings.live_sequence_mode != "off":
@@ -419,9 +421,9 @@ class StoryRecognition:
         preloader = app.chapter_voice_preloader
         settings = app.settings
         automatic = app.automatic_prepared_reading
-        cursor = app.story_cursor
+        cursor = app.navigation.cursor
         sequence_active = (
-            app.live_sequence_plan is not None and settings.live_sequence_mode != "off"
+            app.navigation.plan is not None and settings.live_sequence_mode != "off"
         )
         if (
             sequence_active
@@ -440,7 +442,8 @@ class StoryRecognition:
             if confident and "*" not in result.text:
                 return Confirmation()
             sequence_line = (
-                transition.expected or app._dispatched_sequence_line_locked()
+                transition.expected
+                or app.navigation.transitions.dispatched_line_locked()
                 if cursor.state == StoryCursorState.WAITING_TRANSITION
                 else transition.current
             )
@@ -523,7 +526,7 @@ class StoryRecognition:
             return select_caption(
                 frame, detection, minimum_confidence, silent_event_id=silent_id
             )
-        with app.story_cursor_lock:
+        with app.navigation.lock:
             owner = self.owner_locked()
             preloader = self.snapshot_locked()
             corrections = app.correction_dictionary
@@ -562,7 +565,7 @@ class StoryRecognition:
             )
         except StoryMatchingCancelled:
             raise OCRPreviewCancelled("Story caption selection cancelled") from None
-        with app.story_cursor_lock:
+        with app.navigation.lock:
             if (
                 cancellation.is_set()
                 or app.shutdown_requested.is_set()
@@ -592,7 +595,7 @@ class StoryRecognition:
 
     def initial_line_ids_locked(self) -> tuple[str, ...] | None:
         app = self._app
-        plan = app.live_sequence_plan
+        plan = app.navigation.plan
         if plan is None or app.settings.live_sequence_mode == "off":
             return None
         return tuple(
@@ -619,8 +622,7 @@ class StoryRecognition:
             and stable
             and app.automatic_prepared_reading
             and (
-                app.live_sequence_plan is None
-                or app.settings.live_sequence_mode == "off"
+                app.navigation.plan is None or app.settings.live_sequence_mode == "off"
             )
         ):
             line = app.chapter_voice_preloader.resolve_successor_prefix(text)
@@ -641,11 +643,11 @@ class StoryRecognition:
         original = str(character or "Narrator").strip() or "Narrator"
         if is_unattributed_speaker(original):
             return original
-        with app.story_cursor_lock:
+        with app.navigation.lock:
             lease = self.lease_locked(lease)
             if lease.stale:
                 return original
-            if app._expected_sequence_prefix_line_locked() is not None:
+            if app.navigation.transitions.expected_prefix_line_locked() is not None:
                 lease.owner = self.owner_locked()
                 return original
             owner_preloader = app.chapter_voice_preloader
@@ -656,7 +658,7 @@ class StoryRecognition:
         except StoryMatchingCancelled:
             lease.stale = True
             return original
-        with app.story_cursor_lock:
+        with app.navigation.lock:
             if self.owner_locked() != owner:
                 lease.stale = True
                 return original

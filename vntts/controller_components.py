@@ -715,11 +715,11 @@ class RuntimeLifecycleComponent:
             ),
             frame_presence=dialog_glyphs_visible,
             frame_completion=dialog_completion_cue_visible,
-            ocr_purpose=controller._live_ocr_purpose,
-            stable_frame_owner=controller._stable_live_frame_owner,
-            line_id_resolver=controller._live_sequence_line_id,
-            accept_chunk=controller._accept_live_chunk,
-            reject_chunk=controller._reject_live_chunk,
+            ocr_purpose=controller.navigation.transitions.ocr_purpose,
+            stable_frame_owner=controller.navigation.transitions.stable_frame_owner,
+            line_id_resolver=controller.navigation.playback.line_id,
+            accept_chunk=controller.navigation.playback.accept_chunk,
+            reject_chunk=controller.navigation.playback.reject_chunk,
             prepare_chunk=controller.audio_routing.prepare_chunk,
             play_prepared=controller._play_live_chunk,
             report_error=controller.error_handler,
@@ -732,7 +732,7 @@ class RuntimeLifecycleComponent:
             capture_state_changed=controller._capture_state_changed,
             playback_state_changed=controller.playback_state_handler,
             tracker_factory=IncrementalDialogTracker,
-            auto_advance=controller._live_auto_advance_callback(),
+            auto_advance=controller.navigation.advance.callback(),
             require_visible_auto_advance=True,
             auto_advance_delay_seconds=get_auto_advance_delay_seconds(
                 controller.settings
@@ -820,7 +820,7 @@ class RuntimeLifecycleComponent:
         controller.chapter_voice_preloader = ChapterVoicePreloader.load_optional(
             settings.story_index
         )
-        controller._load_live_sequence_plan()
+        controller.navigation.load_plan()
         controller._load_live_speaker_corpus()
         controller.audio_routing.configure_backend()
         controller.refresh_corrections()
@@ -874,7 +874,7 @@ class RuntimeLifecycleComponent:
             controller._live_frame_evidence_context,
         )
         reader.require_visible_auto_advance = True
-        reader.set_auto_advance(controller._live_auto_advance_callback())
+        reader.set_auto_advance(controller.navigation.advance.callback())
         reader.auto_advance_delay_seconds = get_auto_advance_delay_seconds(
             controller.settings
         )
@@ -1119,7 +1119,7 @@ class PreparedLiveScope:
 
     def accept(self) -> bool:
         controller = self._controller
-        with controller.story_cursor_lock:
+        with controller.navigation.lock:
             try:
                 refusal = self._request_refusal()
                 if refusal is not None:
@@ -1169,7 +1169,7 @@ class LiveSessionComponent:
         match_result = None
 
         def finish(outcome: str, **details: object) -> None:
-            with controller.story_cursor_lock:
+            with controller.navigation.lock:
                 if controller.live_scope_identification_token == bootstrap_id:
                     controller.live_scope_identification_token = None
                     controller.live_scope_identification_failure = (
@@ -1187,7 +1187,7 @@ class LiveSessionComponent:
 
         # A cancelled task can still enter the pool after its replacement.
         # Claim ownership before any blocking refresh and never reclaim it.
-        with controller.story_cursor_lock:
+        with controller.navigation.lock:
             if cancellation is not None and cancellation.is_set():
                 finish("cancelled")
                 return None
@@ -1230,7 +1230,7 @@ class LiveSessionComponent:
             )
             if refusal is not None:
                 return refusal
-            with controller.story_cursor_lock:
+            with controller.navigation.lock:
                 # The native focus probe can overlap a stop or a new request.
                 return (
                     "cancelled"
@@ -1240,7 +1240,7 @@ class LiveSessionComponent:
 
         try:
             controller._refresh_prepared_audio(cancelled=cancelled)
-            with controller.story_cursor_lock:
+            with controller.navigation.lock:
                 preloader = controller.chapter_voice_preloader
                 lease = controller.recognition.lease_locked()
             refusal = request_refusal()
@@ -1281,15 +1281,15 @@ class LiveSessionComponent:
             return None, match_result, "ocr-uncertain"
         if is_empty(text):
             return None, match_result, "no-dialog-text"
-        with controller.story_cursor_lock:
+        with controller.navigation.lock:
             refusal = request_refusal()
             if refusal is not None:
                 return None, match_result, refusal
-            expected = controller._expected_sequence_prefix_line_locked()
+            expected = controller.navigation.transitions.expected_prefix_line_locked()
             matching = controller.recognition.snapshot_locked()
             line_ids = controller.recognition.initial_line_ids_locked()
             prefer_synthesis = (
-                controller.live_sequence_plan is None
+                controller.navigation.plan is None
                 or controller.settings.live_sequence_mode == "off"
             )
             owner = controller.recognition.owner_locked()
@@ -1314,7 +1314,7 @@ class LiveSessionComponent:
         except StoryMatchingCancelled:
             lease.stale = True
             return None, match_result, "cancelled"
-        with controller.story_cursor_lock:
+        with controller.navigation.lock:
             refusal = request_refusal()
             if refusal is None and controller.recognition.owner_locked() != owner:
                 refusal = "cancelled"
@@ -1420,9 +1420,9 @@ class LiveSessionComponent:
             "plan_speech_line_count": (
                 sum(
                     event.is_speech
-                    for event in controller.live_sequence_plan.events.values()
+                    for event in controller.navigation.plan.events.values()
                 )
-                if controller.live_sequence_plan is not None
+                if controller.navigation.plan is not None
                 else 0
             ),
             "speaker_canonicalized": observed_character != character,
@@ -1446,7 +1446,7 @@ class LiveSessionComponent:
             return False
         if (
             controller.automatic_prepared_reading
-            and not controller._live_sequence_audio_active()
+            and not controller.navigation.audio_active()
         ):
             controller.chapter_voice_preloader.current_match = None
         if not self._voice_preflight_allows_start():
@@ -1474,7 +1474,7 @@ class LiveSessionComponent:
         )
         with controller.speaker_announcement_lock:
             controller.last_visible_speaker_key = None
-        controller._start_live_sequence_session()
+        controller.navigation.start_session()
         running = reader.toggle()
         if running:
             controller.next_live_narrator_fallback_names.clear()
@@ -1490,10 +1490,7 @@ class LiveSessionComponent:
     def stop(self) -> bool:
         controller = self.controller
         controller.reading_content.cancel_pending()
-        with controller.story_cursor_lock:
-            controller.indexed_current_recovery = None
-            controller.recognition.invalidate()
-            controller.sequence_prefix_dispatch_lease = None
+        controller.navigation.stop_session()
         reader = controller.live_reader
         if reader is None:
             return False
@@ -1534,8 +1531,7 @@ class LiveSessionComponent:
 
     def toggle_speech_pause(self) -> bool:
         controller = self.controller
-        with controller.story_cursor_lock:
-            controller.sequence_prefix_dispatch_lease = None
+        controller.navigation.revoke_dispatch()
         reader = controller.live_reader
         if reader is None:
             return False
@@ -1550,8 +1546,7 @@ class LiveSessionComponent:
 
     def skip_current_speech(self) -> bool:
         controller = self.controller
-        with controller.story_cursor_lock:
-            controller.sequence_prefix_dispatch_lease = None
+        controller.navigation.revoke_dispatch()
         reader = controller.live_reader
         if reader is None:
             return False
@@ -1563,8 +1558,7 @@ class LiveSessionComponent:
 
     def repeat_last_speech(self) -> bool:
         controller = self.controller
-        with controller.story_cursor_lock:
-            controller.sequence_prefix_dispatch_lease = None
+        controller.navigation.revoke_dispatch()
         if controller.shutdown_requested.is_set() is True:
             return False
         reader = controller.live_reader
@@ -1580,8 +1574,7 @@ class LiveSessionComponent:
 
     def clear_speech_queue(self) -> bool:
         controller = self.controller
-        with controller.story_cursor_lock:
-            controller.sequence_prefix_dispatch_lease = None
+        controller.navigation.revoke_dispatch()
         reader = controller.live_reader
         if reader is None:
             return False
@@ -1592,8 +1585,7 @@ class LiveSessionComponent:
     def emergency_stop(self) -> bool:
         controller = self.controller
         controller.reading_content.cancel_pending()
-        with controller.story_cursor_lock:
-            controller.sequence_prefix_dispatch_lease = None
+        controller.navigation.revoke_dispatch()
         schedule = controller.schedule_dialog_read
         cancel_read = getattr(schedule, "cancel", None)
         cancelled_read = cancel_read() is True if callable(cancel_read) else False
@@ -1610,8 +1602,7 @@ class LiveSessionComponent:
 
     def set_auto_advance_enabled(self, enabled: bool) -> bool:
         controller = self.controller
-        with controller.story_cursor_lock:
-            controller.sequence_prefix_dispatch_lease = None
+        controller.navigation.revoke_dispatch()
         allowed, effective, reason = auto_advance_control_state(
             controller.settings.capture_mode,
             controller.settings.live_sequence_mode,
@@ -1622,7 +1613,7 @@ class LiveSessionComponent:
         )
         if controller.live_reader is not None:
             controller.live_reader.set_auto_advance(
-                controller._live_auto_advance_callback()
+                controller.navigation.advance.callback()
             )
         if enabled and not allowed:
             controller.status_handler(reason)
@@ -1943,7 +1934,7 @@ class VoiceAssignmentComponent:
         controller = self.controller
         if (
             controller.automatic_prepared_reading
-            and not controller._live_sequence_audio_active()
+            and not controller.navigation.audio_active()
         ):
             return ()
         if (

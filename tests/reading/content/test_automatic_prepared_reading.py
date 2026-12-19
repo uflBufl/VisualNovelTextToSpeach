@@ -278,7 +278,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         self.controller._refresh_prepared_audio(force=True)
         admitted, line = self.resolve(duplicate)
         self.assertIsNone(line)
-        queued = self.controller._accept_live_chunk(
+        queued = self.controller.navigation.playback.accept_chunk(
             SpeechChunk(1, admitted.character, admitted.text)
         )
         self.assertIsNotNone(queued)
@@ -322,7 +322,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         recorded, successor = self.ambiguous_ready_story()
         admitted, line = self.resolve(self.text)
         self.assertIsNone(line)
-        queued = self.controller._accept_live_chunk(
+        queued = self.controller.navigation.playback.accept_chunk(
             SpeechChunk(1, admitted.character, admitted.text)
         )
         self.assertIsNotNone(queued)
@@ -351,7 +351,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         recorded, successor = self.ambiguous_ready_story()
         admitted, line = self.resolve(self.text)
         self.assertIsNone(line)
-        queued = self.controller._accept_live_chunk(
+        queued = self.controller.navigation.playback.accept_chunk(
             SpeechChunk(1, admitted.character, admitted.text)
         )
         self.assertIsNotNone(queued)
@@ -385,7 +385,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         self.controller._refresh_prepared_audio(force=True)
         admitted, line = self.resolve(self.text)
         self.assertIsNone(line)
-        queued = self.controller._accept_live_chunk(
+        queued = self.controller.navigation.playback.accept_chunk(
             SpeechChunk(1, admitted.character, admitted.text)
         )
         self.assertIsNotNone(queued)
@@ -406,7 +406,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         for character, text in (("Bea", self.text), ("Ada", "Keep this exact line")):
             with self.subTest(character=character, text=text):
                 self.live.prepare_playback.reset_mock()
-                queued = self.controller._accept_live_chunk(
+                queued = self.controller.navigation.playback.accept_chunk(
                     SpeechChunk(1, character, text)
                 )
                 self.assertIsNotNone(queued)
@@ -492,11 +492,11 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
             worker.start()
             try:
                 self.assertTrue(entered.wait(1))
-                self.assertTrue(self.controller.story_cursor_lock.acquire(timeout=0.2))
+                self.assertTrue(self.controller.navigation.lock.acquire(timeout=0.2))
                 try:
                     self.controller.shutdown_requested.set()
                 finally:
-                    self.controller.story_cursor_lock.release()
+                    self.controller.navigation.lock.release()
             finally:
                 release.set()
                 worker.join(2)
@@ -545,11 +545,11 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
             worker.start()
             try:
                 self.assertTrue(entered.wait(1))
-                self.assertTrue(self.controller.story_cursor_lock.acquire(timeout=0.2))
+                self.assertTrue(self.controller.navigation.lock.acquire(timeout=0.2))
                 try:
                     self.controller.shutdown_requested.set()
                 finally:
-                    self.controller.story_cursor_lock.release()
+                    self.controller.navigation.lock.release()
             finally:
                 release.set()
                 worker.join(2)

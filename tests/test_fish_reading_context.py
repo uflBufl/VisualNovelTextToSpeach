@@ -39,7 +39,7 @@ class FishReadingContextTests(unittest.TestCase):
             status_handler=Mock(),
             error_handler=Mock(),
         )
-        controller.live_sequence_plan = plan
+        controller.navigation.plan = plan
         backend = SimpleNamespace(
             name="fish-s2-pro",
             capabilities=SpeechBackendCapabilities(True, True, True),
@@ -113,7 +113,7 @@ class FishReadingContextTests(unittest.TestCase):
             controller, backend, path, plan, preloader = self.controller(
                 Path(temporary)
             )
-            controller.live_sequence_plan = None
+            controller.navigation.plan = None
             controller.settings = controller.settings.updated(
                 story_index=str(path.parent / "story-index.jsonl"),
                 live_sequence_plan=str(path),
@@ -127,7 +127,7 @@ class FishReadingContextTests(unittest.TestCase):
                 )
             self.assertTrue(backend.prepare_playback.call_args.kwargs["instruction"])
             controller.live_sequence_plan_factory.assert_called_once()
-            self.assertIsNone(controller.live_sequence_plan)
+            self.assertIsNone(controller.navigation.plan)
 
     def test_pending_and_explicit_fallback_use_the_same_context_callback(self):
         with TemporaryDirectory() as temporary:
@@ -195,7 +195,7 @@ class FishReadingContextTests(unittest.TestCase):
             controller, backend, _path, plan, preloader = self.controller(
                 Path(temporary)
             )
-            controller.live_sequence_plan = None
+            controller.navigation.plan = None
             line = preloader.line_for_id("synthetic:chapter-1:3")
             source = SimpleNamespace(
                 context_plan=plan,

@@ -150,7 +150,9 @@ class ReadingOCREvidenceTest(unittest.TestCase):
     def test_native_capture_retains_actual_raw_ocr_and_canonical_line_identity(self):
         line = story_line()
         controller = self.controller((line,))
-        controller._expected_sequence_prefix_line_locked = Mock(return_value=line)
+        controller.navigation.transitions.expected_prefix_line_locked = Mock(
+            return_value=line
+        )
         controller.correction_dictionary = OCRCorrectionDictionary({"Helo": "Hello"})
         self.raw = replace(
             self.raw, confidence=26, speaker_confidence=26, dialogue_confidence=95
@@ -243,7 +245,9 @@ class ReadingOCREvidenceTest(unittest.TestCase):
     def test_owned_prefix_gate_is_preserved_and_observability_failure_is_soft(self):
         line = story_line()
         controller = self.controller((line,))
-        controller._expected_sequence_prefix_line_locked = Mock(return_value=line)
+        controller.navigation.transitions.expected_prefix_line_locked = Mock(
+            return_value=line
+        )
         prefix = replace(self.raw, text="Hello from the")
         previous = controller.chapter_voice_preloader.last_resolution_diagnostics
         resolution = controller.recognition.resolve_result(prefix)

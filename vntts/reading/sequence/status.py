@@ -8,6 +8,28 @@ from vntts.json_types import decode_json
 from vntts.path_safety import read_regular_bytes
 
 
+@dataclass(frozen=True)
+class LiveSequenceStatus:
+    mode: str
+    state: str
+    chapter: str | None = None
+    sequence: int | None = None
+    event_id: str | None = None
+    line_id: str | None = None
+    speaker: str | None = None
+    text: str | None = None
+    reason: str | None = None
+    next_event_count: int = 0
+    recovery_required: bool = False
+    guidance: str = ""
+    expected_audio_route: str = "-"
+    actual_audio_route: str = "-"
+    ocr_activity: str = "-"
+    expected_candidate_count: int = 0
+    story_title: str | None = None
+    indexed_current_event_id: str | None = None
+
+
 class SequenceUnavailableReason(StrEnum):
     MANUAL_BOUNDARY = "manual-boundary"
     NONLINEAR = "nonlinear"

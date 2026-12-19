@@ -28,7 +28,6 @@ from vntts.chapter_voice_preload import (
     ChapterMatch,
     ChapterVoicePreloader,
 )
-from vntts.controller import SequenceEventLease
 from vntts.diagnostics import DiagnosticSnapshot
 from vntts.generated_audio import (
     AudioRouteTrace,
@@ -81,6 +80,7 @@ from vntts.reading.live import (
     LiveDialogReader,
     SilentDialogRoute,
 )
+from vntts.reading.sequence.contracts import SequenceEventLease
 from vntts.reading.sequence.cursor import (
     LiveSequenceChapter,
     LiveSequenceEvent,
@@ -3143,7 +3143,8 @@ class MainTest(unittest.TestCase):
     def test_sequence_unavailable_reason_is_cached_for_off_mode_status(self):
         reason = SequenceUnavailableReason.NOT_READY
         with patch(
-            "vntts.controller.load_sequence_unavailable_reason", return_value=reason
+            "vntts.reading.sequence.navigation.load_sequence_unavailable_reason",
+            return_value=reason,
         ) as load_reason:
             controller = AppController(
                 AppSettings(game_pack="prepared-pack.json", live_sequence_mode="off"),
@@ -3187,7 +3188,7 @@ class MainTest(unittest.TestCase):
                     SequenceUnavailableReason.NOT_READY.value,
                 )
                 with patch(
-                    "vntts.controller.load_sequence_unavailable_reason",
+                    "vntts.reading.sequence.navigation.load_sequence_unavailable_reason",
                     return_value=None,
                 ):
                     controller.apply_settings(controller.settings.updated(**changes))
@@ -3206,7 +3207,7 @@ class MainTest(unittest.TestCase):
             with (
                 self.subTest(settings=settings),
                 patch(
-                    "vntts.controller.load_sequence_unavailable_reason",
+                    "vntts.reading.sequence.navigation.load_sequence_unavailable_reason",
                     return_value=None,
                 ) as load_reason,
             ):
@@ -3277,8 +3278,8 @@ class MainTest(unittest.TestCase):
         )
 
         self.assertTrue(accepted)
-        self.assertEqual(controller.story_cursor.state, StoryCursorState.LOCKED)
-        self.assertEqual(controller.story_cursor.current_event_id, "event-1")
+        self.assertEqual(controller.navigation.cursor.state, StoryCursorState.LOCKED)
+        self.assertEqual(controller.navigation.cursor.current_event_id, "event-1")
         self.assertEqual(pipeline[-1][0][0], "sequence-shadow")
         self.assertEqual(pipeline[-1][1]["line_id"], "reverse1999:1:1")
 
@@ -3340,7 +3341,7 @@ class MainTest(unittest.TestCase):
         )
 
         self.assertEqual(routed, ("Rhiannon", "Known canonical line."))
-        self.assertEqual(controller.story_cursor.state, StoryCursorState.LOCKED)
+        self.assertEqual(controller.navigation.cursor.state, StoryCursorState.LOCKED)
         self.assertEqual(pipeline[-1][0][0], "sequence-audio-manual")
         self.assertIsNone(pipeline[-1][1]["previous_event_id"])
         unprepared_backend = Mock()
@@ -3363,7 +3364,7 @@ class MainTest(unittest.TestCase):
             "reverse1999:other:9",
         )
         self.assertEqual(controller.get_live_sequence_status().actual_audio_route, "-")
-        self.assertIsNone(controller._live_auto_advance_callback())
+        self.assertIsNone(controller.navigation.advance.callback())
         with patch("vntts.controller.DialogueAdvancer") as advancer:
             self.assertFalse(controller._auto_advance_dialog())
         advancer.assert_not_called()
@@ -3437,11 +3438,11 @@ class MainTest(unittest.TestCase):
 
         self.assertFalse(controller._dialog_observed("Rhiannon", "Canonical words."))
         self.assertEqual(
-            controller.story_cursor.state,
+            controller.navigation.cursor.state,
             StoryCursorState.DESYNCHRONIZED,
         )
         self.assertEqual(
-            controller.story_cursor.reason,
+            controller.navigation.cursor.reason,
             "canonical-line-integrity-failed",
         )
 
@@ -3486,17 +3487,17 @@ class MainTest(unittest.TestCase):
         controller.speech_backend = backend
         reader = self._sequence_reader(controller)
         reader.active_generation = 1
-        cursor = controller.story_cursor
+        cursor = controller.navigation.cursor
         cursor.anchor_event("event-1")
         cursor.begin_playback()
         cursor.finish_playback()
         cursor.dispatch_advance()
         lease = SequenceEventLease("event-1", cursor.occurrence_id)
-        controller.sequence_prefix_dispatch_lease = lease
+        controller.navigation.prefix_dispatch_lease = lease
         controller._ocr_uncertain(
             OCRResult("Narrator", lines[0].text, 0, "test", 2), 60
         )
-        self.assertEqual(controller.sequence_prefix_dispatch_lease, lease)
+        self.assertEqual(controller.navigation.prefix_dispatch_lease, lease)
         self.assertIsNone(reader.suppressed_generation)
         self.assertFalse(reader.observation_uncertain)
         self.assertEqual(cursor.current_event_id, "event-1")
@@ -3519,13 +3520,13 @@ class MainTest(unittest.TestCase):
             play_prepared=Mock(),
             report_error=Mock(),
             focus_probe=lambda: True,
-            ocr_purpose=controller._live_ocr_purpose,
+            ocr_purpose=controller.navigation.transitions.ocr_purpose,
             dialog_observed=controller._dialog_observed,
-            stable_frame_owner=controller._stable_live_frame_owner,
-            line_id_resolver=controller._live_sequence_line_id,
-            accept_chunk=controller._accept_live_chunk,
-            reject_chunk=controller._reject_live_chunk,
-            auto_advance=controller._sequence_auto_advance_dialog,
+            stable_frame_owner=controller.navigation.transitions.stable_frame_owner,
+            line_id_resolver=controller.navigation.playback.line_id,
+            accept_chunk=controller.navigation.playback.accept_chunk,
+            reject_chunk=controller.navigation.playback.reject_chunk,
+            auto_advance=controller.navigation.advance.dispatch,
             require_visible_auto_advance=True,
         )
         options.update(overrides)
@@ -3542,12 +3543,12 @@ class MainTest(unittest.TestCase):
                 reader.latest_frame_fingerprint = reader.routed_frame_fingerprint = "A"
                 reader.latest_frame_visible = True
                 reader.frame_equivalent = Mock(return_value=False)
-                cursor = controller.story_cursor
+                cursor = controller.navigation.cursor
                 cursor.anchor_event("event-1")
                 cursor.begin_playback()
                 cursor.finish_playback()
                 lease = SequenceEventLease("event-1", cursor.occurrence_id)
-                controller.sequence_event_terminal_routes[lease] = "generated"
+                controller.navigation.terminal_routes[lease] = "generated"
                 controller._auto_advance_dialog = Mock(return_value=True)
 
                 def focus_with_intervening_control():
@@ -3568,7 +3569,7 @@ class MainTest(unittest.TestCase):
                     return True
 
                 controller._is_game_focused = focus_with_intervening_control
-                attempt = controller._sequence_auto_advance_dialog()
+                attempt = controller.navigation.advance.dispatch()
                 self.assertFalse(attempt.dispatched)
                 self.assertEqual(
                     attempt.reason,
@@ -3577,7 +3578,7 @@ class MainTest(unittest.TestCase):
                     else "reading-control-barrier",
                 )
                 controller._auto_advance_dialog.assert_not_called()
-                self.assertNotIn(lease, controller.sequence_advance_leases)
+                self.assertNotIn(lease, controller.navigation.advance_leases)
                 self.assertEqual(cursor.state, StoryCursorState.LOCKED)
 
     def _ready_for_sequence_advance(self):
@@ -3587,12 +3588,12 @@ class MainTest(unittest.TestCase):
         reader.latest_frame = reader.routed_frame = object()
         reader.latest_frame_visible = True
         reader.frame_equivalent = Mock(return_value=True)
-        cursor = controller.story_cursor
+        cursor = controller.navigation.cursor
         cursor.anchor_event("event-1")
         cursor.begin_playback()
         cursor.finish_playback()
         lease = SequenceEventLease("event-1", cursor.occurrence_id)
-        controller.sequence_event_terminal_routes[lease] = "generated"
+        controller.navigation.terminal_routes[lease] = "generated"
         controller._auto_advance_dialog = Mock(return_value=True)
         controller._is_game_focused = lambda: True
         return controller, cursor, lease
@@ -3605,25 +3606,25 @@ class MainTest(unittest.TestCase):
                 events["event-2"] = replace(
                     events["event-2"], kind=kind, control="manual"
                 )
-                attempt = controller._sequence_auto_advance_dialog()
+                attempt = controller.navigation.advance.dispatch()
                 self.assertTrue(attempt.dispatched)
                 self.assertIsNone(attempt.retry)
                 controller._auto_advance_dialog.assert_called_once()
 
     def test_retry_reuses_one_sequence_transition_and_rejects_a_new_occurrence(self):
         controller, cursor, lease = self._ready_for_sequence_advance()
-        attempt = controller._sequence_auto_advance_dialog()
+        attempt = controller.navigation.advance.dispatch()
         self.assertIsNotNone(attempt.retry)
         self.assertTrue(attempt.retry().dispatched)
         self.assertEqual(cursor.state, StoryCursorState.WAITING_TRANSITION)
         self.assertEqual(cursor.occurrence_id, lease.occurrence_id)
-        self.assertEqual(controller.sequence_advance_leases, {lease})
+        self.assertEqual(controller.navigation.advance_leases, {lease})
         cursor.anchor_event("event-1")
         cursor.begin_playback()
         cursor.finish_playback()
         new_lease = SequenceEventLease("event-1", cursor.occurrence_id)
-        controller.sequence_event_terminal_routes[new_lease] = "generated"
-        self.assertTrue(controller._sequence_auto_advance_dialog().dispatched)
+        controller.navigation.terminal_routes[new_lease] = "generated"
+        self.assertTrue(controller.navigation.advance.dispatch().dispatched)
         self.assertFalse(attempt.retry().dispatched)
         self.assertEqual(controller._auto_advance_dialog.call_count, 3)
 
@@ -3635,11 +3636,11 @@ class MainTest(unittest.TestCase):
         reader.latest_frame_fingerprint = reader.routed_frame_fingerprint = "A"
         reader.latest_frame_visible = True
         reader.frame_equivalent = Mock(return_value=True)
-        cursor = controller.story_cursor
+        cursor = controller.navigation.cursor
         cursor.anchor_event("event-1")
         cursor.begin_playback()
         cursor.finish_playback()
-        controller.sequence_event_terminal_routes[
+        controller.navigation.terminal_routes[
             SequenceEventLease("event-1", cursor.occurrence_id)
         ] = "generated"
         controller._auto_advance_dialog = Mock(return_value=True)
@@ -3652,7 +3653,7 @@ class MainTest(unittest.TestCase):
 
         controller._is_game_focused = focus_with_equivalent_capture
 
-        self.assertTrue(controller._sequence_auto_advance_dialog().dispatched)
+        self.assertTrue(controller.navigation.advance.dispatch().dispatched)
 
         reader.frame_equivalent.assert_called_once_with(
             reader.routed_frame, reader.latest_frame
@@ -3708,12 +3709,12 @@ class MainTest(unittest.TestCase):
         reader.latest_frame_visible = True
         reader.frame_version = 1
         reader.bind_current_frame_route()
-        cursor = controller.story_cursor
+        cursor = controller.navigation.cursor
         cursor.anchor_event("event-1")
         cursor.begin_playback()
         cursor.finish_playback()
         lease = SequenceEventLease("event-1", cursor.occurrence_id)
-        controller.sequence_event_terminal_routes[lease] = "generated"
+        controller.navigation.terminal_routes[lease] = "generated"
         controller._is_game_focused = Mock(return_value=True)
         controller._auto_advance_dialog = Mock(return_value=True)
         stopped_worker = Event()
@@ -3736,7 +3737,8 @@ class MainTest(unittest.TestCase):
             self.assertEqual(reader._advance_requested_generation, chunk.generation)
             controller._auto_advance_dialog.assert_not_called()
             self.assertEqual(
-                controller._live_ocr_purpose(), "current-canonical-recheck"
+                controller.navigation.transitions.ocr_purpose(),
+                "current-canonical-recheck",
             )
             reader._run_ocr(stopped_worker)
             self.assertFalse(reader.observation_uncertain)
@@ -3751,7 +3753,7 @@ class MainTest(unittest.TestCase):
 
         reader.speech_executor.submit.assert_not_called()
         controller._auto_advance_dialog.assert_called_once_with(focus_verified=True)
-        self.assertIn(lease, controller.sequence_advance_leases)
+        self.assertIn(lease, controller.navigation.advance_leases)
         self.assertEqual(cursor.state, StoryCursorState.WAITING_TRANSITION)
         reader.report_error.assert_not_called()
 
@@ -3763,7 +3765,7 @@ class MainTest(unittest.TestCase):
                 controller, lines, _pipeline = self._sequence_controller()
                 reader = self._sequence_reader(controller, interrupt_speech=Mock())
                 reader.active_generation = 4
-                cursor = controller.story_cursor
+                cursor = controller.navigation.cursor
                 cursor.anchor_event("event-1")
                 cursor.begin_playback()
                 reader.current_chunk = SpeechChunk(
@@ -3793,7 +3795,7 @@ class MainTest(unittest.TestCase):
                 controller, _lines, _pipeline = self._sequence_controller()
                 reader = self._sequence_reader(controller)
                 if canonical:
-                    controller.story_cursor.anchor_event("event-1")
+                    controller.navigation.cursor.anchor_event("event-1")
                 reader.active_generation = 1
                 epoch = reader.frame_route_epoch
                 requested, attempted = Event(), Event()
@@ -3853,7 +3855,7 @@ class MainTest(unittest.TestCase):
 
         def probe_locks():
             acquired = []
-            for lock in (controller.story_cursor_lock, reader.state_lock):
+            for lock in (controller.navigation.lock, reader.state_lock):
                 available = lock.acquire(blocking=False)
                 acquired.append(available)
                 if available:
@@ -4041,7 +4043,7 @@ class MainTest(unittest.TestCase):
     def test_stale_uncertainty_cannot_invalidate_current_occurrence(self):
         controller, _lines, _pipeline = self._sequence_controller()
         reader = self._sequence_reader(controller)
-        controller.story_cursor.anchor_event("event-1")
+        controller.navigation.cursor.anchor_event("event-1")
         before = controller.observation_serial
         controller._admit_live_ocr_uncertainty(
             OCRUncertainError(OCRResult("Narrator", "noise", 0, "test", 1), 60),
@@ -4062,7 +4064,7 @@ class MainTest(unittest.TestCase):
             text_sha256=text_sha256("An indexed replacement."),
         )
         controller.chapter_voice_preloader = ChapterVoicePreloader((*lines, third))
-        plan = controller.live_sequence_plan
+        plan = controller.navigation.plan
         plan.events["event-111"] = replace(
             plan.events["event-2"],
             event_id="event-111",
@@ -4074,21 +4076,21 @@ class MainTest(unittest.TestCase):
         controller.live_reader = Mock(
             run_id="run", active_generation=1, emergency_stopped=False, is_running=True
         )
-        controller.story_cursor.anchor_event("event-1")
-        controller.story_cursor.begin_playback()
-        controller.story_cursor.finish_playback()
-        controller.story_cursor.dispatch_advance()
+        controller.navigation.cursor.anchor_event("event-1")
+        controller.navigation.cursor.begin_playback()
+        controller.navigation.cursor.finish_playback()
+        controller.navigation.cursor.dispatch_advance()
         self.assertFalse(controller._dialog_observed(third.speaker, third.text))
         self.assertEqual(
             controller.get_live_sequence_status().indexed_current_event_id, "event-111"
         )
-        self.assertEqual(controller.story_cursor.current_event_id, "event-1")
-        recovery = controller.indexed_current_recovery
+        self.assertEqual(controller.navigation.cursor.current_event_id, "event-1")
+        recovery = controller.navigation.indexed_current_recovery
         controller._dialog_observed(None, "")
         self.assertIsNone(
             controller.get_live_sequence_status().indexed_current_event_id
         )
-        controller.indexed_current_recovery = recovery
+        controller.navigation.indexed_current_recovery = recovery
         self.assertFalse(controller.read_indexed_current_dialogue())
         self.assertFalse(controller._dialog_observed(third.speaker, third.text))
         self.assertTrue(controller.read_indexed_current_dialogue())
@@ -4099,7 +4101,7 @@ class MainTest(unittest.TestCase):
             line_id=third.line_id,
             auto_advance_block_reason="explicit-current-read-manual-continuation",
         )
-        self.assertEqual(controller.story_cursor.current_event_id, "event-111")
+        self.assertEqual(controller.navigation.cursor.current_event_id, "event-111")
         self.assertFalse(controller.read_indexed_current_dialogue())
 
     def test_live_playback_preserves_safe_failure_type_and_actual_pcm_clock(self):
@@ -4140,17 +4142,19 @@ class MainTest(unittest.TestCase):
 
     def test_reloading_sequence_plan_clears_prefix_transition_ownership(self):
         controller, _lines, _pipeline = self._sequence_controller()
-        controller.story_cursor.anchor_event("event-1")
-        controller.sequence_prefix_dispatch_lease = SequenceEventLease(
-            "event-1", controller.story_cursor.occurrence_id
+        controller.navigation.cursor.anchor_event("event-1")
+        controller.navigation.prefix_dispatch_lease = SequenceEventLease(
+            "event-1", controller.navigation.cursor.occurrence_id
         )
-        controller.sequence_prefix_confirmation_event_id = "event-1"
+        controller.navigation.prefix_confirmation_event_id = "event-1"
 
-        self.assertTrue(controller._load_live_sequence_plan())
+        self.assertTrue(controller.navigation.load_plan())
 
-        self.assertIsNone(controller.sequence_prefix_dispatch_lease)
-        self.assertIsNone(controller.sequence_prefix_confirmation_event_id)
-        self.assertEqual(controller.story_cursor.state, StoryCursorState.UNSYNCHRONIZED)
+        self.assertIsNone(controller.navigation.prefix_dispatch_lease)
+        self.assertIsNone(controller.navigation.prefix_confirmation_event_id)
+        self.assertEqual(
+            controller.navigation.cursor.state, StoryCursorState.UNSYNCHRONIZED
+        )
 
     def test_sequence_timeout_recovers_only_from_bounded_dialogue_ocr(self):
         controller, lines, _pipeline = self._sequence_controller()
@@ -4169,37 +4173,42 @@ class MainTest(unittest.TestCase):
         )
         controller.live_reader = reader
         controller.dialog_handler = Mock()
-        controller.story_cursor.anchor_event("event-1")
-        controller.story_cursor.begin_playback()
-        controller.story_cursor.finish_playback()
-        controller.story_cursor.dispatch_advance()
+        controller.navigation.cursor.anchor_event("event-1")
+        controller.navigation.cursor.begin_playback()
+        controller.navigation.cursor.finish_playback()
+        controller.navigation.cursor.dispatch_advance()
 
         self.assertEqual(
-            controller._live_ocr_purpose(), "visible-dialogue-confirmation"
+            controller.navigation.transitions.ocr_purpose(),
+            "visible-dialogue-confirmation",
         )
         reader.failed_auto_advance_generation = 1
         reader.last_auto_advance_dispatched_generation = None
         self.assertEqual(
-            controller._live_ocr_purpose(), "visible-dialogue-confirmation"
+            controller.navigation.transitions.ocr_purpose(),
+            "visible-dialogue-confirmation",
         )
         reader.last_auto_advance_dispatched_generation = 1
-        self.assertEqual(controller._live_ocr_purpose(), "post-advance-recovery")
+        self.assertEqual(
+            controller.navigation.transitions.ocr_purpose(), "post-advance-recovery"
+        )
 
         self.assertFalse(controller._dialog_observed(unrelated.speaker, unrelated.text))
-        self.assertEqual(controller.story_cursor.current_event_id, "event-1")
+        self.assertEqual(controller.navigation.cursor.current_event_id, "event-1")
         self.assertEqual(
-            controller.story_cursor.state, StoryCursorState.WAITING_TRANSITION
+            controller.navigation.cursor.state, StoryCursorState.WAITING_TRANSITION
         )
         self.assertEqual(
             controller._dialog_observed(lines[1].speaker, lines[1].text),
             (lines[1].speaker, lines[1].text),
         )
-        self.assertEqual(controller.story_cursor.current_event_id, "event-2")
+        self.assertEqual(controller.navigation.cursor.current_event_id, "event-2")
         controller.dialog_handler.assert_called_once_with(
             lines[1].speaker, lines[1].text
         )
         self.assertEqual(
-            controller._live_ocr_purpose(), "visible-dialogue-confirmation"
+            controller.navigation.transitions.ocr_purpose(),
+            "visible-dialogue-confirmation",
         )
 
     def test_short_lookahead_cannot_skip_intervening_speaker_after_old_frame(self):
@@ -4237,7 +4246,7 @@ class MainTest(unittest.TestCase):
         )
         controller.live_reader = Mock(is_running=True, active_generation=1)
         controller.dialog_handler = Mock()
-        cursor = controller.story_cursor
+        cursor = controller.navigation.cursor
         cursor.anchor_event("event-1")
         cursor.begin_playback()
         cursor.finish_playback()
@@ -4269,20 +4278,20 @@ class MainTest(unittest.TestCase):
                 backend.prepare_playback.return_value = pending
                 controller.speech_backend = backend
                 controller.speech_executor = Mock()
-                controller.story_cursor.anchor_event("event-1")
-                lease = controller._begin_sequence_playback(
+                controller.navigation.cursor.anchor_event("event-1")
+                lease = controller.navigation.playback.begin(
                     SpeechChunk(
                         1, lines[0].speaker, lines[0].text, line_id=lines[0].line_id
                     )
                 )
                 submitted = controller.speech_executor.submit.call_args.args
                 key = submitted[1]
-                self.assertIn(key, controller.sequence_prefetch_keys)
+                self.assertIn(key, controller.navigation.prefetch_keys)
 
                 def reanchor():
-                    with controller.story_cursor_lock:
-                        controller.story_cursor.reset("prefetch-race")
-                        controller.story_cursor.anchor_event(
+                    with controller.navigation.lock:
+                        controller.navigation.cursor.reset("prefetch-race")
+                        controller.navigation.cursor.anchor_event(
                             "event-1", "same-event-resync"
                         )
 
@@ -4302,29 +4311,31 @@ class MainTest(unittest.TestCase):
                     backend.materialize_prepared.assert_called_once_with(
                         pending, cancellation=ANY
                     )
-                self.assertNotIn(key, controller.sequence_prefetch_keys)
+                self.assertNotIn(key, controller.navigation.prefetch_keys)
                 self.assertEqual(
                     pipeline.call_args.args[0], "sequence-successor-prefetch"
                 )
                 self.assertEqual(pipeline.call_args.kwargs["outcome"], "stale")
                 self.assertEqual(
-                    controller.story_cursor.current_event_id, lease.event_id
+                    controller.navigation.cursor.current_event_id, lease.event_id
                 )
                 self.assertGreater(
-                    controller.story_cursor.occurrence_id, lease.occurrence_id
+                    controller.navigation.cursor.occurrence_id, lease.occurrence_id
                 )
-                self.assertEqual(controller.story_cursor.state, StoryCursorState.LOCKED)
-                self.assertEqual(controller.sequence_event_terminal_routes, {})
-                self.assertEqual(controller.sequence_advance_leases, set())
+                self.assertEqual(
+                    controller.navigation.cursor.state, StoryCursorState.LOCKED
+                )
+                self.assertEqual(controller.navigation.terminal_routes, {})
+                self.assertEqual(controller.navigation.advance_leases, set())
 
     def test_changed_output_keeps_story_position_without_requesting_resync(self):
         controller, lines, pipeline = self._sequence_controller()
-        controller.story_cursor.anchor_event("event-1")
+        controller.navigation.cursor.anchor_event("event-1")
         line = lines[0]
-        lease = controller._begin_sequence_playback(
+        lease = controller.navigation.playback.begin(
             SpeechChunk(1, line.speaker, line.text, line_id=line.line_id)
         )
-        controller._finish_sequence_playback(
+        controller.navigation.playback.finish(
             lease,
             PlaybackOutcome(
                 PlaybackStatus.INTERRUPTED,
@@ -4333,8 +4344,8 @@ class MainTest(unittest.TestCase):
                 error_type=AudioDeviceChangedError,
             ),
         )
-        self.assertEqual(controller.story_cursor.current_event_id, "event-1")
-        self.assertFalse(controller.story_cursor.can_auto_advance)
+        self.assertEqual(controller.navigation.cursor.current_event_id, "event-1")
+        self.assertFalse(controller.navigation.cursor.can_auto_advance)
         status = controller.get_live_sequence_status()
         self.assertFalse(status.recovery_required)
         self.assertIn("Audio output changed", status.guidance)
@@ -4349,15 +4360,15 @@ class MainTest(unittest.TestCase):
         ):
             with self.subTest(status=status, first_audio_ms=first_audio_ms):
                 controller, lines, _pipeline = self._sequence_controller()
-                controller.story_cursor.anchor_event("event-1")
-                lease = controller._begin_sequence_playback(
+                controller.navigation.cursor.anchor_event("event-1")
+                lease = controller.navigation.playback.begin(
                     SpeechChunk(
                         1, lines[0].speaker, lines[0].text, line_id=lines[0].line_id
                     )
                 )
                 completed = status == PlaybackStatus.COMPLETED
                 self.assertEqual(
-                    controller._finish_sequence_playback(
+                    controller.navigation.playback.finish(
                         lease,
                         PlaybackOutcome(
                             status,
@@ -4369,20 +4380,20 @@ class MainTest(unittest.TestCase):
                     completed,
                 )
                 self.assertEqual(
-                    controller.sequence_event_terminal_routes,
+                    controller.navigation.terminal_routes,
                     {lease: "generated"} if sealed else {},
                 )
                 self.assertEqual(
-                    controller.story_cursor.reason,
+                    controller.navigation.cursor.reason,
                     "playback-completed" if completed else "playback-failed",
                 )
                 if not completed:
-                    self.assertFalse(controller.story_cursor.can_auto_advance)
+                    self.assertFalse(controller.navigation.cursor.can_auto_advance)
 
     def test_source_completion_while_paused_keeps_sequence_lease_until_resume(self):
         controller, lines, _pipeline = self._sequence_controller()
         reader = self._sequence_reader(controller)
-        controller.story_cursor.anchor_event("event-1")
+        controller.navigation.cursor.anchor_event("event-1")
         chunk = SpeechChunk(
             1, lines[0].speaker, lines[0].text, line_id=lines[0].line_id
         )
@@ -4409,9 +4420,9 @@ class MainTest(unittest.TestCase):
         def resume(completing):
             self.assertIs(completing, chunk)
             self.assertTrue(reader.paused)
-            self.assertEqual(len(controller.sequence_playback_leases), 1)
-            self.assertEqual(controller.sequence_event_terminal_routes, {})
-            self.assertFalse(controller.story_cursor.can_auto_advance)
+            self.assertEqual(len(controller.navigation.playback_leases), 1)
+            self.assertEqual(controller.navigation.terminal_routes, {})
+            self.assertFalse(controller.navigation.cursor.can_auto_advance)
             self.assertIs(reader.current_chunk, chunk)
             self.assertNotIn(chunk.playback_id, reader.completed_playback_ids)
             reader.toggle_pause()
@@ -4422,14 +4433,14 @@ class MainTest(unittest.TestCase):
             patch.object(reader, "wait_until_playable", side_effect=resume),
         ):
             self.assertTrue(controller._play_live_chunk(chunk, route))
-        self.assertFalse(controller.sequence_playback_leases)
-        self.assertEqual(len(controller.sequence_event_terminal_routes), 1)
-        self.assertTrue(controller.story_cursor.can_auto_advance)
+        self.assertFalse(controller.navigation.playback_leases)
+        self.assertEqual(len(controller.navigation.terminal_routes), 1)
+        self.assertTrue(controller.navigation.cursor.can_auto_advance)
 
     def test_pause_after_announcement_retains_lease_and_dispatches_dialogue_once(self):
         controller, lines, _pipeline = self._sequence_controller()
         reader = self._sequence_reader(controller)
-        controller.story_cursor.anchor_event("event-1")
+        controller.navigation.cursor.anchor_event("event-1")
         reader.active_generation = 1
         chunk = reader._admit_chunk(
             SpeechChunk(1, lines[0].speaker, lines[0].text, line_id=lines[0].line_id)
@@ -4459,10 +4470,10 @@ class MainTest(unittest.TestCase):
         def resume(completing):
             if reader.paused:
                 self.assertEqual(played, ["announcement"])
-                self.assertEqual(len(controller.sequence_playback_leases), 1)
-                self.assertEqual(controller.sequence_event_terminal_routes, {})
+                self.assertEqual(len(controller.navigation.playback_leases), 1)
+                self.assertEqual(controller.navigation.terminal_routes, {})
                 self.assertIs(reader.current_chunk, chunk)
-                self.assertFalse(controller.story_cursor.can_auto_advance)
+                self.assertFalse(controller.navigation.cursor.can_auto_advance)
                 reader.toggle_pause()
             return wait(completing)
 
@@ -4474,45 +4485,45 @@ class MainTest(unittest.TestCase):
                 )
             )
         self.assertEqual(played, ["announcement", "dialogue"])
-        self.assertFalse(controller.sequence_playback_leases)
-        self.assertTrue(controller.story_cursor.can_auto_advance)
+        self.assertFalse(controller.navigation.playback_leases)
+        self.assertTrue(controller.navigation.cursor.can_auto_advance)
 
     def test_terminal_route_conflicts_keep_the_first_route_and_desynchronize(self):
         for silent in (True, False):
             with self.subTest(silent=silent):
                 controller, lines, _pipeline = self._sequence_controller()
                 if silent:
-                    plan = controller.live_sequence_plan
+                    plan = controller.navigation.plan
                     plan.events["event-1"] = replace(
                         plan.events["event-1"], kind="silent", line_id=None
                     )
-                    controller.story_cursor.anchor_event("event-1")
+                    controller.navigation.cursor.anchor_event("event-1")
                     lease = SequenceEventLease(
-                        "event-1", controller.story_cursor.occurrence_id
+                        "event-1", controller.navigation.cursor.occurrence_id
                     )
-                    with controller.story_cursor_lock:
+                    with controller.navigation.lock:
                         self.assertTrue(
-                            controller._mark_sequence_silence_locked("event-1")
+                            controller.navigation.mark_silence_locked("event-1")
                         )
                         self.assertTrue(
-                            controller._mark_sequence_silence_locked("event-1")
+                            controller.navigation.mark_silence_locked("event-1")
                         )
                     self.assertEqual(
-                        controller.sequence_event_terminal_routes, {lease: "silence"}
+                        controller.navigation.terminal_routes, {lease: "silence"}
                     )
                 else:
-                    controller.story_cursor.anchor_event("event-1")
-                    lease = controller._begin_sequence_playback(
+                    controller.navigation.cursor.anchor_event("event-1")
+                    lease = controller.navigation.playback.begin(
                         SpeechChunk(
                             1, lines[0].speaker, lines[0].text, line_id=lines[0].line_id
                         )
                     )
-                controller.sequence_event_terminal_routes[lease] = "competing-route"
+                controller.navigation.terminal_routes[lease] = "competing-route"
                 if silent:
-                    with controller.story_cursor_lock:
-                        accepted = controller._mark_sequence_silence_locked("event-1")
+                    with controller.navigation.lock:
+                        accepted = controller.navigation.mark_silence_locked("event-1")
                 else:
-                    accepted = controller._finish_sequence_playback(
+                    accepted = controller.navigation.playback.finish(
                         lease,
                         PlaybackOutcome(
                             PlaybackStatus.COMPLETED, 1.0, audio_source="game"
@@ -4520,16 +4531,17 @@ class MainTest(unittest.TestCase):
                     )
                 self.assertFalse(accepted)
                 self.assertEqual(
-                    controller.story_cursor.state, StoryCursorState.DESYNCHRONIZED
+                    controller.navigation.cursor.state, StoryCursorState.DESYNCHRONIZED
                 )
                 self.assertEqual(
-                    controller.story_cursor.reason, "conflicting-terminal-audio-route"
+                    controller.navigation.cursor.reason,
+                    "conflicting-terminal-audio-route",
                 )
                 self.assertEqual(
-                    controller.sequence_event_terminal_routes,
+                    controller.navigation.terminal_routes,
                     {lease: "competing-route"},
                 )
-                self.assertFalse(controller.story_cursor.can_auto_advance)
+                self.assertFalse(controller.navigation.cursor.can_auto_advance)
 
     def test_explicit_anchor_survives_first_start_and_next_start_invalidates_old_lease(
         self,
@@ -4545,32 +4557,34 @@ class MainTest(unittest.TestCase):
         reader.toggle.side_effect = toggle
         reader.stop.side_effect = lambda: setattr(reader, "is_running", False) or True
         self.assertTrue(controller.resync_live_sequence("event-1"))
-        self.assertTrue(controller.explicit_sequence_anchor_pending)
-        anchored = controller.story_cursor.snapshot()
+        self.assertTrue(controller.navigation.explicit_anchor_pending)
+        anchored = controller.navigation.cursor.snapshot()
         self.assertTrue(controller.toggle_live())
-        self.assertFalse(controller.explicit_sequence_anchor_pending)
-        self.assertEqual(controller.story_cursor.snapshot(), anchored)
-        old_lease = controller._begin_sequence_playback(
+        self.assertFalse(controller.navigation.explicit_anchor_pending)
+        self.assertEqual(controller.navigation.cursor.snapshot(), anchored)
+        old_lease = controller.navigation.playback.begin(
             SpeechChunk(1, lines[0].speaker, lines[0].text, line_id=lines[0].line_id)
         )
-        playing = controller.story_cursor.snapshot()
+        playing = controller.navigation.cursor.snapshot()
         self.assertFalse(controller.toggle_live())
-        self.assertEqual(controller.story_cursor.snapshot(), playing)
+        self.assertEqual(controller.navigation.cursor.snapshot(), playing)
         self.assertTrue(controller.toggle_live())
-        self.assertEqual(controller.story_cursor.state, StoryCursorState.UNSYNCHRONIZED)
-        self.assertEqual(controller.story_cursor.reason, "live-session-started")
-        self.assertGreater(
-            controller.story_cursor.occurrence_id, old_lease.occurrence_id
+        self.assertEqual(
+            controller.navigation.cursor.state, StoryCursorState.UNSYNCHRONIZED
         )
-        controller.story_cursor.anchor_event("event-1")
-        new_lease = controller._begin_sequence_playback(
+        self.assertEqual(controller.navigation.cursor.reason, "live-session-started")
+        self.assertGreater(
+            controller.navigation.cursor.occurrence_id, old_lease.occurrence_id
+        )
+        controller.navigation.cursor.anchor_event("event-1")
+        new_lease = controller.navigation.playback.begin(
             SpeechChunk(2, lines[0].speaker, lines[0].text, line_id=lines[0].line_id)
         )
         completed = PlaybackOutcome(PlaybackStatus.COMPLETED, 1.0, audio_source="game")
-        self.assertFalse(controller._finish_sequence_playback(old_lease, completed))
-        self.assertEqual(controller.story_cursor.state, StoryCursorState.PLAYING)
-        self.assertTrue(controller._finish_sequence_playback(new_lease, completed))
-        self.assertEqual(controller.sequence_event_terminal_routes, {new_lease: "game"})
+        self.assertFalse(controller.navigation.playback.finish(old_lease, completed))
+        self.assertEqual(controller.navigation.cursor.state, StoryCursorState.PLAYING)
+        self.assertTrue(controller.navigation.playback.finish(new_lease, completed))
+        self.assertEqual(controller.navigation.terminal_routes, {new_lease: "game"})
 
     def test_stale_playback_lease_cannot_finish_a_resynced_same_event(self):
         text = "The same event is explicitly revisited."
@@ -4596,28 +4610,28 @@ class MainTest(unittest.TestCase):
         )
         routed = controller._dialog_observed("Rhiannon", text)
         chunk = SpeechChunk(1, *routed, line_id=line.line_id)
-        stale_lease = controller._begin_sequence_playback(chunk)
+        stale_lease = controller.navigation.playback.begin(chunk)
 
-        controller.story_cursor.anchor_event("event-1", "explicit-user-resync")
-        current_lease = controller._begin_sequence_playback(chunk)
+        controller.navigation.cursor.anchor_event("event-1", "explicit-user-resync")
+        current_lease = controller.navigation.playback.begin(chunk)
 
         completed = PlaybackOutcome(
             PlaybackStatus.COMPLETED,
             1.0,
             audio_source="game",
         )
-        self.assertFalse(controller._finish_sequence_playback(stale_lease, completed))
-        self.assertEqual(controller.story_cursor.state, StoryCursorState.PLAYING)
-        self.assertTrue(controller._finish_sequence_playback(current_lease, completed))
-        self.assertEqual(controller.story_cursor.reason, "playback-completed")
-        self.assertNotIn(stale_lease, controller.sequence_event_terminal_routes)
+        self.assertFalse(controller.navigation.playback.finish(stale_lease, completed))
+        self.assertEqual(controller.navigation.cursor.state, StoryCursorState.PLAYING)
+        self.assertTrue(controller.navigation.playback.finish(current_lease, completed))
+        self.assertEqual(controller.navigation.cursor.reason, "playback-completed")
+        self.assertNotIn(stale_lease, controller.navigation.terminal_routes)
         self.assertEqual(
-            controller.sequence_event_terminal_routes,
+            controller.navigation.terminal_routes,
             {current_lease: "game"},
         )
 
-        controller.story_cursor.anchor_event("event-1", "revisit")
-        audible_lease = controller._begin_sequence_playback(chunk)
+        controller.navigation.cursor.anchor_event("event-1", "revisit")
+        audible_lease = controller.navigation.playback.begin(chunk)
         interrupted = PlaybackOutcome(
             PlaybackStatus.INTERRUPTED,
             5000.0,
@@ -4626,21 +4640,21 @@ class MainTest(unittest.TestCase):
         )
 
         self.assertFalse(
-            controller._finish_sequence_playback(audible_lease, interrupted)
+            controller.navigation.playback.finish(audible_lease, interrupted)
         )
         self.assertEqual(
-            controller.sequence_event_terminal_routes[audible_lease],
+            controller.navigation.terminal_routes[audible_lease],
             "generated",
         )
-        self.assertIsNone(controller._begin_sequence_playback(chunk))
+        self.assertIsNone(controller.navigation.playback.begin(chunk))
 
     @staticmethod
     def _complete_sequence_event(controller, event_id):
-        controller.story_cursor.anchor_event(event_id)
-        controller.story_cursor.begin_playback()
-        controller.story_cursor.finish_playback()
-        controller.sequence_event_terminal_routes[
-            SequenceEventLease(event_id, controller.story_cursor.occurrence_id)
+        controller.navigation.cursor.anchor_event(event_id)
+        controller.navigation.cursor.begin_playback()
+        controller.navigation.cursor.finish_playback()
+        controller.navigation.terminal_routes[
+            SequenceEventLease(event_id, controller.navigation.cursor.occurrence_id)
         ] = "test"
 
     def test_sequence_audio_auto_dispatch_is_cursor_and_focus_guarded(self):
@@ -4733,11 +4747,11 @@ class MainTest(unittest.TestCase):
         controller._auto_advance_dialog = Mock(return_value=True)
         self._complete_sequence_event(controller, "event-1")
 
-        callback = controller._live_auto_advance_callback()
+        callback = controller.navigation.advance.callback()
 
         self.assertTrue(callback())
         self.assertEqual(
-            controller.story_cursor.state,
+            controller.navigation.cursor.state,
             StoryCursorState.WAITING_TRANSITION,
         )
         self.assertFalse(callback())
@@ -4751,7 +4765,7 @@ class MainTest(unittest.TestCase):
             )
         )
         self.assertEqual(
-            controller.story_cursor.state,
+            controller.navigation.cursor.state,
             StoryCursorState.WAITING_TRANSITION,
         )
         self.assertFalse(controller._dialog_observed("Narrator", ""))
@@ -4771,14 +4785,14 @@ class MainTest(unittest.TestCase):
         )
         controller._offer_unknown_speaker_mapping.assert_not_called()
         controller.live_reader.confirm_pending_auto_advance.assert_called_once_with()
-        self.assertEqual(controller.story_cursor.current_event_id, "event-2")
-        self.assertEqual(controller.story_cursor.state, StoryCursorState.LOCKED)
+        self.assertEqual(controller.navigation.cursor.current_event_id, "event-2")
+        self.assertEqual(controller.navigation.cursor.state, StoryCursorState.LOCKED)
         self.assertEqual(
             [entry.text for entry in controller.history.snapshot()],
             ["Second canonical line that"],
         )
 
-        controller.story_cursor.reset()
+        controller.navigation.cursor.reset()
         self._complete_sequence_event(controller, "event-1")
         controller.capture_target = Mock()
         controller.capture_target.is_focused.return_value = False
@@ -4809,7 +4823,7 @@ class MainTest(unittest.TestCase):
                     capture_mode="window",
                     auto_advance_enabled=True,
                 )
-                plan = controller.live_sequence_plan
+                plan = controller.navigation.plan
                 plan.events["event-3"] = replace(
                     plan.events["event-2"], event_id="event-3", sequence=3
                 )
@@ -4831,26 +4845,26 @@ class MainTest(unittest.TestCase):
                     controller._dialog_observed(lines[0].speaker, symbols),
                     SilentDialogRoute("event-2"),
                 )
-                occurrence = controller.story_cursor.occurrence_id
+                occurrence = controller.navigation.cursor.occurrence_id
                 controller._dialog_observed(lines[0].speaker, symbols)
-                self.assertEqual(controller.story_cursor.occurrence_id, occurrence)
+                self.assertEqual(controller.navigation.cursor.occurrence_id, occurrence)
                 self.assertEqual(controller.history.snapshot(), [])
                 self.assertEqual(
                     [
                         lease
-                        for lease, route in controller.sequence_event_terminal_routes.items()
+                        for lease, route in controller.navigation.terminal_routes.items()
                         if route == "silence"
                     ],
                     [SequenceEventLease("event-2", occurrence)],
                 )
-                callback = controller._live_auto_advance_callback()
+                callback = controller.navigation.advance.callback()
                 if mode == "audio-auto":
                     self.assertTrue(callback())
                     self.assertFalse(callback())
                     controller._auto_advance_dialog.assert_called_once()
                 else:
                     self.assertIsNone(callback)
-                    self.assertFalse(controller._sequence_auto_advance_dialog())
+                    self.assertFalse(controller.navigation.advance.dispatch())
                     controller._auto_advance_dialog.assert_not_called()
 
     def test_sequence_audio_auto_confirms_unique_immediate_silent_ellipsis(self):
@@ -4942,16 +4956,16 @@ class MainTest(unittest.TestCase):
         )
         controller.live_reader = Mock(active_generation=20)
         controller.live_reader.frame_route_epoch_is_current.return_value = True
-        controller.story_cursor.anchor_event("event-77")
-        controller.story_cursor.begin_playback()
-        controller.story_cursor.finish_playback()
-        controller.story_cursor.dispatch_advance()
+        controller.navigation.cursor.anchor_event("event-77")
+        controller.navigation.cursor.begin_playback()
+        controller.navigation.cursor.finish_playback()
+        controller.navigation.cursor.dispatch_advance()
 
         routed = controller._dialog_observed("Mrs. Owen", "...")
 
         self.assertEqual(routed, SilentDialogRoute("event-78"))
-        self.assertEqual(controller.story_cursor.current_event_id, "event-78")
-        self.assertTrue(controller.story_cursor.can_auto_advance)
+        self.assertEqual(controller.navigation.cursor.current_event_id, "event-78")
+        self.assertTrue(controller.navigation.cursor.can_auto_advance)
         controller.live_reader.confirm_pending_auto_advance.assert_called_once_with()
         self.assertEqual(pipeline[-1][0][0], "sequence-audio-auto")
         self.assertEqual(pipeline[-1][1]["match_result"], "expected-silent-symbols")
@@ -5033,12 +5047,12 @@ class MainTest(unittest.TestCase):
             chapter_voice_preloader=preloader,
             live_sequence_plan_factory=Mock(return_value=plan),
         )
-        controller.story_cursor.anchor_event("event-77")
-        controller.story_cursor.begin_playback()
-        controller.story_cursor.finish_playback()
+        controller.navigation.cursor.anchor_event("event-77")
+        controller.navigation.cursor.begin_playback()
+        controller.navigation.cursor.finish_playback()
 
         controller._dialog_observed("Mrs. Owen", "Before.")
-        self.assertEqual(controller.story_cursor.current_event_id, "event-77")
+        self.assertEqual(controller.navigation.cursor.current_event_id, "event-77")
 
     def test_sequence_transition_accepts_complete_short_successor(self):
         rows = [
@@ -5109,24 +5123,24 @@ class MainTest(unittest.TestCase):
         controller.capture_target.is_focused.return_value = True
         controller._offer_unknown_speaker_mapping = Mock(return_value=False)
         controller._auto_advance_dialog = Mock(return_value=True)
-        controller.story_cursor.anchor_event("event-1")
-        controller.story_cursor.begin_playback()
-        controller.story_cursor.finish_playback()
-        controller.sequence_event_terminal_routes[
-            SequenceEventLease("event-1", controller.story_cursor.occurrence_id)
+        controller.navigation.cursor.anchor_event("event-1")
+        controller.navigation.cursor.begin_playback()
+        controller.navigation.cursor.finish_playback()
+        controller.navigation.terminal_routes[
+            SequenceEventLease("event-1", controller.navigation.cursor.occurrence_id)
         ] = "test"
 
-        self.assertTrue(controller._live_auto_advance_callback()())
+        self.assertTrue(controller.navigation.advance.callback()())
         self.assertEqual(
-            controller.story_cursor.state,
+            controller.navigation.cursor.state,
             StoryCursorState.WAITING_TRANSITION,
         )
 
         routed = controller._dialog_observed("Hotelier", "This ...")
 
         self.assertEqual(routed, ("Hotelier", "This ..."))
-        self.assertEqual(controller.story_cursor.current_event_id, "event-2")
-        self.assertEqual(controller.story_cursor.state, StoryCursorState.LOCKED)
+        self.assertEqual(controller.navigation.cursor.current_event_id, "event-2")
+        self.assertEqual(controller.navigation.cursor.state, StoryCursorState.LOCKED)
         controller.live_reader.confirm_pending_auto_advance.assert_called_once_with()
 
     def test_sequence_audio_manual_reanchors_exact_known_active_chapter_line(self):
@@ -5194,8 +5208,8 @@ class MainTest(unittest.TestCase):
             controller._dialog_observed("Rhiannon", "Unrelated known line."),
             ("Rhiannon", "Unrelated known line."),
         )
-        self.assertEqual(controller.story_cursor.current_event_id, "event-9")
-        self.assertEqual(controller.story_cursor.state, StoryCursorState.LOCKED)
+        self.assertEqual(controller.navigation.cursor.current_event_id, "event-9")
+        self.assertEqual(controller.navigation.cursor.state, StoryCursorState.LOCKED)
         self.assertEqual(
             controller._dialog_observed("Rhiannon", "Expected line."),
             ("Rhiannon", "Expected line."),
@@ -5287,10 +5301,10 @@ class MainTest(unittest.TestCase):
                 (args, kwargs)
             ),
         )
-        controller.story_cursor.anchor_event("intro")
-        controller.story_cursor.begin_playback()
-        controller.story_cursor.finish_playback()
-        controller.story_cursor.dispatch_advance()
+        controller.navigation.cursor.anchor_event("intro")
+        controller.navigation.cursor.begin_playback()
+        controller.navigation.cursor.finish_playback()
+        controller.navigation.cursor.dispatch_advance()
         status = controller.get_live_sequence_status()
 
         routed = controller._dialog_observed(
@@ -5301,7 +5315,7 @@ class MainTest(unittest.TestCase):
         self.assertEqual(routed, ("Bea", "The right branch."))
         self.assertFalse(status.recovery_required)
         self.assertIn("resumes", status.guidance)
-        self.assertEqual(controller.story_cursor.current_event_id, "right")
+        self.assertEqual(controller.navigation.cursor.current_event_id, "right")
         self.assertEqual(pipeline[-1][1]["match_result"], "expected-text-only")
         self.assertNotIn("text", pipeline[-1][1])
 
@@ -5384,10 +5398,10 @@ class MainTest(unittest.TestCase):
         first = controller._dialog_observed("Rhiannon", "First canonical line.")
         chunk = SpeechChunk(1, *first)
 
-        event_id = controller._begin_sequence_playback(chunk)
+        event_id = controller.navigation.playback.begin(chunk)
 
         self.assertEqual(event_id.event_id, "event-1")
-        self.assertEqual(controller.story_cursor.state, StoryCursorState.PLAYING)
+        self.assertEqual(controller.navigation.cursor.state, StoryCursorState.PLAYING)
         controller._offer_unknown_speaker_mapping = Mock(return_value=True)
         controller.history = Mock()
         self.assertFalse(
@@ -5398,7 +5412,7 @@ class MainTest(unittest.TestCase):
         )
         controller._offer_unknown_speaker_mapping.assert_not_called()
         controller.history.add.assert_not_called()
-        controller._finish_sequence_playback(
+        controller.navigation.playback.finish(
             event_id,
             PlaybackOutcome(PlaybackStatus.COMPLETED, 1.0),
         )
@@ -5407,7 +5421,7 @@ class MainTest(unittest.TestCase):
             controller._dialog_observed("Hotelier", "Second canonical line."),
             ("Hotelier", "Second canonical line."),
         )
-        self.assertEqual(controller.story_cursor.current_event_id, "event-3")
+        self.assertEqual(controller.navigation.cursor.current_event_id, "event-3")
 
     def test_sequence_playback_prefetches_unique_next_generated_line(self):
         rows = [
@@ -5488,9 +5502,9 @@ class MainTest(unittest.TestCase):
         backend.reserve_generated_line_for_early_playback = Mock(return_value=True)
         controller.speech_backend = backend
         controller.speech_executor = Mock()
-        controller.story_cursor.anchor_event("event-1")
+        controller.navigation.cursor.anchor_event("event-1")
 
-        event_id = controller._begin_sequence_playback(
+        event_id = controller.navigation.playback.begin(
             SpeechChunk(
                 1,
                 "Rhiannon",
@@ -5530,7 +5544,7 @@ class MainTest(unittest.TestCase):
         )
         live_backend.materialize_prepared = Mock(return_value=materialized)
 
-        outcome = controller._prefetch_sequence_successor(
+        outcome = controller.navigation.playback.prefetch_successor(
             ("native",), backend, event_id, preloader.dialogue[1]
         )
 
@@ -5547,7 +5561,7 @@ class MainTest(unittest.TestCase):
 
         live_backend.materialize_prepared.side_effect = lose_focus
         self.assertEqual(
-            controller._prefetch_sequence_successor(
+            controller.navigation.playback.prefetch_successor(
                 ("native",), backend, event_id, preloader.dialogue[1]
             ),
             "stale",
@@ -5691,15 +5705,17 @@ class MainTest(unittest.TestCase):
         backend.reserve_generated_line_for_early_playback = Mock(return_value=True)
         controller.speech_backend = backend
         controller.live_reader = Mock(active_generation=12)
-        controller.story_cursor.anchor_event("event-1")
-        controller.story_cursor.begin_playback()
-        controller.story_cursor.finish_playback()
-        controller.story_cursor.dispatch_advance()
-        controller.sequence_prefix_dispatch_lease = SequenceEventLease(
-            "event-1", controller.story_cursor.occurrence_id
+        controller.navigation.cursor.anchor_event("event-1")
+        controller.navigation.cursor.begin_playback()
+        controller.navigation.cursor.finish_playback()
+        controller.navigation.cursor.dispatch_advance()
+        controller.navigation.prefix_dispatch_lease = SequenceEventLease(
+            "event-1", controller.navigation.cursor.occurrence_id
         )
 
-        self.assertEqual(controller._live_ocr_purpose(), "expected-successor-prefix")
+        self.assertEqual(
+            controller.navigation.transitions.ocr_purpose(), "expected-successor-prefix"
+        )
         preloader.resolve_bounded_among = Mock(
             side_effect=AssertionError(
                 "Expected successor must bypass candidate search"
@@ -5718,8 +5734,8 @@ class MainTest(unittest.TestCase):
                 "A long narration starts during typewriter rendering.",
             ),
         )
-        self.assertEqual(controller.story_cursor.current_event_id, "event-2")
-        self.assertEqual(controller.sequence_prefix_confirmation_event_id, "event-2")
+        self.assertEqual(controller.navigation.cursor.current_event_id, "event-2")
+        self.assertEqual(controller.navigation.prefix_confirmation_event_id, "event-2")
         backend.reserve_generated_line_for_early_playback.assert_called_once_with(
             preloader.dialogue[1]
         )
@@ -5729,13 +5745,13 @@ class MainTest(unittest.TestCase):
         )
         self.assertEqual(transition[1]["match_result"], "expected-owned-prefix")
         controller._prime_likely_chapter_voice.assert_not_called()
-        controller.story_cursor.begin_playback()
-        controller.story_cursor.finish_playback()
-        controller.sequence_event_terminal_routes[
-            SequenceEventLease("event-2", controller.story_cursor.occurrence_id)
+        controller.navigation.cursor.begin_playback()
+        controller.navigation.cursor.finish_playback()
+        controller.navigation.terminal_routes[
+            SequenceEventLease("event-2", controller.navigation.cursor.occurrence_id)
         ] = "test"
         self.assertEqual(
-            controller._sequence_auto_advance_dialog().reason,
+            controller.navigation.advance.dispatch().reason,
             "visual-wait",
         )
 
@@ -5771,19 +5787,19 @@ class MainTest(unittest.TestCase):
                 controller.live_reader = Mock(
                     active_generation=12, failed_auto_advance_generation=None
                 )
-                cursor = controller.story_cursor
+                cursor = controller.navigation.cursor
                 cursor.anchor_event("event-1")
                 cursor.begin_playback()
                 cursor.finish_playback()
                 lease = SequenceEventLease("event-1", cursor.occurrence_id)
-                controller.sequence_event_terminal_routes[lease] = "generated"
+                controller.navigation.terminal_routes[lease] = "generated"
                 controller._is_game_focused = Mock(return_value=True)
                 controller._auto_advance_dialog = Mock(return_value=True)
                 controller.live_reader.state_lock = RLock()
-                self.assertTrue(controller._sequence_auto_advance_dialog())
-                self.assertEqual(controller.sequence_prefix_dispatch_lease, lease)
+                self.assertTrue(controller.navigation.advance.dispatch())
+                self.assertEqual(controller.navigation.prefix_dispatch_lease, lease)
                 if condition == "manual":
-                    controller.sequence_prefix_dispatch_lease = None
+                    controller.navigation.prefix_dispatch_lease = None
                 elif condition == "paused":
                     controller.toggle_speech_pause()
                 elif condition == "queue-cleared":
@@ -5842,16 +5858,16 @@ class MainTest(unittest.TestCase):
             emergency_stopped=False,
         )
         controller.live_reader.stop_event.is_set.return_value = False
-        cursor = controller.story_cursor
+        cursor = controller.navigation.cursor
         cursor.anchor_event("event-1")
         cursor.begin_playback()
         cursor.finish_playback()
         cursor.dispatch_advance()
-        controller.sequence_prefix_dispatch_lease = SequenceEventLease(
+        controller.navigation.prefix_dispatch_lease = SequenceEventLease(
             "event-1", cursor.occurrence_id
         )
-        controller._live_ocr_purpose()
-        controller._live_ocr_purpose()
+        controller.navigation.transitions.ocr_purpose()
+        controller.navigation.transitions.ocr_purpose()
         gates = [
             call.kwargs
             for call in pipeline.call_args_list
@@ -5886,12 +5902,12 @@ class MainTest(unittest.TestCase):
                     emergency_stopped=False,
                 )
                 controller.live_reader.stop_event.is_set.return_value = False
-                cursor = controller.story_cursor
+                cursor = controller.navigation.cursor
                 cursor.anchor_event("event-1")
                 cursor.begin_playback()
                 cursor.finish_playback()
                 cursor.dispatch_advance()
-                controller.sequence_prefix_dispatch_lease = SequenceEventLease(
+                controller.navigation.prefix_dispatch_lease = SequenceEventLease(
                     "event-1", cursor.occurrence_id
                 )
                 controller._dialog_observed(
@@ -5913,7 +5929,7 @@ class MainTest(unittest.TestCase):
                 )
                 self.assertFalse(gate["reservation_ready"])
                 self.assertEqual(cursor.current_event_id, "event-1")
-                controller._live_ocr_purpose()
+                controller.navigation.transitions.ocr_purpose()
                 controller._dialog_observed(
                     "Wrong name" if rejected == "speaker" else "Rhiannon",
                     "Wrong text" if rejected == "text" else "N",
@@ -5973,15 +5989,15 @@ class MainTest(unittest.TestCase):
             live_sequence_plan_factory=Mock(return_value=plan),
         )
         first = controller._dialog_observed("Rhiannon", "Known canonical line.")
-        event_id = controller._begin_sequence_playback(SpeechChunk(1, *first))
+        event_id = controller.navigation.playback.begin(SpeechChunk(1, *first))
 
-        controller._finish_sequence_playback(
+        controller.navigation.playback.finish(
             event_id,
             PlaybackOutcome(PlaybackStatus.FAILED, None, error="failed"),
         )
 
-        self.assertEqual(controller.story_cursor.current_event_id, "event-1")
-        self.assertEqual(controller.story_cursor.reason, "playback-failed")
+        self.assertEqual(controller.navigation.cursor.current_event_id, "event-1")
+        self.assertEqual(controller.navigation.cursor.reason, "playback-failed")
         status = controller.get_live_sequence_status()
         self.assertTrue(status.recovery_required)
         self.assertIn("Playback failed", status.guidance)
@@ -6070,8 +6086,8 @@ class MainTest(unittest.TestCase):
         self.assertIn("Silent: silent dialogue", options[1][0])
         self.assertFalse(controller.resync_live_sequence("missing"))
         self.assertTrue(controller.resync_live_sequence("event-1"))
-        self.assertEqual(controller.story_cursor.current_event_id, "event-1")
-        self.assertTrue(controller.explicit_sequence_anchor_pending)
+        self.assertEqual(controller.navigation.cursor.current_event_id, "event-1")
+        self.assertTrue(controller.navigation.explicit_anchor_pending)
         self.assertEqual(sequence_statuses[-1].state, "locked")
         self.assertEqual(sequence_statuses[-1].event_id, "event-1")
         self.assertEqual(sequence_statuses[-1].speaker, "Rhiannon")
@@ -6080,10 +6096,10 @@ class MainTest(unittest.TestCase):
         self.assertEqual(dialogs[-1], ("Rhiannon", text))
         stopped_reader.clear_queue.assert_not_called()
 
-        playback_event_id = controller._begin_sequence_playback(
+        playback_event_id = controller.navigation.playback.begin(
             SpeechChunk(1, "Rhiannon", text)
         )
-        controller._finish_sequence_playback(
+        controller.navigation.playback.finish(
             playback_event_id,
             PlaybackOutcome(PlaybackStatus.COMPLETED, 1.0),
         )
@@ -6093,7 +6109,7 @@ class MainTest(unittest.TestCase):
             ["event-2"],
         )
         self.assertTrue(controller.select_expected_live_sequence_event("event-2"))
-        self.assertEqual(controller.story_cursor.current_event_id, "event-2")
+        self.assertEqual(controller.navigation.cursor.current_event_id, "event-2")
         self.assertEqual(
             controller.get_live_sequence_status().story_title, "The canonical story"
         )
@@ -6120,10 +6136,10 @@ class MainTest(unittest.TestCase):
 
         self.assertFalse(controller.resync_live_sequence("event-1"))
         self.assertEqual(
-            controller.story_cursor.state,
+            controller.navigation.cursor.state,
             StoryCursorState.DESYNCHRONIZED,
         )
-        self.assertEqual(controller.story_cursor.reason, "explicit-route-failed")
+        self.assertEqual(controller.navigation.cursor.reason, "explicit-route-failed")
         self.assertEqual(sequence_statuses[-1].state, "desynchronized")
         self.assertIn("could not be queued", statuses[-1])
 
@@ -6192,9 +6208,9 @@ class MainTest(unittest.TestCase):
         reader = Mock(is_running=True)
         reader.enqueue.return_value = True
         controller.live_reader = reader
-        controller.story_cursor.anchor_event("event-1")
+        controller.navigation.cursor.anchor_event("event-1")
         controller.history.add("Rhiannon", repeated)
-        event_id = controller._begin_sequence_playback(
+        event_id = controller.navigation.playback.begin(
             SpeechChunk(
                 1,
                 "Rhiannon",
@@ -6202,7 +6218,7 @@ class MainTest(unittest.TestCase):
                 line_id="reverse1999:1:1",
             )
         )
-        controller._finish_sequence_playback(
+        controller.navigation.playback.finish(
             event_id,
             PlaybackOutcome(PlaybackStatus.COMPLETED, 1.0),
         )
@@ -6214,7 +6230,7 @@ class MainTest(unittest.TestCase):
             repeated,
             line_id="reverse1999:1:2",
         )
-        self.assertEqual(controller.story_cursor.current_event_id, "event-2")
+        self.assertEqual(controller.navigation.cursor.current_event_id, "event-2")
         self.assertEqual(preloader.current_match.chapter, "1")
         self.assertEqual(preloader.current_match.sequence, 2)
         self.assertEqual(
@@ -6277,13 +6293,13 @@ class MainTest(unittest.TestCase):
             live_sequence_plan_factory=Mock(return_value=plan),
         )
         first = controller._dialog_observed("Ada", "First line.")
-        event_id = controller._begin_sequence_playback(SpeechChunk(1, *first))
-        controller._finish_sequence_playback(
+        event_id = controller.navigation.playback.begin(SpeechChunk(1, *first))
+        controller.navigation.playback.finish(
             event_id,
             PlaybackOutcome(PlaybackStatus.COMPLETED, 1.0),
         )
 
-        self.assertEqual(controller.story_cursor.current_event_id, "event-1")
+        self.assertEqual(controller.navigation.cursor.current_event_id, "event-1")
 
         routed = controller._dialog_observed(
             "Cora",
@@ -6291,7 +6307,7 @@ class MainTest(unittest.TestCase):
         )
 
         self.assertEqual(routed, ("Cora", "Actually visible third line."))
-        self.assertEqual(controller.story_cursor.current_event_id, "event-3")
+        self.assertEqual(controller.navigation.cursor.current_event_id, "event-3")
 
     def test_controller_identifies_live_scope_without_speaking_or_history(self):
         dialogs = []
@@ -6392,7 +6408,7 @@ class MainTest(unittest.TestCase):
             controller._dialog_observed("Hotelier", observed),
             ("Hotelier", canonical),
         )
-        self.assertEqual(controller.story_cursor.current_event_id, "event-1")
+        self.assertEqual(controller.navigation.cursor.current_event_id, "event-1")
 
     def test_controller_identifies_plan_line_with_nameplate_in_ocr_text(self):
         canonical = "Pardon?"
@@ -6568,7 +6584,9 @@ class MainTest(unittest.TestCase):
 
         self.assertFalse(accepted)
         controller.live_reader.enqueue.assert_not_called()
-        self.assertEqual(controller.story_cursor.state, StoryCursorState.UNSYNCHRONIZED)
+        self.assertEqual(
+            controller.navigation.cursor.state, StoryCursorState.UNSYNCHRONIZED
+        )
         miss = next(
             event for event in pipeline if event[0][0] == "sequence-candidate-miss"
         )
@@ -6601,21 +6619,21 @@ class MainTest(unittest.TestCase):
             live_sequence_plan_factory=Mock(return_value=stub_live_sequence_plan(line)),
         )
         controller.live_reader = Mock()
-        controller.story_cursor.anchor_event("event-1")
-        controller.story_cursor.begin_playback()
-        controller.story_cursor.finish_playback()
-        controller.sequence_prefix_confirmation_event_id = "event-1"
+        controller.navigation.cursor.anchor_event("event-1")
+        controller.navigation.cursor.begin_playback()
+        controller.navigation.cursor.finish_playback()
+        controller.navigation.prefix_confirmation_event_id = "event-1"
 
-        controller._observe_live_sequence(line.speaker, "A complete line with")
-        self.assertEqual(controller.sequence_prefix_confirmation_event_id, "event-1")
+        controller.navigation.transitions.observe(line.speaker, "A complete line with")
+        self.assertEqual(controller.navigation.prefix_confirmation_event_id, "event-1")
         controller.live_reader.record_canonical_full_text.assert_not_called()
 
-        observed = controller._observe_live_sequence(line.speaker, canonical)
+        observed = controller.navigation.transitions.observe(line.speaker, canonical)
 
         self.assertIsNotNone(observed)
-        self.assertIsNone(controller.sequence_prefix_confirmation_event_id)
-        self.assertEqual(controller.story_cursor.current_event_id, "event-1")
-        controller._observe_live_sequence(line.speaker, canonical)
+        self.assertIsNone(controller.navigation.prefix_confirmation_event_id)
+        self.assertEqual(controller.navigation.cursor.current_event_id, "event-1")
+        controller.navigation.transitions.observe(line.speaker, canonical)
         controller.live_reader.record_canonical_full_text.assert_called_once_with(
             line_id="reverse1999:1:83",
         )
@@ -6645,13 +6663,13 @@ class MainTest(unittest.TestCase):
             chapter_voice_preloader=preloader,
             live_sequence_plan_factory=Mock(return_value=plan),
         )
-        controller.story_cursor.anchor_event("event-1")
+        controller.navigation.cursor.anchor_event("event-1")
 
-        self.assertFalse(controller._sequence_prefix_recheck_required())
-        controller.sequence_prefix_confirmation_event_id = "event-1"
-        self.assertTrue(controller._sequence_prefix_recheck_required())
-        controller.sequence_prefix_confirmation_event_id = "stale-event"
-        self.assertFalse(controller._sequence_prefix_recheck_required())
+        self.assertFalse(controller.navigation.transitions.prefix_recheck_required())
+        controller.navigation.prefix_confirmation_event_id = "event-1"
+        self.assertTrue(controller.navigation.transitions.prefix_recheck_required())
+        controller.navigation.prefix_confirmation_event_id = "stale-event"
+        self.assertFalse(controller.navigation.transitions.prefix_recheck_required())
 
     def test_controller_does_not_claim_scope_for_an_unmatched_dialog(self):
         preloader = ChapterVoicePreloader.from_document(
@@ -7427,7 +7445,7 @@ class MainTest(unittest.TestCase):
         controller.audio_routing.prepare_chunk(SpeechChunk(1, "Selone", "Line"))
         self.assertEqual(offered, ["Selone"])
         self.assertIsNone(preloader.current_match)
-        controller._live_sequence_audio_active = Mock(return_value=True)
+        controller.navigation.audio_active = Mock(return_value=True)
         self.assertIsNone(controller.unresolved_live_speakers())
         preloader.current_match = ChapterMatch("1", 1, 1.0)
         self.assertEqual(controller.unresolved_live_speakers(), ("Selone",))
@@ -7766,8 +7784,8 @@ class MainTest(unittest.TestCase):
             ),
         )
         controller.live_reader = Mock(active_generation=8)
-        controller._begin_sequence_playback = Mock(return_value=None)
-        controller._live_sequence_audio_active = Mock(return_value=True)
+        controller.navigation.playback.begin = Mock(return_value=None)
+        controller.navigation.audio_active = Mock(return_value=True)
         controller.speech_backend = Mock()
         chunk = SpeechChunk(
             8,
@@ -7814,8 +7832,8 @@ class MainTest(unittest.TestCase):
         )
         controller.live_reader = Mock()
         controller.live_reader.wait_until_playable.return_value = True
-        controller._begin_sequence_playback = Mock(return_value=None)
-        controller._live_sequence_audio_active = Mock(return_value=True)
+        controller.navigation.playback.begin = Mock(return_value=None)
+        controller.navigation.audio_active = Mock(return_value=True)
         controller.speech_backend = StubTypedPlaybackBackend()
         prepared = GeneratedAudioRoute(
             PreparedGeneratedAudio("reverse1999:1:2", "hash", Mock(), 48_000),
@@ -7825,7 +7843,7 @@ class MainTest(unittest.TestCase):
             7, "Rhiannon", "Repeat me.", line_id="reverse1999:1:2", explicit_replay=True
         )
         self.assertTrue(controller._play_live_chunk(chunk, prepared))
-        controller._begin_sequence_playback.assert_not_called()
+        controller.navigation.playback.begin.assert_not_called()
         controller.live_reader.seal_generation.assert_not_called()
         controller.live_reader.block_auto_advance_for_generation.assert_not_called()
 
@@ -8680,7 +8698,7 @@ class MainTest(unittest.TestCase):
                     "Ada", "?!", "symbol", exact=True
                 )[0]
                 with patch.object(
-                    controller, "_live_sequence_audio_active", return_value=True
+                    controller.navigation, "audio_active", return_value=True
                 ):
                     prepared = controller.audio_routing.prepare_chunk(chunk)
                 payload = prepared.prepared if wrapped else prepared
@@ -8695,12 +8713,12 @@ class MainTest(unittest.TestCase):
                 )
                 controller.game_focused = True
                 with patch.object(
-                    controller,
-                    "_sequence_cursor_for_lease_locked",
+                    controller.navigation,
+                    "cursor_for_lease_locked",
                     return_value=object(),
                 ):
                     self.assertEqual(
-                        controller._prefetch_sequence_successor(
+                        controller.navigation.playback.prefetch_successor(
                             ("symbol-prefetch",),
                             controller.speech_backend,
                             SequenceEventLease("owner", 1),
@@ -8724,16 +8742,20 @@ class MainTest(unittest.TestCase):
         controller.speech_backend = backend
         controller.live_reader = Mock(active_generation=1)
         controller.live_reader.wait_until_playable.return_value = True
-        controller.story_cursor.anchor_event("event-1")
+        controller.navigation.cursor.anchor_event("event-1")
         chunk = IncrementalDialogTracker().observe_canonical(
             row.speaker, row.text, row.line_id
         )[0]
-        chunk = controller._accept_live_chunk(chunk)
+        chunk = controller.navigation.playback.accept_chunk(chunk)
         prepared = controller.audio_routing.prepare_chunk(chunk)
         self.assertTrue(controller._play_live_chunk(chunk, prepared))
-        lease = SequenceEventLease("event-1", controller.story_cursor.occurrence_id)
-        self.assertEqual(controller.sequence_event_terminal_routes, {lease: "silence"})
-        self.assertEqual(controller.story_cursor.completed_playback_event_id, "event-1")
+        lease = SequenceEventLease(
+            "event-1", controller.navigation.cursor.occurrence_id
+        )
+        self.assertEqual(controller.navigation.terminal_routes, {lease: "silence"})
+        self.assertEqual(
+            controller.navigation.cursor.completed_playback_event_id, "event-1"
+        )
         self.assertFalse(controller._play_live_chunk(chunk, prepared))
         controller.live_reader.record_first_pcm.assert_not_called()
         controller.live_reader.seal_generation.assert_called_once_with(1)

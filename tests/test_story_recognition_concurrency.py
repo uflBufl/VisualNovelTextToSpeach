@@ -99,7 +99,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                     self.target.line_id,
                 ),
             }
-            controller.live_sequence_plan = LiveSequencePlan(
+            controller.navigation.plan = LiveSequencePlan(
                 path=Path("plan.json"),
                 game_id="synthetic",
                 producer_name="fixture",
@@ -113,8 +113,8 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                     event.line_id: event.event_id for event in events.values()
                 },
             )
-            controller.story_cursor = StoryCursor(controller.live_sequence_plan)
-            controller.story_cursor.anchor_event("previous")
+            controller.navigation.cursor = StoryCursor(controller.navigation.plan)
+            controller.navigation.cursor.anchor_event("previous")
         return controller
 
     def raw(self, text=None):
@@ -263,7 +263,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                 else:
                     self.assertFalse(results[0])
                     self.assertEqual(
-                        controller.story_cursor.current_event_id, "previous"
+                        controller.navigation.cursor.current_event_id, "previous"
                     )
 
     def test_changed_reading_owner_rejects_late_ocr_without_context_or_diagnostics(
@@ -280,7 +280,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                 ) as results:
 
                     def change_owner():
-                        with controller.story_cursor_lock:
+                        with controller.navigation.lock:
                             if change == "restart":
                                 controller.live_reader.run_id = "restarted-reading"
                                 controller.live_reader.stop_event = Event()
@@ -302,8 +302,8 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                     self.promptly(change_owner)
                     selected = controller.chapter_voice_preloader.current_match
                     occurrence = (
-                        controller.story_cursor.occurrence_id
-                        if controller.story_cursor is not None
+                        controller.navigation.cursor.occurrence_id
+                        if controller.navigation.cursor is not None
                         else None
                     )
                     self.assertEqual(
@@ -316,7 +316,9 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                 )
                 self.assertEqual(owner.last_resolution_diagnostics, {"owner": "before"})
                 if occurrence is not None:
-                    self.assertEqual(controller.story_cursor.occurrence_id, occurrence)
+                    self.assertEqual(
+                        controller.navigation.cursor.occurrence_id, occurrence
+                    )
                 controller.audio_routing.request_original.assert_not_called()
 
     def test_sequence_resync_rejects_late_observation_of_the_next_event(self):
@@ -328,10 +330,10 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
             self.promptly(
                 lambda: self.assertTrue(controller.resync_live_sequence("previous"))
             )
-            occurrence = controller.story_cursor.occurrence_id
+            occurrence = controller.navigation.cursor.occurrence_id
         self.assertFalse(results[0])
-        self.assertEqual(controller.story_cursor.current_event_id, "previous")
-        self.assertEqual(controller.story_cursor.occurrence_id, occurrence)
+        self.assertEqual(controller.navigation.cursor.current_event_id, "previous")
+        self.assertEqual(controller.navigation.cursor.occurrence_id, occurrence)
         self.assertEqual(controller.chapter_voice_preloader.current_match.sequence, 11)
 
     def test_stop_or_resync_during_name_resolution_cannot_restart_sequence_matching(
@@ -355,13 +357,15 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                                 controller.resync_live_sequence("previous")
                             )
                         )
-                    occurrence = controller.story_cursor.occurrence_id
+                    occurrence = controller.navigation.cursor.occurrence_id
                     self.assertEqual(
                         controller.chapter_voice_preloader.current_match, before
                     )
                 self.assertFalse(results[0])
-                self.assertEqual(controller.story_cursor.current_event_id, "previous")
-                self.assertEqual(controller.story_cursor.occurrence_id, occurrence)
+                self.assertEqual(
+                    controller.navigation.cursor.current_event_id, "previous"
+                )
+                self.assertEqual(controller.navigation.cursor.occurrence_id, occurrence)
                 self.assertEqual(
                     controller.chapter_voice_preloader.current_match, before
                 )
@@ -392,7 +396,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                         if change == "stop":
                             self.promptly(controller.stop_live)
                         elif change == "corrections":
-                            with controller.story_cursor_lock:
+                            with controller.navigation.lock:
                                 controller.correction_dictionary = (
                                     OCRCorrectionDictionary()
                                 )
@@ -403,8 +407,8 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                                 )
                             )
                         occurrence = (
-                            controller.story_cursor.occurrence_id
-                            if controller.story_cursor is not None
+                            controller.navigation.cursor.occurrence_id
+                            if controller.navigation.cursor is not None
                             else None
                         )
                         self.assertEqual(
@@ -416,9 +420,11 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                 )
                 if occurrence is not None:
                     self.assertEqual(
-                        controller.story_cursor.current_event_id, "previous"
+                        controller.navigation.cursor.current_event_id, "previous"
                     )
-                    self.assertEqual(controller.story_cursor.occurrence_id, occurrence)
+                    self.assertEqual(
+                        controller.navigation.cursor.occurrence_id, occurrence
+                    )
                 controller.audio_routing.request_original.assert_not_called()
 
     def test_prepared_audio_refresh_cannot_rebind_an_old_live_frame(self):
@@ -440,7 +446,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                     if change == "stop":
                         self.promptly(lambda: self.assertTrue(controller.stop_live()))
                     elif change == "chapter":
-                        with controller.story_cursor_lock:
+                        with controller.navigation.lock:
                             preloader.select_line_id(self.foreign.line_id)
                     else:
                         self.promptly(
@@ -484,7 +490,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
         refreshed_preloader.select_line_id(self.previous.line_id)
 
         def refresh(**_kwargs):
-            with controller.story_cursor_lock:
+            with controller.navigation.lock:
                 controller.chapter_voice_preloader = refreshed_preloader
 
         frame = CapturedDialogFrame(
@@ -578,14 +584,16 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                                 )
                             )
                         controller.dialog_handler.reset_mock()
-                        occurrence = controller.story_cursor.occurrence_id
+                        occurrence = controller.navigation.cursor.occurrence_id
                         self.assertEqual(preloader.current_match, before)
                 self.assertFalse(results[0])
                 self.assertEqual(preloader.current_match, before)
                 self.assertEqual(
                     preloader.last_resolution_diagnostics, {"owner": "before"}
                 )
-                self.assertEqual(controller.story_cursor.current_event_id, "previous")
-                self.assertEqual(controller.story_cursor.occurrence_id, occurrence)
+                self.assertEqual(
+                    controller.navigation.cursor.current_event_id, "previous"
+                )
+                self.assertEqual(controller.navigation.cursor.occurrence_id, occurrence)
                 controller.dialog_handler.assert_not_called()
                 controller.audio_routing.request_original.assert_not_called()

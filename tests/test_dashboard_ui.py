@@ -29,7 +29,6 @@ from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from tests.qt_window_fixtures import observe_window_shows  # noqa: E402
 from tests.voice_manifest_fixtures import write_manifest  # noqa: E402
 from vntts.capture.window import WindowCaptureError, WindowInfo  # noqa: E402
-from vntts.controller import LiveSequenceStatus  # noqa: E402
 from vntts.dashboard_ui import (  # noqa: E402
     CompactController,
     ControlDashboard,
@@ -37,6 +36,7 @@ from vntts.dashboard_ui import (  # noqa: E402
 )
 from vntts.diagnostics import DiagnosticSnapshot  # noqa: E402
 from vntts.history import DialogueHistory  # noqa: E402
+from vntts.reading.sequence.status import LiveSequenceStatus  # noqa: E402
 from vntts.reading.status import (  # noqa: E402
     FOCUS_LOST,
     FOCUS_RESTORED,

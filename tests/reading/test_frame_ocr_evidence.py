@@ -38,7 +38,9 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         self.controller.uncertain_frame_recorder = None
         self.controller._publish_diagnostic = Mock()
         self.controller._resolve_voice_label = Mock(return_value="Story voice")
-        self.controller._stable_live_frame_owner = Mock(return_value="event-1")
+        self.controller.navigation.transitions.stable_frame_owner = Mock(
+            return_value="event-1"
+        )
         self.controller._is_game_focused = Mock(return_value=True)
         self.controller.status_handler = Mock()
         self.controller.thread_pool_executor_factory = Mock(return_value=Mock())
@@ -119,7 +121,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         controller.settings = replace(
             controller.settings, auto_advance_enabled=True, capture_mode="window"
         )
-        plan = controller.live_sequence_plan
+        plan = controller.navigation.plan
         plan.events["event-2"] = replace(
             plan.events["event-2"], kind="silent", line_id=None
         )
@@ -135,7 +137,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         ):
             controller.runtime_lifecycle._construct_live_runtime()
         reader = controller.live_reader
-        cursor = controller.story_cursor
+        cursor = controller.navigation.cursor
         cursor.anchor_event("event-1")
         cursor.begin_playback()
         cursor.finish_playback()
@@ -172,7 +174,9 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
             patch("vntts.controller.DialogueAdvancer") as advancer,
         ):
             advancer.return_value.advance.return_value = True
-            self.assertEqual(controller._stable_live_frame_owner(), "event-1")
+            self.assertEqual(
+                controller.navigation.transitions.stable_frame_owner(), "event-1"
+            )
             process(before, result, "route")
             self.assertEqual(cursor.current_event_id, "event-2")
             self.assertEqual(
@@ -271,7 +275,9 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         text = "The prepared story contains this complete sentence."
         line = ChapterDialogue("line", "chapter", 1, "Ada", text, text_sha256(text))
         self.controller.chapter_voice_preloader = ChapterVoicePreloader((line,))
-        self.controller._expected_sequence_prefix_line_locked = Mock(return_value=line)
+        self.controller.navigation.transitions.expected_prefix_line_locked = Mock(
+            return_value=line
+        )
         before, after = self.frame(), self.frame()
         prefix = "The prepared story"
 
@@ -327,7 +333,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
                 self.recognize(after, result)
                 self.assertTrue(self.reader.frame_equivalent(before, after))
                 if barrier == "owner":
-                    self.controller._stable_live_frame_owner.return_value = "event-2"
+                    self.controller.navigation.transitions.stable_frame_owner.return_value = "event-2"
                 else:
                     self.reader.run_id = "replacement-run"
                 self.assertFalse(self.reader.frame_equivalent(before, after))
@@ -337,7 +343,9 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         result = OCRResult("Ada", "Visible dialogue.", 95, "balanced", 1)
 
         def change_owner(*_args, **_kwargs):
-            self.controller._stable_live_frame_owner.return_value = "event-2"
+            self.controller.navigation.transitions.stable_frame_owner.return_value = (
+                "event-2"
+            )
             return result
 
         with patch(
@@ -378,12 +386,14 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
             stop.set()
             return result
 
-        self.assertIsNone(controller._stable_live_frame_owner())
+        self.assertIsNone(controller.navigation.transitions.stable_frame_owner())
         with patch(
             "vntts.dialog_capture.recognize_dialog_image_result", side_effect=recognize
         ):
             reader._run_ocr(stop)
-        self.assertEqual(controller._stable_live_frame_owner(), "event-1")
+        self.assertEqual(
+            controller.navigation.transitions.stable_frame_owner(), "event-1"
+        )
         self.assertIs(reader.routed_frame, before)
         with patch(
             "vntts.dialog_capture.recognize_dialog_image_result", return_value=result
@@ -397,9 +407,9 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
             with self.subTest(barrier=barrier):
                 before, after = self.frame(), self.frame()
                 result = OCRResult("Ada", "Visible dialogue.", 95, "balanced", 1)
-                self.controller._stable_live_frame_owner.return_value = "event-1"
+                self.controller.navigation.transitions.stable_frame_owner.return_value = "event-1"
                 self.recognize(before, result)
-                self.controller._stable_live_frame_owner.return_value = "event-2"
+                self.controller.navigation.transitions.stable_frame_owner.return_value = "event-2"
                 self.recognize(after, result)
                 self.reader.observation_uncertain = barrier == "uncertain"
                 self.reader.routed_frame = after if barrier == "frame" else before
@@ -483,7 +493,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         dispatch = Mock(return_value=True)
 
         def guarded_dispatch():
-            if not self.controller._reader_visual_dispatch_guard(self.reader)():
+            if not self.controller.navigation.advance.visual_guard(self.reader)():
                 return False
             return dispatch()
 
@@ -505,7 +515,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
             "same"
         )
 
-        self.assertFalse(self.controller._reader_visual_dispatch_guard(self.reader)())
+        self.assertFalse(self.controller.navigation.advance.visual_guard(self.reader)())
 
     def test_dispatch_guard_rejects_capture_replacement_after_comparison(self):
         before, after = self.frame(), self.frame()
@@ -517,7 +527,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         self.reader.latest_frame_visible = True
         self.reader.routed_frame_fingerprint = "route"
         self.reader.latest_frame_fingerprint = "latest"
-        guard = self.controller._reader_visual_dispatch_guard(self.reader)
+        guard = self.controller.navigation.advance.visual_guard(self.reader)
         self.assertTrue(guard())
 
         self.reader.latest_frame = self.frame()

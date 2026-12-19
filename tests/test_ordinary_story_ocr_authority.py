@@ -222,7 +222,9 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                     )
 
                 harness.reader.recognize_frame = recognize
-                harness.reader.accept_chunk = controller._accept_live_chunk
+                harness.reader.accept_chunk = (
+                    controller.navigation.playback.accept_chunk
+                )
                 harness.reader.prepare_chunk = controller.audio_routing.prepare_chunk
                 harness.start()
                 try:

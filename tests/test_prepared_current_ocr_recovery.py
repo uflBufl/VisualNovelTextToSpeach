@@ -188,22 +188,22 @@ class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
                 )
                 fixture.accept(controller, lines[0])
                 owner = controller.chapter_voice_preloader.current_match
-                cursor = controller.story_cursor.snapshot()
+                cursor = controller.navigation.cursor.snapshot()
 
-                resolved = controller._canonical_sequence_line_locked("event-2")
+                resolved = controller.navigation.canonical_line_locked("event-2")
 
                 self.assertEqual(resolved, successor if checksum == "valid" else None)
                 self.assertEqual(
                     controller.chapter_voice_preloader.current_match, owner
                 )
-                self.assertEqual(controller.story_cursor.snapshot(), cursor)
+                self.assertEqual(controller.navigation.cursor.snapshot(), cursor)
 
     def test_explicit_indexed_current_read_selects_visible_story_owner(self):
         fixture = transitions.ControllerTransitionObservationTest()
         controller, lines = fixture.controller()
         fixture.accept(controller, lines[0])
         controller.live_reader = Mock(run_id="run", emergency_stopped=False)
-        controller.indexed_current_recovery = (
+        controller.navigation.indexed_current_recovery = (
             lines[1],
             "event-2",
             "run",
@@ -218,7 +218,7 @@ class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
             (current.chapter, current.sequence, current.story_order),
             (lines[1].chapter, lines[1].sequence, lines[1].story_order),
         )
-        self.assertEqual(controller.story_cursor.current_event_id, "event-2")
+        self.assertEqual(controller.navigation.cursor.current_event_id, "event-2")
 
     def test_low_confidence_boundary_loss_is_not_source_confirmation(self):
         fixture = transitions.ControllerTransitionObservationTest()
@@ -236,7 +236,9 @@ class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
     def test_owned_prefix_does_not_supply_fully_observed_evidence(self):
         fixture = transitions.ControllerTransitionObservationTest()
         controller, lines = fixture.controller((self.text, "Birds fill the garden."))
-        controller._expected_sequence_prefix_line_locked = Mock(return_value=lines[0])
+        controller.navigation.transitions.expected_prefix_line_locked = Mock(
+            return_value=lines[0]
+        )
         raw = OCRResult("Ada", "The supplies are stored", 95, "fixture", 1)
         resolution = controller.recognition.resolve_result(raw)
         self.assertEqual(resolution.ocr_result, raw)

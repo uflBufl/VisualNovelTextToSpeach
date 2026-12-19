@@ -365,7 +365,7 @@ class ReadingAudioRouting:
         app = self._app
         if line_id is None:
             return None
-        with app.story_cursor_lock:
+        with app.navigation.lock:
             preloader = app.chapter_voice_preloader
             line = preloader.line_for_id(line_id)
             if line is None or text not in {
@@ -374,7 +374,7 @@ class ReadingAudioRouting:
                 fish_audio_event_text(line.text),
             }:
                 return None
-            plan = app.live_sequence_plan
+            plan = app.navigation.plan
             if (
                 plan is None
                 and app.settings.live_sequence_plan
@@ -558,7 +558,7 @@ class ReadingAudioRouting:
 
     def materialize_route(self, route: object, cancelled: Callable[[], bool]) -> object:
         app = self._app
-        if not app._live_sequence_audio_active():
+        if not app.navigation.audio_active():
             return route
         if isinstance(route, (LiveFallbackRoute, LiveTTSRoute)):
             prepared = route.prepared

@@ -122,7 +122,7 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
                     return_value=(None, None)
                 )
                 controller.audio_diagnostics._record_pipeline_route = Mock()
-                controller._publish_live_sequence_status = Mock()
+                controller.navigation.publish_status = Mock()
                 controller._refresh_diagnostic_metrics = Mock()
                 chunk = SpeechChunk(
                     1, "Ada", "Hello.", first_observed_at=10.0, explicit_replay=replay
@@ -165,8 +165,8 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
                 controller._publish_diagnostic = Mock()
                 controller._resolve_voice_label = Mock(return_value="Story voice")
                 if owned_prefix:
-                    controller._expected_sequence_prefix_line_locked = Mock(
-                        return_value=line
+                    controller.navigation.transitions.expected_prefix_line_locked = (
+                        Mock(return_value=line)
                     )
                 if changed_speaker:
                     controller.recognition.canonical_character = Mock(
@@ -252,7 +252,7 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
                 controller.audio_diagnostics.build_trace = Mock(return_value=trace())
                 controller.route_trace_handler = Mock()
                 controller.audio_diagnostics._record_pipeline_route = Mock()
-                controller._publish_live_sequence_status = Mock()
+                controller.navigation.publish_status = Mock()
                 controller._refresh_diagnostic_metrics = Mock()
                 self.assertIs(
                     controller.audio_routing.prepare_chunk(active_chunk), route

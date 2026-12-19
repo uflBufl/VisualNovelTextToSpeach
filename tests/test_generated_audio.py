@@ -1085,7 +1085,7 @@ class GeneratedAudioTest(unittest.TestCase):
                             )
                         )
                     self.assertEqual(len(chunks), 1)
-                    admitted = controller._accept_live_chunk(chunks[0])
+                    admitted = controller.navigation.playback.accept_chunk(chunks[0])
                     self.assertIsNotNone(admitted)
 
                     route = controller.audio_routing.prepare_chunk(admitted)

@@ -270,11 +270,11 @@ class StoryOCRAuthorityTest(unittest.TestCase):
         return controller
 
     def resolve_initial(self, controller, character, text):
-        with controller.story_cursor_lock:
+        with controller.navigation.lock:
             preloader = controller.chapter_voice_preloader.matching_snapshot()
             line_ids = controller.recognition.initial_line_ids_locked()
             prefer_synthesis = (
-                controller.live_sequence_plan is None
+                controller.navigation.plan is None
                 or controller.settings.live_sequence_mode == "off"
             )
         return controller.recognition.resolve_initial_line(
@@ -299,10 +299,10 @@ class StoryOCRAuthorityTest(unittest.TestCase):
             )
             for index, line in enumerate((current, *successors))
         )
-        controller.live_sequence_plan = SimpleNamespace(
+        controller.navigation.plan = SimpleNamespace(
             events={event.event_id: event for event in events}
         )
-        controller.story_cursor = SimpleNamespace(
+        controller.navigation.cursor = SimpleNamespace(
             state=state,
             current_event_id=events[0].event_id,
             occurrence_id=1,
@@ -868,7 +868,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
         for text in (line.text, line.text.upper()):
             with self.subTest(text=text):
                 controller = self.controller((line,))
-                controller._expected_sequence_prefix_line_locked = Mock(
+                controller.navigation.transitions.expected_prefix_line_locked = Mock(
                     return_value=line
                 )
                 raw = replace(
@@ -906,7 +906,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
         ):
             with self.subTest(rows=rows, confidence=result.dialogue_confidence):
                 controller = self.controller(rows)
-                controller._expected_sequence_prefix_line_locked = Mock(
+                controller.navigation.transitions.expected_prefix_line_locked = Mock(
                     return_value=line
                 )
                 self.assertIs(
@@ -916,7 +916,9 @@ class StoryOCRAuthorityTest(unittest.TestCase):
     def test_owned_symbol_successor_uses_complete_source_match(self):
         line = story_line("...", "Duvalle")
         controller = self.controller((line,))
-        controller._expected_sequence_prefix_line_locked = Mock(return_value=line)
+        controller.navigation.transitions.expected_prefix_line_locked = Mock(
+            return_value=line
+        )
         raw = replace(
             observed(line.text, "Narrator", dialogue_confidence=96),
             confidence=0,
@@ -1100,7 +1102,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
         controller.settings = controller.settings.updated(
             live_sequence_mode="audio-manual"
         )
-        controller.live_sequence_plan = SimpleNamespace(
+        controller.navigation.plan = SimpleNamespace(
             events={"allowed": SimpleNamespace(line_id=allowed.line_id, is_speech=True)}
         )
         line, _ = self.resolve_initial(controller, forbidden.speaker, forbidden.text)
@@ -1305,10 +1307,10 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                     chapter=other.chapter,
                     control="automatic",
                 )
-                controller.live_sequence_plan = SimpleNamespace(
+                controller.navigation.plan = SimpleNamespace(
                     events={"first": event, "forbidden": forbidden}
                 )
-                controller.story_cursor = SimpleNamespace(
+                controller.navigation.cursor = SimpleNamespace(
                     state=StoryCursorState.LOCKED,
                     current_event_id=event.event_id,
                     occurrence_id=1,
@@ -1321,7 +1323,9 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                     (resolved.character, resolved.text), (first.speaker, text)
                 )
                 self.assertIsNone(controller.chapter_voice_preloader.current_match)
-                self.assertEqual(controller.story_cursor.state, StoryCursorState.LOCKED)
+                self.assertEqual(
+                    controller.navigation.cursor.state, StoryCursorState.LOCKED
+                )
 
     def test_current_chapter_is_preserved_and_manual_diagnostics_get_the_same_resolution(
         self,
