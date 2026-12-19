@@ -18,11 +18,11 @@ from typing import Iterator, NotRequired, TypeAlias, TypedDict, TypeGuard
 from durable_file import atomic_write_json
 from vntts_artifacts.audio import Pcm16MonoWavError
 
-from vntts.audio.wav import pcm16_mono_layout
-from vntts.authoring.advisory_lock import (
+from vntts.advisory_lock import (
     AdvisoryLockBusyError,
     exclusive_advisory_lock,
 )
+from vntts.audio.wav import pcm16_mono_layout
 from vntts.authoring.authority import (
     AuthoringAuthorityError,
     AuthoritySnapshot,
@@ -31,12 +31,7 @@ from vntts.authoring.authority import (
     capture_authority_file,
     write_json_document_no_replace,
 )
-from vntts.authoring.bulk_generation import (
-    BulkGenerationError,
-    process_is_alive,
-    process_started_at,
-)
-from vntts.authoring.generation_lease import is_process_id
+from vntts.authoring.bulk_generation import BulkGenerationError
 from vntts.authoring.generation_review import (
     ReviewAuthority,
     review_snapshot_item,
@@ -46,12 +41,6 @@ from vntts.authoring.generation_state import (
     generation_state_items,
     generation_state_sha256,
     generation_state_snapshot,
-)
-from vntts.authoring.publication import (
-    AtomicPublicationError,
-    no_replace_destination,
-    rename_directory_no_replace,
-    staged_directory,
 )
 from vntts.authoring.reconciliation_schema import (
     AuthoringReconciliationSchemaError,
@@ -69,16 +58,23 @@ from vntts.authoring.workbench import (
 from vntts.authoring.workbench_contracts import ReviewItem
 from vntts.authoring.workspace_foundation import StagedWavs
 from vntts.content_revision import SourceSignature, reusable_file_signature
+from vntts.directory_publication import (
+    AtomicPublicationError,
+    rename_directory_no_replace,
+    staged_directory,
+)
 from vntts.document_identity import sha256_file
 from vntts.json_types import decode_json, has_schema_version, is_json_object
 from vntts.path_safety import (
     PathChecks,
     contained_regular_file,
+    no_replace_destination,
     open_regular_binary,
     read_regular_bytes,
     read_regular_text,
     safe_relative_path,
 )
+from vntts.process_status import is_process_id, process_is_alive, process_started_at
 
 TERMINAL_CONFLICT_REVIEW_SCHEMA = "vntts.authoring-terminal-conflict-review"
 TERMINAL_CONFLICT_REVIEW_VERSION = 1

@@ -83,7 +83,7 @@ class LiveGameVoiceReferences:
     def _prepare(
         self, character: str, cancellation: Cancellation | None
     ) -> CharacterVoice | None:
-        from vntts.pregeneration.jobs.voices import (
+        from vntts.games.reverse1999.reference_policy import (
             STORY_LINE_ROUTE,
             automatic_voice_reference_is_eligible,
         )

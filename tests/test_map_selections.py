@@ -11,11 +11,9 @@ from vntts_artifacts import write_story_index_document  # noqa: E402
 
 from tests.qt_task_fixtures import flush_deferred_deletes  # noqa: E402
 from vntts.model_download_ui import ModelSetup  # noqa: E402
-from vntts.pregeneration.jobs.setup import (  # noqa: E402
-    PregenerationJobStore,
-    inspect_story_index,
-)
+from vntts.pregeneration.jobs.setup import PregenerationJobStore  # noqa: E402
 from vntts.pregeneration.ui.library import StorySelectionPanel  # noqa: E402
+from vntts.reading.content.story_index import inspect_story_index  # noqa: E402
 
 
 def _story_index(path):

@@ -13,11 +13,6 @@ from typing import TypeAlias
 
 from PIL import Image
 
-from vntts.authoring.publication import (
-    AtomicPublicationError,
-    rename_directory_no_replace,
-    staged_directory,
-)
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.cli import cli_error, cli_messages
 from vntts.dialog import is_symbol_only_text, symbol_text_key
@@ -25,6 +20,11 @@ from vntts.dialog_capture import (
     CapturedDialogFrame,
     dialog_glyphs_visible,
     ellipsis_speaker_hint,
+)
+from vntts.directory_publication import (
+    AtomicPublicationError,
+    rename_directory_no_replace,
+    staged_directory,
 )
 from vntts.document_identity import sha256_file
 from vntts.json_types import has_schema_version

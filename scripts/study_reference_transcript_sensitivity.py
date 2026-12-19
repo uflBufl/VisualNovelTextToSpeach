@@ -33,11 +33,9 @@ from typing import Any, cast
 
 from vntts.cli import cli_error, print_json
 from vntts.document_identity import sha256_file
+from vntts.games.reverse1999.reference_policy import STORY_LINE_ROUTE
 from vntts.path_safety import read_regular_bytes
-from vntts.pregeneration.jobs.voices import (
-    STORY_LINE_ROUTE,
-    validated_player_voice_candidates,
-)
+from vntts.pregeneration.jobs.voices import validated_player_voice_candidates
 from vntts.reference_selection import (
     delivery_features,
     steady_acoustics_pass,
@@ -238,7 +236,7 @@ def transcribe_sources(
     """Acquire checksum-bound source transcripts without downloading a model."""
     import soundfile as sf
 
-    from vntts.authoring.asr_model import WHISPER_TINY_EN, resolve_managed_asr_model
+    from vntts.speech.asr_model import WHISPER_TINY_EN, resolve_managed_asr_model
 
     sources = acoustic_candidates(manifest, report, feature_extractor=feature_extractor)
     if sources["acoustic_candidates"] and transcriber is None:

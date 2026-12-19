@@ -15,12 +15,12 @@ from tests.source_reference_fixtures import (
     PreviewBackendFactory as _PreviewBackendFactory,
 )
 from vntts import generation_database
-from vntts.authoring import failure_reference_audit as audit_module
-from vntts.authoring import reference_render_comparison
-from vntts.authoring.advisory_lock import (
+from vntts.advisory_lock import (
     AdvisoryLockBusyError,
     exclusive_advisory_lock,
 )
+from vntts.authoring import failure_reference_audit as audit_module
+from vntts.authoring import reference_render_comparison
 from vntts.authoring.cli import main as authoring_main
 from vntts.authoring.failure_reference_audit import (
     FailureReferenceAuditError,

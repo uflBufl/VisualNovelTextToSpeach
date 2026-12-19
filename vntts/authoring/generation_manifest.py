@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-import copy
 import hashlib
 import io
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import BinaryIO, Protocol, TypeAlias, TypedDict, TypeGuard, cast
+from typing import BinaryIO, Protocol, TypeAlias, TypedDict, cast
 
 from vntts_artifacts.audio import (
-    PCM16_MONO_WAV_FORMAT,
     Pcm16MonoWavError,
     read_pcm16_mono_wav,
 )
@@ -22,7 +20,6 @@ from vntts_artifacts.voice_manifest import (
     validate_voice_manifest,
 )
 
-from vntts.anecdote_speech import ANECDOTE_SPEECH_FIELD
 from vntts.authoring.authority import AuthoritySnapshot
 from vntts.authoring.generation_lease import (
     BulkGenerationError,
@@ -37,9 +34,22 @@ from vntts.authoring.speech_quality import (
 )
 from vntts.bounded_cache import BoundedCache
 from vntts.content_revision import SourceSignature, reusable_file_signature
-from vntts.document_identity import canonical_document_sha256, sha256_file
+from vntts.document_identity import sha256_file
 from vntts.json_types import decode_json
 from vntts.path_safety import ContainedPaths, read_regular_bytes
+from vntts.prepared_audio.projection import (
+    GenerationProjectionError,
+    project_manifest_entries,
+)
+from vntts.prepared_audio.projection import (
+    RecordedVoice as RecordedVoice,
+)
+from vntts.prepared_audio.projection import (
+    audio_event_omission_entries as project_audio_event_omission_entries,
+)
+from vntts.prepared_audio.projection import (
+    safe_generation_relative_path as projection_relative_path,
+)
 from vntts.voices import validate_voice_reference_paths
 
 
@@ -75,12 +85,6 @@ class GenerationControlSnapshot(TypedDict):
     sha256: str
 
 
-class RecordedVoice(TypedDict):
-    source_character: str
-    speaker: str
-    reference_sha256s: list[str]
-
-
 _JsonObject: TypeAlias = dict[str, object]
 _GenerationResult: TypeAlias = _JsonObject
 _GenerationState: TypeAlias = _JsonObject
@@ -91,20 +95,6 @@ class _Pcm16MonoWavInfo(Protocol):
     peak: float
     sample_count: int
     sample_rate: int
-
-
-def _is_generation_items(value: object) -> TypeGuard[dict[str, _GenerationResult]]:
-    return isinstance(value, dict) and all(
-        isinstance(queue_id, str) and isinstance(result, dict)
-        for queue_id, result in value.items()
-    )
-
-
-def _generation_items(state: _GenerationState) -> dict[str, _GenerationResult]:
-    items = state["items"]
-    if not _is_generation_items(items):
-        raise BulkGenerationError("Generation state items are malformed")
-    return items
 
 
 class RetainedVoiceReferences:
@@ -369,151 +359,32 @@ def approved_manifest_entries(
     validate_files: bool = True,
 ) -> list[dict[str, object]]:
     """Project approved state items into stable generated-audio entries."""
-    return _manifest_entries(
-        state,
-        output_directory,
-        statuses={("approved", "approved")},
-        validate_files=validate_files,
-    )
-
-
-def runtime_progress_manifest_entries(
-    state: _GenerationState,
-    output_directory: Path | str,
-    *,
-    validate_files: bool = True,
-) -> list[dict[str, object]]:
-    """Project complete validated WAVs for temporary playback during generation."""
-    return _manifest_entries(
-        state,
-        output_directory,
-        statuses={
-            ("generated", "pending_review"),
-            ("approved", "approved"),
-        },
-        validate_files=validate_files,
-    )
-
-
-def runtime_progress_live_fallback_entries(
-    state: _GenerationState,
-) -> list[dict[str, object]]:
-    """Project terminal fallback decisions needed by partial playback."""
-    entries = []
-    for result in _generation_items(state).values():
-        decision = result.get("live_fallback")
-        if not isinstance(decision, dict):
-            continue
-        entries.append(
-            {
-                **copy.deepcopy(decision),
-                "decision_sha256": canonical_document_sha256(decision),
-            }
-        )
-    entries.sort(key=lambda entry: (entry["line_id"], entry["text_sha256"]))
-    return entries
-
-
-def _manifest_entries(
-    state: _GenerationState,
-    output_directory: Path | str,
-    *,
-    statuses: set[tuple[str, str]],
-    validate_files: bool,
-) -> list[dict[str, object]]:
-    entries = []
     locations = RecordingPaths(Path(output_directory)) if validate_files else None
-    for queue_id, result in _generation_items(state).items():
-        status = result.get("status"), result.get("review_status")
-        if status not in statuses:
-            continue
-        relative = safe_generation_relative_path(
-            result.get("path"), f"State item {queue_id!r} path"
+
+    def measure(
+        queue_id: str, result: _GenerationResult, relative: Path
+    ) -> tuple[int, int]:
+        assert locations is not None
+        audio = locations.resolve(relative, "Generated WAV")
+        quality = validate_success_file(queue_id, result, audio)
+        return quality.sample_rate, quality.sample_count
+
+    try:
+        return project_manifest_entries(
+            state,
+            statuses={("approved", "approved")},
+            measure=measure if locations is not None else None,
         )
-        if locations is not None:
-            audio = locations.resolve(relative, "Generated WAV")
-            quality = validate_success_file(queue_id, result, audio)
-            sample_rate = quality.sample_rate
-            sample_count = quality.sample_count
-        else:
-            stored_quality = result.get("quality")
-            if not isinstance(stored_quality, dict):
-                raise BulkGenerationError(
-                    f"Generated WAV quality is missing for {queue_id!r}"
-                )
-            sample_rate = _nonnegative_int(
-                stored_quality.get("sample_rate"),
-                f"State item {queue_id!r} sample_rate",
-            )
-            sample_count = _nonnegative_int(
-                stored_quality.get("sample_count"),
-                f"State item {queue_id!r} sample_count",
-            )
-        entry = {
-            "queue_id": queue_id,
-            "line_id": result["line_id"],
-            "text_sha256": result["text_sha256"],
-            "audio": relative.as_posix(),
-            "audio_format": PCM16_MONO_WAV_FORMAT,
-            "audio_sha256": result["file_sha256"],
-            "sample_rate": sample_rate,
-            "sample_count": sample_count,
-            "provider": result["provider"],
-            "model": result["model"],
-            "prompt_sha256": result["prompt_sha256"],
-            "seed": result["seed"],
-            "review_status": status[1],
-        }
-        for field in (
-            "updated_at",
-            "generation_profile",
-            "prompt_applied",
-            "queue_annotations_sha256",
-            "synthesis_provenance_sha256",
-            "synthesis_configuration",
-            "synthesis_text_sha256",
-            "text_transform",
-            "speaker",
-            "requested_voice_character",
-            "voice_character",
-            "synthesis_fallback",
-            "narrator_character",
-            "speech_quality",
-            "carry_forward",
-            "failure_repair",
-            "attempts",
-            "attempts_by_provider",
-            "cohort_review",
-            "outcome_merge",
-            "terminal_conflict_resolution",
-            "seed_applied",
-            "audio_event_composition",
-            "vntts.recorded_voice",
-            ANECDOTE_SPEECH_FIELD,
-        ):
-            if field in result:
-                entry[field] = result.get(field)
-        entries.append(entry)
-    entries.sort(key=lambda entry: (entry["line_id"], entry["text_sha256"]))
-    return entries
+    except GenerationProjectionError as error:
+        raise BulkGenerationError(str(error)) from error
 
 
 def audio_event_omission_entries(state: _GenerationState) -> list[dict[str, object]]:
-    """Project the same validated terminal decisions into every playback manifest."""
-    entries = []
-    for item in _generation_items(state).values():
-        if item.get("status") != "omitted":
-            continue
-        decision = item.get("audio_event_omission")
-        if not isinstance(decision, dict):
-            raise BulkGenerationError("Audio-event omission decision is malformed")
-        entries.append(
-            {
-                **copy.deepcopy(decision),
-                "decision_sha256": canonical_document_sha256(decision),
-            }
-        )
-    return sorted(entries, key=lambda entry: (entry["line_id"], entry["text_sha256"]))
+    """Project validated terminal omissions for a published pack."""
+    try:
+        return project_audio_event_omission_entries(state)
+    except GenerationProjectionError as error:
+        raise BulkGenerationError(str(error)) from error
 
 
 def validate_success_file(
@@ -637,14 +508,10 @@ def _validate_stored_quality(
 
 
 def safe_generation_relative_path(value: object, label: str) -> Path:
-    if not isinstance(value, str) or not value or "\x00" in value:
-        raise BulkGenerationError(f"{label} must be a relative POSIX path")
-    if "\\" in value:
-        raise BulkGenerationError(f"{label} must use POSIX separators")
-    path = Path(value)
-    if path.is_absolute() or any(part in {"", ".", ".."} for part in path.parts):
-        raise BulkGenerationError(f"{label} must stay within generation output")
-    return path
+    try:
+        return projection_relative_path(value, label)
+    except GenerationProjectionError as error:
+        raise BulkGenerationError(str(error)) from error
 
 
 def contained_generation_path(root: Path | str, relative: Path, label: str) -> Path:
@@ -667,19 +534,6 @@ class RecordingPaths:
             ) from error
 
 
-def _integer(value: object, label: str) -> int:
-    if not isinstance(value, int) or isinstance(value, bool):
-        raise BulkGenerationError(f"{label} must be an integer")
-    return value
-
-
-def _nonnegative_int(value: object, label: str) -> int:
-    value = _integer(value, label)
-    if value < 0:
-        raise BulkGenerationError(f"{label} must be nonnegative")
-    return value
-
-
 __all__ = [
     "AudioQuality",
     "RecordingPaths",
@@ -689,8 +543,6 @@ __all__ = [
     "contained_generation_path",
     "inspect_generated_wav",
     "inspect_generated_wav_with_samples",
-    "runtime_progress_manifest_entries",
-    "runtime_progress_live_fallback_entries",
     "safe_generation_relative_path",
     "validate_success_file",
     "validate_success_file_with_speech_quality",

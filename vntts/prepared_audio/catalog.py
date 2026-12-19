@@ -12,12 +12,12 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import NamedTuple
 
+from vntts.advisory_lock import exclusive_advisory_lock
 from vntts.audio.store import (
     SharedAudioStore,
     _sync_directory,
     _sync_regular_file,
 )
-from vntts.authoring.advisory_lock import exclusive_advisory_lock
 
 _APPLICATION_ID = 0x564E5043
 _VERSION = 5

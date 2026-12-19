@@ -6,7 +6,6 @@ from typing import Protocol, cast
 from vntts.pregeneration.jobs.voices import (
     Cancellation,
     PregenerationVoiceCancelled,
-    VoiceCandidate,
     VoiceGroup,
     VoicePlan,
     automatic_reference_candidates,
@@ -27,6 +26,7 @@ from vntts.reference_recommendation import (
     cached_reference_checks,
     recommended_reference,
 )
+from vntts.speech.voice_candidate import VoiceCandidate
 
 
 class ReferencePreviewer(Protocol):

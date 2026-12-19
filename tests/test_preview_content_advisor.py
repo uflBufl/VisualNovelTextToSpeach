@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from vntts.authoring.advisory_lock import exclusive_advisory_lock
+from vntts.advisory_lock import exclusive_advisory_lock
 from vntts.preview_content_advisor import (
     WHISPER_TINY_EN,
     PreviewContentAdvisor,

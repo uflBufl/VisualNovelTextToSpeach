@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 
 from tests.regular_file_fixtures import swap_at_acquisition
 from tests.symlink_support import symlink_or_skip
-from vntts.authoring import managed_model_installation as managed
+from vntts.speech import managed_model_installation as managed
 
 
 class ManagedModelAdmissionTest(unittest.TestCase):

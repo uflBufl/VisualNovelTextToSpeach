@@ -39,10 +39,7 @@ from vntts.anecdote_speech import (
     ANECDOTE_SPEECH_VERSION,
     anecdote_parts_for_line,
 )
-from vntts.audio.pcm import pcm16_to_float32
-from vntts.audio.playback import announcement_pcm
-from vntts.audio.store import SharedAudioStore, SharedAudioStoreError, link_shared_audio
-from vntts.authoring.audio_events import (
+from vntts.audio.events import (
     FISH_AUDIO_EVENTS_TRANSFORM,
     audio_event_plan_for_record,
     fish_audio_event_renderable,
@@ -50,6 +47,9 @@ from vntts.authoring.audio_events import (
     requires_audio_event_composition,
     spoken_text_for_tts,
 )
+from vntts.audio.pcm import pcm16_to_float32
+from vntts.audio.playback import announcement_pcm
+from vntts.audio.store import SharedAudioStore, SharedAudioStoreError, link_shared_audio
 from vntts.authoring.authority import canonical_document_sha256
 from vntts.authoring.failed_audio import (
     remove_failed_audio,
@@ -111,8 +111,6 @@ from vntts.authoring.generation_lease import (
     BulkGenerationError,
     GenerationLease,
     archive_interrupted_artifact,
-    process_is_alive,
-    process_started_at,
 )
 from vntts.authoring.generation_lease import (
     BulkGenerationSourceChangedError as BulkGenerationSourceChangedError,
@@ -238,7 +236,6 @@ from vntts.authoring.missing_voice_policy import (
     MissingVoicePolicyError,
     generation_voice_configured,
 )
-from vntts.authoring.publication import no_replace_destination
 from vntts.authoring.silence_evidence import (
     SilenceFailureEvidenceError,
     publish_silence_failure_evidence,
@@ -311,13 +308,12 @@ from vntts.generation_database import (
 )
 from vntts.generation_database import state_path as generation_state_path
 from vntts.json_types import is_json_object as _is_json_document
-from vntts.path_safety import read_regular_bytes
-from vntts.pregeneration.contract import (
+from vntts.path_safety import no_replace_destination, read_regular_bytes
+from vntts.prepared_audio.live_fallback import (
     AUTOMATIC_RECOVERY_LIVE_FALLBACK_ACTIONS as AUTOMATIC_RECOVERY_LIVE_FALLBACK_ACTIONS,
 )
-from vntts.pregeneration.contract import (
-    supports_generation_seed,
-)
+from vntts.prepared_audio.live_fallback import supports_generation_seed
+from vntts.process_status import process_is_alive, process_started_at
 from vntts.reading_diagnostics import record_diagnostic_event
 from vntts.speaker_announcements import announcement_cue, announcement_label
 from vntts.speech.backends.fish.batch import (

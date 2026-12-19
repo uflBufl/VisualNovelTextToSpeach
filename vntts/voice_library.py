@@ -25,7 +25,7 @@ from durable_file import atomic_write_text
 from vntts_artifacts.atomic_io import atomic_output_path
 from vntts_artifacts.voice_manifest import normalize_character_name
 
-from vntts.authoring.advisory_lock import exclusive_advisory_lock
+from vntts.advisory_lock import exclusive_advisory_lock
 from vntts.cleanup import cleanup_on_exit
 from vntts.content_revision import SourceSignature, reusable_file_signature
 from vntts.document_identity import is_lowercase_sha256
@@ -137,6 +137,37 @@ class VoiceBinding:
     def source_sha256(self) -> str | None:
         """Compatibility convenience for bindings with one WAV reference."""
         return self.source_sha256s[0] if len(self.source_sha256s) == 1 else None
+
+
+def voice_binding_matches_references(
+    binding: VoiceBinding, checksums: tuple[str, ...]
+) -> bool:
+    """Match owned WAVs or the verified original audio they were converted from."""
+    return checksums in (
+        binding.source_sha256s,
+        voice_binding_original_references(binding),
+    )
+
+
+def voice_binding_original_references(binding: VoiceBinding) -> tuple[str, ...] | None:
+    evidence = binding.provenance.get("evidence")
+    original = (
+        evidence.get("source_reference_sha256s") if isinstance(evidence, dict) else None
+    )
+    if (
+        bool(binding.source_sha256s)
+        and isinstance(original, list)
+        and len(original) == len(binding.source_sha256s)
+        and all(is_lowercase_sha256(checksum) for checksum in original)
+    ):
+        return tuple(original)
+    return None
+
+
+def voice_binding_original_source_id(binding: VoiceBinding) -> str | None:
+    evidence = binding.provenance.get("evidence")
+    source_id = evidence.get("source_id") if isinstance(evidence, dict) else None
+    return source_id if isinstance(source_id, str) else None
 
 
 @dataclass(frozen=True)
@@ -1868,4 +1899,7 @@ __all__ = [
     "VoiceLibrary",
     "VoiceLibraryError",
     "VoiceSelection",
+    "voice_binding_matches_references",
+    "voice_binding_original_references",
+    "voice_binding_original_source_id",
 ]

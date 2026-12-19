@@ -31,7 +31,7 @@ from vntts.authoring.legacy_import import (
     import_standalone_generation,
     inspect_standalone_generation,
 )
-from vntts.authoring.publication import AtomicPublicationError
+from vntts.directory_publication import AtomicPublicationError
 
 
 class LegacyAuthoringImportTest(unittest.TestCase):

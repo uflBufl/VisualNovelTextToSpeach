@@ -23,7 +23,7 @@ from vntts_artifacts.voice_manifest import (
     normalize_character_name,
 )
 
-from vntts.authoring.advisory_lock import (
+from vntts.advisory_lock import (
     AdvisoryLockBusyError,
     exclusive_advisory_lock,
 )
@@ -38,21 +38,22 @@ from vntts.authoring.generation_state import (
     generation_state_snapshot,
 )
 from vntts.authoring.private_files import private_file_is_restricted
-from vntts.authoring.publication import (
-    no_replace_destination,
-    publication_errors,
-    rename_directory_no_replace,
-    staged_directory,
-)
+from vntts.authoring.publication import publication_errors
 from vntts.authoring.workbench import (
     AuthoringWorkbenchError,
     load_workspace_authority,
 )
 from vntts.authoring.workspace_foundation import contained_regular_file
+from vntts.directory_publication import rename_directory_no_replace, staged_directory
 from vntts.document_identity import file_sha256, is_lowercase_sha256
 from vntts.generation_database import snapshot_file
 from vntts.json_types import decode_json, has_schema_version, is_json_object
-from vntts.path_safety import copy_regular_file, read_regular_bytes, read_regular_text
+from vntts.path_safety import (
+    copy_regular_file,
+    no_replace_destination,
+    read_regular_bytes,
+    read_regular_text,
+)
 from vntts.reference_quality import ReferenceQualityReport, analyze_reference_bytes
 from vntts.voices import load_voice_manifest
 

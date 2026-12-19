@@ -72,7 +72,6 @@ from vntts.authoring.cohort_bundle import (
     build_cohort_review_bundle,
 )
 from vntts.authoring.cohort_bundle_ui import CohortReviewBundleDialog
-from vntts.authoring.generation_lease import process_started_at
 from vntts.authoring.generation_review import ReviewAuthority, ReviewCommit
 from vntts.authoring.review_playback_evidence import ReviewPlaybackEvidence
 from vntts.authoring.workbench import (
@@ -95,6 +94,7 @@ from vntts.authoring.workbench import (
     workspace_voice_snapshot,
 )
 from vntts.json_types import decode_json
+from vntts.process_status import process_started_at
 from vntts.qt_dialogs import CloseGuardedDialog
 from vntts.searchable_combo import SearchableComboBox
 from vntts.section_button import SectionButton

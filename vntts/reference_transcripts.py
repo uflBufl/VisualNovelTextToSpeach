@@ -14,14 +14,15 @@ from typing import TYPE_CHECKING
 from durable_file import atomic_write_json
 
 from vntts.application_directories import get_local_data_directory
-from vntts.authoring.asr_model import WHISPER_TINY_EN
 from vntts.games.reverse1999 import extractor_available
 from vntts.path_safety import read_regular_text
+from vntts.speech.asr_model import WHISPER_TINY_EN
 from vntts.speech.content_advice import normalize_speech_text, transcript_discrepancy
 
 if TYPE_CHECKING:
-    from vntts.pregeneration.jobs.voices import Cancellation, VoiceCandidate
+    from vntts.pregeneration.jobs.voices import Cancellation
     from vntts.pregeneration.playback.audition import VoiceAuditionReference
+    from vntts.speech.voice_candidate import VoiceCandidate
 
 
 TRANSCRIPT_BACKENDS = frozenset({"fish-s2-pro", "qwen-tts"})
@@ -65,7 +66,7 @@ class ReferenceTranscriber:
             if cancel_event.is_set():
                 return None
             if self._whisper is None:
-                from vntts.authoring.asr_model import (
+                from vntts.speech.asr_model import (
                     ManagedAsrModelError,
                     resolve_managed_asr_model,
                 )

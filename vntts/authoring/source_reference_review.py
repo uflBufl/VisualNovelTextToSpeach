@@ -43,12 +43,7 @@ from vntts.authoring.listening import (
     create_listening_session_from_reports,
     load_listening_session,
 )
-from vntts.authoring.publication import (
-    no_replace_destination,
-    publication_errors,
-    rename_directory_no_replace,
-    staged_directory,
-)
+from vntts.authoring.publication import publication_errors
 from vntts.authoring.source_reference_bindings import (
     SOURCE_REFERENCE_BINDINGS_FIELD,
     SOURCE_REFERENCE_BINDINGS_MULTI_VERSION,
@@ -67,6 +62,7 @@ from vntts.chapter_voice_preload import (
     _validated_source_audio_coverage,
 )
 from vntts.cleanup import temporary_directory as owned_temporary_directory
+from vntts.directory_publication import rename_directory_no_replace, staged_directory
 from vntts.document_identity import (
     canonical_document_sha256,
     file_sha256,
@@ -74,7 +70,11 @@ from vntts.document_identity import (
     sha256_file,
 )
 from vntts.json_types import decode_json, has_schema_version
-from vntts.path_safety import copy_regular_file, read_regular_bytes
+from vntts.path_safety import (
+    copy_regular_file,
+    no_replace_destination,
+    read_regular_bytes,
+)
 from vntts.story_index_snapshot import load_story_index_snapshot
 from vntts.voices import load_voice_manifest, voice_manifest_entries_at_path
 

@@ -1,4 +1,4 @@
-"""Cross-platform advisory guards for authoring lease transitions."""
+"""Cross-platform advisory guards for shared files and lease transitions."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from vntts.cleanup import cleanup_on_exit
 
 
 class AdvisoryLockBusyError(RuntimeError):
-    """Another process owns an authoring transition guard."""
+    """Another process owns the requested lock."""
 
 
 if sys.platform == "win32":

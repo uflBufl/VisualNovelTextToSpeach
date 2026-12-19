@@ -11,19 +11,19 @@ from typing import TYPE_CHECKING, Protocol, cast
 
 from durable_file import atomic_write_json
 
+from vntts.advisory_lock import exclusive_advisory_lock
 from vntts.application_directories import get_local_data_directory
-from vntts.authoring.advisory_lock import exclusive_advisory_lock
-from vntts.authoring.asr_model import (
-    WHISPER_TINY_EN,
-    install_managed_asr_model,
-    managed_asr_status,
-    resolve_managed_asr_model,
-)
 from vntts.document_identity import canonical_document_sha256, is_lowercase_sha256
 from vntts.path_safety import open_regular_binary
 from vntts.pregeneration.playback.audition import (
     _count_audition,
     measure_audition_phase,
+)
+from vntts.speech.asr_model import (
+    WHISPER_TINY_EN,
+    install_managed_asr_model,
+    managed_asr_status,
+    resolve_managed_asr_model,
 )
 from vntts.speech.content_advice import (
     SPEECH_CONTENT_ADVICE_VERSION,

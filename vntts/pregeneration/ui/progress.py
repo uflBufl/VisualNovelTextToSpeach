@@ -21,7 +21,6 @@ from PySide6.QtWidgets import (
 from vntts.action_icons import set_action_icon
 from vntts.pregeneration.jobs.generation import OfflineGenerationProgress
 from vntts.pregeneration.jobs.pack import OfflinePackResult, OfflinePreparationChanges
-from vntts.pregeneration.jobs.setup import GameContent, StorySelection
 from vntts.pregeneration.ui.failures import PreparationFailuresPanel
 from vntts.pregeneration.ui.results import StoryGenerationSummary
 from vntts.pregeneration.ui.selection import (
@@ -29,6 +28,7 @@ from vntts.pregeneration.ui.selection import (
     story_count_label,
     story_title,
 )
+from vntts.reading.content.story_index import GameContent, StorySelection
 from vntts.section_button import SectionButton
 from vntts.settings import AppSettings
 from vntts.source_audio_progress import SourceAudioProgress

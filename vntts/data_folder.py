@@ -13,12 +13,12 @@ from uuid import uuid4
 
 from durable_file import atomic_write_bytes
 
+from vntts.advisory_lock import exclusive_advisory_lock
 from vntts.application_directories import (
     data_folder_control_directory,
     default_data_directory,
     get_local_data_directory,
 )
-from vntts.authoring.advisory_lock import exclusive_advisory_lock
 from vntts.path_safety import copy_regular_file, read_regular_bytes
 
 logger = logging.getLogger(__name__)

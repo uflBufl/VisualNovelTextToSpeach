@@ -35,17 +35,13 @@ from vntts.authoring.listening import (
     _create_listening_session_from_captured_reports,
     create_listening_session_from_reports,
 )
-from vntts.authoring.publication import (
-    no_replace_destination,
-    publication_errors,
-    rename_directory_no_replace,
-    staged_directory,
-)
+from vntts.authoring.publication import publication_errors
 from vntts.authoring.workspace_foundation import contained_regular_file
+from vntts.directory_publication import rename_directory_no_replace, staged_directory
 from vntts.document_identity import is_lowercase_sha256, sha256_file
 from vntts.json_types import decode_json, has_schema_version
 from vntts.numeric_values import optional_finite_number
-from vntts.path_safety import read_regular_bytes
+from vntts.path_safety import no_replace_destination, read_regular_bytes
 
 SILENCE_COMPARISON_SCHEMA = "vntts.authoring-silence-comparison"
 SILENCE_COMPARISON_VERSION = 1

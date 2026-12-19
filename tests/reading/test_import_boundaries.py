@@ -1,17 +1,18 @@
 """Check real imports in isolation from the desktop tests' module cache."""
 
+import os
 import subprocess
 import sys
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 
 class ReadingImportTest(unittest.TestCase):
     def test_reading_loads_without_qt_or_the_application_controller(self):
-        probe = """
+        self.run_probe("""
 import importlib
 import pkgutil
-import sys
 
 import vntts.reading
 
@@ -23,12 +24,98 @@ for module in modules:
 for name in ("PySide6", "vntts.app", "vntts.controller", "vntts.controller_components"):
     if name in sys.modules:
         raise AssertionError(f"Reading loaded {name} without a desktop caller")
+""")
+
+    def test_reading_startup_and_shutdown_do_not_load_preparation(self):
+        self.run_probe("""
+from unittest.mock import patch
+from PySide6.QtWidgets import QApplication
+
+from vntts.app import TrayApplication
+from vntts.games.reverse1999 import importer
+from vntts.settings import AppSettings
+
+app = QApplication([])
+tray = TrayApplication(app, AppSettings(capture_mode="window"))
+try:
+    with patch("vntts.app.check_audio_runtime"):
+        tray.start()
+        app.processEvents()
+    if tray.pregeneration_dialog is not None or tray._voice_auditions is not None:
+        raise AssertionError("Reading eagerly created preparation services")
+finally:
+    tray.shutdown()
+""")
+
+    def test_live_voice_can_use_saved_subtitles_without_preparation(self):
+        self.run_probe("""
+import hashlib
+import wave
+from pathlib import Path
+from unittest.mock import patch
+
+from vntts.reference_transcripts import ReferenceTranscriber
+from vntts.speech.asr_model import ManagedAsrModelError
+from vntts.voice_library import VoiceBinding
+from vntts.voices import CharacterVoice
+
+path = Path("reference.wav")
+with wave.open(str(path), "wb") as audio:
+    audio.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+    audio.writeframes(bytes(48000))
+binding = VoiceBinding(
+    "Guest", None, "voice", (hashlib.sha256(path.read_bytes()).hexdigest(),), None,
+    {"evidence": {"source_excerpts": ["Welcome back."]}},
+)
+voice = CharacterVoice(
+    "Guest", "guest", path, pending_subtitles=(binding, ReferenceTranscriber())
+)
+with patch("vntts.speech.asr_model.resolve_managed_asr_model",
+           side_effect=ManagedAsrModelError("Offline")):
+    if voice.conditioning_transcript != "Welcome back.":
+        raise AssertionError("Live voice lost the saved subtitle")
+""")
+
+    def run_probe(self, probe):
+        source = (
+            """
+import sys
+sys.path.insert(0, sys.argv[1])
 """
-        result = subprocess.run(
-            [sys.executable, "-c", probe],
-            cwd=Path(__file__).resolve().parents[2],
-            capture_output=True,
-            text=True,
-            timeout=60,
+            + probe
+            + """
+for package in ("vntts.authoring", "vntts.pregeneration"):
+    if package in sys.modules:
+        raise AssertionError(f"Reading loaded {package}")
+"""
         )
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    "-c",
+                    source,
+                    str(Path(__file__).resolve().parents[2]),
+                ],
+                cwd=root,
+                env={
+                    **os.environ,
+                    "QT_QPA_PLATFORM": "offscreen",
+                    "HOME": str(root),
+                    "USERPROFILE": str(root),
+                    "APPDATA": str(root / "config"),
+                    "LOCALAPPDATA": str(root / "data"),
+                    "XDG_CONFIG_HOME": str(root / "config"),
+                    "XDG_DATA_HOME": str(root / "data"),
+                    "XDG_CACHE_HOME": str(root / "cache"),
+                    "VNTTS_SETTINGS_FILE": str(root / "settings.json"),
+                    "VNTTS_DIALOG_REGION_FILE": str(root / "region.json"),
+                },
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

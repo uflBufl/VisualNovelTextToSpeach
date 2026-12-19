@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from tests.symlink_support import symlink_or_skip
 from vntts import voice_candidate_cache as cache
-from vntts.pregeneration.jobs.catalog import PreparationCatalog
+from vntts.prepared_audio.catalog import PreparationCatalog
 from vntts.voice_candidate_cache import prune_obsolete_voice_candidate_caches
 
 
@@ -31,8 +31,8 @@ class VoiceCandidateCacheTest(unittest.TestCase):
 
     def test_sqlite_plan_protects_references_and_corrupt_catalog_blocks_cleanup(self):
         from tests.test_sqlite_generation_integration import prepared_input
-        from vntts.pregeneration.jobs.catalog import PreparationCatalog
         from vntts.pregeneration.jobs.voices import voice_plan_schema_version
+        from vntts.prepared_audio.catalog import PreparationCatalog
 
         _prepared, plan, _job = prepared_input(Path(self.temporary.name))
         kept = self._candidate("kept").resolve()

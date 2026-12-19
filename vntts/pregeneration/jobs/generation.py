@@ -69,18 +69,18 @@ from vntts.pregeneration.contract import (
     OfflineGenerationCancelled,
     OfflineGenerationError,
     OfflineGenerationResult,
-    supports_generation_seed,
 )
 from vntts.pregeneration.jobs.queue import PregenerationInput, _recording_fingerprint
 from vntts.pregeneration.jobs.setup import (
     GenerationQueueUnavailable,
-    PregenerationSetupError,
     estimate_generation_resources,
     generation_resources_from_snapshot,
-    load_verified_story_index_document,
 )
 from vntts.pregeneration.jobs.stall import GenerationStallWatchdog
 from vntts.pregeneration.jobs.voices import VoicePlan
+from vntts.prepared_audio import PregenerationSetupError
+from vntts.prepared_audio.live_fallback import supports_generation_seed
+from vntts.reading.content.story_index import load_verified_story_index_document
 from vntts.speech.backends.fish.batch import fish_batch_capacity
 from vntts.speech.backends.fish.model import fish_gguf_requested
 from vntts.speech.backends.moss.cpp_installation import moss_cpp_requested
@@ -181,7 +181,7 @@ _whisper_startup = ThreadPoolExecutor(
 
 
 def _load_whisper() -> Callable[[bytes], str]:
-    from vntts.authoring.asr_model import resolve_managed_asr_model
+    from vntts.speech.asr_model import resolve_managed_asr_model
     from vntts.speech.whisper import WhisperTranscriber
 
     return WhisperTranscriber(resolve_managed_asr_model())
@@ -268,7 +268,7 @@ class _GenerationBackendSession:
     ) -> str | None:
         if self._transcription_unavailable:
             return None
-        from vntts.authoring.asr_model import ManagedAsrModelError
+        from vntts.speech.asr_model import ManagedAsrModelError
         from vntts.speech.whisper import (
             AsrError,
             WhisperDecodeLimit,

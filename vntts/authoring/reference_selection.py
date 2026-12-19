@@ -15,11 +15,11 @@ from vntts_artifacts.voice_manifest import (
 )
 
 from vntts.authoring.authority import write_json_document_no_replace
-from vntts.authoring.publication import no_replace_destination, publication_errors
+from vntts.authoring.publication import publication_errors
 from vntts.authoring.workspace_foundation import contained_regular_file
 from vntts.document_identity import is_lowercase_sha256, sha256_file
 from vntts.json_types import decode_json, has_schema_version
-from vntts.path_safety import read_regular_bytes
+from vntts.path_safety import no_replace_destination, read_regular_bytes
 from vntts.reference_quality import (
     ReferenceQualityReport,
     analyze_reference_bytes,

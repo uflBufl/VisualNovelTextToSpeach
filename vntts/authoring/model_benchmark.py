@@ -31,18 +31,17 @@ from vntts.authoring.generation_state import (
     load_generation_state_from_snapshot,
     load_stable_generation_queue,
 )
-from vntts.authoring.publication import (
-    AtomicPublicationError,
-    no_replace_destination,
-    rename_directory_no_replace,
-    staged_directory,
-)
 from vntts.authoring.speech_quality import (
     SPEECH_QUALITY_ANALYSIS_VERSION,
     measure_generated_speech_samples,
 )
 from vntts.cleanup import temporary_directory
 from vntts.cli import cli_error, cli_messages
+from vntts.directory_publication import (
+    AtomicPublicationError,
+    rename_directory_no_replace,
+    staged_directory,
+)
 from vntts.document_identity import (
     canonical_document_sha256,
     is_lowercase_sha256,
@@ -52,6 +51,7 @@ from vntts.json_types import decode_json, has_schema_version, is_utf8_text
 from vntts.json_types import is_json_object as _is_json_document
 from vntts.path_safety import (
     ensure_separate_output,
+    no_replace_destination,
     read_regular_bytes,
     read_regular_text,
 )

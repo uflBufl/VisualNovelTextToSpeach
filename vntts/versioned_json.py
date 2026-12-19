@@ -11,7 +11,7 @@ from typing import TypeVar
 
 from durable_file import atomic_write_bytes
 
-from vntts.authoring.advisory_lock import exclusive_advisory_lock
+from vntts.advisory_lock import exclusive_advisory_lock
 from vntts.json_types import decode_json
 from vntts.path_safety import open_regular_binary
 

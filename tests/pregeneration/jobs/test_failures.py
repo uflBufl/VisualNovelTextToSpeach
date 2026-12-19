@@ -27,11 +27,7 @@ from vntts.authoring.generation_failures import (
     failure_record,
 )
 from vntts.authoring.generation_fallback import authorize_live_fallback
-from vntts.authoring.generation_lease import (
-    BulkGenerationError,
-    GenerationLease,
-    process_is_alive,
-)
+from vntts.authoring.generation_lease import BulkGenerationError, GenerationLease
 from vntts.authoring.generation_manifest import (
     approved_manifest_entries,
     snapshot_recorded_voices,
@@ -48,6 +44,7 @@ from vntts.pregeneration.jobs.failures import (
     load_preparation_failure_audio,
 )
 from vntts.pregeneration.jobs.queue import PregenerationInput
+from vntts.process_status import process_is_alive
 from vntts.speech.synthesis import SynthesisCompletion
 
 

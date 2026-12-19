@@ -24,7 +24,6 @@ from tests.authoring_fixtures import create_test_workspace, tree_hashes
 from tests.generation_state_fixtures import replace_generation_state
 from tests.symlink_support import symlink_or_skip
 from vntts import generation_database
-from vntts.authoring.bulk_generation import process_started_at
 from vntts.authoring.cohort_bundle import CohortReviewBundle
 from vntts.authoring.generation_review import ReviewCommit
 from vntts.authoring.workbench import (
@@ -33,6 +32,7 @@ from vntts.authoring.workbench import (
     prepare_review_audio,
     review_workspace_item,
 )
+from vntts.process_status import process_started_at
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 

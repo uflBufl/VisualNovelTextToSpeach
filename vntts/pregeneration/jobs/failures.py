@@ -23,11 +23,7 @@ from vntts import generation_database
 from vntts.audio.store import _sync_directory
 from vntts.authoring.failed_audio import failed_audio_path, read_failed_audio
 from vntts.authoring.generation_failures import normalized_failure_record
-from vntts.authoring.generation_lease import (
-    BulkGenerationError,
-    GenerationLease,
-    process_is_alive,
-)
+from vntts.authoring.generation_lease import BulkGenerationError, GenerationLease
 from vntts.authoring.generation_manifest import (
     GenerationControlSnapshot,
     GenerationVoiceManifest,
@@ -62,7 +58,8 @@ from vntts.pregeneration.jobs.queue import (
     PregenerationInput,
     PregenerationQueueError,
 )
-from vntts.pregeneration.jobs.setup import PregenerationSetupError
+from vntts.prepared_audio import PregenerationSetupError
+from vntts.process_status import process_is_alive
 
 
 @dataclass(frozen=True)

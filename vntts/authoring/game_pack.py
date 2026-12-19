@@ -30,11 +30,11 @@ from vntts_artifacts.live_sequence import (
 from vntts_artifacts.story_index import StoryIndexError, load_story_index_document
 from vntts_artifacts.voice_manifest import VoiceManifestError, normalize_character_name
 
-from vntts.audio.wav import pcm16_mono_layout
-from vntts.authoring.advisory_lock import (
+from vntts.advisory_lock import (
     AdvisoryLockBusyError,
     exclusive_advisory_lock,
 )
+from vntts.audio.wav import pcm16_mono_layout
 from vntts.authoring.authority import (
     canonical_document_sha256,
     write_json_document_no_replace,
@@ -43,14 +43,13 @@ from vntts.authoring.bulk_generation import (
     BulkGenerationError,
     JsonDocument,
     load_generation_state,
-    process_is_alive,
     validate_authoring_publication_authority,
 )
 from vntts.authoring.failure_reference_binding_records import (
     FailureReferenceBindingError,
     load_failure_reference_binding_document,
 )
-from vntts.authoring.generation_lease import GenerationLease, process_started_at
+from vntts.authoring.generation_lease import GenerationLease
 from vntts.authoring.generation_manifest import approved_manifest_entries
 from vntts.authoring.generation_state import (
     decode_generation_state_snapshot,
@@ -58,28 +57,26 @@ from vntts.authoring.generation_state import (
     reviewed_waveform_publication_queue_ids,
     validate_generation_state_snapshot,
 )
-from vntts.authoring.publication import (
-    AtomicPublicationError,
-    generation_publication_leases,
-    no_replace_destination,
-    staged_directory,
-)
-from vntts.authoring.publication import (
-    rename_directory_no_replace as _rename_directory_no_replace,
-)
+from vntts.authoring.publication import generation_publication_leases
 from vntts.authoring.source_reference_bindings import (
     SourceReferenceBindingError,
     queue_voice_overrides_from_manifest,
     queue_voice_overrides_sha256,
 )
+from vntts.directory_publication import AtomicPublicationError, staged_directory
+from vntts.directory_publication import (
+    rename_directory_no_replace as _rename_directory_no_replace,
+)
 from vntts.document_identity import sha256_file
 from vntts.json_types import decode_json, has_schema_version
 from vntts.path_safety import (
     copy_regular_file,
+    no_replace_destination,
     read_regular_bytes,
     read_regular_text,
     safe_relative_path,
 )
+from vntts.process_status import process_is_alive, process_started_at
 from vntts.source_audio_semantics import (
     SourceAudioSemanticEvidence,
     SourceAudioSemanticEvidenceError,

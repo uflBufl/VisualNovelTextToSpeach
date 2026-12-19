@@ -33,16 +33,14 @@ from vntts.generated_audio import (
     LiveTTSRoute,
 )
 from vntts.path_safety import read_regular_bytes
-from vntts.pregeneration.jobs.setup import (
-    PregenerationJobStore,
-    inspect_story_index,
-    open_reading_catalog,
-)
+from vntts.pregeneration.jobs.setup import PregenerationJobStore
+from vntts.prepared_audio.store import PreparedAudioStore
 from vntts.reading.content.catalog import ReadingCatalog
 from vntts.reading.content.discovery import (
     PreparedAudioSnapshot,
     discover_prepared_audio,
 )
+from vntts.reading.content.story_index import inspect_story_index, open_reading_catalog
 from vntts.reading.sequence.cursor import load_live_sequence_snapshot
 from vntts.selected_story_snapshot import create_selected_story_snapshot
 from vntts.settings import AppSettings
@@ -54,7 +52,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
     def store_with_pack_copies(
         self, root, pack, *, games=("synthetic-game", "synthetic-game")
     ):
-        store = Mock(spec=PregenerationJobStore)
+        store = Mock(spec=PreparedAudioStore)
         store.root = root / "jobs"
         store.catalog = Mock()
         store.catalog.path = store.root / "preparation.sqlite3"
@@ -266,9 +264,11 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             pack, *_ = write_synthetic_game_pack(root / "assets")
             store, _copies = self.store_with_pack_copies(root, pack)
             with (
-                patch("vntts.pregeneration.jobs.setup.story_catalog_minimum_bytes", 0),
                 patch(
-                    "vntts.pregeneration.jobs.setup.get_local_data_directory",
+                    "vntts.reading.content.story_index.story_catalog_minimum_bytes", 0
+                ),
+                patch(
+                    "vntts.reading.content.story_index.get_local_data_directory",
                     return_value=root,
                 ),
                 patch(
@@ -358,7 +358,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             pack, line_id, _, text_hash, _ = write_synthetic_game_pack(Path(temporary))
             with (
                 patch(
-                    "vntts.pregeneration.jobs.setup.load_story_index_snapshot",
+                    "vntts.reading.content.story_index.load_story_index_snapshot",
                     wraps=load_story_index_snapshot,
                 ) as parse,
                 patch(
@@ -642,9 +642,11 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             self.assertTrue(partial.source_audio_authoritative)
             self.assertFalse(partial.has_original_speech)
             with (
-                patch("vntts.pregeneration.jobs.setup.story_catalog_minimum_bytes", 0),
                 patch(
-                    "vntts.pregeneration.jobs.setup._story_catalog_path",
+                    "vntts.reading.content.story_index.story_catalog_minimum_bytes", 0
+                ),
+                patch(
+                    "vntts.reading.content.story_index._story_catalog_path",
                     return_value=root / "catalog.sqlite3",
                 ),
             ):
@@ -1303,7 +1305,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             bindings = json.loads(pack.read_text())["components"]
             story = assets / bindings["story_index"]["path"]
             content = inspect_story_index(story, game_id="synthetic-game")
-            store = PregenerationJobStore(root / "jobs")
+            store = PregenerationJobStore(root / "pregeneration" / "jobs")
             job = store.create_or_resume(
                 content, [selection.selection_id for selection in content.selections]
             )
@@ -1350,7 +1352,12 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             self.assertFalse((output / "live-progress-manifest.json").exists())
             self.assertFalse((output / "manifest.json").exists())
             self.assertTrue(snapshot.changed())
-            refreshed = discover_prepared_audio(store)
+            with patch(
+                "vntts.prepared_audio.store.get_local_data_directory",
+                return_value=root,
+            ):
+                reader_store = PreparedAudioStore()
+            refreshed = discover_prepared_audio(reader_store)
             self.assertEqual(len(refreshed.sources), 2)
             self.assertEqual(
                 {source.scope for source in refreshed.sources},
@@ -1367,7 +1374,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 "vntts.generated_audio.read_regular_bytes",
                 side_effect=AssertionError("Discovery must not read WAVs"),
             ):
-                progress = discover_prepared_audio(store)
+                progress = discover_prepared_audio(reader_store)
                 borrowed = (
                     PreparedAudioSnapshot((progress_source,))
                     .library_for(lambda entry: True)
@@ -1612,9 +1619,11 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             root = Path(temporary)
             pack, *_ = write_synthetic_game_pack(root)
             with (
-                patch("vntts.pregeneration.jobs.setup.story_catalog_minimum_bytes", 0),
                 patch(
-                    "vntts.pregeneration.jobs.setup.get_local_data_directory",
+                    "vntts.reading.content.story_index.story_catalog_minimum_bytes", 0
+                ),
+                patch(
+                    "vntts.reading.content.story_index.get_local_data_directory",
                     return_value=root,
                 ),
             ):

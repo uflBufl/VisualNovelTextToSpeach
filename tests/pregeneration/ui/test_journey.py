@@ -71,8 +71,6 @@ from vntts.pregeneration.jobs.recovery import OfflineRecoveryWorker  # noqa: E40
 from vntts.pregeneration.jobs.setup import (  # noqa: E402
     ContentDiscovery,
     PregenerationJobStore,
-    PregenerationSetupError,
-    inspect_story_index,
 )
 from vntts.pregeneration.jobs.voices import (  # noqa: E402
     VoiceDecisionStore,
@@ -80,7 +78,9 @@ from vntts.pregeneration.jobs.voices import (  # noqa: E402
 )
 from vntts.pregeneration.state import PreparationStage  # noqa: E402
 from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog  # noqa: E402
+from vntts.prepared_audio import PregenerationSetupError  # noqa: E402
 from vntts.reading.content.discovery import discover_prepared_audio  # noqa: E402
+from vntts.reading.content.story_index import inspect_story_index  # noqa: E402
 from vntts.reading.sequence.status import (  # noqa: E402
     PreparedSequenceResult,
     SequenceUnavailableReason,
@@ -142,7 +142,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 return_value=self._voice_library,
             ),
             patch(
-                "vntts.pregeneration.ui.dialog.get_local_data_directory",
+                "vntts.application_directories.default_data_directory",
                 return_value=Path(self._voice_library_directory.name) / "data",
             ),
             patch(
@@ -769,7 +769,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 try:
                     with (
                         patch(
-                            "vntts.app.OfflineAudioPreparationDialog",
+                            "vntts.pregeneration.ui.dialog.OfflineAudioPreparationDialog",
                             return_value=dialog,
                         ),
                         patch.object(self.application, "quit") as quit_application,
@@ -810,7 +810,10 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             ),
         )
         try:
-            with patch("vntts.app.OfflineAudioPreparationDialog", return_value=dialog):
+            with patch(
+                "vntts.pregeneration.ui.dialog.OfflineAudioPreparationDialog",
+                return_value=dialog,
+            ):
                 tray.open_pregeneration()
             tray.show_dashboard()
             dialog.selection_panel.header.checkbox.click()
@@ -970,10 +973,13 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 with (
                     public_pocket_model_readiness(),
                     patch(
-                        "vntts.app.OfflineAudioPreparationDialog",
+                        "vntts.pregeneration.ui.dialog.OfflineAudioPreparationDialog",
                         return_value=preparation,
                     ),
-                    patch("vntts.app.GameNarratorDialog", return_value=narrator),
+                    patch(
+                        "vntts.game_narrator_ui.GameNarratorDialog",
+                        return_value=narrator,
+                    ),
                     patch.object(self.application, "quit") as quit_application,
                 ):
                     tray.open_pregeneration()
@@ -1215,7 +1221,10 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 controller_factory=Mock(return_value=controller),
             )
             with (
-                patch("vntts.app.OfflineAudioPreparationDialog", return_value=dialog),
+                patch(
+                    "vntts.pregeneration.ui.dialog.OfflineAudioPreparationDialog",
+                    return_value=dialog,
+                ),
                 patch("vntts.app.check_audio_runtime"),
             ):
                 tray.open_pregeneration()
@@ -2234,7 +2243,10 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
                 AppSettings(),
                 controller_factory=Mock(return_value=controller),
             )
-            with patch("vntts.app.OfflineAudioPreparationDialog", return_value=dialog):
+            with patch(
+                "vntts.pregeneration.ui.dialog.OfflineAudioPreparationDialog",
+                return_value=dialog,
+            ):
                 self.assertIs(tray.open_pregeneration(), dialog)
                 self.assertFalse(dialog.isWindow())
                 controller.apply_settings.reset_mock()
@@ -2259,9 +2271,9 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
         jobs.save_selection(content, ())
         # Reopen through the lazy story catalogue used for large games.
         with (
-            patch("vntts.pregeneration.jobs.setup.story_catalog_minimum_bytes", 0),
+            patch("vntts.reading.content.story_index.story_catalog_minimum_bytes", 0),
             patch(
-                "vntts.pregeneration.jobs.setup._story_catalog_path",
+                "vntts.reading.content.story_index._story_catalog_path",
                 return_value=root / "catalog.sqlite3",
             ),
         ):

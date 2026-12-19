@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 
-from vntts.authoring.audio_events import plan_inline_audio_events
+from vntts.audio.events import plan_inline_audio_events
 from vntts.chapter_voice_preload import (
     EXACT_STORY_MATCHES,
     ChapterDialogue,

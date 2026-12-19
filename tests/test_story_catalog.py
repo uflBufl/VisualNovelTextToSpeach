@@ -24,9 +24,11 @@ from vntts.dialogue_search import projection_may_match, text_projection
 from vntts.path_safety import open_regular_binary
 from vntts.pregeneration.jobs.setup import (
     PregenerationJobStore,
+    _source_audio_evidence_payload,
+)
+from vntts.reading.content.story_index import (
     StoryContentChanged,
     _cached_story_index_document,
-    _source_audio_evidence_payload,
     inspect_story_index,
     story_catalog_schema_version,
 )
@@ -64,10 +66,10 @@ class StoryCatalogTest(unittest.TestCase):
         self.path = write_story_index(self.root / "content")
         self.catalog = self.root / "cache" / "catalog.sqlite3"
         self.minimum = patch(
-            "vntts.pregeneration.jobs.setup.story_catalog_minimum_bytes", 0
+            "vntts.reading.content.story_index.story_catalog_minimum_bytes", 0
         )
         self.location = patch(
-            "vntts.pregeneration.jobs.setup._story_catalog_path",
+            "vntts.reading.content.story_index._story_catalog_path",
             return_value=self.catalog,
         )
         self.minimum.start()
@@ -95,7 +97,7 @@ class StoryCatalogTest(unittest.TestCase):
         original = StoryCatalog.line_ids
         with (
             patch(
-                "vntts.pregeneration.jobs.setup._cached_story_index_document",
+                "vntts.reading.content.story_index._cached_story_index_document",
                 side_effect=AssertionError("canonical parse on cache hit"),
             ),
             patch.object(

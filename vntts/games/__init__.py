@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from vntts.pregeneration import PregenerationSetupError
+from vntts.prepared_audio import PregenerationSetupError
 
 if TYPE_CHECKING:
     from vntts.games.reverse1999.importer import Reverse1999GameImporter

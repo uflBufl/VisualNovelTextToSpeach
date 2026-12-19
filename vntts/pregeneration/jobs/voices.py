@@ -37,14 +37,10 @@ from vntts_artifacts.voice_manifest import (
     write_voice_manifest,
 )
 
+from vntts.advisory_lock import exclusive_advisory_lock
 from vntts.application_directories import resolve_data_reference
-from vntts.authoring.advisory_lock import exclusive_advisory_lock
-from vntts.authoring.audio_events import voice_sample_text
+from vntts.audio.events import voice_sample_text
 from vntts.authoring.authority import AuthoringAuthorityError, capture_authority_file
-from vntts.authoring.publication import (
-    rename_directory_no_replace,
-    staged_directory,
-)
 from vntts.authoring.source_reference_bindings import (
     SOURCE_REFERENCE_BINDINGS_FIELD,
     SourceReferenceBindingError,
@@ -57,25 +53,32 @@ from vntts.content_revision import (
     reusable_directory_signature,
     reusable_file_signature,
 )
+from vntts.directory_publication import rename_directory_no_replace, staged_directory
 from vntts.document_identity import (
     canonical_document_sha256,
     is_lowercase_sha256,
     is_sha256,
     sha256_file,
 )
+from vntts.games.reverse1999.reference_policy import (
+    STORY_LINE_ROUTE,
+    UNLINKED_BANK_MEDIA,
+    automatic_voice_reference_is_eligible,
+    is_playable_main_voice_source,
+)
 from vntts.json_types import decode_json, has_schema_version
 from vntts.numeric_values import optional_finite_number
-from vntts.path_safety import open_regular_binary, read_regular_text
+from vntts.path_safety import read_regular_text
 from vntts.person_link_suggestions import (
     PersonLinkSuggestion,
     suggest_person_links,
 )
-from vntts.pregeneration.jobs.catalog import PreparationCatalog, PreparationCatalogError
 from vntts.pregeneration.jobs.setup import (
     PregenerationJob,
     PregenerationJobStore,
     _PreparationDialogue,
 )
+from vntts.prepared_audio.catalog import PreparationCatalog, PreparationCatalogError
 from vntts.reference_quality import cloning_duration_rejection_reason
 from vntts.reference_transcripts import (
     TRANSCRIPT_BACKENDS,
@@ -84,7 +87,13 @@ from vntts.reference_transcripts import (
 )
 from vntts.settings import AppSettings
 from vntts.speech.backends.pocket import model as pocket_model
-from vntts.speech.profiles import default_tts_profile, get_tts_profile
+from vntts.speech.voice_candidate import (
+    PregenerationVoiceError,
+    VoiceCandidate,
+    candidate_text_values,
+    optional_voice_variant,
+    reference_duration_seconds,
+)
 from vntts.story_voice_references import (
     catalog_reference_exists,
     publish_voice_references,
@@ -99,6 +108,8 @@ from vntts.voice_library import (
     VoiceLibrary,
     VoiceLibraryReadSnapshot,
     VoiceSelection,
+    voice_binding_matches_references,
+    voice_binding_original_source_id,
 )
 from vntts.voices import (
     CharacterVoice,
@@ -114,8 +125,6 @@ from vntts.voices import (
     registry_with_voice_library,
     remember_voice_binding,
     synthesis_character_for_line,
-    voice_binding_matches_references,
-    voice_binding_original_source_id,
     voice_binding_source_id,
     voice_source_discoveries,
 )
@@ -198,17 +207,10 @@ _REFERENCE_POLICY = "voice-plan-v4"
 PLAYER_VOICE_CANDIDATES_FIELD = "vntts.player.voice_candidates"
 PLAYER_VOICE_CANDIDATES_SCHEMA = "vntts.player-voice-candidates"
 PLAYER_VOICE_CANDIDATES_VERSION = 7
-UNLINKED_BANK_MEDIA = "exact_bank_unrouted_media"
-STORY_LINE_ROUTE = "story_line_route"
 UNLINKED_BANK_LABEL = "Unlinked game-bank audio; spoken text unknown"
 _CLEAR_WINNER_SCORE = 80
 _CLEAR_WINNER_MARGIN = 20
 _MAX_AUDITION_CANDIDATES = 3
-_MAX_AUTOMATIC_REFERENCE_SECONDS = 12.0
-
-
-class PregenerationVoiceError(RuntimeError):
-    """Offline preparation cannot establish trustworthy voice routes."""
 
 
 class PregenerationVoiceCancelled(PregenerationVoiceError):
@@ -301,7 +303,7 @@ class _VoiceReferenceFacts:
                 continue
             # Nano gates on exact duration, while the extractor rounds to milliseconds.
             if speech_backend == "chatterbox-nano" and duration == 5.0:
-                duration = _reference_duration_seconds(path)
+                duration = reference_duration_seconds(path)
             self._managed[path] = checksum, duration
 
     def managed(self, path: Path) -> tuple[str, float | None] | None:
@@ -320,7 +322,7 @@ class _VoiceReferenceFacts:
         if voice.reference_root is None:
             checksum = sha256_file(path)
             self.check_catalog(path, checksum)
-            return checksum, _reference_duration_seconds(path)
+            return checksum, reference_duration_seconds(path)
         root = voice.reference_root.resolve()
         canonical = path.parent.resolve() / path.name
         if not path.is_relative_to(root) or not canonical.is_relative_to(root):
@@ -389,39 +391,6 @@ def _rollback_voice_bindings(
     )
 
 
-def resolve_pregeneration_settings(settings: AppSettings) -> AppSettings:
-    """Use the selected offline engine without changing live preferences."""
-    settings = settings.updated(
-        speech_backend=settings.offline_speech_backend,
-        tts_model=settings.offline_tts_model,
-        tts_profile=settings.offline_tts_profile,
-    )
-    backend = settings.speech_backend
-    if backend in {"pocket-tts", "chatterbox-nano"}:
-        return settings.updated(
-            tts_model=settings.effective_tts_model, tts_profile="default"
-        )
-    if backend in {"qwen-tts", "zonos3-mini", "fish-s2-pro"}:
-        return settings.updated(
-            tts_model=settings.effective_tts_model
-            if backend == "fish-s2-pro"
-            else None,
-            tts_profile="stable",
-            tts_language=settings.effective_tts_language,
-        )
-    if backend == "moss-tts":
-        from vntts.speech.backends.moss.cpp_installation import moss_cpp_requested
-
-        model = settings.tts_model
-        if moss_cpp_requested(model) and not str(model or "").lower().endswith(".gguf"):
-            settings = settings.updated(tts_model=None)
-    try:
-        get_tts_profile(settings.tts_profile)
-    except ValueError:
-        return settings.updated(tts_profile=default_tts_profile)
-    return settings
-
-
 def pregeneration_narrator_source_id(
     settings: AppSettings, *, voice_library: VoiceLibrary | None = None
 ) -> str:
@@ -440,70 +409,6 @@ def pregeneration_narrator_source_id(
         candidates += ("alba",)
     speaker = next((value for value in candidates if value in speakers), None)
     return f"preset:{speaker}" if speaker else str(default_voice_choice_id)
-
-
-@dataclass(frozen=True)
-class VoiceCandidate:
-    """One immutable synthesis source that may be auditioned for a group."""
-
-    source_id: str
-    source_character: str
-    source_speaker: str
-    reference_sha256s: tuple[str, ...]
-    match_score: int = 0
-    recommendation: str = "Available character voice"
-    portrait: str | None = None
-    source_bank: str | None = None
-    source_voice_ids: tuple[str, ...] = ()
-    source_line_ids: tuple[str, ...] = ()
-    reference_duration_seconds: float | None = None
-    source_excerpts: tuple[str, ...] = ()
-    source_titles: tuple[str, ...] = ()
-    candidate_origin: str | None = None
-    reference_transcript: str | None = None
-    # Nano conditions on the first clip. Keep its exact duration alongside the display total.
-    first_reference_duration_seconds: float | None = None
-
-    def with_binding(self, binding: VoiceBinding) -> VoiceCandidate:
-        evidence = binding.provenance.get("evidence")
-        if not isinstance(evidence, dict) or not voice_binding_matches_references(
-            binding, self.reference_sha256s
-        ):
-            return self
-        # An empty string records an explicit choice to use only the audio.
-        return replace(
-            self,
-            reference_transcript=evidence.get(
-                "reference_transcript", self.reference_transcript
-            ),
-            source_excerpts=self.source_excerpts
-            or _text_values(evidence.get("source_excerpts")),
-            source_line_ids=self.source_line_ids
-            or _text_values(evidence.get("source_line_ids")),
-            source_bank=self.source_bank
-            or _optional_variant(evidence.get("source_bank")),
-        )
-
-    def supports_cloning_with(self, speech_backend: str) -> bool:
-        return not cloning_duration_rejection_reason(
-            speech_backend, self.first_reference_duration_seconds
-        )
-
-    def to_document(self) -> JsonObject:
-        value = asdict(self)
-        # The duration is derived anew from the reference WAV when planning.
-        del value["first_reference_duration_seconds"]
-        if value["reference_transcript"] is None:
-            del value["reference_transcript"]
-        for field in (
-            "reference_sha256s",
-            "source_voice_ids",
-            "source_line_ids",
-            "source_excerpts",
-            "source_titles",
-        ):
-            value[field] = list(value[field])
-        return value
 
 
 def automatic_reference_candidates(
@@ -635,7 +540,7 @@ class VoiceCatalog:
         if voice is None or not voice.references:
             return None
         return cloning_duration_rejection_reason(
-            backend, _reference_duration_seconds(voice.references[0])
+            backend, reference_duration_seconds(voice.references[0])
         )
 
     @cached_property
@@ -2826,16 +2731,6 @@ def _public_pocket_mode(settings: AppSettings) -> bool:
     )
 
 
-def _text_values(value: object) -> tuple[str, ...]:
-    if value is None:
-        return ()
-    if not isinstance(value, (list, tuple)) or any(
-        not isinstance(item, str) for item in value
-    ):
-        raise PregenerationVoiceError("Voice candidate text values are invalid")
-    return tuple(value)
-
-
 def _source_excerpt_transcripts(value: object) -> tuple[str, ...]:
     if not isinstance(value, (list, tuple)):
         raise PregenerationVoiceError("Voice candidate source excerpts are invalid")
@@ -2882,10 +2777,10 @@ def _ranked_candidate(
         reference_sha256s=tuple(checksum for checksum, _duration in facts),
         match_score=score,
         recommendation=recommendation,
-        portrait=_optional_variant(variant.get("portrait")),
-        source_bank=_optional_variant(variant.get("source_bank")),
-        source_voice_ids=_text_values(variant.get("source_voice_ids")),
-        source_line_ids=_text_values(variant.get("source_line_ids")),
+        portrait=optional_voice_variant(variant.get("portrait")),
+        source_bank=optional_voice_variant(variant.get("source_bank")),
+        source_voice_ids=candidate_text_values(variant.get("source_voice_ids")),
+        source_line_ids=candidate_text_values(variant.get("source_line_ids")),
         reference_duration_seconds=duration,
         first_reference_duration_seconds=facts[0][1] if facts else None,
         source_excerpts=_source_excerpt_transcripts(source_excerpts),
@@ -2898,19 +2793,11 @@ def _ranked_candidate(
                 and excerpt["title"].strip()
             )
         ),
-        candidate_origin=_optional_variant(variant.get("candidate_origin")),
+        candidate_origin=optional_voice_variant(variant.get("candidate_origin")),
         reference_transcript=voice.reference_transcript,
     )
     binding = reference_facts.bindings.get(source_id)
     return candidate.with_binding(binding) if binding is not None else candidate
-
-
-def _reference_duration_seconds(reference: Path) -> float | None:
-    try:
-        with open_regular_binary(reference) as source, wave.open(source, "rb") as audio:
-            return audio.getnframes() / audio.getframerate()
-    except EOFError, OSError, ValueError, wave.Error, ZeroDivisionError:
-        return None
 
 
 def _import_catalog(path: Path) -> tuple[VoiceCatalog, JsonObject]:
@@ -3094,18 +2981,6 @@ def _requires_audition(
     )
 
 
-def is_playable_main_voice_source(source_bank: object, source_line_ids: object) -> bool:
-    if not isinstance(source_bank, str) or not isinstance(
-        source_line_ids, (list, tuple)
-    ):
-        return False
-    bank = source_bank.replace("\\", "/").rsplit("/", 1)[-1].removesuffix(".bnk")
-    return (bank.startswith("mianvoc_hero") or bank.endswith("_mainvoc")) and any(
-        isinstance(line_id, str) and line_id.startswith("playable-voice:")
-        for line_id in source_line_ids
-    )
-
-
 def _eligible_candidates(
     candidates: tuple[VoiceCandidate, ...],
     *,
@@ -3168,21 +3043,6 @@ def _automatic_candidate_is_eligible(candidate: VoiceCandidate) -> bool:
         source_bank=candidate.source_bank,
         source_line_ids=candidate.source_line_ids,
         duration_seconds=candidate.reference_duration_seconds,
-    )
-
-
-def automatic_voice_reference_is_eligible(
-    *,
-    candidate_origin: str | None,
-    source_bank: object,
-    source_line_ids: object,
-    duration_seconds: float | None,
-) -> bool:
-    """Apply the same automatic admission rules to prepared and live voices."""
-    return candidate_origin != UNLINKED_BANK_MEDIA and (
-        not is_playable_main_voice_source(source_bank, source_line_ids)
-        or duration_seconds is None
-        or duration_seconds <= _MAX_AUTOMATIC_REFERENCE_SECONDS
     )
 
 
@@ -3612,9 +3472,9 @@ def _candidate_identity(
 
 def _variant_evidence(record: StoryIndexRecord) -> VariantEvidence:
     return VariantEvidence(
-        portrait=_optional_variant(record.producer_fields.get("portrait")),
-        source_bank=_optional_variant(record.producer_fields.get("source_bank")),
-        source_voice_id=_optional_variant(
+        portrait=optional_voice_variant(record.producer_fields.get("portrait")),
+        source_bank=optional_voice_variant(record.producer_fields.get("source_bank")),
+        source_voice_id=optional_voice_variant(
             record.producer_fields.get("source_voice_id")
         ),
     )
@@ -3652,15 +3512,6 @@ def _portrait_snapshot(
         break
     cache[text] = result
     return result
-
-
-def _optional_variant(value: object) -> str | None:
-    if value is None:
-        return None
-    if isinstance(value, (str, int)) and not isinstance(value, bool):
-        text = str(value).strip()
-        return text or None
-    return _digest(value)
 
 
 def _sample_texts(
@@ -3763,13 +3614,10 @@ def _raise_if_cancelled(cancellation: Cancellation | None) -> None:
 
 __all__ = [
     "PregenerationVoiceCancelled",
-    "PregenerationVoiceError",
     "ReferenceTrial",
     "VoiceDecisionStore",
-    "VoiceCandidate",
     "VoiceGroup",
     "VoicePlan",
     "VoicePlanStore",
     "pregeneration_narrator_source_id",
-    "resolve_pregeneration_settings",
 ]

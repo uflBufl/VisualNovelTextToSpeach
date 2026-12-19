@@ -1,9 +1,5 @@
 # TODO
 
-## Universal visual novel reading
-
-- [ ] Separate playback contracts from Stories generation and specialist authoring. Load preparation UI on demand. Check import boundaries, live fallback, published audio and packaged entry points.
-
 ## Map notes and conversations
 
 - [ ] In a live event with a choice or unsigned narration, verify that the player keeps control, only the narrator reads the unsigned lines, and ordinary dialogue resumes after leaving the map.

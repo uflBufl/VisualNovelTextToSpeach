@@ -17,7 +17,6 @@ from vntts.authoring.authority import canonical_document_sha256
 from vntts.authoring.bulk_generation import (
     BulkGenerationError,
     load_generation_state,
-    process_is_alive,
     synthesis_character_for_line,
 )
 from vntts.authoring.generation_lease import GenerationLease
@@ -30,11 +29,8 @@ from vntts.authoring.generation_state import (
 )
 from vntts.authoring.missing_voice_policy import MissingVoicePolicy
 from vntts.authoring.publication import (
-    AtomicPublicationError,
     generation_publication_leases,
     publication_errors,
-    rename_directory_no_replace,
-    staged_directory,
 )
 from vntts.authoring.queue_extension import (
     QueueExtensionError,
@@ -75,9 +71,15 @@ from vntts.authoring.workspace_voice_runtime import (
     WorkspaceVoiceRouting,
     project_voice_routing,
 )
+from vntts.directory_publication import (
+    AtomicPublicationError,
+    rename_directory_no_replace,
+    staged_directory,
+)
 from vntts.document_identity import sha256_file
 from vntts.json_types import has_schema_version, is_json_object
 from vntts.path_safety import PathChecks, contained_no_replace_destination
+from vntts.process_status import process_is_alive
 
 CONFIG_REBASE_SCHEMA = "vntts.authoring-workspace-config-rebase"
 CONFIG_REBASE_VERSION = 4

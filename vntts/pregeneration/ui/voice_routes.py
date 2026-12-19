@@ -25,8 +25,9 @@ from PySide6.QtWidgets import (
 
 from vntts.content_revision import SourceSignature, reusable_file_signature
 from vntts.document_identity import sha256_file
-from vntts.pregeneration.jobs.voices import VoiceCandidate, VoiceGroup
+from vntts.pregeneration.jobs.voices import VoiceGroup
 from vntts.role_portrait import role_portrait
+from vntts.speech.voice_candidate import VoiceCandidate
 from vntts.voices import normalize_character_name, voice_source_label
 
 

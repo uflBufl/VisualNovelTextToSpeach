@@ -15,14 +15,9 @@ from vntts.authoring.authority import (
     assert_authority_snapshot,
     capture_authority_file,
 )
-from vntts.authoring.bulk_generation import BulkGenerationError, process_is_alive
+from vntts.authoring.bulk_generation import BulkGenerationError
 from vntts.authoring.generation_state import StateItems, write_generation_state
-from vntts.authoring.publication import (
-    AtomicPublicationError,
-    generation_publication_leases,
-    rename_directory_no_replace,
-    staged_directory,
-)
+from vntts.authoring.publication import generation_publication_leases
 from vntts.authoring.reconciliation_schema import (
     AuthoringReconciliationSchemaError,
     validate_authoring_reconciliation_document,
@@ -72,8 +67,14 @@ from vntts.authoring.workspace_state import (
     shared_workspace_state_reads,
 )
 from vntts.authoring.workspace_successor import SuccessorBase
+from vntts.directory_publication import (
+    AtomicPublicationError,
+    rename_directory_no_replace,
+    staged_directory,
+)
 from vntts.document_identity import sha256_file
 from vntts.path_safety import PathChecks, contained_no_replace_destination
+from vntts.process_status import process_is_alive
 
 
 def merge_terminal_conflict_resolution(

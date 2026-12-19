@@ -12,7 +12,7 @@ from vntts.authoring.failure_repair import FailureRepairPolicy
 from vntts.authoring.missing_voice_policy import MissingVoicePolicy
 from vntts.authoring.workspace_creation import _resume_run_config
 from vntts.pregeneration.jobs.queue import _generation_controls_match
-from vntts.pregeneration.jobs.voices import VoiceCandidate, _synthesis_controls
+from vntts.pregeneration.jobs.voices import _synthesis_controls
 from vntts.pregeneration.playback.audition import BackendConfig, preview_identity
 from vntts.settings import AppSettings
 from vntts.speech.backends.fish.backend import FishTTSVoiceRouterBackend
@@ -29,6 +29,7 @@ from vntts.speech.backends.fish.model import (
     fish_model_identity,
 )
 from vntts.speech.backends.streaming import StreamingVoiceRouterBackend
+from vntts.speech.voice_candidate import VoiceCandidate
 from vntts.speech.worker.factories import (
     RetainedWorkerRuntime,
     create_fish_worker_backend,

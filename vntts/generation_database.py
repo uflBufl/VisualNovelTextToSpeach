@@ -26,6 +26,9 @@ from vntts.document_identity import canonical_document_sha256, sha256_file
 from vntts.json_types import decode_json
 from vntts.path_safety import read_regular_bytes
 
+STATE_SCHEMA = "vntts.authoring-generation-state"
+STATE_VERSION = 1
+
 _APPLICATION_ID = 0x564E4753
 _VERSION = 1
 _SCHEMA = """
@@ -841,7 +844,7 @@ def _progress_header(connection: sqlite3.Connection) -> tuple[str, object]:
     ).fetchone()
     if row is None or row[0] != row[1] or row[3] is not None or row[4] is not None:
         raise ValueError("Generation database queue identity changed")
-    if row[5:] != ("vntts.authoring-generation-state", "integer", 1):
+    if row[5:] != (STATE_SCHEMA, "integer", STATE_VERSION):
         raise ValueError("Unsupported generation working-state schema")
     return row[0], None if row[2] is None else _object(row[2])
 
@@ -1475,6 +1478,6 @@ def active_attempt(path: Path) -> object:
             state.get("schema"),
             type(state.get("schema_version")),
             state.get("schema_version"),
-        ) != ("vntts.authoring-generation-state", int, 1):
+        ) != (STATE_SCHEMA, int, STATE_VERSION):
             raise ValueError("Unsupported generation working-state schema")
         return state.get("active")

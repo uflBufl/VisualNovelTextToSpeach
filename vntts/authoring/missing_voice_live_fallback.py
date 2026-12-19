@@ -16,7 +16,7 @@ from vntts.authoring.bulk_generation import (
     BulkGenerationError,
     BulkGenerationSourceChangedError,
 )
-from vntts.authoring.generation_lease import GenerationLease, process_is_alive
+from vntts.authoring.generation_lease import GenerationLease
 from vntts.authoring.generation_state import (
     LIVE_FALLBACK_MISSING_VOICE_EVIDENCE_VERSION,
     MISSING_VOICE_LIVE_FALLBACK_EVIDENCE_SCHEMA,
@@ -39,6 +39,7 @@ from vntts.authoring.workbench import inspect_workspace
 from vntts.authoring.workspace_foundation import load_json_object
 from vntts.document_identity import file_sha256
 from vntts.json_types import has_schema_version
+from vntts.process_status import process_is_alive
 from vntts.voices import synthesis_character_for_line
 
 AUTOMATIC_UNRESOLVED_ORIGIN = "automatic_no_complete_candidate"

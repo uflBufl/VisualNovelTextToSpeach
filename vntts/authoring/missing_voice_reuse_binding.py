@@ -35,12 +35,7 @@ from vntts.authoring.missing_voice_reuse_review import (
     ReviewSession,
     _validate_missing_voice_reuse_review,
 )
-from vntts.authoring.publication import (
-    no_replace_destination,
-    publication_errors,
-    rename_directory_no_replace,
-    staged_directory,
-)
+from vntts.authoring.publication import publication_errors
 from vntts.authoring.source_reference_bindings import (
     MISSING_VOICE_REUSE_APPROVED_BINDING_VERSION,
     MISSING_VOICE_REUSE_BINDING_FIELD,
@@ -55,9 +50,14 @@ from vntts.authoring.workbench import (
     safe_workspace_relative_path,
 )
 from vntts.authoring.workspace_foundation import load_json_object
+from vntts.directory_publication import rename_directory_no_replace, staged_directory
 from vntts.document_identity import file_sha256
 from vntts.json_types import decode_json, has_schema_version
-from vntts.path_safety import copy_regular_file, read_regular_text
+from vntts.path_safety import (
+    copy_regular_file,
+    no_replace_destination,
+    read_regular_text,
+)
 from vntts.voices import voice_manifest_entries_at_path
 
 MISSING_VOICE_REUSE_DECISION_SCHEMA = "vntts.authoring-missing-voice-reuse-decision"

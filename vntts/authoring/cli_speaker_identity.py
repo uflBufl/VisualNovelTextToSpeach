@@ -6,7 +6,6 @@ import argparse
 from collections.abc import Mapping
 from pathlib import Path
 
-from vntts.authoring.publication import no_replace_destination
 from vntts.authoring.speaker_identity import (
     SpeakerIdentityError,
     build_labelled_pairs,
@@ -29,7 +28,7 @@ from vntts.authoring.speaker_identity_model import (
 )
 from vntts.cli import print_json
 from vntts.json_types import decode_json
-from vntts.path_safety import read_regular_text
+from vntts.path_safety import no_replace_destination, read_regular_text
 
 COMMANDS = frozenset(
     {

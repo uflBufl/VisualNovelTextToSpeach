@@ -9,11 +9,11 @@ from time import monotonic
 from vntts.games.reverse1999.importer import Reverse1999GameImporter
 from vntts.pregeneration.jobs.setup import (
     ContentDiscovery,
-    GameContent,
     PregenerationJobStore,
-    PregenerationSetupError,
     discover_game_content,
 )
+from vntts.prepared_audio import PregenerationSetupError
+from vntts.reading.content.story_index import GameContent
 from vntts.settings import AppSettings
 from vntts.source_audio_progress import SourceAudioProgress
 from vntts.support import record_game_import

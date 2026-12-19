@@ -23,15 +23,14 @@ from vntts.authoring.authority import (
     capture_authority_file,
     write_json_document_no_replace,
 )
-from vntts.authoring.publication import (
+from vntts.authoring.workspace_foundation import contained_regular_file
+from vntts.directory_publication import (
     AtomicPublicationError,
-    no_replace_destination,
     rename_directory_no_replace,
     staged_directory,
 )
-from vntts.authoring.workspace_foundation import contained_regular_file
 from vntts.json_types import has_schema_version
-from vntts.path_safety import copy_regular_file
+from vntts.path_safety import copy_regular_file, no_replace_destination
 
 AUDIO_EVENT_COMPOSITION_SCHEMA = "vntts.authoring-audio-event-composition"
 AUDIO_EVENT_COMPOSITION_VERSION = 1

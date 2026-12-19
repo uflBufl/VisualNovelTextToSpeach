@@ -17,7 +17,6 @@ from vntts.authoring.generation_lease import (
     BulkGenerationError,
     BulkGenerationSourceChangedError,
     GenerationLease,
-    process_is_alive,
 )
 from vntts.authoring.generation_manifest import (
     validate_success_file as _validate_success_file,
@@ -39,6 +38,7 @@ from vntts.authoring.publication import publication_errors
 from vntts.document_identity import sha256_file
 from vntts.json_types import is_json_object as _is_json_document
 from vntts.path_safety import read_regular_bytes
+from vntts.process_status import process_is_alive
 
 JsonDocument: TypeAlias = dict[str, object]
 _GenerationLease = GenerationLease

@@ -9,7 +9,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import TypeVar
 
-from vntts.authoring.advisory_lock import exclusive_advisory_lock
+from vntts.advisory_lock import exclusive_advisory_lock
 from vntts.ocr.regions import get_dialog_region_file
 from vntts.profiles import GameProfileStore, get_profiles_path, profiles_schema_version
 from vntts.settings import pending_setup_path, settings_schema_version

@@ -14,10 +14,10 @@ from unittest.mock import Mock, call, patch
 import psutil
 
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
+from vntts import process_status
 from vntts.authoring import generation_lease as lease_module
-from vntts.authoring.generation_lease import (
-    BulkGenerationError,
-    GenerationLease,
+from vntts.authoring.generation_lease import BulkGenerationError, GenerationLease
+from vntts.process_status import (
     inspect_process_status,
     is_native_process_id,
     is_process_id,
@@ -34,10 +34,10 @@ class LegacyPid:
 class ProcessInspectionTests(unittest.TestCase):
     def test_only_successful_own_start_is_reused_and_fork_invalidates_it(self):
         with (
-            patch.object(lease_module, "_own_start", None),
-            patch.object(lease_module.os, "getpid", return_value=123) as pid,
+            patch.object(process_status, "_own_start", None),
+            patch.object(process_status.os, "getpid", return_value=123) as pid,
             patch.object(
-                lease_module,
+                process_status,
                 "run_process",
                 side_effect=[
                     subprocess.TimeoutExpired("ps", 1),
@@ -63,10 +63,10 @@ class ProcessInspectionTests(unittest.TestCase):
 
     def test_local_start_format_change_and_timed_probes_require_fresh_identity(self):
         with (
-            patch.object(lease_module, "_own_start", None),
+            patch.object(process_status, "_own_start", None),
             patch.dict(os.environ, TZ="UTC"),
             patch.object(
-                lease_module,
+                process_status,
                 "run_process",
                 side_effect=[Mock(stdout=value) for value in ("UTC", "local", "timed")],
             ),
@@ -88,7 +88,7 @@ class ProcessInspectionTests(unittest.TestCase):
         for platform, maximum in (("posix", 0x7FFFFFFF), ("nt", 0xFFFFFFFF)):
             with (
                 self.subTest(platform=platform),
-                patch.object(lease_module, "native_os", platform),
+                patch.object(process_status, "native_os", platform),
             ):
                 self.assertTrue(is_native_process_id(maximum))
                 self.assertFalse(is_native_process_id(maximum + 1))
@@ -118,10 +118,10 @@ class ProcessInspectionTests(unittest.TestCase):
         for platform, value in cases:
             with (
                 self.subTest(platform=platform, value=value),
-                patch.object(lease_module, "native_os", platform),
-                patch.object(lease_module.os, "kill") as kill,
-                patch.object(lease_module, "_inspect_windows_process") as windows,
-                patch.object(lease_module, "run_process") as ps,
+                patch.object(process_status, "native_os", platform),
+                patch.object(process_status.os, "kill") as kill,
+                patch.object(process_status, "_inspect_windows_process") as windows,
+                patch.object(process_status, "run_process") as ps,
                 patch("psutil.Process") as psutil_process,
             ):
                 self.assertEqual(inspect_process_status(value), "unknown")
@@ -151,13 +151,13 @@ class ProcessInspectionTests(unittest.TestCase):
         for platform, value, expected in cases:
             with (
                 self.subTest(platform=platform, value=value),
-                patch.object(lease_module, "native_os", platform),
-                patch.object(lease_module.os, "kill") as kill,
+                patch.object(process_status, "native_os", platform),
+                patch.object(process_status.os, "kill") as kill,
                 patch.object(
-                    lease_module, "_inspect_windows_process", return_value="live"
+                    process_status, "_inspect_windows_process", return_value="live"
                 ) as windows,
                 patch.object(
-                    lease_module,
+                    process_status,
                     "run_process",
                     return_value=Mock(stdout="start identity\n"),
                 ) as ps,
@@ -200,7 +200,7 @@ class ProcessInspectionTests(unittest.TestCase):
                 lease = GenerationLease(output, "1" * 64, process_checker=checker)
                 with (
                     self.subTest(pid=pid),
-                    patch.object(lease_module, "process_started_at") as started,
+                    patch.object(process_status, "process_started_at") as started,
                     self.assertRaisesRegex(
                         BulkGenerationError, "Unrecognized generation lease"
                     ),
@@ -229,8 +229,8 @@ class ProcessInspectionTests(unittest.TestCase):
             checker = Mock(return_value=False)
             lease = GenerationLease(output, "1" * 64, process_checker=checker)
             with (
-                patch.object(lease_module, "native_os", "posix"),
-                patch.object(lease_module, "process_started_at") as started,
+                patch.object(process_status, "native_os", "posix"),
+                patch.object(process_status, "process_started_at") as started,
                 self.assertRaisesRegex(
                     BulkGenerationError, "Another generation process is active"
                 ),
@@ -243,9 +243,9 @@ class ProcessInspectionTests(unittest.TestCase):
 
     def test_windows_start_identity_survives_missing_ps(self):
         with (
-            patch.object(lease_module, "native_os", "nt"),
+            patch.object(process_status, "native_os", "nt"),
             patch(
-                "vntts.authoring.generation_lease.run_process",
+                "vntts.process_status.run_process",
                 side_effect=FileNotFoundError,
             ),
             patch("psutil.Process") as process,
@@ -258,9 +258,7 @@ class ProcessInspectionTests(unittest.TestCase):
     def test_unix_probe_preserves_unknown_state(self):
         if sys.platform == "win32":
             self.skipTest("Unix signal behavior")
-        with patch(
-            "vntts.authoring.generation_lease.os.kill", side_effect=PermissionError
-        ):
+        with patch("vntts.process_status.os.kill", side_effect=PermissionError):
             self.assertEqual(inspect_process_status(123), "unknown")
             self.assertTrue(process_is_alive(123))
 

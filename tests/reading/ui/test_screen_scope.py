@@ -24,7 +24,7 @@ class ScreenLiveScopeTest(unittest.TestCase):
         self.tray = QObject()
         self.tray.controller = self.controller
         self.tray.signals = AppSignals()
-        self.tray.voice_auditions = Mock()
+        self.tray.suspend_voice_auditions = Mock()
         self.tray.session_owner = SimpleNamespace(generation=0)
         self.tray.lifecycle = Mock(may_continue=Mock(return_value=True))
         self.tray.reading_controls = Mock()

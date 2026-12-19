@@ -19,20 +19,19 @@ from typing import BinaryIO, Literal, NotRequired, TypedDict, TypeGuard
 from durable_file import atomic_write_json
 from vntts_artifacts.atomic_io import atomic_output_path
 
-from vntts.authoring.advisory_lock import exclusive_advisory_lock
+from vntts.advisory_lock import exclusive_advisory_lock
 from vntts.authoring.authority import (
     AuthoringAuthorityError,
     AuthoritySnapshot,
     capture_authority_file,
 )
 from vntts.authoring.private_files import private_file_is_restricted
-from vntts.authoring.publication import (
+from vntts.authoring.workspace_foundation import load_json_object
+from vntts.directory_publication import (
     AtomicPublicationError,
-    no_replace_destination,
     rename_directory_no_replace,
     staged_directory,
 )
-from vntts.authoring.workspace_foundation import load_json_object
 from vntts.document_identity import (
     canonical_document_sha256,
     is_lowercase_sha256,
@@ -43,6 +42,7 @@ from vntts.json_types import is_json_object as _is_json_object
 from vntts.path_safety import (
     copy_regular_file,
     ensure_separate_output,
+    no_replace_destination,
     open_regular_binary,
 )
 from vntts.settings import get_local_data_directory

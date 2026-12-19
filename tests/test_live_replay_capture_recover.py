@@ -12,9 +12,9 @@ from vntts_artifacts.live_sequence import write_live_sequence_plan
 
 import vntts.live_replay_capture_recover as recovery
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
-from vntts.authoring.publication import AtomicPublicationError
 from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.dialog_capture import CapturedDialogFrame
+from vntts.directory_publication import AtomicPublicationError
 from vntts.live_replay_capture import (
     LiveReplayCaptureSession,
     ellipsis_speaker_hint,

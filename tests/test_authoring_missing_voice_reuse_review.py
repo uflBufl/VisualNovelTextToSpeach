@@ -20,11 +20,11 @@ from tests.missing_voice_reuse_fixtures import (
     create_missing_voice_reuse_workspace,
 )
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
-from vntts.authoring import missing_voice_reuse_review as review_module
-from vntts.authoring.advisory_lock import (
+from vntts.advisory_lock import (
     AdvisoryLockBusyError,
     exclusive_advisory_lock,
 )
+from vntts.authoring import missing_voice_reuse_review as review_module
 from vntts.authoring.authority import canonical_document_sha256
 from vntts.authoring.missing_voice_reuse import write_missing_voice_reuse_plan
 from vntts.authoring.missing_voice_reuse_review import (

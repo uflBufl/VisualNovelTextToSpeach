@@ -55,16 +55,16 @@ from vntts.authoring.generation_state import (
     load_generation_state_from_snapshot,
     load_stable_generation_queue,
 )
-from vntts.authoring.publication import (
-    AtomicPublicationError,
-    rename_directory_no_replace,
-    staged_directory,
-)
 from vntts.chapter_voice_preload import (
     _has_authoritative_source_audio,
     _source_audio_covers_full_line,
     _source_audio_evidence_payload,
     _validated_source_audio_coverage,
+)
+from vntts.directory_publication import (
+    AtomicPublicationError,
+    rename_directory_no_replace,
+    staged_directory,
 )
 from vntts.document_identity import (
     canonical_document_sha256,
@@ -98,12 +98,14 @@ from vntts.pregeneration.jobs.queue import (
     load_generation_input_metadata,
 )
 from vntts.pregeneration.jobs.setup import (
-    GameContent,
     GenerationResourceEstimate,
     PregenerationJob,
     PregenerationJobStore,
-    PregenerationSetupError,
     generation_resources_from_snapshot,
+)
+from vntts.prepared_audio import PregenerationSetupError
+from vntts.reading.content.story_index import (
+    GameContent,
     load_verified_story_index_document,
     load_verified_story_records,
     story_game_id,

@@ -7,7 +7,7 @@ from unittest.mock import Mock, call, patch
 
 from tests.story_fixtures import write_story_index
 from vntts.pregeneration.jobs.restoration import StorySelections, load_saved_selection
-from vntts.pregeneration.jobs.setup import inspect_story_index
+from vntts.reading.content.story_index import inspect_story_index
 
 
 class StoryRestorationTest(unittest.TestCase):

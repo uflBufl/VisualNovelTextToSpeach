@@ -45,13 +45,7 @@ from vntts.authoring.generation_failures import (
     normalized_failure_record,
     sentence_repair_matches_failure,
 )
-from vntts.authoring.generation_lease import (
-    LEASE_SCHEMA,
-    LEASE_VERSION,
-    is_process_id,
-    process_is_alive,
-    process_started_at,
-)
+from vntts.authoring.generation_lease import LEASE_SCHEMA, LEASE_VERSION
 from vntts.authoring.generation_review import ReviewAuthority
 from vntts.authoring.generation_state import (
     completed_generation_attempts,
@@ -128,6 +122,7 @@ from vntts.document_identity import canonical_document_sha256, sha256_file
 from vntts.json_types import has_schema_version
 from vntts.numeric_values import optional_finite_number
 from vntts.path_safety import ContainedPaths, read_regular_bytes
+from vntts.process_status import is_process_id, process_is_alive, process_started_at
 from vntts.story_index_snapshot import load_story_index_snapshot
 from vntts.voices import (
     CharacterVoice,

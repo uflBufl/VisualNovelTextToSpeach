@@ -40,10 +40,11 @@ if TYPE_CHECKING:
     from vntts.ocr.ui.review import OCRReviewDialog
     from vntts.onboarding_ui import OnboardingWizard
     from vntts.pregeneration.jobs.queue import PregenerationInput
-    from vntts.pregeneration.jobs.setup import GameContent, PregenerationJob
+    from vntts.pregeneration.jobs.setup import PregenerationJob
     from vntts.pregeneration.jobs.voices import VoicePlan
     from vntts.pregeneration.ui.audition import VoiceAuditionPanel
     from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog
+    from vntts.reading.content.story_index import GameContent
     from vntts.settings_ui.dialog import SettingsDialog
     from vntts.support import RuntimeSupportLog
 
@@ -475,9 +476,9 @@ AUTHORING_CATALOG_ERROR = (
 
 def _authoring_catalog_workspace(root: Path, state: str) -> Path:
     from tests.authoring_fixtures import create_test_workspace
-    from vntts.authoring.generation_lease import process_started_at
     from vntts.document_identity import sha256_file
     from vntts.generation_database import read_state, write_state
+    from vntts.process_status import process_started_at
 
     workspace = create_test_workspace(root)[2].directory
     state_path = workspace / "generated-audio" / "generation-state.sqlite3"
@@ -1508,7 +1509,7 @@ def _catalog_offline_content(root: Path) -> GameContent:
     from vntts_artifacts.story_index import write_story_index_document
 
     from vntts.document_identity import sha256_file
-    from vntts.pregeneration.jobs.setup import GameContent, StorySelection
+    from vntts.reading.content.story_index import GameContent, StorySelection
 
     story_index = root / "story-index.jsonl"
     chapters = (
@@ -1599,7 +1600,7 @@ def _catalog_generation_input(job: PregenerationJob) -> PregenerationInput:
 
     from vntts.document_identity import canonical_document_sha256, sha256_file
     from vntts.pregeneration.jobs.queue import PregenerationInput
-    from vntts.pregeneration.jobs.setup import load_verified_story_index_document
+    from vntts.reading.content.story_index import load_verified_story_index_document
 
     source = Path(job.story_index)
     story = load_verified_story_index_document(source, job.story_index_sha256)
@@ -2561,7 +2562,7 @@ def _render_stories(
         GenerationResourceEstimate,
         PregenerationJobStore,
     )
-    from vntts.pregeneration.jobs.voices import VoiceCandidate, VoiceGroup, VoicePlan
+    from vntts.pregeneration.jobs.voices import VoiceGroup, VoicePlan
     from vntts.pregeneration.state import PreparationStage
     from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog
     from vntts.profiles import GameProfile, GameProfileStore
@@ -2572,6 +2573,7 @@ def _render_stories(
     from vntts.reading.ui.scope import StoryMatchPrompt
     from vntts.settings import AppSettings
     from vntts.speaker_mapping_ui import SpeakerPrompt
+    from vntts.speech.voice_candidate import VoiceCandidate
     from vntts.voice_library import VoiceLibrary
 
     app = _configure_catalog_application()

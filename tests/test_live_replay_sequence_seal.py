@@ -16,9 +16,9 @@ from vntts_artifacts.live_sequence import write_live_sequence_plan
 from tests.bulk_generation_fixtures import SyntheticRenderer, queue_item, write_queue
 from tests.symlink_support import symlink_or_skip
 from vntts.authoring.bulk_generation import run_bulk_generation
-from vntts.authoring.publication import AtomicPublicationError
 from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.dialog_capture import CapturedDialogFrame
+from vntts.directory_publication import AtomicPublicationError
 from vntts.live_replay import LiveReplayRunner, load_live_replay_corpus
 from vntts.live_replay_capture import LiveReplayCaptureSession
 from vntts.live_replay_sequence_seal import (

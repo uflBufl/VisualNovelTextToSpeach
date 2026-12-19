@@ -9,20 +9,21 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from vntts.document_identity import file_sha256, is_sha256
+from vntts.games.reverse1999.reference_policy import (
+    automatic_voice_reference_is_eligible,
+    is_playable_main_voice_source,
+)
 from vntts.pregeneration.jobs.voices import (
     Cancellation,
-    VoiceCandidate,
     VoiceCatalog,
     VoiceGroup,
     VoicePlan,
-    _reference_duration_seconds,
-    automatic_voice_reference_is_eligible,
     imported_voice_candidates,
-    is_playable_main_voice_source,
     validated_player_voice_catalog,
     voice_catalog_for_manifest,
 )
 from vntts.speech.backends.pocket import model as pocket_model
+from vntts.speech.voice_candidate import VoiceCandidate, reference_duration_seconds
 
 if TYPE_CHECKING:
     from vntts.games.reverse1999.voice_inventory import GameVoiceReferenceSession
@@ -129,7 +130,7 @@ def narrator_preview_plan(
     if voice is None or (not preset and not voice.references):
         raise ValueError("The selected game reference is unavailable")
     duration = (
-        _reference_duration_seconds(voice.references[0]) if voice.references else None
+        reference_duration_seconds(voice.references[0]) if voice.references else None
     )
     candidate = VoiceCandidate(
         source_id=source_id,
@@ -216,7 +217,7 @@ def game_character_preview_plan(
             and duration in {None, 5.0}
         ):
             registry.resolve_source(source)
-            first_duration = _reference_duration_seconds(voice.references[0])
+            first_duration = reference_duration_seconds(voice.references[0])
         candidate = VoiceCandidate(
             source_id=source,
             source_character=voice.source_character or voice.character,

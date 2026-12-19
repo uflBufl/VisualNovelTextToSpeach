@@ -9,7 +9,6 @@ import vntts.authoring.terminal_conflict_successor as successor_module
 from tests.terminal_conflict_fixtures import create_terminal_conflict_fixture
 from vntts.authoring import authority
 from vntts.authoring.authority import canonical_document_sha256
-from vntts.authoring.publication import AtomicPublicationError
 from vntts.authoring.terminal_conflict_resolution import (
     publish_terminal_conflict_resolution,
 )
@@ -28,6 +27,7 @@ from vntts.authoring.terminal_conflict_successor import (
     publish_terminal_conflict_successor,
     validate_terminal_conflict_successor_document,
 )
+from vntts.directory_publication import AtomicPublicationError
 
 
 class TerminalConflictSuccessorTest(unittest.TestCase):

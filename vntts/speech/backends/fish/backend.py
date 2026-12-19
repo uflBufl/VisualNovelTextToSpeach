@@ -6,7 +6,7 @@ from typing import Any, ClassVar, Protocol, cast
 
 import numpy as np
 
-from vntts.authoring.audio_events import fish_audio_event_text
+from vntts.audio.events import fish_audio_event_text
 from vntts.speech.backends.fish.batch import FISH_BASE_BATCH_SIZE, FISH_MAX_BATCH_SIZE
 from vntts.speech.backends.fish.context import validate_fish_instruction
 from vntts.speech.backends.fish.model import (

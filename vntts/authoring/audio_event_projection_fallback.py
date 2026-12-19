@@ -10,7 +10,7 @@ from pathlib import Path
 from durable_file import atomic_write_json
 from vntts_artifacts.voice_generation_queue import VoiceGenerationQueueItem
 
-from vntts.authoring.audio_events import audio_event_plan_for_record
+from vntts.audio.events import audio_event_plan_for_record
 from vntts.authoring.authority import (
     assert_authority_snapshot,
     canonical_document_sha256,
@@ -26,10 +26,7 @@ from vntts.authoring.generation_state import (
     live_fallback_decision,
     write_generation_state,
 )
-from vntts.authoring.publication import (
-    publish_single_base_successor,
-    staged_directory,
-)
+from vntts.authoring.publication import publish_single_base_successor
 from vntts.authoring.workbench import (
     AuthoringWorkbenchError,
     WorkspaceCreationResult,
@@ -43,6 +40,7 @@ from vntts.authoring.workspace_config import (
 )
 from vntts.authoring.workspace_state import load_stable_workspace_generation_state
 from vntts.authoring.workspace_successor import SuccessorBase, validate_staged_successor
+from vntts.directory_publication import staged_directory
 from vntts.json_types import has_schema_version
 from vntts.path_safety import contained_no_replace_destination
 

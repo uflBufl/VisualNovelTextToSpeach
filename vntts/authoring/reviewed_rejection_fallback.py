@@ -29,10 +29,7 @@ from vntts.authoring.generation_state import (
     live_fallback_decision,
     write_generation_state,
 )
-from vntts.authoring.publication import (
-    publish_single_base_successor,
-    staged_directory,
-)
+from vntts.authoring.publication import publish_single_base_successor
 from vntts.authoring.source_reference_bindings import (
     queue_voice_overrides_from_manifest,
 )
@@ -51,6 +48,7 @@ from vntts.authoring.workspace_config import (
 )
 from vntts.authoring.workspace_state import load_stable_workspace_generation_state
 from vntts.authoring.workspace_successor import SuccessorBase, validate_staged_successor
+from vntts.directory_publication import staged_directory
 from vntts.document_identity import sha256_file
 from vntts.json_types import has_schema_version
 from vntts.path_safety import contained_no_replace_destination

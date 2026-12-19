@@ -23,7 +23,7 @@ from vntts.authoring.listening_import import (
     import_listening_session,
     inspect_listening_session,
 )
-from vntts.authoring.publication import (
+from vntts.directory_publication import (
     AtomicPublicationError,
     rename_directory_no_replace,
 )

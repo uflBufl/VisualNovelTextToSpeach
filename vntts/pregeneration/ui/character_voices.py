@@ -17,13 +17,9 @@ from vntts.voice_library import (
     VoiceLibrary,
     VoiceLibraryError,
     VoiceLibraryReadSnapshot,
-)
-from vntts.voices import (
-    is_narrator,
-    normalize_character_name,
     voice_binding_matches_references,
-    voice_binding_source_id,
 )
+from vntts.voices import is_narrator, normalize_character_name, voice_binding_source_id
 
 
 class CharacterVoiceController(QObject):

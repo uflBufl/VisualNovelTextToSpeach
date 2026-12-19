@@ -21,19 +21,11 @@ from vntts.authoring.failure_repair import (
     SENTENCE_BOUNDARY_SEGMENTATION,
 )
 from vntts.authoring.game_pack import FinalGamePackError
-from vntts.authoring.generation_lease import (
-    GenerationLease,
-    process_is_alive,
-)
+from vntts.authoring.generation_lease import GenerationLease
 from vntts.authoring.generation_state import StateItems, write_generation_state
 from vntts.authoring.publication import (
-    AtomicPublicationError,
     generation_publication_leases,
     publication_errors,
-    staged_directory,
-)
-from vntts.authoring.publication import (
-    rename_directory_no_replace as _rename_directory_no_replace,
 )
 from vntts.authoring.terminal_conflict_records import is_terminal_review_outcome
 from vntts.authoring.workbench_contracts import (
@@ -51,8 +43,13 @@ from vntts.authoring.workspace_creation import (
 from vntts.authoring.workspace_foundation import StagedWavs
 from vntts.authoring.workspace_state import shared_workspace_state_reads
 from vntts.authoring.workspace_successor import SuccessorBase, validate_staged_successor
+from vntts.directory_publication import AtomicPublicationError, staged_directory
+from vntts.directory_publication import (
+    rename_directory_no_replace as _rename_directory_no_replace,
+)
 from vntts.document_identity import sha256_file
 from vntts.path_safety import PathChecks, contained_no_replace_destination
+from vntts.process_status import process_is_alive
 
 _terminal_review_outcome = is_terminal_review_outcome
 

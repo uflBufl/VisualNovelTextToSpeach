@@ -881,7 +881,7 @@ class OnboardingWizardTest(unittest.TestCase):
         wizard.show_page(wizard.pages.index(wizard.test_page))
         requested = []
         wizard.voices_requested.connect(lambda: requested.append(True))
-        with patch("vntts.onboarding_ui.GameNarratorDialog") as picker:
+        with patch("vntts.game_narrator_ui.GameNarratorDialog") as picker:
             wizard.test_page.change_voice.click()
         picker.assert_not_called()
         self.assertEqual(requested, [True])
@@ -1135,7 +1135,7 @@ class OnboardingWizardTest(unittest.TestCase):
             tts_profile="default",
         )
         with (
-            patch("vntts.onboarding_ui.GameNarratorDialog") as picker,
+            patch("vntts.game_narrator_ui.GameNarratorDialog") as picker,
             patch.object(AppSettings, "save") as save,
         ):
             picker.return_value.exec.return_value = QDialog.DialogCode.Accepted
@@ -1160,7 +1160,7 @@ class OnboardingWizardTest(unittest.TestCase):
             )
         )
         before = page._base_settings()
-        with patch("vntts.onboarding_ui.GameNarratorDialog") as picker:
+        with patch("vntts.game_narrator_ui.GameNarratorDialog") as picker:
             picker.return_value.exec.return_value = QDialog.DialogCode.Rejected
             page.choose_narrator_button.click()
         self.assertEqual(page._base_settings(), before)
@@ -1177,7 +1177,7 @@ class OnboardingWizardTest(unittest.TestCase):
             )
             candidate = original
             wizard = OnboardingWizard(original)
-            with patch("vntts.onboarding_ui.GameNarratorDialog") as picker:
+            with patch("vntts.game_narrator_ui.GameNarratorDialog") as picker:
                 picker.return_value.exec.return_value = QDialog.DialogCode.Accepted
                 picker.return_value.result_settings = candidate
                 wizard.configuration_page.choose_narrator_button.click()
@@ -1798,7 +1798,7 @@ class OnboardingWizardTest(unittest.TestCase):
             [widget for widget, _ in page.update_validation_summary()],
             [page.live_hotkey],
         )
-        with patch("vntts.onboarding_ui.GameNarratorDialog") as picker:
+        with patch("vntts.game_narrator_ui.GameNarratorDialog") as picker:
             picker.return_value.exec.return_value = QDialog.DialogCode.Rejected
             page.choose_narrator()
             self.assertEqual(picker.call_args.args[0].live_hotkey, original.live_hotkey)
@@ -1913,7 +1913,7 @@ class OnboardingWizardTest(unittest.TestCase):
         before = page._base_settings()
         ready = Mock()
         page.completeChanged.connect(ready)
-        with patch("vntts.onboarding_ui.GameNarratorDialog") as picker:
+        with patch("vntts.game_narrator_ui.GameNarratorDialog") as picker:
             picker.return_value.exec.return_value = QDialog.DialogCode.Rejected
             page.choose_narrator()
             with pocket_model_readiness(True):

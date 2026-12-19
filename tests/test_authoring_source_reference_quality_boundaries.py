@@ -25,7 +25,6 @@ from vntts.authoring import (
     source_reference_quality_records,
 )
 from vntts.authoring.bulk_generation import run_bulk_generation
-from vntts.authoring.publication import AtomicPublicationError
 from vntts.authoring.reference_composite import (
     ReferenceCompositeError,
     publish_composite_quality_review,
@@ -36,6 +35,7 @@ from vntts.authoring.source_reference_quality import (
     load_source_reference_quality_review,
     publish_source_reference_quality_review,
 )
+from vntts.directory_publication import AtomicPublicationError
 
 
 class SourceReferenceQualityBoundariesTest(unittest.TestCase):

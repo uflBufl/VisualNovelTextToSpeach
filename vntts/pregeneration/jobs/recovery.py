@@ -39,7 +39,6 @@ from vntts.pregeneration.contract import (
     OfflineGenerationError,
     OfflineGenerationResult,
     PlannedLiveFallback,
-    use_automatic_live_fallback,
 )
 from vntts.pregeneration.jobs.generation import (
     OfflineGenerationWorker,
@@ -49,6 +48,7 @@ from vntts.pregeneration.jobs.generation import (
 )
 from vntts.pregeneration.jobs.queue import PregenerationInput
 from vntts.pregeneration.jobs.voices import VoicePlan
+from vntts.prepared_audio.live_fallback import use_automatic_live_fallback
 from vntts.speech.backends.fish.batch import FISH_BASE_BATCH_SIZE
 from vntts.voices import (
     CharacterVoiceRegistry,

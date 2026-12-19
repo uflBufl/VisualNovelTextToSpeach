@@ -17,15 +17,14 @@ from typing import Protocol, TypedDict, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from vntts.authoring.publication import (
+from vntts.cuda_probe import CudaProbeError, inspect_cuda
+from vntts.directory_publication import (
     AtomicPublicationError,
-    no_replace_destination,
     rename_directory_no_replace,
     staged_directory,
 )
-from vntts.cuda_probe import CudaProbeError, inspect_cuda
 from vntts.json_types import decode_json, has_schema_version, is_utf8_text
-from vntts.path_safety import read_regular_bytes
+from vntts.path_safety import no_replace_destination, read_regular_bytes
 
 CORPUS_SCHEMA = "vntts.sound-effect-benchmark-corpus"
 REPORT_SCHEMA = "vntts.sound-effect-benchmark"

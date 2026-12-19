@@ -20,12 +20,14 @@ from vntts.games.reverse1999 import catalog as reverse_catalog
 from vntts.pregeneration.jobs.setup import (
     PregenerationJob,
     PregenerationJobStore,
-    PregenerationSetupError,
     _cached_story_index,
-    _cached_story_index_document,
-    _story_selections,
     discover_game_content,
     estimate_preparation,
+)
+from vntts.prepared_audio import PregenerationSetupError
+from vntts.reading.content.story_index import (
+    _cached_story_index_document,
+    _story_selections,
     inspect_story_index,
     load_verified_story_index_document,
     open_reading_catalog,
@@ -40,9 +42,11 @@ class PregenerationSetupTest(unittest.TestCase):
             root = Path(directory)
             source = write_story_index(root / "content")
             with (
-                patch("vntts.pregeneration.jobs.setup.story_catalog_minimum_bytes", 0),
                 patch(
-                    "vntts.pregeneration.jobs.setup.get_local_data_directory",
+                    "vntts.reading.content.story_index.story_catalog_minimum_bytes", 0
+                ),
+                patch(
+                    "vntts.reading.content.story_index.get_local_data_directory",
                     return_value=root,
                 ),
             ):
@@ -106,16 +110,18 @@ class PregenerationSetupTest(unittest.TestCase):
             root = Path(directory)
             source = write_story_index(root / "content")
             with (
-                patch("vntts.pregeneration.jobs.setup.story_catalog_minimum_bytes", 0),
                 patch(
-                    "vntts.pregeneration.jobs.setup._story_catalog_path",
+                    "vntts.reading.content.story_index.story_catalog_minimum_bytes", 0
+                ),
+                patch(
+                    "vntts.reading.content.story_index._story_catalog_path",
                     return_value=root / "catalog.sqlite3",
                 ),
             ):
                 adapter = inspect_story_index(source, provider_id="reverse1999")
                 _cached_story_index_document.cache_clear()
                 with patch(
-                    "vntts.pregeneration.jobs.setup._cached_story_index_document",
+                    "vntts.reading.content.story_index._cached_story_index_document",
                     side_effect=AssertionError("cached catalog was parsed"),
                 ):
                     generic = inspect_story_index(source)
@@ -136,9 +142,11 @@ class PregenerationSetupTest(unittest.TestCase):
                 [record.to_record() for record in story.records],
             )
             with (
-                patch("vntts.pregeneration.jobs.setup.story_catalog_minimum_bytes", 0),
                 patch(
-                    "vntts.pregeneration.jobs.setup._story_catalog_path",
+                    "vntts.reading.content.story_index.story_catalog_minimum_bytes", 0
+                ),
+                patch(
+                    "vntts.reading.content.story_index._story_catalog_path",
                     return_value=root / "catalog.sqlite3",
                 ),
             ):
@@ -214,16 +222,18 @@ class PregenerationSetupTest(unittest.TestCase):
             catalog = root / "cache" / "catalog.sqlite3"
             _cached_story_index_document.cache_clear()
             with (
-                patch("vntts.pregeneration.jobs.setup.story_catalog_minimum_bytes", 0),
                 patch(
-                    "vntts.pregeneration.jobs.setup._story_catalog_path",
+                    "vntts.reading.content.story_index.story_catalog_minimum_bytes", 0
+                ),
+                patch(
+                    "vntts.reading.content.story_index._story_catalog_path",
                     return_value=catalog,
                 ),
             ):
                 first = inspect_story_index(path, provider_id="first")
                 _cached_story_index_document.cache_clear()
                 with patch(
-                    "vntts.pregeneration.jobs.setup._cached_story_index_document",
+                    "vntts.reading.content.story_index._cached_story_index_document",
                     side_effect=AssertionError("source catalog was parsed again"),
                 ):
                     second = inspect_story_index(path, provider_id="second")
@@ -255,7 +265,11 @@ class PregenerationSetupTest(unittest.TestCase):
                         return_value=root / "data",
                     ),
                     patch(
-                        "vntts.pregeneration.jobs.setup.story_catalog_minimum_bytes",
+                        "vntts.reading.content.story_index.get_local_data_directory",
+                        return_value=root / "data",
+                    ),
+                    patch(
+                        "vntts.reading.content.story_index.story_catalog_minimum_bytes",
                         0 if persistent else 10**9,
                     ),
                 ):
@@ -316,7 +330,7 @@ class PregenerationSetupTest(unittest.TestCase):
                 return captured
 
             with patch(
-                "vntts.pregeneration.jobs.setup._source_audio_evidence_payload",
+                "vntts.reading.content.story_index._source_audio_evidence_payload",
                 side_effect=capture_then_replace,
             ):
                 captured = inspect_story_index(story)

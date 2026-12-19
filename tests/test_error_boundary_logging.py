@@ -9,12 +9,11 @@ from vntts_artifacts.story_index import write_story_index_document
 
 from tests.story_fixtures import write_story_index
 from vntts.controller import AppController
-from vntts.pregeneration.jobs.setup import (
-    PregenerationJobStore,
-    PregenerationSetupError,
+from vntts.pregeneration.jobs.setup import PregenerationJobStore, discover_game_content
+from vntts.prepared_audio import PregenerationSetupError
+from vntts.reading.content.story_index import (
     _load_story_catalog,
     _save_story_catalog,
-    discover_game_content,
     inspect_story_index,
 )
 from vntts.settings import AppSettings
@@ -55,7 +54,7 @@ class ErrorBoundaryLoggingTest(unittest.TestCase):
             write_story_index_document(path, {}, ())
             with (
                 self.assertLogs(
-                    "vntts.pregeneration.jobs.setup", level="ERROR"
+                    "vntts.reading.content.story_index", level="ERROR"
                 ) as logged,
                 self.assertRaisesRegex(
                     PregenerationSetupError, "no selectable dialogue"
@@ -104,25 +103,25 @@ class ErrorBoundaryLoggingTest(unittest.TestCase):
                 "a" * 64,
             )
             with patch(
-                "vntts.pregeneration.jobs.setup._story_catalog_path",
+                "vntts.reading.content.story_index._story_catalog_path",
                 return_value=catalog,
             ):
-                with self.assertNoLogs("vntts.pregeneration.jobs.setup"):
+                with self.assertNoLogs("vntts.reading.content.story_index"):
                     self.assertIsNone(_load_story_catalog(*arguments))
                 catalog.write_bytes(b"damaged sqlite database")
                 with self.assertLogs(
-                    "vntts.pregeneration.jobs.setup", level="WARNING"
+                    "vntts.reading.content.story_index", level="WARNING"
                 ) as logged:
                     self.assertIsNone(_load_story_catalog(*arguments))
                 self.assertIn(str(catalog), logged.output[0])
                 self.assertIsNotNone(logged.records[0].exc_info)
                 with (
                     patch(
-                        "vntts.pregeneration.jobs.setup.StoryCatalog.save",
+                        "vntts.reading.content.story_index.StoryCatalog.save",
                         side_effect=PermissionError("read only"),
                     ),
                     self.assertLogs(
-                        "vntts.pregeneration.jobs.setup", level="WARNING"
+                        "vntts.reading.content.story_index", level="WARNING"
                     ) as logged,
                 ):
                     _save_story_catalog(content, "a" * 64)
@@ -138,9 +137,7 @@ class ErrorBoundaryLoggingTest(unittest.TestCase):
             original.write_bytes(b"legacy preparation")
             store = PregenerationJobStore(root)
             with (
-                self.assertLogs(
-                    "vntts.pregeneration.jobs.setup", level="ERROR"
-                ) as logged,
+                self.assertLogs("vntts.prepared_audio.store", level="ERROR") as logged,
                 self.assertRaises(PregenerationSetupError),
             ):
                 store.source_story_indexes()

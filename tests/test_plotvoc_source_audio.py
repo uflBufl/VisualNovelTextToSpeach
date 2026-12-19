@@ -11,8 +11,8 @@ from vntts_artifacts.voice_manifest import write_voice_manifest
 from vntts.authoring.queue_builder import plan_generation_queue
 from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.games.reverse1999.importer import Reverse1999GameImporter
-from vntts.pregeneration.jobs.setup import open_reading_catalog
 from vntts.reading.content.dialogue_store import PreparedDialogueStore
+from vntts.reading.content.story_index import open_reading_catalog
 from vntts.source_audio_semantics import (
     reset_stale_source_audio_semantics,
     source_audio_semantics_need_migration,
@@ -161,9 +161,11 @@ class PlotVocSourceAudioTests(unittest.TestCase):
             root = Path(directory)
             story = plotvoc_story(root)
             with (
-                patch("vntts.pregeneration.jobs.setup.story_catalog_minimum_bytes", 1),
                 patch(
-                    "vntts.pregeneration.jobs.setup.get_local_data_directory",
+                    "vntts.reading.content.story_index.story_catalog_minimum_bytes", 1
+                ),
+                patch(
+                    "vntts.reading.content.story_index.get_local_data_directory",
                     return_value=root,
                 ),
             ):

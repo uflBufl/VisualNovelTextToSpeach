@@ -9,16 +9,13 @@ from vntts.audio.ui.button import set_playback_button_state
 from vntts.audio.ui.player import QtPcmPlayer
 from vntts.game_narrator import load_original_reference, narrator_preview_plan
 from vntts.model_download_ui import ModelSetup
-from vntts.pregeneration.jobs.voices import (
-    PregenerationVoiceError,
-    VoiceGroup,
-    VoicePlan,
-    resolve_pregeneration_settings,
-)
+from vntts.pregeneration.jobs.voices import VoiceGroup, VoicePlan
 from vntts.pregeneration.playback.audition import COMPARISON_PREVIEW_TEXT
 from vntts.pregeneration.ui.confirmation import VoiceConfirmationPanel
 from vntts.pregeneration.ui.voice_preview import StoryVoicePreview
 from vntts.pregeneration.ui.voice_review import VoiceReview
+from vntts.speech.offline_settings import resolve_pregeneration_settings
+from vntts.speech.voice_candidate import PregenerationVoiceError
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import is_narrator
 

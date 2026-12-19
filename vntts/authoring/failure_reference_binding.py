@@ -30,14 +30,14 @@ from vntts.authoring.failure_reference_binding_records import (
     load_failure_reference_binding_document as load_failure_reference_binding_document,
 )
 from vntts.authoring.private_files import private_file_is_restricted
-from vntts.authoring.publication import (
+from vntts.authoring.source_reference_bindings import queue_voice_overrides_sha256
+from vntts.directory_publication import (
     AtomicPublicationError,
-    no_replace_destination,
     rename_directory_no_replace,
     staged_directory,
 )
-from vntts.authoring.source_reference_bindings import queue_voice_overrides_sha256
 from vntts.json_types import has_schema_version, is_json_object
+from vntts.path_safety import no_replace_destination
 
 _AUDIT_SCHEMA = "vntts.authoring-failure-reference-audit"
 _AUDIT_KEY_SCHEMA = "vntts.authoring-failure-reference-audit-key"

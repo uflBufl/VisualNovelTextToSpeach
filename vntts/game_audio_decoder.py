@@ -18,9 +18,9 @@ from zipfile import ZipFile
 
 from durable_file import atomic_write_json
 
+from vntts.advisory_lock import AdvisoryLockBusyError, exclusive_advisory_lock
 from vntts.application_bundle import get_bundle_root
 from vntts.application_directories import get_local_data_directory
-from vntts.authoring.advisory_lock import AdvisoryLockBusyError, exclusive_advisory_lock
 from vntts.cleanup import cleanup_on_exit, temporary_directory
 from vntts.document_identity import file_sha256, sha256_file
 from vntts.json_types import decode_json

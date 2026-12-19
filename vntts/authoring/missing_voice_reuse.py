@@ -51,11 +51,7 @@ from vntts.authoring.failure_repair import (
     FailureRepairPolicy,
     inline_sentence_pause_prompt,
 )
-from vntts.authoring.publication import (
-    publication_errors,
-    rename_directory_no_replace,
-    staged_directory,
-)
+from vntts.authoring.publication import publication_errors
 from vntts.authoring.source_reference_bindings import (
     MISSING_VOICE_REUSE_APPROVED_BINDING_VERSION,
     MISSING_VOICE_REUSE_BINDING_FIELD,
@@ -76,6 +72,7 @@ from vntts.authoring.workbench import (
 )
 from vntts.authoring.workspace_inspection import generation_failure_category
 from vntts.authoring.workspace_state import load_stable_workspace_generation_state
+from vntts.directory_publication import rename_directory_no_replace, staged_directory
 from vntts.document_identity import sha256_file
 from vntts.json_types import decode_json, has_schema_version, is_json_object
 from vntts.path_safety import (

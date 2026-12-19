@@ -39,7 +39,7 @@ from vntts.anecdote_speech import (
     ANECDOTE_SPEECH_FIELD,
     ANECDOTE_SPEECH_VERSION,
 )
-from vntts.authoring.audio_events import audio_event_plan_for_record
+from vntts.audio.events import audio_event_plan_for_record
 from vntts.authoring.bulk_generation import (
     BulkGenerationError,
     review_generation_item,
@@ -80,8 +80,9 @@ from vntts.pregeneration.jobs.queue import (
     _voice_content_identity,
     load_generation_input_metadata,
 )
-from vntts.pregeneration.jobs.setup import PregenerationJobStore, inspect_story_index
+from vntts.pregeneration.jobs.setup import PregenerationJobStore
 from vntts.pregeneration.jobs.voices import VoicePlanStore, _candidate_identity
+from vntts.reading.content.story_index import inspect_story_index
 from vntts.reading.sequence.prepare import PreparedSequenceError
 from vntts.settings import AppSettings
 from vntts.source_audio_semantics import (

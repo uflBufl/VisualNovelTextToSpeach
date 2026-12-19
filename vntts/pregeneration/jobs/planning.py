@@ -12,22 +12,19 @@ from vntts.games.reverse1999.importer import (
     Reverse1999GameImporter,
 )
 from vntts.pregeneration.jobs.queue import PregenerationInputStore
-from vntts.pregeneration.jobs.setup import (
-    GameContent,
-    PregenerationJob,
-    PregenerationJobStore,
-)
+from vntts.pregeneration.jobs.setup import PregenerationJob, PregenerationJobStore
 from vntts.pregeneration.jobs.voice_confirmation import confirmed_covering_jobs
 from vntts.pregeneration.jobs.voices import (
     PregenerationVoiceCancelled,
     VoicePlan,
     VoicePlanStore,
     player_voice_catalog_is_current,
-    resolve_pregeneration_settings,
 )
+from vntts.reading.content.story_index import GameContent
 from vntts.settings import AppSettings
 from vntts.source_audio_progress import SourceAudioProgress
 from vntts.source_audio_semantics import source_audio_semantics_need_migration
+from vntts.speech.offline_settings import resolve_pregeneration_settings
 from vntts.support import record_background_operation
 from vntts.voices import find_default_voice_manifest
 

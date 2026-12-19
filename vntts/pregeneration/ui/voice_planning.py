@@ -12,9 +12,8 @@ from vntts.async_ui import LatestTaskRunner
 from vntts.pregeneration.jobs.pack import OfflinePreparationChanges
 from vntts.pregeneration.jobs.planning import PlannedVoices, VoicePlanner, review_scope
 from vntts.pregeneration.jobs.queue import PregenerationInput
-from vntts.pregeneration.jobs.setup import StoryContentChanged
 from vntts.pregeneration.jobs.sources import StoryTiming
-from vntts.pregeneration.jobs.voices import PregenerationVoiceError, VoicePlan
+from vntts.pregeneration.jobs.voices import VoicePlan
 from vntts.pregeneration.state import PreparationStage, PreparationState
 from vntts.pregeneration.ui.character_voices import CharacterVoiceController
 from vntts.pregeneration.ui.confirmation import VoiceConfirmationPanel
@@ -22,6 +21,8 @@ from vntts.pregeneration.ui.confirmation_preview import ConfirmationPreview
 from vntts.pregeneration.ui.narrator import NarratorController
 from vntts.pregeneration.ui.selection import story_count_label, story_title
 from vntts.pregeneration.ui.voice_review import VoiceReview
+from vntts.reading.content.story_index import StoryContentChanged
+from vntts.speech.voice_candidate import PregenerationVoiceError
 from vntts.ui_text import set_labeled_text
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import voice_source_label

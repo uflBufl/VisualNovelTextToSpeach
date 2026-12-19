@@ -17,12 +17,6 @@ from vntts.authoring.authority import (
     canonical_document_sha256,
     capture_authority_file,
 )
-from vntts.authoring.publication import (
-    AtomicPublicationError,
-    no_replace_destination,
-    rename_directory_no_replace,
-    staged_directory,
-)
 from vntts.authoring.reconciliation_schema import (
     RECONCILIATION_ACTIONS,
     TERMINAL_AUTHORITIES,
@@ -46,7 +40,13 @@ from vntts.authoring.terminal_conflict_review import (
     TerminalConflictReviewError,
     assert_terminal_conflict_review_source_authorities,
 )
+from vntts.directory_publication import (
+    AtomicPublicationError,
+    rename_directory_no_replace,
+    staged_directory,
+)
 from vntts.json_types import has_schema_version, is_json_object
+from vntts.path_safety import no_replace_destination
 
 TERMINAL_CONFLICT_SUCCESSOR_SCHEMA = (
     "vntts.authoring-terminal-conflict-successor-reconciliation"

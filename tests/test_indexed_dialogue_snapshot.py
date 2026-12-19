@@ -9,7 +9,7 @@ from tests.story_fixtures import write_story_index, write_verified_source_story
 from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.dialogue_search import IndexedDialogueStore
 from vntts.document_identity import sha256_file
-from vntts.pregeneration.jobs.setup import (
+from vntts.reading.content.story_index import (
     _cached_story_index_document,
     open_reading_catalog,
 )
@@ -25,11 +25,11 @@ class IndexedDialogueSnapshotTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.enterContext(
-            patch("vntts.pregeneration.jobs.setup.story_catalog_minimum_bytes", 0)
+            patch("vntts.reading.content.story_index.story_catalog_minimum_bytes", 0)
         )
         self.enterContext(
             patch(
-                "vntts.pregeneration.jobs.setup._story_catalog_path",
+                "vntts.reading.content.story_index._story_catalog_path",
                 side_effect=lambda checksum, evidence: (
                     self.root / "cache" / f"{checksum}-{evidence}.sqlite3"
                 ),

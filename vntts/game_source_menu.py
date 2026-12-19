@@ -6,7 +6,7 @@ from PySide6.QtCore import QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import QLineEdit, QMenu, QWidget, QWidgetAction
 
-from vntts.pregeneration.jobs.setup import GameContent
+from vntts.reading.content.story_index import GameContent
 
 
 class GameSourceMenu(QMenu):

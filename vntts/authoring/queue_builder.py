@@ -33,12 +33,12 @@ from vntts.anecdote_speech import (
     ANECDOTE_SPEECH_VERSION,
     anecdote_parts_for_line,
 )
-from vntts.audio.wav import pcm16_mono_layout
-from vntts.authoring.audio_events import (
+from vntts.audio.events import (
     AUDIO_EVENT_PLAN_FIELD,
     audio_event_plan_for_record,
     fish_audio_event_renderable,
 )
+from vntts.audio.wav import pcm16_mono_layout
 from vntts.authoring.delivery import (
     DELIVERY_ANNOTATION_VERSION,
     LEGACY_ENGLISH_POLICY,

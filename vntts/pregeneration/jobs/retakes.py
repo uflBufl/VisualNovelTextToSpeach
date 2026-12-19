@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 
 from vntts import generation_database
-from vntts.authoring.generation_lease import GenerationLease, process_is_alive
+from vntts.authoring.generation_lease import GenerationLease
 from vntts.authoring.generation_state import load_generation_state_from_snapshot
 from vntts.document_identity import canonical_document_sha256, sha256_file
 from vntts.path_safety import contained_regular_file, read_regular_bytes
@@ -35,6 +35,7 @@ from vntts.pregeneration.jobs.voices import (
     VoicePlanStore,
     voice_plan_schema_version,
 )
+from vntts.process_status import process_is_alive
 
 
 class StoryRetakeError(OfflineGenerationError):

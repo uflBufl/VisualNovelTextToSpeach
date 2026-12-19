@@ -24,7 +24,7 @@ from vntts_artifacts.voice_manifest import (
 
 from vntts.application_directories import get_local_data_directory
 from vntts.cleanup import cleanup_on_exit, temporary_directory
-from vntts.document_identity import file_sha256, is_lowercase_sha256
+from vntts.document_identity import file_sha256
 from vntts.json_types import has_schema_version, is_json_object
 from vntts.path_safety import open_regular_candidate, read_regular_text
 from vntts.speech.backends.coqui.models import DEFAULT_XTTS, XTTS_V2_SPEAKERS
@@ -145,11 +145,11 @@ class CharacterVoice:
         """Resolve an older or audio-only assignment only when it is actually read."""
         if self.reference_transcript is not None or self.pending_subtitles is None:
             return self.reference_transcript
-        from vntts.pregeneration.jobs.voices import (
-            VoiceCandidate,
-            _reference_duration_seconds,
-        )
         from vntts.reference_transcripts import resolve_candidate_transcript
+        from vntts.speech.voice_candidate import (
+            VoiceCandidate,
+            reference_duration_seconds,
+        )
 
         binding, transcriber = self.pending_subtitles
         source = self.references[0]
@@ -158,7 +158,7 @@ class CharacterVoice:
             self.character,
             self.speaker,
             binding.source_sha256s,
-            first_reference_duration_seconds=_reference_duration_seconds(source),
+            first_reference_duration_seconds=reference_duration_seconds(source),
         ).with_binding(binding)
         return resolve_candidate_transcript(
             candidate,
@@ -465,37 +465,6 @@ def voice_binding_source_id(binding: VoiceBinding | None) -> str | None:
 
 def is_voice_library_reference_character(character: str) -> bool:
     return re.fullmatch(r"voicelibrary[0-9a-f]{16}", character.casefold()) is not None
-
-
-def voice_binding_matches_references(
-    binding: VoiceBinding, checksums: tuple[str, ...]
-) -> bool:
-    """Match owned WAVs or the verified original audio they were converted from."""
-    return checksums in (
-        binding.source_sha256s,
-        voice_binding_original_references(binding),
-    )
-
-
-def voice_binding_original_references(binding: VoiceBinding) -> tuple[str, ...] | None:
-    evidence = binding.provenance.get("evidence")
-    original = (
-        evidence.get("source_reference_sha256s") if isinstance(evidence, dict) else None
-    )
-    if (
-        bool(binding.source_sha256s)
-        and isinstance(original, list)
-        and len(original) == len(binding.source_sha256s)
-        and all(is_lowercase_sha256(checksum) for checksum in original)
-    ):
-        return tuple(original)
-    return None
-
-
-def voice_binding_original_source_id(binding: VoiceBinding) -> str | None:
-    evidence = binding.provenance.get("evidence")
-    source_id = evidence.get("source_id") if isinstance(evidence, dict) else None
-    return source_id if isinstance(source_id, str) else None
 
 
 def voice_source_discoveries(

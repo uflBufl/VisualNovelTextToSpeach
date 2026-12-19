@@ -12,9 +12,10 @@ from vntts_artifacts import write_story_index_document
 from tests.pocket_model_fixtures import pocket_model_readiness
 from tests.voice_manifest_fixtures import write_manifest
 from vntts.pregeneration.jobs.queue import PregenerationInputStore
-from vntts.pregeneration.jobs.setup import PregenerationJobStore, inspect_story_index
+from vntts.pregeneration.jobs.setup import PregenerationJobStore
 from vntts.pregeneration.jobs.voice_confirmation import confirmed_covering_jobs
 from vntts.pregeneration.jobs.voices import VoicePlanStore
+from vntts.reading.content.story_index import inspect_story_index
 from vntts.settings import AppSettings
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import CharacterVoiceRegistry, remember_voice_binding

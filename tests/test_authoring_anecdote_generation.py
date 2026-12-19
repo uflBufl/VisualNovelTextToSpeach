@@ -20,7 +20,7 @@ from vntts.anecdote_speech import (
     ANECDOTE_SPEECH_FIELD,
     ANECDOTE_SPEECH_VERSION,
 )
-from vntts.authoring.audio_events import FISH_AUDIO_EVENTS_TRANSFORM
+from vntts.audio.events import FISH_AUDIO_EVENTS_TRANSFORM
 from vntts.authoring.bulk_generation import (
     audio_event_spoken_projection,
     fish_generation_text,

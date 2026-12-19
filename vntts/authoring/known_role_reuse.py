@@ -34,12 +34,7 @@ from vntts.authoring.missing_voice_live_fallback import (
     _load_authority,
     _validated_targets,
 )
-from vntts.authoring.publication import (
-    no_replace_destination,
-    publication_errors,
-    rename_directory_no_replace,
-    staged_directory,
-)
+from vntts.authoring.publication import publication_errors
 from vntts.authoring.source_reference_bindings import (
     KNOWN_ROLE_REUSE_AUTHORITY,
     KNOWN_ROLE_REUSE_BINDING_FIELD,
@@ -60,9 +55,10 @@ from vntts.authoring.workbench import (
 )
 from vntts.authoring.workspace_config import selected_voice_manifest_path
 from vntts.authoring.workspace_foundation import load_json_object
+from vntts.directory_publication import rename_directory_no_replace, staged_directory
 from vntts.document_identity import file_sha256
 from vntts.json_types import has_schema_version
-from vntts.path_safety import copy_regular_file
+from vntts.path_safety import copy_regular_file, no_replace_destination
 from vntts.voices import load_voice_manifest, synthesis_character_for_line
 
 KNOWN_ROLE_REUSE_DECISION_SCHEMA = "vntts.authoring-known-role-reuse-decision"

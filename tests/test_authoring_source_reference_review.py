@@ -32,8 +32,8 @@ from tests.source_reference_fixtures import (
     write_source_reference_review_inputs,
     write_test_png,
 )
+from vntts.advisory_lock import exclusive_advisory_lock
 from vntts.authoring import source_reference_quality_records
-from vntts.authoring.advisory_lock import exclusive_advisory_lock
 from vntts.authoring.bulk_generation import load_generation_state, run_bulk_generation
 from vntts.authoring.cli import main as authoring_main
 from vntts.authoring.listening import (

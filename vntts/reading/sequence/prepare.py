@@ -21,9 +21,9 @@ from vntts_artifacts.live_sequence import (
 )
 from vntts_artifacts.story_index import StoryIndexDocument, StoryIndexError
 
-from vntts.authoring.publication import staged_directory
 from vntts.cleanup import cleanup_on_exit
 from vntts.content_revision import SourceSignature, reusable_file_signature
+from vntts.directory_publication import staged_directory
 from vntts.document_identity import sha256_file
 from vntts.path_safety import read_regular_bytes
 from vntts.reading.sequence.chapters import ChapterCache, ChapterSelection

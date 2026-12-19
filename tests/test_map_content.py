@@ -9,10 +9,8 @@ from vntts_artifacts import write_story_index_document
 
 from vntts.games.reverse1999 import catalog as reverse_catalog
 from vntts.games.reverse1999.map_content import include_map_content
-from vntts.pregeneration.jobs.setup import (
-    PregenerationJobStore,
-    inspect_story_index,
-)
+from vntts.pregeneration.jobs.setup import PregenerationJobStore
+from vntts.reading.content.story_index import inspect_story_index
 
 MAP_DIALOGUE = "json_chapter_map_element_dialog"
 DIALOGUE_STEP = "json_dialog_step"

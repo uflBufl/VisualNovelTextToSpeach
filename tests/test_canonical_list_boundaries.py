@@ -8,7 +8,7 @@ from vntts.authoring.generation_state import (
     _validate_reviewed_waveform_route,
 )
 from vntts.document_identity import canonical_document_sha256
-from vntts.generated_audio import _validate_reviewed_rejection_fallback_evidence
+from vntts.prepared_audio.live_fallback import validate_reviewed_rejection_evidence
 
 
 def _reviewed_rejection_evidence(
@@ -99,7 +99,7 @@ class CanonicalListBoundaryTests(unittest.TestCase):
     def test_generated_audio_rejects_non_text_references(self) -> None:
         with self.assertRaisesRegex(ValueError, "evidence is malformed"):
             evidence = _reviewed_rejection_evidence([{}])
-            _validate_reviewed_rejection_fallback_evidence(
+            validate_reviewed_rejection_evidence(
                 evidence,
                 "queue",
                 "Source",
@@ -108,7 +108,7 @@ class CanonicalListBoundaryTests(unittest.TestCase):
             )
         evidence = _reviewed_rejection_evidence(["f" * 64], rebase_references=[{}])
         with self.assertRaisesRegex(ValueError, "config route changed"):
-            _validate_reviewed_rejection_fallback_evidence(
+            validate_reviewed_rejection_evidence(
                 evidence,
                 "queue",
                 "Source",

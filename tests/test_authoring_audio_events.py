@@ -2,8 +2,8 @@ import hashlib
 import unittest
 from unittest.mock import patch
 
-import vntts.authoring.audio_events as audio_events_module
-from vntts.authoring.audio_events import (
+import vntts.audio.events as audio_events_module
+from vntts.audio.events import (
     AUDIO_EVENT_PLAN_FIELD,
     STORY_AUDIO_CUES_FIELD,
     audio_event_plan_document,

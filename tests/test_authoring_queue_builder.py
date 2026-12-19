@@ -35,8 +35,8 @@ from tests.authoring_fixtures import (
 )
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
 from tests.symlink_support import symlink_or_skip
+from vntts.audio.events import AUDIO_EVENT_PLAN_FIELD, STORY_AUDIO_CUES_FIELD
 from vntts.audio.wav import pcm16_mono_layout
-from vntts.authoring.audio_events import AUDIO_EVENT_PLAN_FIELD, STORY_AUDIO_CUES_FIELD
 from vntts.authoring.cli import main as authoring_main
 from vntts.authoring.queue_builder import (
     GenerationQueueBuildError,

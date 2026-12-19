@@ -10,7 +10,8 @@ from vntts import data_folder
 from vntts.application_directories import get_local_data_directory
 from vntts.game_pack import import_game_pack
 from vntts.pregeneration.jobs.pack import OfflinePackPublisher
-from vntts.pregeneration.jobs.setup import PregenerationJobStore, inspect_story_index
+from vntts.pregeneration.jobs.setup import PregenerationJobStore
+from vntts.reading.content.story_index import inspect_story_index
 from vntts.selected_story_snapshot import create_selected_story_snapshot
 from vntts.settings import AppSettings, load_app_settings
 

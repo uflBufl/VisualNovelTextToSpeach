@@ -29,7 +29,7 @@ from vntts.audio.store import (
     stage_shared_audio,
 )
 from vntts.authoring.bulk_generation import run_bulk_generation
-from vntts.authoring.publication import staged_directory
+from vntts.directory_publication import staged_directory
 from vntts.path_safety import open_regular_binary
 from vntts.speech.synthesis import SynthesisCompletion
 

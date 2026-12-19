@@ -1,4 +1,4 @@
-"""Pinned, authoring-only Whisper model installation and integrity checks."""
+"""Pinned offline Whisper model installation and integrity checks."""
 
 from __future__ import annotations
 
@@ -7,15 +7,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeAlias
 
-from vntts.authoring.authority import canonical_document_sha256
-from vntts.authoring.managed_model_installation import (
+from vntts.document_identity import canonical_document_sha256
+from vntts.settings import get_local_data_directory
+from vntts.speech.managed_model_installation import (
     ManagedModelFiles,
     ManagedModelStatus,
     install_managed_model,
     managed_model_status,
     model_installation,
 )
-from vntts.settings import get_local_data_directory
 
 MANAGED_ASR_SCHEMA = "vntts.managed-authoring-asr-model"
 MANAGED_ASR_VERSION = 1
@@ -25,12 +25,12 @@ JsonDocument: TypeAlias = dict[str, object]
 
 
 class ManagedAsrModelError(RuntimeError):
-    """The pinned authoring ASR model is missing, corrupt, or unavailable."""
+    """The pinned ASR model is missing, corrupt, or unavailable."""
 
 
 @dataclass(frozen=True)
 class ManagedAsrModel:
-    """One immutable authoring model descriptor."""
+    """One immutable speech model descriptor."""
 
     model_id: str
     repository: str

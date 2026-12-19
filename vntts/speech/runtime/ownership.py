@@ -11,13 +11,10 @@ from uuid import uuid4
 
 from durable_file import atomic_write_json
 
-from vntts.authoring.advisory_lock import AdvisoryLockBusyError, exclusive_advisory_lock
-from vntts.authoring.generation_lease import (
-    inspect_process_status,
-    is_native_process_id,
-)
+from vntts.advisory_lock import AdvisoryLockBusyError, exclusive_advisory_lock
 from vntts.json_types import decode_json
 from vntts.path_safety import open_regular_binary
+from vntts.process_status import inspect_process_status, is_native_process_id
 from vntts.speech.errors import TTSConfigurationError
 from vntts.speech.runtime.layout import (
     generation_environment,

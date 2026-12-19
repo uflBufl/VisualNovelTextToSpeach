@@ -25,7 +25,7 @@ from tests.pregeneration.jobs.test_queue import (
 from tests.symlink_support import symlink_or_skip
 from vntts.authoring.generation_failures import generation_failure_report
 from vntts.authoring.generation_fallback import authorize_live_fallback
-from vntts.authoring.generation_lease import GenerationLease, process_is_alive
+from vntts.authoring.generation_lease import GenerationLease
 from vntts.authoring.generation_manifest import approved_manifest_entries
 from vntts.authoring.generation_review import (
     generation_review_authority,
@@ -46,8 +46,10 @@ from vntts.pregeneration.jobs.generation import (
 )
 from vntts.pregeneration.jobs.pack import OfflinePackPublisher
 from vntts.pregeneration.jobs.queue import PregenerationInputStore
-from vntts.pregeneration.jobs.setup import PregenerationJobStore, inspect_story_index
+from vntts.pregeneration.jobs.setup import PregenerationJobStore
 from vntts.pregeneration.jobs.voices import VoicePlanStore
+from vntts.process_status import process_is_alive
+from vntts.reading.content.story_index import inspect_story_index
 from vntts.settings import AppSettings
 from vntts.speech.backends.moss.cpp_installation import moss_cpp_requested
 from vntts.speech.synthesis import SynthesisCompletion

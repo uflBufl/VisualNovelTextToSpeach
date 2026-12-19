@@ -71,7 +71,6 @@ from vntts.capture.window import (
     WindowInfo,
     WindowNotFoundError,
 )
-from vntts.game_narrator_ui import GameNarratorDialog
 from vntts.game_pack import (
     GamePackError,
     apply_game_pack,
@@ -694,6 +693,8 @@ class ConfigurationPage(QWizardPage):
         self._choose_prepared_narrator()
 
     def _choose_prepared_narrator(self) -> None:
+        from vntts.game_narrator_ui import GameNarratorDialog
+
         dialog = GameNarratorDialog(
             self._base_settings(),
             self,

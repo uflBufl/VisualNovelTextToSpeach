@@ -16,9 +16,9 @@ from vntts import (
     voice_packs,
 )
 from vntts.authoring import bulk_generation, publication
-from vntts.authoring import managed_model_installation as managed
 from vntts.authoring.generation_lease import GenerationLease
 from vntts.speech import cache as speech_cache
+from vntts.speech import managed_model_installation as managed
 from vntts.voices import CharacterVoiceRegistry
 
 

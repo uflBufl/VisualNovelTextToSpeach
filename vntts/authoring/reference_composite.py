@@ -33,12 +33,7 @@ from vntts.authoring.generation_state import (
     load_generation_state_object_snapshot,
     load_stable_generation_queue,
 )
-from vntts.authoring.publication import (
-    no_replace_destination,
-    publication_errors,
-    rename_directory_no_replace,
-    staged_directory,
-)
+from vntts.authoring.publication import publication_errors
 from vntts.authoring.source_reference_quality_records import (
     QUALITY_REVIEW_SCHEMA,
     QUALITY_REVIEW_VERSION,
@@ -52,10 +47,11 @@ from vntts.authoring.workspace_foundation import (
     contained_regular_file,
 )
 from vntts.cli import cli_error, cli_success
+from vntts.directory_publication import rename_directory_no_replace, staged_directory
 from vntts.document_identity import file_sha256, is_lowercase_sha256, sha256_file
 from vntts.json_types import decode_json, has_schema_version
 from vntts.numeric_values import optional_finite_number
-from vntts.path_safety import read_regular_bytes
+from vntts.path_safety import no_replace_destination, read_regular_bytes
 from vntts.reference_quality import ReferenceQualityReport, analyze_reference_bytes
 from vntts.voices import load_voice_manifest
 

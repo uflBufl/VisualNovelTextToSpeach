@@ -18,12 +18,7 @@ from vntts_artifacts.voice_manifest import (
 )
 
 from vntts.authoring.authority import canonical_document_sha256
-from vntts.authoring.publication import (
-    no_replace_destination,
-    publication_errors,
-    rename_directory_no_replace,
-    staged_directory,
-)
+from vntts.authoring.publication import publication_errors
 from vntts.authoring.reference_composite import (
     COMPOSITE_EVALUATION_SCHEMA,
     COMPOSITE_EVALUATION_VERSION,
@@ -48,10 +43,12 @@ from vntts.authoring.workspace_foundation import (
     load_json_object,
     load_json_object_snapshot,
 )
+from vntts.directory_publication import rename_directory_no_replace, staged_directory
 from vntts.document_identity import is_lowercase_sha256, sha256_file
 from vntts.json_types import decode_json, has_schema_version
 from vntts.path_safety import (
     copy_regular_file,
+    no_replace_destination,
     read_regular_bytes,
     read_regular_text,
 )

@@ -36,8 +36,8 @@ from tests.bulk_generation_fixtures import (
 from tests.generation_state_fixtures import replace_generation_state
 from tests.symlink_support import symlink_or_skip
 from vntts import generation_database, path_safety
+from vntts.advisory_lock import exclusive_advisory_lock
 from vntts.audio.cache import PersistentAudioCache
-from vntts.authoring.advisory_lock import exclusive_advisory_lock
 from vntts.authoring.bulk_generation import (
     STATE_SCHEMA,
     BulkGenerationError,
@@ -70,6 +70,7 @@ from vntts.authoring.silence_evidence import (
     load_silence_failure_evidence,
 )
 from vntts.generated_audio import GeneratedAudioLibrary
+from vntts.process_status import process_started_at
 from vntts.speech.synthesis import (
     SynthesisCachePolicy,
     SynthesisChunk,
@@ -3622,7 +3623,7 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             replacement = {
                 **stale,
                 "pid": os.getpid(),
-                "process_started_at": bulk_module.process_started_at(os.getpid()),
+                "process_started_at": process_started_at(os.getpid()),
                 "lease_id": "live-replacement",
             }
             atomic_write_json(lease_path, stale)
@@ -3736,7 +3737,7 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
 
             with (
                 patch(
-                    "vntts.authoring.generation_lease.process_started_at",
+                    "vntts.process_status.process_started_at",
                     return_value=None,
                 ),
                 self.assertRaisesRegex(BulkGenerationError, "Another generation"),
@@ -4125,9 +4126,7 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                     "queue_sha256": sha256_file(queue),
                     "pid": os.getpid(),
                     "hostname": socket.gethostname(),
-                    "process_started_at": generation_lease_module.process_started_at(
-                        os.getpid()
-                    ),
+                    "process_started_at": process_started_at(os.getpid()),
                     "lease_id": "live",
                 },
             )

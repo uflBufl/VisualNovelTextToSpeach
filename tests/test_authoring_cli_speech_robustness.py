@@ -10,12 +10,12 @@ from unittest.mock import patch
 
 from tests.symlink_support import symlink_or_skip
 from tests.test_authoring_robustness_asr_publication import _report
-from vntts.authoring.asr_model import ManagedAsrModelError
 from vntts.authoring.cli import create_parser
 from vntts.authoring.cli_speech_robustness import (
     SpeechRobustnessCommandError,
     handle,
 )
+from vntts.speech.asr_model import ManagedAsrModelError
 
 
 class SpeechRobustnessCliFamilyTest(unittest.TestCase):

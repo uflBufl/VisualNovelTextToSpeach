@@ -56,7 +56,6 @@ from vntts.authoring.failure_repair import FailureRepairPolicy
 from vntts.authoring.generation_failures import generation_failure_repair_plan
 from vntts.authoring.legacy_import import import_legacy_job
 from vntts.authoring.missing_voice_policy import NARRATOR_ROLES, MissingVoicePolicy
-from vntts.authoring.publication import AtomicPublicationError
 from vntts.authoring.queue_extension import publish_additive_generation_queue
 from vntts.authoring.reconciliation_merge import merge_reconciled_terminal_outcomes
 from vntts.authoring.reference_selection import select_voice_reference
@@ -78,6 +77,8 @@ from vntts.authoring.workbench import (
     review_selected_item,
     review_workspace_item,
 )
+from vntts.directory_publication import AtomicPublicationError
+from vntts.process_status import process_is_alive
 
 
 def downgrade_workspace_run_config_to_legacy(directory):
@@ -2861,7 +2862,7 @@ class AuthoringWorkbenchTest(unittest.TestCase):
                     with bulk_generation_module._GenerationLease(
                         source.directory / "generated-audio",
                         sha256_file(source.directory / "queue.jsonl"),
-                        process_checker=bulk_generation_module.process_is_alive,
+                        process_checker=process_is_alive,
                     ):
                         pass
                 return original_rename(staging, destination)
@@ -4258,7 +4259,7 @@ class AuthoringWorkbenchTest(unittest.TestCase):
             )
             lease_path.write_bytes(json.dumps(lease, indent=2).encode() + b"\n")
             before = tree_hashes(created.directory)
-            with patch("vntts.authoring.generation_lease.native_os", "posix"):
+            with patch("vntts.process_status.native_os", "posix"):
                 summary = inspect_workspace(
                     created.directory,
                     process_checker=checker,

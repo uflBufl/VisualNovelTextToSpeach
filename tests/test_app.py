@@ -119,8 +119,7 @@ from vntts.pregeneration.jobs.pack import (  # noqa: E402
     OfflinePackPublisher,
     OfflinePackResult,
 )
-from vntts.pregeneration.jobs.setup import ContentDiscovery, GameContent  # noqa: E402
-from vntts.pregeneration.jobs.voices import resolve_pregeneration_settings  # noqa: E402
+from vntts.pregeneration.jobs.setup import ContentDiscovery  # noqa: E402
 from vntts.pregeneration.playback.audition import VoiceAuditionCancelled  # noqa: E402
 from vntts.pregeneration.state import PreparationStage  # noqa: E402
 from vntts.pregeneration.ui.audition import VoiceAuditionPanel  # noqa: E402
@@ -128,6 +127,7 @@ from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog  # noqa:
 from vntts.pregeneration.ui.failures import PreparationFailuresPanel  # noqa: E402
 from vntts.profiles import GameProfileStore  # noqa: E402
 from vntts.reading.areas import ReadingAreas  # noqa: E402
+from vntts.reading.content.story_index import GameContent  # noqa: E402
 from vntts.reading.live import LiveDialogReader, ScreenObservation  # noqa: E402
 from vntts.reading.sequence.status import (
     LiveSequenceStatus,  # noqa: E402
@@ -153,6 +153,7 @@ from vntts.speech.backends.moss.cpp_installation import (
     MossCppInstallRequired,  # noqa: E402
 )
 from vntts.speech.errors import SpeechRuntimeError  # noqa: E402
+from vntts.speech.offline_settings import resolve_pregeneration_settings  # noqa: E402
 from vntts.storage_ui import StorageDialog  # noqa: E402
 from vntts.versioned_json import (  # noqa: E402
     StaleDocumentError,
@@ -367,9 +368,9 @@ class TrayApplicationTest(unittest.TestCase):
             patch.object(tray, "show_error") as show_error,
             patch.object(tray.reading_startup.runner, "start") as start,
         ):
-            tray._load_initial_library()
+            tray._check_startup_audio()
         self.assertIn("cargo build", show_error.call_args.args[0])
-        library.assert_called_once_with(show=False)
+        library.assert_not_called()
         start.assert_not_called()
 
     def test_full_dialogue_reaches_reading_while_tray_label_stays_bounded(self):
@@ -2136,9 +2137,11 @@ class TrayApplicationTest(unittest.TestCase):
         dialog.pack_result.return_value = pack_result
 
         with (
-            patch("vntts.app.Reverse1999GameImporter") as create_importer,
             patch(
-                "vntts.app.OfflineAudioPreparationDialog",
+                "vntts.games.reverse1999.importer.Reverse1999GameImporter"
+            ) as create_importer,
+            patch(
+                "vntts.pregeneration.ui.dialog.OfflineAudioPreparationDialog",
                 return_value=dialog,
             ) as create_dialog,
             patch.object(tray_application.dashboard, "embed_preparation"),
@@ -2181,7 +2184,10 @@ class TrayApplicationTest(unittest.TestCase):
         session = Mock()
         with (
             patch.object(tray.voice_auditions, "session", return_value=session),
-            patch("vntts.app.OfflineAudioPreparationDialog", return_value=dialog),
+            patch(
+                "vntts.pregeneration.ui.dialog.OfflineAudioPreparationDialog",
+                return_value=dialog,
+            ),
             patch.object(tray.dashboard, "embed_preparation"),
         ):
             tray.open_pregeneration()
@@ -2398,7 +2404,7 @@ class TrayApplicationTest(unittest.TestCase):
         dialog.settings = AppSettings(offline_speech_backend="moss-tts")
         tray_application.pregeneration_dialog = dialog
         with (
-            patch("vntts.app.GameNarratorDialog") as factory,
+            patch("vntts.game_narrator_ui.GameNarratorDialog") as factory,
             patch.object(tray_application.dashboard, "embed_narrator"),
             patch.object(tray_application.dashboard, "remove_narrator"),
         ):
@@ -2436,7 +2442,7 @@ class TrayApplicationTest(unittest.TestCase):
         preparation.selected_story_ids.return_value = ("selected",)
         tray_application.pregeneration_dialog = preparation
         with (
-            patch("vntts.app.GameNarratorDialog") as factory,
+            patch("vntts.game_narrator_ui.GameNarratorDialog") as factory,
             patch.object(tray_application.dashboard, "embed_narrator"),
             patch.object(tray_application.dashboard, "remove_narrator"),
         ):
@@ -2479,7 +2485,7 @@ class TrayApplicationTest(unittest.TestCase):
             result_settings=settings.updated(tts_speaker_wav=None, tts_speaker="marius")
         )
         with (
-            patch("vntts.app.GameNarratorDialog", return_value=dialog),
+            patch("vntts.game_narrator_ui.GameNarratorDialog", return_value=dialog),
             patch.object(tray.dashboard, "embed_narrator"),
             patch.object(tray.dashboard, "remove_narrator"),
             patch.object(tray, "_reload_game_narrator"),
@@ -2505,7 +2511,7 @@ class TrayApplicationTest(unittest.TestCase):
             preview_service=Mock(),
             defer_voice_context=True,
         )
-        with patch("vntts.app.GameNarratorDialog", return_value=first):
+        with patch("vntts.game_narrator_ui.GameNarratorDialog", return_value=first):
             tray.open_voice_previews()
         first.reject()
         self.assertIsNone(tray.narrator_dialog)
@@ -2538,7 +2544,7 @@ class TrayApplicationTest(unittest.TestCase):
         pool = ManualThreadPool()
         dialog.voice_panel.decision_runner.thread_pool = pool
         with (
-            patch("vntts.app.GameNarratorDialog", return_value=dialog),
+            patch("vntts.game_narrator_ui.GameNarratorDialog", return_value=dialog),
             patch.object(self.application, "quit") as quit_application,
             patch.object(tray, "_reload_game_narrator") as reload_narrator,
         ):
@@ -3431,7 +3437,7 @@ class TrayApplicationTest(unittest.TestCase):
             )
             picker = Mock(result_settings=tray.settings.updated(tts_speaker="marius"))
             with (
-                patch("vntts.app.GameNarratorDialog", return_value=picker),
+                patch("vntts.game_narrator_ui.GameNarratorDialog", return_value=picker),
                 patch.object(tray.dashboard, "embed_narrator"),
                 patch.object(tray.dashboard, "remove_narrator"),
                 patch.object(
@@ -3588,7 +3594,8 @@ class TrayApplicationTest(unittest.TestCase):
                         saved_settings = []
                         with (
                             patch(
-                                "vntts.app.GameNarratorDialog", return_value=narrator
+                                "vntts.game_narrator_ui.GameNarratorDialog",
+                                return_value=narrator,
                             ),
                             patch.object(tray.dashboard, "embed_narrator"),
                             patch.object(tray.dashboard, "remove_narrator"),
@@ -4508,7 +4515,9 @@ class TrayApplicationTest(unittest.TestCase):
         dialog = Mock()
 
         with (
-            patch("vntts.app.GameNarratorDialog", return_value=dialog) as factory,
+            patch(
+                "vntts.game_narrator_ui.GameNarratorDialog", return_value=dialog
+            ) as factory,
             patch.object(tray_application.dashboard, "embed_narrator"),
         ):
             tray_application.speaker_mapping.open()
@@ -5619,7 +5628,9 @@ class TrayApplicationTest(unittest.TestCase):
 
         dialog.reject.side_effect = reject
         dialog.close.side_effect = reject
-        self.enterContext(patch("vntts.app.GameNarratorDialog", return_value=dialog))
+        self.enterContext(
+            patch("vntts.game_narrator_ui.GameNarratorDialog", return_value=dialog)
+        )
         self.enterContext(patch.object(tray.dashboard, "embed_narrator"))
         self.enterContext(patch.object(tray.dashboard, "remove_narrator"))
         # Close the mock editor while the dashboard still accepts it.
@@ -5997,7 +6008,7 @@ class TrayApplicationTest(unittest.TestCase):
         dialog = Mock(result_settings=tray_application.settings)
         dialog.voice_library.binding.return_value = Mock()
         with (
-            patch("vntts.app.GameNarratorDialog", return_value=dialog),
+            patch("vntts.game_narrator_ui.GameNarratorDialog", return_value=dialog),
             patch.object(tray_application.dashboard, "embed_narrator"),
             patch.object(tray_application.dashboard, "remove_narrator"),
             patch.object(tray_application, "_save_settings_candidate"),
@@ -6255,7 +6266,7 @@ class TrayApplicationTest(unittest.TestCase):
         dialog = Mock()
 
         with (
-            patch("vntts.app.GameNarratorDialog", return_value=dialog),
+            patch("vntts.game_narrator_ui.GameNarratorDialog", return_value=dialog),
             patch.object(tray_application.dashboard, "embed_narrator"),
             patch.object(tray_application.dashboard, "remove_narrator"),
         ):
@@ -6283,7 +6294,9 @@ class TrayApplicationTest(unittest.TestCase):
                 tray.speaker_mapping.offer("Selone")
                 tray.speaker_mapping.offer("Hotelier")
                 with (
-                    patch("vntts.app.GameNarratorDialog", return_value=dialog),
+                    patch(
+                        "vntts.game_narrator_ui.GameNarratorDialog", return_value=dialog
+                    ),
                     patch.object(tray.dashboard, "embed_narrator"),
                     patch.object(tray.dashboard, "remove_narrator"),
                     patch.object(tray, "_save_settings_candidate"),
@@ -6357,7 +6370,7 @@ class TrayApplicationTest(unittest.TestCase):
         dialog.voice_library.binding.return_value = Mock()
 
         with (
-            patch("vntts.app.GameNarratorDialog", return_value=dialog),
+            patch("vntts.game_narrator_ui.GameNarratorDialog", return_value=dialog),
             patch.object(tray_application.dashboard, "embed_narrator"),
             patch.object(tray_application.dashboard, "remove_narrator"),
             patch.object(tray_application, "_save_settings_candidate"),
@@ -9461,7 +9474,9 @@ class TrayApplicationTest(unittest.TestCase):
         dialog = Mock()
 
         with (
-            patch("vntts.app.GameNarratorDialog", return_value=dialog) as factory,
+            patch(
+                "vntts.game_narrator_ui.GameNarratorDialog", return_value=dialog
+            ) as factory,
             patch.object(tray_application.dashboard, "embed_narrator"),
             patch.object(tray_application.dashboard, "remove_narrator"),
         ):
@@ -9506,7 +9521,7 @@ class TrayApplicationTest(unittest.TestCase):
         dialog = Mock()
 
         with (
-            patch("vntts.app.GameNarratorDialog", return_value=dialog),
+            patch("vntts.game_narrator_ui.GameNarratorDialog", return_value=dialog),
             patch.object(tray_application.dashboard, "embed_narrator"),
             patch.object(tray_application.dashboard, "remove_narrator"),
         ):
@@ -15411,7 +15426,7 @@ class TrayApplicationTest(unittest.TestCase):
         opened.assert_not_called()
         self.assertFalse(tray_application.history_action.isEnabled())
 
-    def test_start_opens_reading_after_lazy_library_loading_without_playback(self):
+    def test_start_opens_reading_and_waits_for_stories_before_loading_the_library(self):
         controller = Mock(is_live_running=False)
         tray = TrayApplication(
             self.application,
@@ -15427,8 +15442,8 @@ class TrayApplicationTest(unittest.TestCase):
             patch.object(tray, "open_pregeneration") as open_library,
         ):
             tray.start()
-            tray._load_initial_library()
-            open_library.assert_called_once_with(show=False)
+            tray._check_startup_audio()
+            open_library.assert_not_called()
             self.assertTrue(tray.dashboard.first_reading_button.isVisible())
             self.assertFalse(tray.dashboard.game_window.isVisible())
             self.assertEqual(
@@ -15438,6 +15453,7 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertTrue(tray.dashboard.status.isHidden())
             tray.dashboard.show_voices()
             tray.dashboard.show_stories()
+            open_library.assert_called_once_with(show=False)
             save.assert_not_called()
         self.assertIsNone(tray.reading_setup.wizard)
         controller.start.assert_not_called()
@@ -15847,7 +15863,7 @@ class TrayApplicationTest(unittest.TestCase):
             )
             tray.shutdown()
 
-    def test_incomplete_setup_opens_stories_without_loading_model(self):
+    def test_incomplete_setup_does_not_load_model_at_startup(self):
         controller = Mock()
         tray_application = TrayApplication(
             self.application,
@@ -15867,7 +15883,7 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertEqual(single_shot.call_args.args[0], 0)
         self.assertIs(single_shot.call_args.args[1], tray_application)
         self.assertEqual(
-            single_shot.call_args.args[2], tray_application._load_initial_library
+            single_shot.call_args.args[2], tray_application._check_startup_audio
         )
         tray_application.shutdown()
 

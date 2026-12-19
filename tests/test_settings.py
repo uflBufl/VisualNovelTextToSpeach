@@ -118,7 +118,6 @@ class SettingsTest(unittest.TestCase):
     @patch("sys.platform", "win32")
     @patch("platform.machine", lambda: "AMD64")
     def test_windows_fish_migrates_both_preferences_and_roundtrips_q8(self):
-        from vntts.pregeneration.jobs.voices import resolve_pregeneration_settings
         from vntts.speech.backends.fish.model import (
             MODEL_4BIT_REPO,
             MODEL_GGUF,
@@ -126,6 +125,7 @@ class SettingsTest(unittest.TestCase):
             MODEL_GGUF_Q8_IDENTITY,
             MODEL_IDENTITY,
         )
+        from vntts.speech.offline_settings import resolve_pregeneration_settings
 
         old = AppSettings.from_mapping(
             {

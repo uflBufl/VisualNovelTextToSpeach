@@ -27,8 +27,9 @@ from vntts.pregeneration.jobs.queue import (
     PregenerationInputStore,
     PregenerationQueueError,
 )
-from vntts.pregeneration.jobs.setup import PregenerationJobStore, inspect_story_index
-from vntts.pregeneration.jobs.voices import PregenerationVoiceError, VoicePlanStore
+from vntts.pregeneration.jobs.setup import PregenerationJobStore
+from vntts.pregeneration.jobs.voices import VoicePlanStore
+from vntts.reading.content.story_index import inspect_story_index
 from vntts.selected_story_snapshot import (
     _source_receipts,
     create_selected_story_snapshot,
@@ -38,6 +39,7 @@ from vntts.source_audio_semantics import (
     BOUNDED_SEMANTIC_EVIDENCE_METHOD,
     load_source_audio_semantic_evidence,
 )
+from vntts.speech.voice_candidate import PregenerationVoiceError
 
 
 class SelectedSnapshotPackTest(unittest.TestCase):

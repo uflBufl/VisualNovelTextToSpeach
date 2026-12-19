@@ -67,14 +67,11 @@ from vntts.pregeneration.jobs.recovery import OfflineRecoveryResult  # noqa: E40
 from vntts.pregeneration.jobs.setup import (  # noqa: E402
     ContentDiscovery,
     PregenerationJobStore,
-    PregenerationSetupError,
     discover_game_content,
-    inspect_story_index,
 )
 from vntts.pregeneration.jobs.voices import (  # noqa: E402
     PregenerationVoiceCancelled,
     VoicePlan,
-    resolve_pregeneration_settings,
 )
 from vntts.pregeneration.playback.audition import (
     VoiceAuditionPreviewService,  # noqa: E402
@@ -85,8 +82,11 @@ from vntts.pregeneration.playback.coordinator import (
 from vntts.pregeneration.state import PreparationStage  # noqa: E402
 from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog  # noqa: E402
 from vntts.pregeneration.ui.results import StoryGenerationSummary  # noqa: E402
+from vntts.prepared_audio import PregenerationSetupError  # noqa: E402
+from vntts.reading.content.story_index import inspect_story_index  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
 from vntts.source_audio_progress import SourceAudioProgress  # noqa: E402
+from vntts.speech.offline_settings import resolve_pregeneration_settings  # noqa: E402
 from vntts.ui_text import plain_label_text  # noqa: E402
 from vntts.versioned_json import write_versioned_json  # noqa: E402
 from vntts.voice_library import VoiceLibrary  # noqa: E402
@@ -198,19 +198,14 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         )
         self._voice_library_patch.start()
         self._importer_patch.start()
-        self._data_directory_patches = [
+        self.enterContext(
             patch(
-                f"vntts.{module}.get_local_data_directory",
+                "vntts.application_directories.default_data_directory",
                 return_value=Path(self._voice_library_directory.name) / "app-data",
             )
-            for module in ("pregeneration.jobs.setup", "pregeneration.ui.dialog")
-        ]
-        for data_directory_patch in self._data_directory_patches:
-            data_directory_patch.start()
+        )
 
     def tearDown(self):
-        for data_directory_patch in reversed(self._data_directory_patches):
-            data_directory_patch.stop()
         self._importer_patch.stop()
         self._voice_library_patch.stop()
         self._voice_library_directory.cleanup()
@@ -6419,10 +6414,8 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         self,
     ):
         from tests.voice_manifest_fixtures import write_manifest
-        from vntts.pregeneration.jobs.voices import (
-            VoicePlanStore,
-            resolve_pregeneration_settings,
-        )
+        from vntts.pregeneration.jobs.voices import VoicePlanStore
+        from vntts.speech.offline_settings import resolve_pregeneration_settings
         from vntts.voices import CharacterVoiceRegistry, remember_voice_binding
 
         with TemporaryDirectory() as directory:

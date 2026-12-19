@@ -19,7 +19,7 @@ from vntts_artifacts.voice_generation_queue import (
 from vntts_artifacts.voice_manifest import normalize_character_name
 
 from vntts import generation_database
-from vntts.authoring.audio_events import (
+from vntts.audio.events import (
     FISH_AUDIO_EVENTS_TRANSFORM,
     audio_event_plan_for_record,
     fish_audio_event_text,
@@ -61,15 +61,42 @@ from vntts.authoring.terminal_conflict_records import (
 )
 from vntts.cleanup import temporary_directory
 from vntts.document_identity import is_lowercase_sha256
+from vntts.generation_database import STATE_SCHEMA, STATE_VERSION
 from vntts.json_types import has_schema_version as _has_exact_schema_version
 from vntts.json_types import is_json_object
 from vntts.numeric_values import optional_finite_number
 from vntts.path_safety import read_regular_bytes
-from vntts.pregeneration.contract import (
-    AUTOMATIC_RECOVERY_LIVE_FALLBACK_ACTIONS,
+from vntts.prepared_audio.live_fallback import (
+    AUDIO_EVENT_PROJECTION_LIVE_FALLBACK_EVIDENCE_SCHEMA,
+    AUTOMATIC_RECOVERY_LIVE_FALLBACK_EVIDENCE_SCHEMA,
+    KNOWN_ROLE_LIVE_FALLBACK_EVIDENCE_SCHEMA,
+    LIVE_FALLBACK_AUDIO_EVENT_PROJECTION_VERSION,
+    LIVE_FALLBACK_AUTOMATIC_RECOVERY_EXHAUSTED,
+    LIVE_FALLBACK_AUTOMATIC_RECOVERY_VERSION,
+    LIVE_FALLBACK_EVIDENCE_REASONS,
+    LIVE_FALLBACK_EVIDENCE_SCHEMA,
+    LIVE_FALLBACK_EVIDENCE_VERSION,
+    LIVE_FALLBACK_HYPOTHESES_EXHAUSTED,
+    LIVE_FALLBACK_KNOWN_ROLE_EVIDENCE_VERSION,
+    LIVE_FALLBACK_MISSING_VOICE_EVIDENCE_VERSION,
+    LIVE_FALLBACK_REASONS,
+    LIVE_FALLBACK_REVIEW_EVIDENCE_VERSION,
+    LIVE_FALLBACK_REVIEWED_REJECTION_VERSION,
+    LIVE_FALLBACK_SCHEMA,
+    LIVE_FALLBACK_VERSION,
+    MISSING_VOICE_LIVE_FALLBACK_EVIDENCE_SCHEMA,
+    REVIEWED_REJECTION_LIVE_FALLBACK_EVIDENCE_SCHEMA,
     TERMINAL_LINE_FAILURE_KINDS,
-    is_terminal_line_failure,
+    has_supported_live_fallback_policy,
+    is_live_fallback_version,
+    live_fallback_decision_fields,
     supports_generation_seed,
+    validate_audio_event_projection_evidence,
+    validate_automatic_recovery_evidence,
+    validate_hypotheses_evidence,
+    validate_known_role_evidence,
+    validate_missing_voice_evidence,
+    validate_reviewed_rejection_evidence,
 )
 from vntts.speech.backends.fish.context import (
     FISH_CONTEXT_INSTRUCTION_FIELD,
@@ -81,50 +108,12 @@ from vntts.speech.synthesis import (
 )
 from vntts.voices import synthesis_character_for_line
 
-STATE_SCHEMA = "vntts.authoring-generation-state"
-STATE_VERSION = 1
-LIVE_FALLBACK_SCHEMA = "vntts.authoring-live-fallback-decision"
-LIVE_FALLBACK_VERSION = 1
-LIVE_FALLBACK_EVIDENCE_VERSION = 2
-LIVE_FALLBACK_REVIEW_EVIDENCE_VERSION = 3
-LIVE_FALLBACK_MISSING_VOICE_EVIDENCE_VERSION = 4
-LIVE_FALLBACK_KNOWN_ROLE_EVIDENCE_VERSION = 5
-LIVE_FALLBACK_AUDIO_EVENT_PROJECTION_VERSION = 6
-LIVE_FALLBACK_REVIEWED_REJECTION_VERSION = 7
-LIVE_FALLBACK_AUTOMATIC_RECOVERY_VERSION = 8
-LIVE_FALLBACK_EVIDENCE_SCHEMA = "vntts.authoring-live-fallback-evidence"
-MISSING_VOICE_LIVE_FALLBACK_EVIDENCE_SCHEMA = (
-    "vntts.authoring-missing-voice-live-fallback-evidence"
-)
-KNOWN_ROLE_LIVE_FALLBACK_EVIDENCE_SCHEMA = (
-    "vntts.authoring-known-role-live-fallback-evidence"
-)
-AUDIO_EVENT_PROJECTION_LIVE_FALLBACK_EVIDENCE_SCHEMA = (
-    "vntts.authoring-audio-event-projection-live-fallback-evidence"
-)
-REVIEWED_REJECTION_LIVE_FALLBACK_EVIDENCE_SCHEMA = (
-    "vntts.authoring-reviewed-rejection-live-fallback-evidence"
-)
-AUTOMATIC_RECOVERY_LIVE_FALLBACK_EVIDENCE_SCHEMA = (
-    "vntts.self-service-automatic-recovery-live-fallback-evidence"
-)
 AUDIO_EVENT_OMISSION_SCHEMA = "vntts.authoring-audio-event-omission"
 AUDIO_EVENT_OMISSION_VERSION = 1
 AUDIO_EVENT_OMISSION_REASON = "no_validated_source_or_supported_generator"
 REVIEWED_WAVEFORM_PUBLICATION_SCHEMA = "vntts.authoring-reviewed-waveform-publication"
 REVIEWED_WAVEFORM_PUBLICATION_VERSION = 1
 REVIEWED_WAVEFORM_PUBLICATION_REASON = "legacy_control_inventory_unavailable"
-LIVE_FALLBACK_HYPOTHESES_EXHAUSTED = "generation_hypotheses_exhausted"
-LIVE_FALLBACK_AUTOMATIC_RECOVERY_EXHAUSTED = "automatic_recovery_exhausted"
-LIVE_FALLBACK_REASONS = frozenset(
-    {
-        "offline_fallback_exhausted",
-        "reference_unavailable_after_audit",
-        "generated_audio_rejected",
-        LIVE_FALLBACK_HYPOTHESES_EXHAUSTED,
-        LIVE_FALLBACK_AUTOMATIC_RECOVERY_EXHAUSTED,
-    }
-)
 FAILURE_KINDS = TERMINAL_LINE_FAILURE_KINDS | {
     "cancelled",
     "interrupted",
@@ -379,161 +368,9 @@ def load_generation_state_object_snapshot(
 def _validate_live_fallback_evidence(
     evidence: object, previous_result_sha256: object
 ) -> None:
-    if isinstance(evidence, dict) and _has_exact_schema_version(evidence, 2):
-        return _validate_render_review_fallback_evidence(
-            evidence, previous_result_sha256
-        )
-    if (
-        not isinstance(evidence, dict)
-        or set(evidence)
-        != {
-            "schema",
-            "schema_version",
-            "queue_sha256",
-            "base_result_sha256",
-            "hypotheses",
-        }
-        or evidence.get("schema") != LIVE_FALLBACK_EVIDENCE_SCHEMA
-        or not _has_exact_schema_version(evidence, 1)
-        or evidence.get("base_result_sha256") != previous_result_sha256
-    ):
-        raise BulkGenerationError("Live fallback evidence authority is malformed")
-    _required_sha256(evidence.get("queue_sha256"), "Live fallback evidence queue")
-    _required_sha256(
-        evidence.get("base_result_sha256"), "Live fallback evidence base result"
+    validate_hypotheses_evidence(
+        evidence, previous_result_sha256, error_type=BulkGenerationError
     )
-    hypotheses = evidence.get("hypotheses")
-    if not isinstance(hypotheses, list) or not hypotheses:
-        raise BulkGenerationError("Live fallback evidence hypothesis ledger is empty")
-    observed_order = []
-    for hypothesis in hypotheses:
-        if (
-            not isinstance(hypothesis, dict)
-            or set(hypothesis)
-            != {
-                "workspace_id",
-                "workspace_sha256",
-                "state_sha256",
-                "queue_sha256",
-                "result_sha256",
-                "strategy",
-                "result",
-            }
-            or hypothesis.get("strategy") != SENTENCE_BOUNDARY_SEGMENTATION
-            or hypothesis.get("queue_sha256") != evidence["queue_sha256"]
-            or not isinstance(hypothesis.get("workspace_id"), str)
-            or not hypothesis["workspace_id"].startswith("resume-")
-        ):
-            raise BulkGenerationError("Live fallback evidence hypothesis is malformed")
-        for field in ("workspace_sha256", "state_sha256", "result_sha256"):
-            _required_sha256(hypothesis.get(field), f"Live fallback evidence {field}")
-        result = hypothesis.get("result")
-        repair = result.get("failure_repair") if isinstance(result, dict) else None
-        carry = result.get("carry_forward") if isinstance(result, dict) else None
-        if (
-            not isinstance(result, dict)
-            or canonical_document_sha256(result) != hypothesis["result_sha256"]
-            or result.get("status") != "failed"
-            or not isinstance(result.get("failure"), dict)
-            or not isinstance(repair, dict)
-            or repair.get("strategy") != hypothesis["strategy"]
-            or not isinstance(carry, dict)
-            or carry.get("source_item_sha256") != evidence["base_result_sha256"]
-        ):
-            raise BulkGenerationError("Live fallback evidence result authority changed")
-        observed_order.append((hypothesis["workspace_id"], hypothesis["result_sha256"]))
-    if observed_order != sorted(observed_order) or len(observed_order) != len(
-        set(observed_order)
-    ):
-        raise BulkGenerationError("Live fallback evidence hypotheses are not canonical")
-
-
-def _validate_render_review_fallback_evidence(
-    evidence: StateObject, previous_result_sha256: object
-) -> None:
-    if (
-        set(evidence)
-        != {
-            "schema",
-            "schema_version",
-            "queue_sha256",
-            "base_result_sha256",
-            "hypotheses",
-        }
-        or evidence.get("schema") != LIVE_FALLBACK_EVIDENCE_SCHEMA
-        or not _has_exact_schema_version(evidence, 2)
-        or evidence.get("base_result_sha256") != previous_result_sha256
-    ):
-        raise BulkGenerationError("Live fallback review evidence is malformed")
-    _required_sha256(evidence.get("queue_sha256"), "Live fallback evidence queue")
-    _required_sha256(
-        evidence.get("base_result_sha256"), "Live fallback evidence base result"
-    )
-    hypotheses = evidence.get("hypotheses")
-    if not isinstance(hypotheses, list) or not hypotheses:
-        raise BulkGenerationError("Live fallback review evidence is empty")
-    fields = {
-        "kind",
-        "review_id",
-        "review_sha256",
-        "review_document_sha256",
-        "decision_sha256",
-        "decision_document_sha256",
-        "comparison_sha256",
-        "arm_report_sha256",
-        "reference_sha256",
-        "result_sha256",
-        "decision",
-        "review",
-        "decision_document",
-    }
-    order = []
-    for hypothesis in hypotheses:
-        if (
-            not isinstance(hypothesis, dict)
-            or set(hypothesis) != fields
-            or hypothesis.get("kind") != "render_hypothesis_review"
-            or hypothesis.get("decision") != "need_different"
-            or not isinstance(hypothesis.get("review"), dict)
-            or not isinstance(hypothesis.get("decision_document"), dict)
-        ):
-            raise BulkGenerationError(
-                "Live fallback render-review hypothesis is malformed"
-            )
-        for field in fields - {
-            "kind",
-            "decision",
-            "review",
-            "decision_document",
-        }:
-            _required_sha256(
-                hypothesis.get(field), f"Live fallback render review {field}"
-            )
-        review = hypothesis["review"]
-        decision = hypothesis["decision_document"]
-        if (
-            canonical_document_sha256(review) != hypothesis["review_document_sha256"]
-            or canonical_document_sha256(decision)
-            != hypothesis["decision_document_sha256"]
-            or review.get("review_id") != hypothesis["review_id"]
-            or review.get("comparison_sha256") != hypothesis["comparison_sha256"]
-            or review.get("arm_report_sha256") != hypothesis["arm_report_sha256"]
-            or review.get("reference_sha256") != hypothesis["reference_sha256"]
-            or review.get("result_sha256") != hypothesis["result_sha256"]
-            or decision.get("schema") != "vntts.authoring-render-hypothesis-decision"
-            or not _has_exact_schema_version(decision, 1)
-            or decision.get("review_id") != hypothesis["review_id"]
-            or decision.get("review_sha256") != hypothesis["review_sha256"]
-            or decision.get("reference_sha256") != hypothesis["reference_sha256"]
-            or decision.get("result_sha256") != hypothesis["result_sha256"]
-            or decision.get("decision") != hypothesis["decision"]
-        ):
-            raise BulkGenerationError("Live fallback render-review authority changed")
-        order.append((hypothesis["kind"], hypothesis["review_id"]))
-    if order != sorted(order) or len(order) != len(set(order)):
-        raise BulkGenerationError(
-            "Live fallback render-review hypotheses are not canonical"
-        )
 
 
 @dataclass(frozen=True)
@@ -968,41 +805,13 @@ def _validate_live_fallback_decision(
     _validate_live_fallback_identity(decision, result, queue_id, queue_item, version)
 
 
-def _validate_live_fallback_structure(decision: StateObject, queue_id: str) -> object:
-    common_fields = {
-        "schema",
-        "schema_version",
-        "reason",
-        "provider",
-        "model",
-        "generation_profile",
-        "queue_id",
-        "line_id",
-        "text_sha256",
-        "speaker",
-        "requested_voice_character",
-        "previous_result_sha256",
-        "decided_at",
-    }
+def _validate_live_fallback_structure(decision: StateObject, queue_id: str) -> int:
     version = decision.get("schema_version")
-    if type(version) is not int:
-        raise BulkGenerationError(
-            f"State item {queue_id!r} live fallback decision is malformed"
-        )
-    evidence_validators = _live_fallback_evidence_validators()
-    expected_fields = (
-        common_fields | {"evidence"}
-        if version in evidence_validators
-        else common_fields
-    )
     if (
-        set(decision) != expected_fields
+        not is_live_fallback_version(version)
+        or set(decision) != live_fallback_decision_fields(version)
         or decision.get("schema") != LIVE_FALLBACK_SCHEMA
-        or (version != LIVE_FALLBACK_VERSION and version not in evidence_validators)
-        or decision.get("reason") not in LIVE_FALLBACK_REASONS
-        or decision.get("provider") != "pocket-tts"
-        or decision.get("model") != "pocket-tts"
-        or decision.get("generation_profile") != "default"
+        or not has_supported_live_fallback_policy(decision)
         or decision.get("queue_id") != queue_id
     ):
         raise BulkGenerationError(
@@ -1021,7 +830,7 @@ def _validate_live_fallback_evidence_version(
     result: StateObject,
     queue_id: str,
     queue_item: VoiceGenerationQueueItem | None,
-    version: object,
+    version: int,
 ) -> None:
     if version == LIVE_FALLBACK_VERSION:
         if decision.get("reason") in {
@@ -1032,12 +841,13 @@ def _validate_live_fallback_evidence_version(
                 f"State item {queue_id!r} live fallback evidence is missing"
             )
         return
-    validator = _live_fallback_evidence_validators().get(version)
-    if validator is None:
+    if decision.get("reason") != LIVE_FALLBACK_EVIDENCE_REASONS[version]:
         raise BulkGenerationError(
-            f"State item {queue_id!r} live fallback decision is malformed"
+            f"State item {queue_id!r} live fallback reason is invalid"
         )
-    validator(decision, result, queue_id, queue_item)
+    _live_fallback_evidence_validators()[version](
+        decision, result, queue_id, queue_item
+    )
 
 
 def _live_fallback_evidence_validators() -> dict[object, LiveFallbackEvidenceValidator]:
@@ -1052,24 +862,12 @@ def _live_fallback_evidence_validators() -> dict[object, LiveFallbackEvidenceVal
     }
 
 
-def _require_live_fallback_reason(
-    decision: StateObject, queue_id: str, expected: str
-) -> None:
-    if decision.get("reason") != expected:
-        raise BulkGenerationError(
-            f"State item {queue_id!r} live fallback reason is invalid"
-        )
-
-
 def _validate_hypotheses_fallback_evidence(
     decision: StateObject,
     _result: StateObject,
     queue_id: str,
     _queue_item: VoiceGenerationQueueItem | None,
 ) -> None:
-    _require_live_fallback_reason(
-        decision, queue_id, LIVE_FALLBACK_HYPOTHESES_EXHAUSTED
-    )
     _validate_live_fallback_evidence(
         decision.get("evidence"), decision.get("previous_result_sha256")
     )
@@ -1081,9 +879,6 @@ def _validate_missing_voice_fallback_evidence(
     queue_id: str,
     _queue_item: VoiceGenerationQueueItem | None,
 ) -> None:
-    _require_live_fallback_reason(
-        decision, queue_id, "reference_unavailable_after_audit"
-    )
     _validate_missing_voice_live_fallback_evidence(
         decision.get("evidence"), queue_id, decision.get("requested_voice_character")
     )
@@ -1095,9 +890,6 @@ def _validate_known_role_fallback_evidence(
     queue_id: str,
     _queue_item: VoiceGenerationQueueItem | None,
 ) -> None:
-    _require_live_fallback_reason(
-        decision, queue_id, LIVE_FALLBACK_HYPOTHESES_EXHAUSTED
-    )
     _validate_known_role_live_fallback_evidence(
         decision.get("evidence"),
         queue_id,
@@ -1113,7 +905,6 @@ def _validate_audio_event_fallback_evidence(
     queue_id: str,
     queue_item: VoiceGenerationQueueItem | None,
 ) -> None:
-    _require_live_fallback_reason(decision, queue_id, "generated_audio_rejected")
     _validate_audio_event_projection_live_fallback_evidence(
         decision.get("evidence"),
         queue_id,
@@ -1129,7 +920,6 @@ def _validate_reviewed_rejection_fallback_evidence(
     queue_id: str,
     queue_item: VoiceGenerationQueueItem | None,
 ) -> None:
-    _require_live_fallback_reason(decision, queue_id, "generated_audio_rejected")
     _validate_reviewed_rejection_live_fallback_evidence(
         decision.get("evidence"),
         queue_id,
@@ -1145,9 +935,6 @@ def _validate_automatic_recovery_fallback_evidence(
     queue_id: str,
     _queue_item: VoiceGenerationQueueItem | None,
 ) -> None:
-    _require_live_fallback_reason(
-        decision, queue_id, LIVE_FALLBACK_AUTOMATIC_RECOVERY_EXHAUSTED
-    )
     _validate_automatic_recovery_live_fallback_evidence(
         decision.get("evidence"), queue_id, decision.get("previous_result_sha256")
     )
@@ -1306,59 +1093,9 @@ def _validate_audio_event_omission(
 def _validate_missing_voice_live_fallback_evidence(
     evidence: object, queue_id: str, requested_voice_character: object
 ) -> None:
-    fields = {
-        "schema",
-        "schema_version",
-        "authority_bundle_id",
-        "authority_bundle_sha256",
-        "authority_decision_id",
-        "authority_decision_sha256",
-        "plan_id",
-        "source_workspace_id",
-        "source_workspace_sha256",
-        "cohort_id",
-        "queue_id",
-        "decision_origin",
-        "requested_voice_character",
-        "configured_narrator_character",
-        "batch_id",
-    }
-    if (
-        not isinstance(evidence, dict)
-        or set(evidence) != fields
-        or evidence.get("schema") != MISSING_VOICE_LIVE_FALLBACK_EVIDENCE_SCHEMA
-        or not _has_exact_schema_version(evidence, 1)
-        or evidence.get("queue_id") != queue_id
-        or evidence.get("requested_voice_character") != requested_voice_character
-        or evidence.get("decision_origin") != "automatic_no_complete_candidate"
-    ):
-        raise BulkGenerationError(
-            f"State item {queue_id!r} missing-voice fallback evidence is malformed"
-        )
-    for field in (
-        "authority_bundle_id",
-        "authority_bundle_sha256",
-        "authority_decision_id",
-        "authority_decision_sha256",
-        "plan_id",
-        "source_workspace_sha256",
-        "cohort_id",
-        "batch_id",
-    ):
-        _required_sha256(
-            evidence.get(field),
-            f"State item {queue_id!r} missing-voice fallback {field}",
-        )
-    for field in (
-        "source_workspace_id",
-        "queue_id",
-        "requested_voice_character",
-        "configured_narrator_character",
-    ):
-        _required_text(
-            evidence.get(field),
-            f"State item {queue_id!r} missing-voice fallback {field}",
-        )
+    validate_missing_voice_evidence(
+        evidence, queue_id, requested_voice_character, error_type=BulkGenerationError
+    )
 
 
 def _validate_known_role_live_fallback_evidence(
@@ -1368,60 +1105,16 @@ def _validate_known_role_live_fallback_evidence(
     requested_synthesis_character: object,
     effective_synthesis_character: object,
 ) -> None:
-    fields = {
-        "schema",
-        "schema_version",
-        "batch_id",
-        "queue_id",
-        "voice_manifest_sha256",
-        "route_binding_sha256",
-        "queue_voice_overrides_sha256",
-        "source_character",
-        "synthesis_character",
-        "evidence_workspace_id",
-        "evidence_workspace_sha256",
-        "evidence_state_sha256",
-        "evidence_item_sha256",
-        "evidence_item",
-    }
-    item = evidence.get("evidence_item") if isinstance(evidence, dict) else None
-    if (
-        not isinstance(evidence, dict)
-        or set(evidence) != fields
-        or evidence.get("schema") != KNOWN_ROLE_LIVE_FALLBACK_EVIDENCE_SCHEMA
-        or not _has_exact_schema_version(evidence, 1)
-        or evidence.get("queue_id") != queue_id
-        or evidence.get("source_character") != source_character
-        or evidence.get("synthesis_character") != requested_synthesis_character
-        or evidence.get("synthesis_character") != effective_synthesis_character
-        or not isinstance(item, dict)
-        or item.get("status") != "failed"
-        or canonical_document_sha256(item) != evidence.get("evidence_item_sha256")
-    ):
+    validate_known_role_evidence(
+        evidence,
+        queue_id,
+        source_character,
+        requested_synthesis_character,
+        error_type=BulkGenerationError,
+    )
+    if requested_synthesis_character != effective_synthesis_character:
         raise BulkGenerationError(
             f"State item {queue_id!r} known-role fallback evidence is malformed"
-        )
-    for field in (
-        "batch_id",
-        "voice_manifest_sha256",
-        "route_binding_sha256",
-        "queue_voice_overrides_sha256",
-        "evidence_workspace_sha256",
-        "evidence_state_sha256",
-        "evidence_item_sha256",
-    ):
-        _required_sha256(
-            evidence.get(field),
-            f"State item {queue_id!r} known-role fallback {field}",
-        )
-    for field in (
-        "source_character",
-        "synthesis_character",
-        "evidence_workspace_id",
-    ):
-        _required_text(
-            evidence.get(field),
-            f"State item {queue_id!r} known-role fallback {field}",
         )
 
 
@@ -1432,74 +1125,14 @@ def _validate_audio_event_projection_live_fallback_evidence(
     requested_voice_character: object,
     queue_item: VoiceGenerationQueueItem | None,
 ) -> None:
-    fields = {
-        "schema",
-        "schema_version",
-        "batch_id",
-        "base_workspace_id",
-        "base_workspace_sha256",
-        "base_state_sha256",
-        "queue_sha256",
-        "queue_id",
-        "base_result_sha256",
-        "base_result",
-        "plan_sha256",
-        "spoken_text",
-        "spoken_text_sha256",
-        "source_character",
-        "synthesis_character",
-    }
-    base_result = evidence.get("base_result") if isinstance(evidence, dict) else None
-    if (
-        not isinstance(evidence, dict)
-        or set(evidence) != fields
-        or evidence.get("schema")
-        != AUDIO_EVENT_PROJECTION_LIVE_FALLBACK_EVIDENCE_SCHEMA
-        or not _has_exact_schema_version(evidence, 1)
-        or evidence.get("queue_id") != queue_id
-        or evidence.get("base_result_sha256") != previous_result_sha256
-        or evidence.get("synthesis_character") != requested_voice_character
-        or requested_voice_character != "Narrator"
-        or not isinstance(base_result, dict)
-        or base_result.get("status") != "generated"
-        or base_result.get("review_status") != "rejected"
-        or isinstance(base_result.get("live_fallback"), dict)
-        or canonical_document_sha256(base_result) != evidence.get("base_result_sha256")
-    ):
-        raise BulkGenerationError(
-            f"State item {queue_id!r} audio-event projection evidence is malformed"
-        )
-    for field in (
-        "batch_id",
-        "base_workspace_sha256",
-        "base_state_sha256",
-        "queue_sha256",
-        "base_result_sha256",
-        "plan_sha256",
-        "spoken_text_sha256",
-    ):
-        _required_sha256(
-            evidence.get(field),
-            f"State item {queue_id!r} audio-event projection {field}",
-        )
-    for field in (
-        "base_workspace_id",
-        "spoken_text",
-        "source_character",
-        "synthesis_character",
-    ):
-        _required_text(
-            evidence.get(field),
-            f"State item {queue_id!r} audio-event projection {field}",
-        )
-    spoken_text = evidence["spoken_text"]
-    if (
-        hashlib.sha256(spoken_text.encode("utf-8")).hexdigest()
-        != evidence["spoken_text_sha256"]
-    ):
-        raise BulkGenerationError(
-            f"State item {queue_id!r} audio-event spoken projection changed"
-        )
+    projection = validate_audio_event_projection_evidence(
+        evidence,
+        queue_id,
+        None,
+        requested_voice_character,
+        previous_result_sha256,
+        error_type=BulkGenerationError,
+    )
     if queue_item is None:
         return
     try:
@@ -1511,10 +1144,10 @@ def _validate_audio_event_projection_live_fallback_evidence(
         or not plan.get("requires_composition")
         or not plan.get("events")
         or not plan.get("spoken_text")
-        or plan.get("spoken_text") != spoken_text
-        or plan.get("plan_sha256") != evidence["plan_sha256"]
-        or plan.get("spoken_text_sha256") != evidence["spoken_text_sha256"]
-        or queue_item.speaker != evidence["source_character"]
+        or plan.get("spoken_text") != projection["spoken_text"]
+        or plan.get("plan_sha256") != projection["plan_sha256"]
+        or plan.get("spoken_text_sha256") != projection["spoken_text_sha256"]
+        or queue_item.speaker != projection["source_character"]
     ):
         raise BulkGenerationError(
             f"State item {queue_id!r} fallback is not bound to a mixed audio event"
@@ -1528,97 +1161,16 @@ def _validate_reviewed_rejection_live_fallback_evidence(
     requested_voice_character: object,
     queue_item: VoiceGenerationQueueItem | None,
 ) -> None:
-    fields = {
-        "schema",
-        "schema_version",
-        "batch_id",
-        "base_workspace_id",
-        "base_workspace_sha256",
-        "base_state_sha256",
-        "queue_sha256",
-        "voice_manifest_sha256",
-        "queue_id",
-        "base_result_sha256",
-        "base_result",
-        "source_character",
-        "synthesis_character",
-        "route_source",
-        "route_reference_sha256s",
-    }
-    base_result = evidence.get("base_result") if isinstance(evidence, dict) else None
-    references = (
-        evidence.get("route_reference_sha256s") if isinstance(evidence, dict) else None
+    rejection, base_result = validate_reviewed_rejection_evidence(
+        evidence,
+        queue_id,
+        None,
+        requested_voice_character,
+        previous_result_sha256,
+        error_type=BulkGenerationError,
     )
-    if (
-        not isinstance(evidence, dict)
-        or set(evidence) != fields
-        or evidence.get("schema") != REVIEWED_REJECTION_LIVE_FALLBACK_EVIDENCE_SCHEMA
-        or not _has_exact_schema_version(evidence, 1)
-        or evidence.get("queue_id") != queue_id
-        or evidence.get("base_result_sha256") != previous_result_sha256
-        or evidence.get("synthesis_character") != requested_voice_character
-        or not isinstance(base_result, dict)
-        or base_result.get("status") != "generated"
-        or base_result.get("review_status") != "rejected"
-        or isinstance(base_result.get("live_fallback"), dict)
-        or canonical_document_sha256(base_result) != evidence.get("base_result_sha256")
-        or evidence.get("route_source") not in {"config_rebase", "voice_manifest"}
-        or not isinstance(references, list)
-        or not references
-        or any(not isinstance(digest, str) for digest in references)
-        or references != sorted(set(references))
-    ):
-        raise BulkGenerationError(
-            f"State item {queue_id!r} reviewed-rejection evidence is malformed"
-        )
-    for field in (
-        "batch_id",
-        "base_workspace_sha256",
-        "base_state_sha256",
-        "queue_sha256",
-        "voice_manifest_sha256",
-        "base_result_sha256",
-    ):
-        _required_sha256(
-            evidence.get(field),
-            f"State item {queue_id!r} reviewed-rejection {field}",
-        )
-    for field in (
-        "base_workspace_id",
-        "source_character",
-        "synthesis_character",
-    ):
-        _required_text(
-            evidence.get(field),
-            f"State item {queue_id!r} reviewed-rejection {field}",
-        )
-    for digest in references:
-        _required_sha256(
-            digest, f"State item {queue_id!r} reviewed-rejection reference"
-        )
-    if evidence["route_source"] == "config_rebase":
-        rebase = base_result.get("config_rebase")
-        if (
-            not isinstance(rebase, dict)
-            or rebase.get("target_route_status") != "active"
-            or rebase.get("target_effective_character")
-            != evidence["synthesis_character"]
-            or not isinstance(rebase.get("target_reference_sha256s"), list)
-            or any(
-                not isinstance(digest, str)
-                for digest in rebase["target_reference_sha256s"]
-            )
-            or sorted(set(rebase.get("target_reference_sha256s", []))) != references
-        ):
-            raise BulkGenerationError(
-                f"State item {queue_id!r} reviewed-rejection route changed"
-            )
-    elif base_result.get("voice_character") != evidence["synthesis_character"]:
-        raise BulkGenerationError(
-            f"State item {queue_id!r} reviewed-rejection recorded voice changed"
-        )
     if queue_item is not None and (
-        queue_item.speaker != evidence["source_character"]
+        queue_item.speaker != rejection["source_character"]
         or queue_item.line_id != base_result.get("line_id")
         or queue_item.text_sha256 != base_result.get("text_sha256")
     ):
@@ -1630,48 +1182,13 @@ def _validate_reviewed_rejection_live_fallback_evidence(
 def _validate_automatic_recovery_live_fallback_evidence(
     evidence: object, queue_id: str, previous_result_sha256: object
 ) -> None:
-    fields = {
-        "schema",
-        "schema_version",
-        "queue_sha256",
-        "queue_id",
-        "base_result_sha256",
-        "base_result",
-        "recovery_action",
-        "failure_kind",
-    }
-    base_result = evidence.get("base_result") if isinstance(evidence, dict) else None
-    failure = base_result.get("failure") if isinstance(base_result, dict) else None
-    if (
-        not isinstance(evidence, dict)
-        or set(evidence) != fields
-        or evidence.get("schema") != AUTOMATIC_RECOVERY_LIVE_FALLBACK_EVIDENCE_SCHEMA
-        or not _has_exact_schema_version(evidence, 1)
-        or evidence.get("queue_id") != queue_id
-        or evidence.get("base_result_sha256") != previous_result_sha256
-        or not isinstance(base_result, dict)
-        or base_result.get("status") != "failed"
-        or isinstance(base_result.get("live_fallback"), dict)
-        or canonical_document_sha256(base_result) != evidence.get("base_result_sha256")
-        or evidence.get("recovery_action")
-        not in AUTOMATIC_RECOVERY_LIVE_FALLBACK_ACTIONS
-        or not isinstance(failure, dict)
-        or failure.get("kind") != evidence.get("failure_kind")
-        or not is_terminal_line_failure(
-            base_result.get("provider"), failure.get("kind")
-        )
-    ):
+    base_result, failure = validate_automatic_recovery_evidence(
+        evidence, queue_id, previous_result_sha256, error_type=BulkGenerationError
+    )
+    if isinstance(base_result.get("live_fallback"), dict):
         raise BulkGenerationError(
             f"State item {queue_id!r} automatic-recovery evidence is malformed"
         )
-    _required_sha256(
-        evidence.get("queue_sha256"),
-        f"State item {queue_id!r} automatic-recovery queue",
-    )
-    _required_sha256(
-        evidence.get("base_result_sha256"),
-        f"State item {queue_id!r} automatic-recovery base result",
-    )
     _validate_failure_record(failure, queue_id, result=base_result)
     _validate_synthesis_identity(base_result, queue_id)
     _validate_seed_application(base_result, queue_id)
@@ -3040,7 +2557,6 @@ def _provider_attempts(
 
 # Public domain APIs; bulk_generation retains its historical local names as aliases.
 validate_live_fallback_evidence = _validate_live_fallback_evidence
-validate_render_review_fallback_evidence = _validate_render_review_fallback_evidence
 validate_failure_record = _validate_failure_record
 validate_pause_diagnosis = _validate_pause_diagnosis
 validate_live_fallback_decision = _validate_live_fallback_decision

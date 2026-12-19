@@ -29,8 +29,8 @@ from tests.voice_manifest_fixtures import write_manifest
 from vntts.audio.store import SharedAudioStore
 from vntts.document_identity import sha256_file
 from vntts.game_narrator import narrator_preview_plan
-from vntts.pregeneration.jobs.setup import PregenerationJobStore, inspect_story_index
-from vntts.pregeneration.jobs.voices import VoiceCandidate, VoicePlanStore
+from vntts.pregeneration.jobs.setup import PregenerationJobStore
+from vntts.pregeneration.jobs.voices import VoicePlanStore
 from vntts.pregeneration.playback.audition import (
     VoiceAuditionCancelled,
     VoiceAuditionError,
@@ -41,6 +41,7 @@ from vntts.pregeneration.playback.audition import (
     _validate_request,
     preview_identity,
 )
+from vntts.reading.content.story_index import inspect_story_index
 from vntts.settings import AppSettings
 from vntts.speech.backends.pocket import model as pocket_model
 from vntts.speech.errors import TTSSynthesisError
@@ -48,6 +49,7 @@ from vntts.speech.synthesis import (
     SynthesisCachePolicy,
     SynthesisCompletion,
 )
+from vntts.speech.voice_candidate import VoiceCandidate
 from vntts.support import PerformanceLog
 
 

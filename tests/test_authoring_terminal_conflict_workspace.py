@@ -19,7 +19,6 @@ from vntts.authoring.bulk_generation import (
     BulkGenerationError,
     _GenerationLease,
     load_generation_state,
-    process_is_alive,
     validate_authoring_publication_authority,
     validate_terminal_conflict_publication_authority,
 )
@@ -47,6 +46,7 @@ from vntts.authoring.workbench import (
     inspect_workspace,
     load_workspace_authority,
 )
+from vntts.process_status import process_is_alive
 
 
 def _workspace_wav(workspace, queue_id):

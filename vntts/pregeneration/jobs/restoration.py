@@ -20,12 +20,11 @@ from vntts.pregeneration.jobs.pack import (
 from vntts.pregeneration.jobs.queue import PregenerationInputStore
 from vntts.pregeneration.jobs.setup import (
     ContentDiscovery,
-    GameContent,
     PregenerationJob,
     PregenerationJobStore,
-    PregenerationSetupError,
-    StoryContentChanged,
 )
+from vntts.prepared_audio import PregenerationSetupError
+from vntts.reading.content.story_index import GameContent, StoryContentChanged
 
 
 @dataclass

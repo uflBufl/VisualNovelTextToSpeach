@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from vntts.authoring.cli import COMMAND_FAMILIES, create_parser, main
 from vntts.authoring.cli_dispatch import CommandFamily, dispatch_command
-from vntts.authoring.publication import AtomicPublicationError
+from vntts.directory_publication import AtomicPublicationError
 
 
 class AuthoringCliDispatchTest(unittest.TestCase):

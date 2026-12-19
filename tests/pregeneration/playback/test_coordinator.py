@@ -20,7 +20,7 @@ from tests.story_fixtures import write_content
 from tests.voice_manifest_fixtures import write_manifest
 from vntts.game_narrator import narrator_preview_plan
 from vntts.pregeneration.contract import OfflineGenerationCancelled
-from vntts.pregeneration.jobs.setup import PregenerationJobStore, inspect_story_index
+from vntts.pregeneration.jobs.setup import PregenerationJobStore
 from vntts.pregeneration.jobs.voices import VoicePlanStore
 from vntts.pregeneration.playback.audition import (
     VoiceAuditionCancelled,
@@ -32,6 +32,7 @@ from vntts.pregeneration.playback.coordinator import (
     VoiceAuditionCoordinator,
     _wait_for_preview,
 )
+from vntts.reading.content.story_index import inspect_story_index
 from vntts.settings import AppSettings
 from vntts.speech.backends.fish.model import MODEL_IDENTITY
 from vntts.speech.worker.client import FatalSpeechWorkerError

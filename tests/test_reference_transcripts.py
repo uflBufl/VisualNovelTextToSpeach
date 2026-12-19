@@ -7,12 +7,12 @@ from threading import Event
 from unittest.mock import Mock, patch
 
 from tests.pregeneration.job_fixtures import clean_wav_bytes
-from vntts.pregeneration.jobs.voices import VoiceCandidate
 from vntts.reference_transcripts import (
     ReferenceTranscriber,
     choose_reference_text,
     resolve_candidate_transcript,
 )
+from vntts.speech.voice_candidate import VoiceCandidate
 from vntts.speech.worker.factories import RetainedWorkerRuntime
 from vntts.speech.worker.protocol import _registry_from_document, _serialize_registry
 from vntts.voice_library import VoiceBinding, VoiceLibrary
@@ -157,8 +157,8 @@ class ReferenceTranscriptTest(unittest.TestCase):
             self.candidate,
         )
         read.assert_not_called()
-        with patch("vntts.authoring.asr_model.resolve_managed_asr_model") as resolver:
-            from vntts.authoring.asr_model import ManagedAsrModelError
+        with patch("vntts.speech.asr_model.resolve_managed_asr_model") as resolver:
+            from vntts.speech.asr_model import ManagedAsrModelError
 
             resolver.side_effect = ManagedAsrModelError("unavailable")
             result = resolve_candidate_transcript(self.candidate, read)
@@ -192,7 +192,7 @@ class ReferenceTranscriptTest(unittest.TestCase):
                 source_excerpts=self.candidate.source_excerpts,
             )
         with (
-            patch("vntts.authoring.asr_model.resolve_managed_asr_model"),
+            patch("vntts.speech.asr_model.resolve_managed_asr_model"),
             patch("vntts.speech.whisper.WhisperTranscriber") as whisper,
         ):
             whisper.return_value.return_value = "Stop the train!"

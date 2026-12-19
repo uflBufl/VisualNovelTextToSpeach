@@ -5,16 +5,16 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from vntts.authoring.asr_model import (
+from vntts.authoring.bulk_generation import sha256_control_path
+from vntts.authoring.cli import create_parser
+from vntts.directory_publication import AtomicPublicationError
+from vntts.speech.asr_model import (
     ManagedAsrModel,
     ManagedAsrModelError,
     install_managed_asr_model,
     managed_asr_status,
     resolve_managed_asr_model,
 )
-from vntts.authoring.bulk_generation import sha256_control_path
-from vntts.authoring.cli import create_parser
-from vntts.authoring.publication import AtomicPublicationError
 
 
 def _model(source):
@@ -128,8 +128,7 @@ class ManagedAsrModelTest(unittest.TestCase):
                 raise AtomicPublicationError("simulated race")
 
             with patch(
-                "vntts.authoring.managed_model_installation."
-                "rename_directory_no_replace",
+                "vntts.speech.managed_model_installation.rename_directory_no_replace",
                 side_effect=publish_first,
             ):
                 status = install_managed_asr_model(

@@ -18,12 +18,12 @@ from durable_file import atomic_write_json
 from vntts_artifacts.audio import write_pcm16_wav
 
 from vntts.application_directories import get_local_data_directory
-from vntts.authoring.publication import no_replace_destination, staged_directory
 from vntts.cleanup import attempt_cleanup, temporary_directory
 from vntts.cli import cli_error, cli_messages, cli_success
+from vntts.directory_publication import staged_directory
 from vntts.document_identity import sha256_file
 from vntts.json_types import is_utf8_text
-from vntts.path_safety import ensure_separate_output
+from vntts.path_safety import ensure_separate_output, no_replace_destination
 from vntts.speech.backends.coqui.backend import XTTSVoiceRouterBackend
 from vntts.speech.backends.coqui.engine import TTSEngine
 from vntts.speech.contracts import RenderableBackend, is_renderable_backend

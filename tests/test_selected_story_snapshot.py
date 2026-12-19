@@ -25,7 +25,7 @@ from vntts.story_index_snapshot import load_story_index_snapshot
 
 class SelectedStorySnapshotTest(unittest.TestCase):
     def setUp(self):
-        from vntts.pregeneration.jobs.setup import _cached_story_index_document
+        from vntts.reading.content.story_index import _cached_story_index_document
 
         _cached_story_index_document.cache_clear()
         self.addCleanup(_cached_story_index_document.cache_clear)
@@ -229,7 +229,7 @@ class SelectedStorySnapshotTest(unittest.TestCase):
             self.create()
 
     def test_stale_unselected_original_is_rejected_on_every_reload(self):
-        from vntts.pregeneration.jobs.setup import StoryContentChanged
+        from vntts.reading.content.story_index import StoryContentChanged
 
         selected = self.create()
         rows = [json.loads(row) for row in self.source.read_text().splitlines()]
@@ -308,14 +308,14 @@ class SelectedStorySnapshotTest(unittest.TestCase):
             self.assertEqual(strict.call_count, 3)
 
     def test_cold_selection_reuses_source_catalog_and_checks_current_bytes(self):
-        from vntts.pregeneration.jobs.setup import inspect_story_index
+        from vntts.reading.content.story_index import inspect_story_index
 
         selected = self.create()
         catalog = self.root / "story-catalog.sqlite3"
         with (
-            patch("vntts.pregeneration.jobs.setup.story_catalog_minimum_bytes", 0),
+            patch("vntts.reading.content.story_index.story_catalog_minimum_bytes", 0),
             patch(
-                "vntts.pregeneration.jobs.setup._story_catalog_path",
+                "vntts.reading.content.story_index._story_catalog_path",
                 return_value=catalog,
             ),
         ):
@@ -333,7 +333,7 @@ class SelectedStorySnapshotTest(unittest.TestCase):
                 self.assertFalse(_source_receipts)
 
     def test_damaged_catalog_row_causes_strict_fallback_on_a_different_selection(self):
-        from vntts.pregeneration.jobs.setup import inspect_story_index
+        from vntts.reading.content.story_index import inspect_story_index
 
         selected = self.create()
         later = create_selected_story_snapshot(
@@ -341,9 +341,9 @@ class SelectedStorySnapshotTest(unittest.TestCase):
         )
         catalog = self.root / "story-catalog.sqlite3"
         with (
-            patch("vntts.pregeneration.jobs.setup.story_catalog_minimum_bytes", 0),
+            patch("vntts.reading.content.story_index.story_catalog_minimum_bytes", 0),
             patch(
-                "vntts.pregeneration.jobs.setup._story_catalog_path",
+                "vntts.reading.content.story_index._story_catalog_path",
                 return_value=catalog,
             ),
         ):
@@ -369,7 +369,7 @@ class SelectedStorySnapshotTest(unittest.TestCase):
     def test_inspection_seals_source_before_reusing_parse_for_selection(self):
         from vntts_artifacts.story_index import load_story_index_document
 
-        from vntts.pregeneration.jobs.setup import (
+        from vntts.reading.content.story_index import (
             inspect_story_index,
             load_verified_story_index_document,
         )
@@ -391,7 +391,7 @@ class SelectedStorySnapshotTest(unittest.TestCase):
         self.assertEqual(actual.records[0].text, "Exact text one.")
 
     def test_portable_inspection_without_semantic_evidence_cannot_admit_selection(self):
-        from vntts.pregeneration.jobs.setup import inspect_story_index
+        from vntts.reading.content.story_index import inspect_story_index
 
         write_verified_source_story(self.source)
         self.source.with_name("source-audio-semantic-evidence.json").unlink()
@@ -409,7 +409,7 @@ class SelectedStorySnapshotTest(unittest.TestCase):
         self.assertFalse(self.directory.exists())
 
     def test_portable_inspection_with_unreadable_evidence_does_not_admit_source(self):
-        from vntts.pregeneration.jobs.setup import inspect_story_index
+        from vntts.reading.content.story_index import inspect_story_index
 
         write_verified_source_story(self.source)
         evidence = self.source.with_name("source-audio-semantic-evidence.json")
@@ -419,8 +419,8 @@ class SelectedStorySnapshotTest(unittest.TestCase):
         self.assertFalse(_source_receipts)
 
     def test_inspection_receipt_rejects_late_source_or_evidence_mutation(self):
-        from vntts.pregeneration.jobs.setup import (
-            PregenerationSetupError,
+        from vntts.prepared_audio import PregenerationSetupError
+        from vntts.reading.content.story_index import (
             StoryContentChanged,
             _cached_story_index_document,
             inspect_story_index,
@@ -599,7 +599,7 @@ class SelectedStorySnapshotTest(unittest.TestCase):
             self.load(selected)
 
     def test_full_semantic_admission_checks_unselected_annotations(self):
-        from vntts.pregeneration.jobs.setup import inspect_story_index
+        from vntts.reading.content.story_index import inspect_story_index
 
         write_verified_source_story(self.source)
         rows = [json.loads(row) for row in self.source.read_text().splitlines()]

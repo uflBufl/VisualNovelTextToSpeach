@@ -64,8 +64,10 @@ from vntts.pregeneration.jobs.pack import (
 )
 from vntts.pregeneration.jobs.setup import (
     PregenerationJobStore,
-    _cached_story_index_document,
     estimate_generation_resources,
+)
+from vntts.reading.content.story_index import (
+    _cached_story_index_document,
     inspect_story_index,
 )
 from vntts.reading.sequence.status import (
@@ -584,9 +586,11 @@ class OfflinePackPublisherTest(unittest.TestCase):
                 return full_loader(path, checksum)
 
             with (
-                patch("vntts.pregeneration.jobs.setup.story_catalog_minimum_bytes", 0),
                 patch(
-                    "vntts.pregeneration.jobs.setup._story_catalog_path",
+                    "vntts.reading.content.story_index.story_catalog_minimum_bytes", 0
+                ),
+                patch(
+                    "vntts.reading.content.story_index._story_catalog_path",
                     return_value=root / "catalog.sqlite3",
                 ),
             ):
@@ -594,7 +598,7 @@ class OfflinePackPublisherTest(unittest.TestCase):
                 _cached_story_index_document.cache_clear()
                 with (
                     patch(
-                        "vntts.pregeneration.jobs.setup.load_verified_story_index_document",
+                        "vntts.reading.content.story_index.load_verified_story_index_document",
                         side_effect=refuse_full_catalog,
                     ),
                     patch.object(
@@ -653,9 +657,11 @@ class OfflinePackPublisherTest(unittest.TestCase):
                 job, story_index=str(source), story_index_sha256=sha256_file(source)
             )
             with (
-                patch("vntts.pregeneration.jobs.setup.story_catalog_minimum_bytes", 0),
                 patch(
-                    "vntts.pregeneration.jobs.setup._story_catalog_path",
+                    "vntts.reading.content.story_index.story_catalog_minimum_bytes", 0
+                ),
+                patch(
+                    "vntts.reading.content.story_index._story_catalog_path",
                     return_value=root / "catalog.sqlite3",
                 ),
             ):
@@ -2094,7 +2100,7 @@ class OfflinePackPublisherTest(unittest.TestCase):
             _cached_story_index_document.cache_clear()
             self.addCleanup(_cached_story_index_document.cache_clear)
             with patch(
-                "vntts.pregeneration.jobs.setup.load_story_index_snapshot",
+                "vntts.reading.content.story_index.load_story_index_snapshot",
                 wraps=load_story_index_snapshot,
             ) as story_load:
                 unchanged = publisher.inspect_changes(job, inputs)

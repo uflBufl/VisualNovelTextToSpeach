@@ -78,13 +78,10 @@ from vntts.inline_notice import InlineNotice
 from vntts.model_download_ui import ModelSetup
 from vntts.pregeneration.jobs.voices import (
     Cancellation,
-    PregenerationVoiceError,
-    VoiceCandidate,
     VoiceCatalog,
     VoiceGroup,
     VoicePlan,
     pregeneration_narrator_source_id,
-    resolve_pregeneration_settings,
     voice_catalog_for_manifest,
 )
 from vntts.pregeneration.playback.audition import (
@@ -108,12 +105,21 @@ from vntts.role_portrait import role_portrait, role_portraits
 from vntts.section_button import FlatButton
 from vntts.settings import AppSettings
 from vntts.speech.backends.pocket import model as pocket_model
+from vntts.speech.offline_settings import resolve_pregeneration_settings
 from vntts.speech.presentation import engine_model_label, speech_model_label
 from vntts.speech.ui.pocket_setup import PocketSetupControl
+from vntts.speech.voice_candidate import PregenerationVoiceError, VoiceCandidate
 from vntts.theme import section_divider
 from vntts.tts_benchmark import create_backend
 from vntts.ui_text import make_text_copyable
-from vntts.voice_library import VoiceBinding, VoiceBindingDraft, VoiceLibrary
+from vntts.voice_library import (
+    VoiceBinding,
+    VoiceBindingDraft,
+    VoiceLibrary,
+    voice_binding_matches_references,
+    voice_binding_original_references,
+    voice_binding_original_source_id,
+)
 from vntts.voice_roles import (
     CharacterEntry,
     VoiceMode,
@@ -136,9 +142,6 @@ from vntts.voices import (
     registry_with_voice_library,
     remember_voice_binding,
     voice_binding_label,
-    voice_binding_matches_references,
-    voice_binding_original_references,
-    voice_binding_original_source_id,
     voice_binding_source_id,
     voice_source_label,
 )

@@ -15,7 +15,7 @@ from vntts_artifacts import (
 )
 
 from vntts import generation_database
-from vntts.authoring.audio_events import FISH_AUDIO_EVENTS_TRANSFORM
+from vntts.audio.events import FISH_AUDIO_EVENTS_TRANSFORM
 from vntts.authoring.bulk_generation import (
     BulkGenerationResult,
     FishBatchPrefetch,

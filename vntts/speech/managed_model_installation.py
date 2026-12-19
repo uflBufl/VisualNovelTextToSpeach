@@ -1,4 +1,4 @@
-"""Shared filesystem lifecycle for pinned local authoring models."""
+"""Shared filesystem lifecycle for pinned local speech models."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from typing import Literal, NotRequired, TypeAlias, TypedDict
 
 from durable_file import atomic_write_json, atomic_write_text
 
-from vntts.authoring.publication import (
+from vntts.directory_publication import (
     AtomicPublicationError,
     rename_directory_no_replace,
     staged_directory,

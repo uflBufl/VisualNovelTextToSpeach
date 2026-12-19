@@ -16,8 +16,9 @@ from pathlib import Path
 
 from vntts.cli import cli_error, print_json
 from vntts.document_identity import is_sha256, sha256_file
-from vntts.pregeneration.jobs.setup import PregenerationJobStore, inspect_story_index
+from vntts.pregeneration.jobs.setup import PregenerationJobStore
 from vntts.pregeneration.jobs.voices import ReferenceTrial, VoicePlan, VoicePlanStore
+from vntts.reading.content.story_index import inspect_story_index
 from vntts.settings import AppSettings
 from vntts.voices import normalize_character_name
 

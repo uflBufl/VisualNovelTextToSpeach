@@ -17,13 +17,13 @@ from durable_file import atomic_write_json
 from vntts.authoring.import_paths import default_import_root
 from vntts.authoring.listening import EVALUATION_GOALS
 from vntts.authoring.private_files import private_file_is_restricted
-from vntts.authoring.publication import (
+from vntts.authoring.publication import publication_errors
+from vntts.authoring.workspace_foundation import load_json_object, require_sha256
+from vntts.directory_publication import (
     AtomicPublicationError,
-    publication_errors,
     rename_directory_no_replace,
     staged_directory,
 )
-from vntts.authoring.workspace_foundation import load_json_object, require_sha256
 from vntts.document_identity import canonical_document_sha256, sha256_file
 from vntts.json_types import decode_json, has_schema_version, is_utf8_text
 from vntts.json_types import is_json_object as _is_json_object

@@ -17,9 +17,9 @@ from zipfile import BadZipFile, ZipFile
 
 from durable_file import atomic_write_bytes
 
+from vntts.advisory_lock import AdvisoryLockBusyError, exclusive_advisory_lock
 from vntts.application_bundle import source_root
 from vntts.application_directories import get_local_data_directory
-from vntts.authoring.advisory_lock import AdvisoryLockBusyError, exclusive_advisory_lock
 from vntts.huggingface_assets import AssetProgress, SnapshotSize
 from vntts.path_safety import open_regular_binary, read_regular_bytes
 from vntts.speech.backends.fish.model import (

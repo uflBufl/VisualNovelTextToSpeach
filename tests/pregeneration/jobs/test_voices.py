@@ -26,30 +26,33 @@ from tests.voice_manifest_fixtures import (
     write_player_candidate_manifest,
 )
 from vntts.content_revision import reusable_file_signature
-from vntts.pregeneration.jobs.catalog import PreparationCatalog
 from vntts.pregeneration.jobs.queue import (
     PregenerationInputStore,
 )
-from vntts.pregeneration.jobs.setup import PregenerationJobStore, inspect_story_index
+from vntts.pregeneration.jobs.setup import PregenerationJobStore
 from vntts.pregeneration.jobs.voices import (
     PLAYER_VOICE_CANDIDATES_FIELD,
     PregenerationVoiceCancelled,
-    PregenerationVoiceError,
     ReferenceRanking,
     VoiceDecisionStore,
     VoicePlanStore,
     _decision_key,
     _load_registry,
     _materialize_voice_catalog,
-    _reference_duration_seconds,
     _VoiceReferenceFacts,
     player_voice_catalog_is_current,
-    resolve_pregeneration_settings,
     validated_player_voice_candidates,
 )
 from vntts.pregeneration.playback.audition import VoiceAuditionPreviewService
+from vntts.prepared_audio.catalog import PreparationCatalog
+from vntts.reading.content.story_index import inspect_story_index
 from vntts.settings import AppSettings
 from vntts.speech.backends.fish.model import MODEL_GGUF
+from vntts.speech.offline_settings import resolve_pregeneration_settings
+from vntts.speech.voice_candidate import (
+    PregenerationVoiceError,
+    reference_duration_seconds,
+)
 from vntts.story_voice_references import consolidate_voice_references
 from vntts.versioned_json import write_versioned_json
 from vntts.voice_library import VoiceLibrary
@@ -196,9 +199,9 @@ class VoicePlanStoreTest(unittest.TestCase):
                 audio.writeframes(b"\x00\x00" * 16_000)
             gate: RegularFileGate = {"path": path, "armed": True}
             with swap_at_acquisition(self, gate):
-                self.assertIsNone(_reference_duration_seconds(path))
+                self.assertIsNone(reference_duration_seconds(path))
             self.assertFalse(gate["armed"], "regular file must be swapped at open")
-            self.assertEqual(_reference_duration_seconds(path), 1.0)
+            self.assertEqual(reference_duration_seconds(path), 1.0)
 
     def test_registry_and_manifest_share_one_snapshot_and_recheck_final_bytes(self):
         for restore in (True, False):

@@ -31,7 +31,7 @@ from vntts.authoring.model_benchmark import (
     load_model_variants,
     select_representative_items,
 )
-from vntts.authoring.publication import rename_directory_no_replace
+from vntts.directory_publication import rename_directory_no_replace
 from vntts.document_identity import sha256_file
 from vntts.speech.synthesis import (
     SynthesisChunk,

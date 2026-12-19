@@ -231,7 +231,7 @@ class ReadingStartupController(QObject):
             )
             tray.dashboard.show_stories()
             return
-        tray.voice_auditions.suspend()
+        tray.suspend_voice_auditions()
         reason = tray.preparation_reading.reason_for(
             reading, require_preparation=require_preparation
         )

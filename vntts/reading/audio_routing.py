@@ -11,6 +11,10 @@ from itertools import chain
 from typing import TYPE_CHECKING, Protocol, cast
 
 from vntts.anecdote_speech import ANECDOTE_LINE_PREFIX, anecdote_voice_parts
+from vntts.audio.events import (
+    fish_audio_event_text,
+    spoken_text_for_tts,
+)
 from vntts.audio.playback import (
     PreparedPlayback,
     PreparedVoiceSequence,
@@ -19,10 +23,6 @@ from vntts.audio.playback import (
     prepare_spoken_text,
     prepare_voice_sequence,
     spoken_text_for_backend,
-)
-from vntts.authoring.audio_events import (
-    fish_audio_event_text,
-    spoken_text_for_tts,
 )
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.dialog import is_symbol_only_text

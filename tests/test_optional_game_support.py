@@ -33,7 +33,7 @@ def check_reading(root):
     from vntts.app import TrayApplication
     from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
     from vntts.ocr.result import OCRResult
-    from vntts.pregeneration.jobs.setup import open_reading_catalog
+    from vntts.reading.content.story_index import open_reading_catalog
     from vntts.settings import AppSettings
 
     path = root / "story-index.jsonl"

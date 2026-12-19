@@ -28,8 +28,8 @@ from vntts.application_directories import (
     relocated_data_reference,
     resolve_data_reference,
 )
-from vntts.authoring.publication import rename_directory_no_replace, staged_directory
 from vntts.content_revision import SourceSignature, reusable_file_signature
+from vntts.directory_publication import rename_directory_no_replace, staged_directory
 from vntts.document_identity import is_lowercase_sha256, sha256_file
 from vntts.games.reverse1999.source_audio import apply_main_story_source_audio_policy
 from vntts.path_safety import open_regular_binary, read_regular_bytes
@@ -174,7 +174,7 @@ def _digest(payload: bytes | None) -> str | None:
 
 
 def _changed(message: str) -> None:
-    from vntts.pregeneration.jobs.setup import StoryContentChanged
+    from vntts.reading.content.story_index import StoryContentChanged
 
     raise StoryIndexError(message) from StoryContentChanged(message)
 
@@ -296,7 +296,7 @@ def _remember_receipt(
 def _catalog_source_receipt(
     source_sha256: str, evidence_sha256: str | None
 ) -> _SourceReceipt | None:
-    from vntts.pregeneration.jobs.setup import (
+    from vntts.reading.content.story_index import (
         _story_catalog_path,
         story_catalog_schema_version,
     )
@@ -347,7 +347,7 @@ def _validate_source_semantics(
 
 def _build_receipt(document: StoryIndexDocument, payload: bytes) -> _SourceReceipt:
     # Picker grouping proves completeness, including split stages and legacy chapters.
-    from vntts.pregeneration.jobs.setup import _story_selections
+    from vntts.reading.content.story_index import _story_selections
 
     selections = tuple(
         (selection.selection_id, tuple(selection.line_ids))

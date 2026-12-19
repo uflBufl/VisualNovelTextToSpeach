@@ -44,12 +44,6 @@ from vntts.authoring.cohort_review import (
 from vntts.authoring.generation_failures import (
     normalized_failure_record,
 )
-from vntts.authoring.publication import (
-    AtomicPublicationError,
-    no_replace_destination,
-    rename_directory_no_replace,
-    staged_directory,
-)
 from vntts.authoring.speech_quality import (
     SPEECH_QUALITY_ANALYSIS_VERSION,
     measure_generated_speech_samples,
@@ -62,7 +56,13 @@ from vntts.authoring.workbench import (
 )
 from vntts.authoring.workspace_foundation import require_sha256
 from vntts.cleanup import temporary_directory
+from vntts.directory_publication import (
+    AtomicPublicationError,
+    rename_directory_no_replace,
+    staged_directory,
+)
 from vntts.json_types import has_schema_version, is_json_object
+from vntts.path_safety import no_replace_destination
 
 SPEECH_ROBUSTNESS_CORPUS_SCHEMA = "vntts.speech-robustness-corpus"
 SPEECH_ROBUSTNESS_CORPUS_VERSION = 3

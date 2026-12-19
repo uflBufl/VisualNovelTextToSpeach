@@ -1,10 +1,10 @@
 import unittest
 from dataclasses import replace
 
-from vntts.pregeneration.jobs.voices import VoiceCandidate
 from vntts.preview_content_advisor import PreviewContentCheck
 from vntts.reference_recommendation import recommended_reference
 from vntts.speech.content_advice import assess_speech_content
+from vntts.speech.voice_candidate import VoiceCandidate
 
 
 def content_check(source, observed, *, text="Wait what", seed=0):

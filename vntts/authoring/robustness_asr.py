@@ -20,14 +20,14 @@ from vntts.authoring.authority import (
     write_json_document_no_replace,
 )
 from vntts.authoring.bulk_generation import BulkGenerationError, sha256_control_path
-from vntts.authoring.publication import no_replace_destination, publication_errors
+from vntts.authoring.publication import publication_errors
 from vntts.authoring.robustness_corpus import (
     SpeechRobustnessCorpusError,
     load_speech_robustness_corpus,
 )
 from vntts.json_types import decode_json, has_schema_version
 from vntts.json_types import is_json_object as _is_json_document
-from vntts.path_safety import read_regular_text
+from vntts.path_safety import no_replace_destination, read_regular_text
 from vntts.speech.whisper import AsrError as SpeechRobustnessAsrError
 from vntts.speech.whisper import WhisperTranscriber
 

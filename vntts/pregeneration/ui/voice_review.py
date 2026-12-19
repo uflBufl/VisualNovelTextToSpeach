@@ -2,15 +2,16 @@
 
 from dataclasses import dataclass
 
-from vntts.pregeneration.jobs.setup import GameContent, PregenerationJob
+from vntts.pregeneration.jobs.setup import PregenerationJob
 from vntts.pregeneration.jobs.voices import (
     VoiceGroup,
     VoicePlan,
     pregeneration_narrator_source_id,
-    resolve_pregeneration_settings,
 )
+from vntts.reading.content.story_index import GameContent
 from vntts.settings import AppSettings
 from vntts.speech.backends.pocket import model as pocket_model
+from vntts.speech.offline_settings import resolve_pregeneration_settings
 from vntts.voice_library import VoiceLibrary
 
 

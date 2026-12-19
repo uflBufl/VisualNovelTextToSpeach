@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 from unicodedata import normalize
 from uuid import uuid4
 
-from vntts.authoring.audio_events import plan_inline_audio_events
+from vntts.audio.events import plan_inline_audio_events
 from vntts.dialog import is_symbol_only_text, symbol_text_key
 from vntts.story_text_matching import prepare_text
 

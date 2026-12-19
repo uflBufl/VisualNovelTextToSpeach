@@ -47,21 +47,19 @@ from vntts.game_narrator import (
 )
 from vntts.game_narrator_ui import GameNarratorDialog
 from vntts.inline_notice import ERROR_ACCENT
-from vntts.pregeneration.jobs.setup import PregenerationJobStore, inspect_story_index
-from vntts.pregeneration.jobs.voices import (
-    PregenerationVoiceError,
-    VoicePlanStore,
-    voice_catalog_for_manifest,
-)
+from vntts.pregeneration.jobs.setup import PregenerationJobStore
+from vntts.pregeneration.jobs.voices import VoicePlanStore, voice_catalog_for_manifest
 from vntts.pregeneration.playback.audition import (
     VoiceAuditionError,
     VoiceAuditionPreviewService,
 )
 from vntts.pregeneration.ui.audition import ReferenceColumn
+from vntts.reading.content.story_index import inspect_story_index
 from vntts.reference_quality import analyze_reference_bytes
 from vntts.runtime_config import initialize_voice_registry
 from vntts.settings import AppSettings
 from vntts.speech.backends.fish.model import MODEL_IDENTITY, MODEL_REPO
+from vntts.speech.voice_candidate import PregenerationVoiceError
 from vntts.voice_library import VoiceLibrary
 from vntts.voice_roles import CharacterEntry, VoiceMode
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry

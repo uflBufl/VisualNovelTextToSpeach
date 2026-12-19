@@ -52,8 +52,8 @@ class ReferenceTypicalityTest(unittest.TestCase):
                 self.assertEqual(selector("Nobody"), ReferenceRanking(None, None))
 
     def test_backend_admission_policy_is_preserved(self):
-        from vntts.pregeneration.jobs.voices import PregenerationVoiceError
         from vntts.reference_selection import make_reference_selector
+        from vntts.speech.voice_candidate import PregenerationVoiceError
 
         with TemporaryDirectory() as directory:
             manifest, document = self._catalog(Path(directory), 2)

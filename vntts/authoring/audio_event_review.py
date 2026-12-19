@@ -22,7 +22,7 @@ from vntts_artifacts.audio import (
     probe_pcm16_mono_wav,
 )
 
-from vntts.authoring.audio_events import audio_event_plan_for_record
+from vntts.audio.events import audio_event_plan_for_record
 from vntts.authoring.authority import (
     AuthoringAuthorityError,
     AuthoritySnapshot,
@@ -31,16 +31,16 @@ from vntts.authoring.authority import (
     capture_authority_file,
     write_json_document_no_replace,
 )
-from vntts.authoring.publication import (
+from vntts.authoring.workspace_foundation import contained_regular_file
+from vntts.cleanup import temporary_directory
+from vntts.directory_publication import (
     AtomicPublicationError,
-    no_replace_destination,
     rename_directory_no_replace,
     staged_directory,
 )
-from vntts.authoring.workspace_foundation import contained_regular_file
-from vntts.cleanup import temporary_directory
 from vntts.document_identity import is_lowercase_sha256
 from vntts.json_types import decode_json, has_schema_version
+from vntts.path_safety import no_replace_destination
 
 AUDIO_EVENT_REVIEW_SCHEMA = "vntts.authoring-audio-event-review"
 AUDIO_EVENT_REVIEW_VERSION = 1

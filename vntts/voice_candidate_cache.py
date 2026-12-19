@@ -13,7 +13,7 @@ from pathlib import Path
 from stat import S_ISDIR
 from threading import Lock, RLock
 
-from vntts.authoring.advisory_lock import AdvisoryLockBusyError, exclusive_advisory_lock
+from vntts.advisory_lock import AdvisoryLockBusyError, exclusive_advisory_lock
 from vntts.json_types import decode_json
 from vntts.path_safety import open_regular_binary
 
@@ -266,7 +266,7 @@ def _references_in_jobs(root: Path, jobs: Path) -> set[str] | None:
 
 
 def _references_in_catalog(root: Path, jobs: Path) -> set[str] | None:
-    from vntts.pregeneration.jobs.catalog import PreparationCatalog
+    from vntts.prepared_audio.catalog import PreparationCatalog
 
     references: set[str] = set()
     try:

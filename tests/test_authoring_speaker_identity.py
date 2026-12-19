@@ -14,7 +14,6 @@ import numpy as np
 from tests.symlink_support import symlink_or_skip
 from vntts.authoring import (
     cli_speaker_identity,
-    managed_model_installation,
     speaker_identity,
 )
 from vntts.authoring.cli import create_parser
@@ -35,6 +34,7 @@ from vntts.authoring.speaker_identity_model import (
     managed_speaker_identity_status,
     resolve_managed_speaker_identity_model,
 )
+from vntts.speech import managed_model_installation
 
 
 def _wav(path, value):

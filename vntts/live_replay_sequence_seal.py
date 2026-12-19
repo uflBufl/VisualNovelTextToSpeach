@@ -14,14 +14,14 @@ from typing import Protocol, TypeAlias
 
 from vntts_artifacts.generated_audio import GeneratedAudioDocument
 
-from vntts.authoring.publication import (
+from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
+from vntts.cli import cli_error, cli_messages
+from vntts.dialog import is_symbol_only_text
+from vntts.directory_publication import (
     AtomicPublicationError,
     rename_directory_no_replace,
     staged_directory,
 )
-from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
-from vntts.cli import cli_error, cli_messages
-from vntts.dialog import is_symbol_only_text
 from vntts.document_identity import is_lowercase_sha256
 from vntts.generated_audio import load_generated_audio_source
 from vntts.json_types import has_schema_version

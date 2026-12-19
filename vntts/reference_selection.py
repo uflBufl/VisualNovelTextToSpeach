@@ -25,13 +25,15 @@ from vntts.authoring.speaker_identity_model import (
     resolve_managed_speaker_identity_model,
 )
 from vntts.document_identity import sha256_file
+from vntts.games.reverse1999.reference_policy import (
+    STORY_LINE_ROUTE,
+    automatic_voice_reference_is_eligible,
+)
 from vntts.path_safety import read_regular_bytes
 from vntts.pregeneration.jobs.voices import (
-    STORY_LINE_ROUTE,
     ReferenceRanking,
     _candidate_inventory,
     _VoiceReferenceFacts,
-    automatic_voice_reference_is_eligible,
     validated_player_voice_candidates,
 )
 from vntts.reference_quality import analyze_reference_bytes

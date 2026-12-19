@@ -30,7 +30,6 @@ from vntts.authoring.generation_failures import (
 )
 from vntts.onboarding import OnboardingDiagnostics
 from vntts.path_safety import open_regular_binary
-from vntts.pregeneration.jobs.voices import resolve_pregeneration_settings
 from vntts.settings import AppSettings
 from vntts.speech.backends.moss.cpp_backend import (
     MossCppVoiceRouterBackend,
@@ -44,6 +43,7 @@ from vntts.speech.backends.moss.cpp_backend import (
 )
 from vntts.speech.backends.native_process import _launch_owned_process
 from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
+from vntts.speech.offline_settings import resolve_pregeneration_settings
 from vntts.speech.runtime.preparation import run_runtime_command
 from vntts.speech.synthesis import SynthesisCompletion, SynthesisRequest
 from vntts.speech.worker.factories import create_moss_worker_backend

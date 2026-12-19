@@ -70,20 +70,17 @@ from PySide6.QtWidgets import (
 from vntts.action_icons import action_icon, set_action_icon
 from vntts.async_ui import LatestTaskRunner
 from vntts.audio.clips import PcmPlaybackError
+from vntts.audio.events import voice_sample_text
 from vntts.audio.ui.button import set_playback_button_state
 from vntts.audio.ui.player import QtPcmPlayer as QMediaPlayer
-from vntts.authoring.audio_events import voice_sample_text
+from vntts.games.reverse1999.reference_policy import (
+    UNLINKED_BANK_MEDIA,
+    is_playable_main_voice_source,
+)
 from vntts.inline_notice import NoticeFrame
 from vntts.model_download_ui import ModelSetup
 from vntts.path_safety import read_regular_bytes
-from vntts.pregeneration.jobs.voices import (
-    UNLINKED_BANK_LABEL,
-    UNLINKED_BANK_MEDIA,
-    VoiceCandidate,
-    VoiceGroup,
-    VoicePlan,
-    is_playable_main_voice_source,
-)
+from vntts.pregeneration.jobs.voices import UNLINKED_BANK_LABEL, VoiceGroup, VoicePlan
 from vntts.pregeneration.playback.audition import (
     COMPARISON_PREVIEW_TEXT,
     PreviewChunkListener,
@@ -103,6 +100,7 @@ from vntts.reference_transcripts import (
     ReferenceTranscriber,
     resolve_candidate_transcript,
 )
+from vntts.speech.voice_candidate import VoiceCandidate
 from vntts.voices import (
     built_in_speaker_label,
     default_voice_choice_id,

@@ -16,11 +16,11 @@ from durable_file import atomic_write_json
 from PIL import Image
 from vntts_artifacts.audio import Pcm16MonoWavError
 
-from vntts.audio.wav import pcm16_mono_layout
-from vntts.authoring.advisory_lock import (
+from vntts.advisory_lock import (
     AdvisoryLockBusyError,
     exclusive_advisory_lock,
 )
+from vntts.audio.wav import pcm16_mono_layout
 from vntts.document_identity import file_sha256, is_lowercase_sha256
 from vntts.json_types import decode_json, has_schema_version
 from vntts.path_safety import (

@@ -24,10 +24,10 @@ from vntts.onboarding_ui import OnboardingWizard  # noqa: E402
 from vntts.pregeneration.jobs.setup import (  # noqa: E402
     ContentDiscovery,
     PregenerationJobStore,
-    inspect_story_index,
 )
 from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog  # noqa: E402
 from vntts.reading.areas import ReadingAreas  # noqa: E402
+from vntts.reading.content.story_index import inspect_story_index  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
 from vntts.speech.ui.catalog import ReadingModelDialog  # noqa: E402
 from vntts.voice_library import VoiceLibrary  # noqa: E402

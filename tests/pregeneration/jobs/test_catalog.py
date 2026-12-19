@@ -10,19 +10,17 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-import vntts.pregeneration.jobs.catalog as catalog_module
+import vntts.prepared_audio.catalog as catalog_module
 from tests.pregeneration.job_fixtures import clean_wav_bytes
 from tests.story_fixtures import write_story_index
 from vntts.audio.store import SharedAudioStore
-from vntts.pregeneration.jobs.catalog import (
+from vntts.pregeneration.jobs.setup import PregenerationJobStore
+from vntts.prepared_audio import PregenerationSetupError
+from vntts.prepared_audio.catalog import (
     PreparationCatalog,
     PreparationCatalogError,
 )
-from vntts.pregeneration.jobs.setup import (
-    PregenerationJobStore,
-    PregenerationSetupError,
-    inspect_story_index,
-)
+from vntts.reading.content.story_index import inspect_story_index
 from vntts.versioned_json import write_versioned_json
 
 

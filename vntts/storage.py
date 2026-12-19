@@ -20,7 +20,7 @@ from vntts.application_directories import (
 from vntts.audio.store import SharedAudioStore
 from vntts.data_folder import _read_record, _write_record, data_folder_move_needed
 from vntts.path_safety import open_regular_text, read_regular_bytes
-from vntts.pregeneration.jobs.catalog import PreparationCatalog
+from vntts.prepared_audio.catalog import PreparationCatalog
 
 _REQUEST = "audio-cleanup.json"
 _ROLLBACK = "audio-cleanup-rollback.json"

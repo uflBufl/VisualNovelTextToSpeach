@@ -25,14 +25,14 @@ from vntts_artifacts.atomic_io import atomic_output_path
 from vntts_artifacts.audio import Pcm16MonoWavError, write_pcm16_wav
 from vntts_artifacts.voice_manifest import VoiceManifestError
 
-from vntts.application_directories import get_local_data_directory
-from vntts.audio.store import SharedAudioStore, link_shared_audio
-from vntts.audio.wav import pcm16_mono_layout
-from vntts.authoring.advisory_lock import (
+from vntts.advisory_lock import (
     AdvisoryLockBusyError,
     exclusive_advisory_lock,
 )
-from vntts.authoring.audio_events import fish_audio_event_text, spoken_text_for_tts
+from vntts.application_directories import get_local_data_directory
+from vntts.audio.events import fish_audio_event_text, spoken_text_for_tts
+from vntts.audio.store import SharedAudioStore, link_shared_audio
+from vntts.audio.wav import pcm16_mono_layout
 from vntts.authoring.authority import AuthoringAuthorityError, capture_authority_file
 from vntts.authoring.generation_lease import BulkGenerationError
 from vntts.authoring.generation_manifest import (
@@ -62,14 +62,9 @@ from vntts.path_safety import open_regular_binary, read_regular_bytes
 from vntts.pregeneration.contract import (
     OfflineGenerationCancelled,
     OfflineGenerationError,
-    supports_generation_seed,
 )
-from vntts.pregeneration.jobs.voices import (
-    PregenerationVoiceError,
-    VoiceCandidate,
-    VoiceGroup,
-    VoicePlan,
-)
+from vntts.pregeneration.jobs.voices import VoiceGroup, VoicePlan
+from vntts.prepared_audio.live_fallback import supports_generation_seed
 from vntts.reference_quality import analyze_reference_bytes
 from vntts.release_backends import speech_model_language, speech_model_profile
 from vntts.settings import AppSettings
@@ -88,6 +83,7 @@ from vntts.speech.synthesis import (
     SynthesisRequest,
     SynthesisResult,
 )
+from vntts.speech.voice_candidate import PregenerationVoiceError, VoiceCandidate
 from vntts.speech.worker.client import IsolatedSpeechBackend
 from vntts.speech.worker.factories import FishWorkerHandoff
 from vntts.support import (

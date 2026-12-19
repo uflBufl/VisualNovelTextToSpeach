@@ -26,7 +26,7 @@ from vntts.anecdote_speech import (
     ANECDOTE_SPEECH_VERSION,
     anecdote_parts_for_line,
 )
-from vntts.authoring.audio_events import plan_inline_audio_events
+from vntts.audio.events import plan_inline_audio_events
 from vntts.chapter_voice_preload import (
     ChapterDialogue,
     ChapterVoicePreloader,
@@ -53,17 +53,17 @@ from vntts.path_safety import (
     read_regular_bytes,
     safe_relative_path,
 )
-from vntts.pregeneration.jobs.catalog import PreparationCatalogError
-from vntts.pregeneration.jobs.setup import (
-    PregenerationJobStore,
-    PregenerationSetupError,
-    _has_selection_origin,
-    open_reading_catalog,
-)
+from vntts.prepared_audio import PregenerationSetupError
+from vntts.prepared_audio.catalog import PreparationCatalogError
+from vntts.prepared_audio.store import PreparedAudioStore
 from vntts.reading.content.catalog import ReadingCatalog
 from vntts.reading.content.dialogue_store import (
     PreparedDialogueStore,
     canonical_identity,
+)
+from vntts.reading.content.story_index import (
+    _has_selection_origin,
+    open_reading_catalog,
 )
 from vntts.reading.sequence.cursor import (
     LiveSequencePlan,
@@ -584,7 +584,7 @@ def _bound_component(root: Path, binding: object) -> tuple[Path, str]:
 
 
 def discover_prepared_audio(
-    store: PregenerationJobStore | None = None,
+    store: PreparedAudioStore | None = None,
     *,
     game_pack: str | Path | None = None,
     story_index: str | Path | None = None,

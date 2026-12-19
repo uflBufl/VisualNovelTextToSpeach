@@ -13,12 +13,13 @@ from vntts_artifacts.voice_manifest import write_voice_manifest
 from tests.source_reference_fixtures import publish_source_reference_quality_fixture
 from vntts.authoring import source_reference_review
 from vntts.authoring.cli import main as authoring_main
-from vntts.authoring.publication import AtomicPublicationError, publication_errors
+from vntts.authoring.publication import publication_errors
 from vntts.authoring.source_reference_quality import (
     load_source_reference_quality_review,
     record_source_reference_quality_decision,
 )
 from vntts.authoring.source_reference_review import SourceReferenceReviewError
+from vntts.directory_publication import AtomicPublicationError
 
 
 def publication_calls(root: Path) -> dict[str, Callable[[Path], object]]:

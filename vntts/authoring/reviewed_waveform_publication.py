@@ -22,10 +22,7 @@ from vntts.authoring.generation_state import (
     REVIEWED_WAVEFORM_PUBLICATION_VERSION,
     write_generation_state,
 )
-from vntts.authoring.publication import (
-    publish_single_base_successor,
-    staged_directory,
-)
+from vntts.authoring.publication import publish_single_base_successor
 from vntts.authoring.workbench import (
     AuthoringWorkbenchError,
     WorkspaceCreationResult,
@@ -42,6 +39,7 @@ from vntts.authoring.workspace_config import (
 from vntts.authoring.workspace_foundation import load_generation_state_proof
 from vntts.authoring.workspace_state import load_stable_workspace_generation_state
 from vntts.authoring.workspace_successor import SuccessorBase, validate_staged_successor
+from vntts.directory_publication import staged_directory
 from vntts.document_identity import file_sha256
 from vntts.path_safety import contained_no_replace_destination
 from vntts.voices import load_voice_manifest

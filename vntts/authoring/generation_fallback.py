@@ -27,7 +27,6 @@ from vntts.authoring.generation_lease import (
     BulkGenerationError,
     BulkGenerationSourceChangedError,
     GenerationLease,
-    process_is_alive,
 )
 from vntts.authoring.generation_state import (
     AUTOMATIC_RECOVERY_LIVE_FALLBACK_EVIDENCE_SCHEMA,
@@ -77,10 +76,9 @@ from vntts.generation_database import snapshot_sha256
 from vntts.json_types import decode_json, has_schema_version
 from vntts.json_types import is_json_object as _is_json_document
 from vntts.path_safety import read_regular_bytes
-from vntts.pregeneration.contract import (
-    PlannedLiveFallback,
-    use_automatic_live_fallback,
-)
+from vntts.pregeneration.contract import PlannedLiveFallback
+from vntts.prepared_audio.live_fallback import use_automatic_live_fallback
+from vntts.process_status import process_is_alive
 from vntts.voices import synthesis_character_for_line
 
 JsonDocument: TypeAlias = dict[str, object]

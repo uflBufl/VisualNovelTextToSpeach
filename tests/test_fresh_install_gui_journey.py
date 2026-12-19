@@ -43,15 +43,16 @@ from vntts.pregeneration.jobs.recovery import OfflineRecoveryWorker  # noqa: E40
 from vntts.pregeneration.jobs.setup import (  # noqa: E402
     ContentDiscovery,
     PregenerationJobStore,
-    inspect_story_index,
 )
 from vntts.pregeneration.jobs.voices import (  # noqa: E402
     VoiceDecisionStore,
     VoicePlanStore,
 )
 from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog  # noqa: E402
+from vntts.prepared_audio.store import PreparedAudioStore
 from vntts.reading.areas import ReadingAreas  # noqa: E402
 from vntts.reading.content.discovery import discover_prepared_audio  # noqa: E402
+from vntts.reading.content.story_index import inspect_story_index  # noqa: E402
 from vntts.settings import AppSettings, load_app_settings  # noqa: E402
 from vntts.speech.backends.pocket.model import PocketPublicAssetsStatus  # noqa: E402
 from vntts.voices import CharacterVoiceRegistry, application_voice_library  # noqa: E402
@@ -373,7 +374,10 @@ def _first_process(root):
         controller_factory=Mock(return_value=controller),
     )
     try:
-        with patch("vntts.app.OfflineAudioPreparationDialog", return_value=dialog):
+        with patch(
+            "vntts.pregeneration.ui.dialog.OfflineAudioPreparationDialog",
+            return_value=dialog,
+        ):
             tray.open_pregeneration()
 
         dialog.selection_panel.detect_game_action.trigger()
@@ -465,7 +469,7 @@ def _second_process(root):
     ):
         raise AssertionError("Prepared playback was saved in user preferences")
     settings = preferences
-    snapshot = discover_prepared_audio(PregenerationJobStore()).for_settings(settings)
+    snapshot = discover_prepared_audio(PreparedAudioStore()).for_settings(settings)
     if not snapshot.sources:
         raise AssertionError("Restart did not discover saved prepared audio")
 
@@ -477,39 +481,12 @@ def _second_process(root):
         controller_factory=Mock(return_value=controller),
     )
     try:
-        forbidden_importer = Mock()
-        forbidden_importer.availability.return_value = ImporterAvailability(
-            False, "Import is forbidden after restart"
-        )
-        forbidden_importer.import_installed.side_effect = AssertionError(
-            "Restart must not import game content again"
-        )
         with (
             patch.object(tray.tray, "show"),
-            patch(
-                "vntts.pregeneration.ui.dialog.Reverse1999GameImporter",
-                return_value=forbidden_importer,
-            ),
-        ):
-            tray.start()
-            _wait_until(
-                application,
-                lambda: (
-                    tray.pregeneration_dialog is not None
-                    and not tray.pregeneration_dialog.sources.discovering
-                ),
-                "Restart did not restore the story library",
-            )
-        stories = tray.pregeneration_dialog
-        if stories is None or stories.selection_panel.stories.count() != 2:
-            raise AssertionError("Restart lost stories that were not prepared")
-        if stories.selected_story_ids() != ("selected-story",):
-            raise AssertionError("Restart lost the saved story selection")
-        forbidden_importer.import_installed.assert_not_called()
-        with (
             patch.object(tray, "start_hotkeys"),
             patch("vntts.app.check_audio_runtime"),
         ):
+            tray.start()
             tray.prepare_reading()
             _wait_until(
                 application,
@@ -557,6 +534,39 @@ def _second_process(root):
         if not np.allclose(output.plays[0][0], audio_samples(), atol=1 / 32_768):
             raise AssertionError("Playback did not use the independently expected PCM")
         live.prepare_playback.assert_not_called()
+
+        if tray.pregeneration_dialog is not None:
+            raise AssertionError("Prepared playback opened Stories on restart")
+        forbidden_importer = Mock()
+        forbidden_importer.availability.return_value = ImporterAvailability(
+            False, "Import is forbidden after restart"
+        )
+        forbidden_importer.import_installed.side_effect = AssertionError(
+            "Restart must not import game content again"
+        )
+        with patch(
+            "vntts.games.reverse1999.importer.Reverse1999GameImporter",
+            return_value=forbidden_importer,
+        ):
+            tray.dashboard.show_stories()
+            _wait_until(
+                application,
+                lambda: (
+                    tray.pregeneration_dialog is not None
+                    and not tray.pregeneration_dialog.sources.discovering
+                ),
+                "Restart did not restore the story library",
+            )
+        stories = tray.pregeneration_dialog
+        if stories is None or stories.selection_panel.stories.count() != 2:
+            raise AssertionError("Restart lost stories that were not prepared")
+        if stories.selected_story_ids() != ("selected-story",):
+            raise AssertionError("Restart lost the saved story selection")
+        forbidden_importer.import_installed.assert_not_called()
+        tray.dashboard.show_reading()
+        tray.dashboard.show_stories()
+        if tray.pregeneration_dialog is not stories:
+            raise AssertionError("Returning to Stories replaced the restored library")
     finally:
         tray.shutdown()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)

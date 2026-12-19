@@ -15,9 +15,10 @@ from vntts.game_narrator import (
     merge_voice_plans,
     narrator_preview_plan,
 )
-from vntts.pregeneration.jobs.voices import VoiceCandidate, VoiceCatalog
+from vntts.pregeneration.jobs.voices import VoiceCatalog
 from vntts.pregeneration.playback.audition import VoiceAuditionPreviewService
 from vntts.settings import AppSettings
+from vntts.speech.voice_candidate import VoiceCandidate
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import CharacterVoiceRegistry
 

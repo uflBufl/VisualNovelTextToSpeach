@@ -7,13 +7,13 @@ from PySide6.QtCore import QObject, Signal
 from vntts.pregeneration.jobs.voices import (
     VoicePlan,
     pregeneration_narrator_source_id,
-    resolve_pregeneration_settings,
     voice_catalog_for_manifest,
 )
 from vntts.pregeneration.ui.confirmation import VoiceConfirmationPanel
 from vntts.pregeneration.ui.voice_review import VoiceReview
 from vntts.settings import AppSettings
 from vntts.speech.backends.pocket import model as pocket_model
+from vntts.speech.offline_settings import resolve_pregeneration_settings
 from vntts.speech.presentation import (
     speech_configuration_label,
     speech_configuration_rows,

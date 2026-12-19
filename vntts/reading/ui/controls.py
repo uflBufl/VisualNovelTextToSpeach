@@ -225,7 +225,7 @@ class ReadingControls(QObject):
             self.present(state)
             return
         if state.output_interrupted:
-            self.tray.voice_auditions.suspend()
+            self.tray.suspend_voice_auditions()
         self.tray.set_speech_paused(self.tray.controller.toggle_speech_pause())
 
     def stop_activity_changed(self, active: bool) -> None:

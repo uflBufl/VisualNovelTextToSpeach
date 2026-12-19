@@ -25,7 +25,7 @@ from vntts_artifacts.voice_generation_queue import (
     VoiceGenerationQueueItem,
 )
 
-from vntts.authoring.generation_lease import BulkGenerationError, inspect_process_status
+from vntts.authoring.generation_lease import BulkGenerationError
 from vntts.authoring.generation_manifest import (
     GeneratedAudioUnavailableError,
     RecordingPaths,
@@ -36,14 +36,14 @@ from vntts.authoring.generation_state import (
     validate_recording_quality,
 )
 from vntts.authoring.import_paths import default_import_root
-from vntts.authoring.publication import (
+from vntts.authoring.publication import publication_errors
+from vntts.authoring.workspace_foundation import load_json_object
+from vntts.cleanup import temporary_directory
+from vntts.directory_publication import (
     AtomicPublicationError,
-    publication_errors,
     rename_directory_no_replace,
     staged_directory,
 )
-from vntts.authoring.workspace_foundation import load_json_object
-from vntts.cleanup import temporary_directory
 from vntts.document_identity import canonical_document_sha256, sha256_file
 from vntts.generation_database import read_snapshot, snapshot_file
 from vntts.json_types import decode_json, has_schema_version
@@ -54,6 +54,7 @@ from vntts.path_safety import (
     read_regular_bytes,
     read_regular_text,
 )
+from vntts.process_status import inspect_process_status
 
 LEGACY_JOB_SCHEMA = "r1999.pregeneration-job"
 LEGACY_JOB_SCHEMA_VERSION = 1

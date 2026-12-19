@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 from tests.symlink_support import symlink_or_skip
 from vntts.authoring.generation_lease import BulkGenerationError, GenerationLease
-from vntts.authoring.publication import publish_single_base_successor, staged_directory
+from vntts.authoring.publication import publish_single_base_successor
+from vntts.directory_publication import staged_directory
 
 
 class StagedDirectoryTest(unittest.TestCase):

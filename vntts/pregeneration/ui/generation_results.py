@@ -21,10 +21,11 @@ from vntts.pregeneration.jobs.retakes import (
     StoryRetakeError,
     generate_story_retakes,
 )
-from vntts.pregeneration.jobs.setup import GameContent, PregenerationJobStore
+from vntts.pregeneration.jobs.setup import PregenerationJobStore
 from vntts.pregeneration.jobs.voices import VoicePlanStore
 from vntts.pregeneration.state import PreparationStage, PreparationState
 from vntts.pregeneration.ui.progress import GenerationProgressPanel
+from vntts.reading.content.story_index import GameContent
 
 
 class GenerationResultsController(QObject):

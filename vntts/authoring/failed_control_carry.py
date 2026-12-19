@@ -14,7 +14,6 @@ from vntts.authoring.authority import canonical_document_sha256
 from vntts.authoring.bulk_generation import (
     _state_items as _generation_state_items,
 )
-from vntts.authoring.bulk_generation import process_is_alive
 from vntts.authoring.config_rebase import _route_reference_identity
 from vntts.authoring.generation_lease import BulkGenerationError
 from vntts.authoring.generation_state import (
@@ -37,6 +36,7 @@ from vntts.authoring.workspace_voice_runtime import (
 from vntts.document_identity import sha256_file
 from vntts.json_types import decode_json
 from vntts.path_safety import PathChecks, read_regular_bytes, read_regular_text
+from vntts.process_status import process_is_alive
 
 FAILED_CONTROL_CARRY_SCHEMA = "vntts.authoring-failed-control-carry"
 FAILED_CONTROL_CARRY_VERSION = 1

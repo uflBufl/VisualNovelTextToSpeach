@@ -11,16 +11,16 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from tests.symlink_support import symlink_or_skip
-from vntts.authoring.publication import (
-    AtomicPublicationError,
-    rename_directory_no_replace,
-)
 from vntts.authoring.sound_effect_benchmark import (
     SoundEffectBenchmarkError,
     benchmark_sound_effects,
     load_sound_effect_corpus,
 )
 from vntts.cuda_probe import CudaProbeError
+from vntts.directory_publication import (
+    AtomicPublicationError,
+    rename_directory_no_replace,
+)
 
 
 class FakeCuda:

@@ -65,19 +65,15 @@ from vntts.pregeneration.jobs.recovery import (
 )
 from vntts.pregeneration.jobs.setup import (
     ContentDiscovery,
-    GameContent,
     PregenerationJob,
     PregenerationJobStore,
-    PregenerationSetupError,
 )
 from vntts.pregeneration.jobs.sources import GameSourceLoader
 from vntts.pregeneration.jobs.voices import (
     PregenerationVoiceCancelled,
-    PregenerationVoiceError,
     VoiceDecisionStore,
     VoicePlan,
     VoicePlanStore,
-    resolve_pregeneration_settings,
 )
 from vntts.pregeneration.playback.reference_qualification import (
     ReferencePreviewer,
@@ -111,11 +107,15 @@ from vntts.pregeneration.ui.story_selection import (
 from vntts.pregeneration.ui.voice_planning import VoicePlanningController
 from vntts.pregeneration.ui.voice_preview import StoryVoicePreview
 from vntts.pregeneration.ui.voice_review import VoiceReview
+from vntts.prepared_audio import PregenerationSetupError
 from vntts.preview_content_advisor import PreviewContentAdvisor
+from vntts.reading.content.story_index import GameContent
 from vntts.reading.sequence.status import SequenceUnavailableReason
 from vntts.release_backends import speech_model_profile, speech_model_selection
 from vntts.settings import AppSettings, restart_required_setting_changes
+from vntts.speech.offline_settings import resolve_pregeneration_settings
 from vntts.speech.presentation import speech_model_label
+from vntts.speech.voice_candidate import PregenerationVoiceError
 from vntts.ui_text import (
     copy_text_button,
     make_text_copyable,

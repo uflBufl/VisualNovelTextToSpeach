@@ -22,7 +22,7 @@ from vntts.authoring import (
     missing_voice_reuse,
     missing_voice_reuse_binding,
 )
-from vntts.authoring.publication import AtomicPublicationError
+from vntts.directory_publication import AtomicPublicationError
 
 
 class ReferencePublicationBoundariesTest(unittest.TestCase):

@@ -26,12 +26,7 @@ from vntts.authoring.failure_reference_audit import (
     load_failure_reference_decisions,
     record_failure_reference_decision,
 )
-from vntts.authoring.publication import (
-    no_replace_destination,
-    publication_errors,
-    rename_directory_no_replace,
-    staged_directory,
-)
+from vntts.authoring.publication import publication_errors
 from vntts.authoring.reference_render_comparison import (
     ReferenceRenderComparisonError,
     load_reference_render_comparison_document,
@@ -46,7 +41,8 @@ from vntts.authoring.render_hypothesis_records import (
     RenderHypothesisRecordError,
     load_render_hypothesis_record,
 )
-from vntts.path_safety import contained_regular_file
+from vntts.directory_publication import rename_directory_no_replace, staged_directory
+from vntts.path_safety import contained_regular_file, no_replace_destination
 
 JsonObject: TypeAlias = dict[str, object]
 

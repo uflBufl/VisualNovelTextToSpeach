@@ -14,11 +14,11 @@ from vntts.dialogue_search import (
     MemoryDialogueStore,
     text_projection,
 )
-from vntts.pregeneration.jobs.setup import (
+from vntts.reading.content.dialogue_store import PreparedDialogueStore
+from vntts.reading.content.story_index import (
     _cached_story_index_document,
     open_reading_catalog,
 )
-from vntts.reading.content.dialogue_store import PreparedDialogueStore
 from vntts.story_catalog import StoryCatalogError
 from vntts.story_text_matching import compare_text, edit_budget, prepare_text
 
@@ -67,9 +67,9 @@ class IndexedDialogueSearchTests(unittest.TestCase):
             [{**row, "sequence": index} for index, row in enumerate(rows, 1)],
         )
         with (
-            patch("vntts.pregeneration.jobs.setup.story_catalog_minimum_bytes", 0),
+            patch("vntts.reading.content.story_index.story_catalog_minimum_bytes", 0),
             patch(
-                "vntts.pregeneration.jobs.setup._story_catalog_path",
+                "vntts.reading.content.story_index._story_catalog_path",
                 side_effect=lambda checksum, evidence: (
                     self.root / "cache" / f"{checksum}-{evidence}.sqlite3"
                 ),

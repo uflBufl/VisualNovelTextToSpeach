@@ -416,7 +416,7 @@ class GamePackImportTest(unittest.TestCase):
             root = Path(directory)
             pack_path, *_unused = write_synthetic_game_pack(root)
             with patch(
-                "vntts.authoring.asr_model.install_managed_asr_model",
+                "vntts.speech.asr_model.install_managed_asr_model",
                 side_effect=AssertionError("runtime attempted an authoring download"),
             ) as install:
                 imported = import_game_pack(pack_path)

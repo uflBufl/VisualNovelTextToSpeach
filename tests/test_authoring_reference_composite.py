@@ -17,7 +17,6 @@ from tests.source_reference_fixtures import (
 from vntts.authoring import reference_composite
 from vntts.authoring import source_reference_quality_records as quality_records
 from vntts.authoring.bulk_generation import run_bulk_generation
-from vntts.authoring.publication import AtomicPublicationError
 from vntts.authoring.reference_composite import (
     COMPOSITE_SCHEMA,
     ReferenceCompositeError,
@@ -28,6 +27,7 @@ from vntts.authoring.source_reference_quality import (
     load_source_reference_quality_review,
 )
 from vntts.authoring.source_reference_quality_records import capture_quality_outcomes
+from vntts.directory_publication import AtomicPublicationError
 
 
 class AuthoringReferenceCompositeTest(unittest.TestCase):

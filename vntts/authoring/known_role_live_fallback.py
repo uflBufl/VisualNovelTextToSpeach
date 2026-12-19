@@ -12,7 +12,7 @@ from vntts_artifacts.voice_generation_queue import VoiceGenerationQueueItem
 from vntts_artifacts.voice_manifest import normalize_character_name
 
 from vntts.authoring.authority import canonical_document_sha256
-from vntts.authoring.bulk_generation import BulkGenerationError, process_is_alive
+from vntts.authoring.bulk_generation import BulkGenerationError
 from vntts.authoring.bulk_generation import (
     _state_items as _generation_state_items,
 )
@@ -26,12 +26,7 @@ from vntts.authoring.generation_state import (
     write_generation_state,
 )
 from vntts.authoring.missing_voice_policy import MissingVoicePolicy
-from vntts.authoring.publication import (
-    AtomicPublicationError,
-    generation_publication_leases,
-    rename_directory_no_replace,
-    staged_directory,
-)
+from vntts.authoring.publication import generation_publication_leases
 from vntts.authoring.source_reference_bindings import (
     KNOWN_ROLE_REUSE_BINDING_FIELD,
     queue_voice_overrides_from_manifest,
@@ -55,9 +50,15 @@ from vntts.authoring.workspace_state import (
     shared_workspace_state_reads,
 )
 from vntts.authoring.workspace_successor import SuccessorBase, validate_staged_successor
+from vntts.directory_publication import (
+    AtomicPublicationError,
+    rename_directory_no_replace,
+    staged_directory,
+)
 from vntts.document_identity import sha256_file
 from vntts.json_types import has_schema_version
 from vntts.path_safety import PathChecks, contained_no_replace_destination
+from vntts.process_status import process_is_alive
 from vntts.voices import load_voice_manifest
 
 SCHEMA = "vntts.authoring-known-role-live-fallback-batch"

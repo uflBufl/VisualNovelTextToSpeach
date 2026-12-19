@@ -32,13 +32,8 @@ from vntts_artifacts.story_index import (
 )
 from vntts_artifacts.voice_manifest import normalize_character_name
 
+from vntts.advisory_lock import AdvisoryLockBusyError
 from vntts.application_directories import get_config_directory, get_local_data_directory
-from vntts.authoring.advisory_lock import AdvisoryLockBusyError
-from vntts.authoring.asr_model import (
-    ManagedAsrModelError,
-    install_managed_asr_model,
-    resolve_managed_asr_model,
-)
 from vntts.bounded_cache import BoundedCache
 from vntts.chapter_voice_preload import (
     _has_authoritative_source_audio,
@@ -63,10 +58,9 @@ from vntts.path_safety import (
     read_regular_bytes,
     read_regular_text,
 )
-from vntts.pregeneration.jobs.setup import (
+from vntts.prepared_audio import PregenerationSetupError
+from vntts.reading.content.story_index import (
     GameContent,
-    PregenerationJob,
-    PregenerationSetupError,
     inspect_story_index,
     load_verified_story_index_document,
 )
@@ -101,6 +95,7 @@ from vntts.voices import (
 
 if TYPE_CHECKING:
     from vntts.games.reverse1999.voice_inventory import GameVoiceReferenceSession
+    from vntts.pregeneration.jobs.setup import PregenerationJob
     from vntts.pregeneration.jobs.voices import VoiceCatalog
 
 
@@ -798,7 +793,7 @@ class Reverse1999GameImporter:
         speech_backend: str = "",
     ) -> CoveringVoiceCatalog | None:
         """Reuse only an existing, complete extractor result for a larger selection."""
-        from vntts.pregeneration.jobs.voices import PregenerationVoiceError
+        from vntts.speech.voice_candidate import PregenerationVoiceError
 
         command = self.command()
         indexes = self.output_root.resolve() / "reverse1999"
@@ -1305,6 +1300,12 @@ class Reverse1999GameImporter:
         progress: ProgressCallback | None,
         provision_model: bool,
     ) -> Path:
+        from vntts.speech.asr_model import (
+            ManagedAsrModelError,
+            install_managed_asr_model,
+            resolve_managed_asr_model,
+        )
+
         self._raise_if_cancelled(cancel_event)
         try:
             return resolve_managed_asr_model()

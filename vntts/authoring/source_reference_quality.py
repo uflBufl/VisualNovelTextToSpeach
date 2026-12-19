@@ -25,12 +25,7 @@ from vntts.authoring.generation_state import (
     read_generation_state_payload,
     validate_generation_state_snapshot,
 )
-from vntts.authoring.publication import (
-    no_replace_destination,
-    publication_errors,
-    rename_directory_no_replace,
-    staged_directory,
-)
+from vntts.authoring.publication import publication_errors
 from vntts.authoring.source_reference_quality_records import (
     QUALITY_DECISIONS,
     QUALITY_REVIEW_SCHEMA,
@@ -62,9 +57,10 @@ from vntts.authoring.source_reference_review import (
 )
 from vntts.cleanup import temporary_directory
 from vntts.cli import cli_error, cli_success
+from vntts.directory_publication import rename_directory_no_replace, staged_directory
 from vntts.document_identity import file_sha256, sha256_file
 from vntts.json_types import has_schema_version
-from vntts.path_safety import read_regular_bytes
+from vntts.path_safety import no_replace_destination, read_regular_bytes
 
 
 @dataclass(frozen=True)

@@ -131,7 +131,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
     def test_prepared_narrator_choices_match_the_catalog_without_reopening_it(self):
         from tests.story_fixtures import write_content
         from tests.voice_manifest_fixtures import write_manifest
-        from vntts.pregeneration.jobs.setup import inspect_story_index
+        from vntts.reading.content.story_index import inspect_story_index
         from vntts.voices import CharacterVoiceRegistry
 
         content = inspect_story_index(write_content(self.root / "story"))
@@ -167,7 +167,7 @@ class VoicePlanOverviewTest(unittest.TestCase):
         from tests.story_fixtures import write_content
         from tests.voice_manifest_fixtures import write_manifest
         from vntts.game_narrator import load_original_reference
-        from vntts.pregeneration.jobs.setup import inspect_story_index
+        from vntts.reading.content.story_index import inspect_story_index
         from vntts.voices import CharacterVoiceRegistry
 
         content = inspect_story_index(write_content(self.root / "story"))

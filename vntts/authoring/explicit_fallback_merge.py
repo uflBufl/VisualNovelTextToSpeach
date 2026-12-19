@@ -20,19 +20,13 @@ from vntts.authoring.bulk_generation import (
     BulkGenerationError,
     JsonDocument,
     load_generation_state,
-    process_is_alive,
 )
 from vntts.authoring.bulk_generation import (
     _state_items as _generation_state_items,
 )
 from vntts.authoring.generation_lease import GenerationLease
 from vntts.authoring.generation_state import write_generation_state
-from vntts.authoring.publication import (
-    AtomicPublicationError,
-    generation_publication_leases,
-    rename_directory_no_replace,
-    staged_directory,
-)
+from vntts.authoring.publication import generation_publication_leases
 from vntts.authoring.workbench import (
     AuthoringWorkbenchError,
     WorkspaceCreationResult,
@@ -50,8 +44,14 @@ from vntts.authoring.workspace_state import (
     shared_workspace_state_reads,
 )
 from vntts.authoring.workspace_successor import SuccessorBase, validate_staged_successor
+from vntts.directory_publication import (
+    AtomicPublicationError,
+    rename_directory_no_replace,
+    staged_directory,
+)
 from vntts.document_identity import file_sha256
 from vntts.path_safety import PathChecks, contained_no_replace_destination
+from vntts.process_status import process_is_alive
 
 SCHEMA = "vntts.authoring-explicit-fallback-merge"
 SCHEMA_VERSION = 2

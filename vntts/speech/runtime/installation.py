@@ -13,11 +13,11 @@ from typing import Literal, TypeAlias
 
 from durable_file import atomic_write_json
 
-from vntts.application_bundle import get_bundle_root
-from vntts.authoring.advisory_lock import (
+from vntts.advisory_lock import (
     AdvisoryLockBusyError,
     exclusive_advisory_lock,
 )
+from vntts.application_bundle import get_bundle_root
 from vntts.speech.errors import TTSConfigurationError
 from vntts.speech.runtime.layout import (
     create_generation,

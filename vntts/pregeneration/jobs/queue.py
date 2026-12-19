@@ -35,6 +35,7 @@ from vntts_artifacts.voice_manifest import (
     write_voice_manifest,
 )
 
+from vntts.advisory_lock import exclusive_advisory_lock
 from vntts.anecdote_speech import (
     ANECDOTE_LINE_PREFIX,
     ANECDOTE_SPEECH_FIELD,
@@ -42,6 +43,11 @@ from vntts.anecdote_speech import (
     anecdote_parts_for_line,
 )
 from vntts.application_directories import resolve_data_reference
+from vntts.audio.events import (
+    FISH_AUDIO_EVENTS_TRANSFORM,
+    audio_event_plan_for_record,
+    fish_audio_event_renderable,
+)
 from vntts.audio.store import (
     SharedAudioStore,
     _sync_directory,
@@ -49,13 +55,7 @@ from vntts.audio.store import (
     link_shared_audio,
     stage_shared_audio,
 )
-from vntts.authoring.advisory_lock import exclusive_advisory_lock
-from vntts.authoring.audio_events import (
-    FISH_AUDIO_EVENTS_TRANSFORM,
-    audio_event_plan_for_record,
-    fish_audio_event_renderable,
-)
-from vntts.authoring.generation_lease import GenerationLease, process_is_alive
+from vntts.authoring.generation_lease import GenerationLease
 from vntts.authoring.generation_queue import GenerationQueueIndex
 from vntts.authoring.generation_state import (
     AUDIO_EVENT_OMISSION_REASON,
@@ -78,11 +78,6 @@ from vntts.authoring.generation_state import (
     validate_recording_locations,
     write_generation_state,
 )
-from vntts.authoring.publication import (
-    AtomicPublicationError,
-    rename_directory_no_replace,
-    staged_directory,
-)
 from vntts.authoring.queue_builder import (
     GenerationQueueBuildError,
     inspect_generation_queue,
@@ -90,6 +85,11 @@ from vntts.authoring.queue_builder import (
     voice_queue_metadata,
 )
 from vntts.content_revision import SourceSignature, reusable_file_signature
+from vntts.directory_publication import (
+    AtomicPublicationError,
+    rename_directory_no_replace,
+    staged_directory,
+)
 from vntts.document_identity import (
     canonical_document_sha256,
     is_lowercase_sha256,
@@ -105,11 +105,9 @@ from vntts.generation_database import (
     state_path as generation_state_path,
 )
 from vntts.path_safety import read_regular_bytes
-from vntts.pregeneration.jobs.catalog import PreparationCatalog
 from vntts.pregeneration.jobs.setup import (
     PregenerationJob,
     PregenerationJobStore,
-    PregenerationSetupError,
     _PreparationDialogue,
 )
 from vntts.pregeneration.jobs.voice_confirmation import (
@@ -119,12 +117,10 @@ from vntts.pregeneration.jobs.voice_confirmation import (
     voice_groups,
     voice_input_identity,
 )
-from vntts.pregeneration.jobs.voices import (
-    PregenerationVoiceError,
-    VoiceCandidate,
-    VoiceGroup,
-    VoicePlan,
-)
+from vntts.pregeneration.jobs.voices import VoiceGroup, VoicePlan
+from vntts.prepared_audio import PregenerationSetupError
+from vntts.prepared_audio.catalog import PreparationCatalog
+from vntts.process_status import process_is_alive
 from vntts.reading.sequence.cursor import load_live_sequence_snapshot
 from vntts.reading.sequence.prepare import (
     PreparedSequenceCancelled,
@@ -148,6 +144,7 @@ from vntts.speech.backends.fish.context import (
     validate_fish_instruction,
 )
 from vntts.speech.backends.fish.model import fish_gguf_requested
+from vntts.speech.voice_candidate import PregenerationVoiceError, VoiceCandidate
 from vntts.story_index_snapshot import load_story_index_snapshot
 from vntts.support import record_background_operation
 from vntts.versioned_json import write_versioned_json

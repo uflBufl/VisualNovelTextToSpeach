@@ -5,13 +5,6 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from vntts.authoring.asr_model import (
-    ManagedAsrModelError,
-    install_managed_asr_model,
-    managed_asr_status,
-    resolve_managed_asr_model,
-)
-from vntts.authoring.publication import no_replace_destination
 from vntts.authoring.robustness_asr import (
     SpeechRobustnessAsrError,
     build_speech_robustness_asr_report,
@@ -23,6 +16,13 @@ from vntts.authoring.robustness_corpus import (
     publish_speech_robustness_corpus,
 )
 from vntts.cli import print_json
+from vntts.path_safety import no_replace_destination
+from vntts.speech.asr_model import (
+    ManagedAsrModelError,
+    install_managed_asr_model,
+    managed_asr_status,
+    resolve_managed_asr_model,
+)
 
 COMMANDS = frozenset(
     {

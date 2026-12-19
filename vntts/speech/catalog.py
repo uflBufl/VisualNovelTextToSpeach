@@ -980,7 +980,7 @@ def remove_configured_speech(backend: str, model_name: str | None = None) -> Non
         remove_fish_gguf(fish_model_source(model_name))
         return
     if backend == "moss-tts" and moss_cpp_requested(model_name):
-        from vntts.authoring.advisory_lock import exclusive_advisory_lock
+        from vntts.advisory_lock import exclusive_advisory_lock
         from vntts.speech.backends.moss.cpp_installation import installation_root
 
         files = _owned_native_weights(model_name)
@@ -992,7 +992,7 @@ def remove_configured_speech(backend: str, model_name: str | None = None) -> Non
                     model_file.unlink()
                 return
     if backend == "coqui-xtts":
-        from vntts.authoring.advisory_lock import exclusive_advisory_lock
+        from vntts.advisory_lock import exclusive_advisory_lock
 
         path = _owned_coqui_path(model_name)
         if path is not None:

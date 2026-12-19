@@ -39,13 +39,8 @@ from vntts.pregeneration.jobs.queue import PregenerationQueueError  # noqa: E402
 from vntts.pregeneration.jobs.setup import (  # noqa: E402
     ContentDiscovery,
     PregenerationJobStore,
-    StoryContentChanged,
-    inspect_story_index,
 )
-from vntts.pregeneration.jobs.voices import (  # noqa: E402
-    VoiceCandidate,
-    VoiceDecisionStore,
-)
+from vntts.pregeneration.jobs.voices import VoiceDecisionStore  # noqa: E402
 from vntts.pregeneration.playback.audition import (  # noqa: E402
     COMPARISON_PREVIEW_TEXT,
     VoiceAuditionCancelled,
@@ -62,7 +57,12 @@ from vntts.pregeneration.ui.audition import (  # noqa: E402
     VoiceAuditionUIError,
 )
 from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog  # noqa: E402
+from vntts.reading.content.story_index import (  # noqa: E402
+    StoryContentChanged,
+    inspect_story_index,
+)
 from vntts.settings import AppSettings  # noqa: E402
+from vntts.speech.voice_candidate import VoiceCandidate  # noqa: E402
 from vntts.voice_library import VoiceLibrary  # noqa: E402
 from vntts.voices import default_voice_choice_id  # noqa: E402
 
@@ -696,7 +696,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
     def test_draft_reads_only_requested_original_and_edits_reach_preview_and_save(self):
         with (
             TemporaryDirectory() as directory,
-            patch("vntts.authoring.asr_model.resolve_managed_asr_model") as resolve,
+            patch("vntts.speech.asr_model.resolve_managed_asr_model") as resolve,
             patch("vntts.speech.whisper.WhisperTranscriber") as whisper,
         ):
             defer = Mock(side_effect=lambda plan, group, *_args, **_kw: (plan, group))
@@ -787,15 +787,15 @@ class VoiceAuditionPanelTest(unittest.TestCase):
     def test_missing_local_model_leaves_manual_editing_available_without_reading_audio(
         self,
     ):
-        from vntts.authoring.asr_model import ManagedAsrModelError
+        from vntts.speech.asr_model import ManagedAsrModelError
 
         with (
             TemporaryDirectory() as directory,
             patch(
-                "vntts.authoring.asr_model.resolve_managed_asr_model",
+                "vntts.speech.asr_model.resolve_managed_asr_model",
                 side_effect=ManagedAsrModelError("missing"),
             ),
-            patch("vntts.authoring.asr_model.install_managed_asr_model") as install,
+            patch("vntts.speech.asr_model.install_managed_asr_model") as install,
         ):
             panel, pool, service = self._draft_panel(Path(directory))
             panel.add_reference_transcript.click()

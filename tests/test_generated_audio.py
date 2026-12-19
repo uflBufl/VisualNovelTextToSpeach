@@ -1,6 +1,8 @@
 import hashlib
 import json
 import os
+import subprocess
+import sys
 import unittest
 import wave
 from copy import deepcopy
@@ -618,6 +620,96 @@ class GeneratedAudioTest(unittest.TestCase):
                 self.assertEqual(outcome.status, PlaybackStatus.INTERRUPTED)
                 self.assertEqual(output.plays, [])
                 live.prepare_playback.assert_not_called()
+
+    def test_committed_sqlite_playback_does_not_import_authoring(self):
+        digest = "a" * 64
+        recording = {
+            "status": "generated",
+            "review_status": "pending_review",
+            "line_id": "game:1",
+            "text_sha256": digest,
+            "path": "line.wav",
+            "file_sha256": digest,
+            "quality": {"sample_rate": 24_000, "sample_count": 24_000},
+            "provider": "pocket-tts",
+            "model": "pocket-tts",
+            "prompt_sha256": digest,
+            "seed": 0,
+        }
+        fallback = {
+            "schema": "vntts.authoring-live-fallback-decision",
+            "schema_version": 1,
+            "reason": "generated_audio_rejected",
+            "provider": "pocket-tts",
+            "model": "pocket-tts",
+            "generation_profile": "default",
+            "queue_id": "fallback",
+            "line_id": "game:2",
+            "text_sha256": digest,
+            "speaker": "Ada",
+            "requested_voice_character": "Ada",
+            "previous_result_sha256": digest,
+            "decided_at": "2026-08-18T12:00:00+00:00",
+        }
+        probe = """
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+from vntts.generated_audio import GeneratedAudioLibrary
+
+library = GeneratedAudioLibrary(Path(sys.argv[2]))
+digest = "a" * 64
+assert library.runtime_progress
+assert library.reserve("game:1", digest) is not None
+assert library.reserve("game:3", digest) is None
+decision = library.find_live_fallback("game:2", digest)
+assert decision is not None and decision.reason == "generated_audio_rejected"
+assert library.find_live_fallback("game:2", "b" * 64) is None
+for module in sys.modules:
+    if module.startswith(("vntts.authoring", "vntts.pregeneration")):
+        raise AssertionError(f"Committed SQLite playback loaded {module}")
+"""
+        with TemporaryDirectory() as directory:
+            path = generation_database.state_path(Path(directory))
+            generation_database.write_state(
+                path,
+                {
+                    "schema": generation_database.STATE_SCHEMA,
+                    "schema_version": generation_database.STATE_VERSION,
+                    "queue_sha256": digest,
+                    "items": {
+                        "pending": recording,
+                        "rejected": {
+                            **recording,
+                            "line_id": "game:3",
+                            "review_status": "rejected",
+                        },
+                        "fallback": {
+                            "status": "live_fallback",
+                            "review_status": "live_fallback",
+                            "line_id": fallback["line_id"],
+                            "text_sha256": digest,
+                            "live_fallback": fallback,
+                        },
+                    },
+                },
+            )
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    "-c",
+                    probe,
+                    str(Path(__file__).resolve().parents[1]),
+                    str(path),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_runtime_progress_waits_for_the_exact_generated_line(self):
         with TemporaryDirectory() as directory:

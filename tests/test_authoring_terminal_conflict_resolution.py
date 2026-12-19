@@ -12,7 +12,6 @@ from tests.terminal_conflict_fixtures import create_terminal_conflict_fixture
 from vntts.authoring import authority
 from vntts.authoring import terminal_conflict_resolution as resolution_module
 from vntts.authoring.authority import canonical_document_sha256
-from vntts.authoring.publication import AtomicPublicationError
 from vntts.authoring.terminal_conflict_resolution import (
     TerminalConflictResolutionError,
     assert_terminal_conflict_resolution_source_authorities,
@@ -27,6 +26,7 @@ from vntts.authoring.terminal_conflict_review import (
     publish_terminal_conflict_review,
     record_terminal_conflict_decision,
 )
+from vntts.directory_publication import AtomicPublicationError
 
 
 class TerminalConflictResolutionTest(unittest.TestCase):

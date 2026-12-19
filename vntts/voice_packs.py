@@ -13,8 +13,8 @@ from durable_file import atomic_write_json
 from vntts_artifacts.text_utils import slugify
 from vntts_artifacts.voice_manifest import validate_voice_manifest
 
+from vntts.advisory_lock import exclusive_advisory_lock
 from vntts.asset_integrity import ModelIntegrityError, asset_manifest_name
-from vntts.authoring.advisory_lock import exclusive_advisory_lock
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.document_identity import file_sha256
 from vntts.json_types import decode_json

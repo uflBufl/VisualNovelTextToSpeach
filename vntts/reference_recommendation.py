@@ -2,8 +2,8 @@
 
 from collections.abc import Mapping, Sequence
 
-from vntts.pregeneration.jobs.voices import VoiceCandidate
 from vntts.preview_content_advisor import PreviewContentAdvisor, PreviewContentCheck
+from vntts.speech.voice_candidate import VoiceCandidate
 
 
 def cached_reference_checks(

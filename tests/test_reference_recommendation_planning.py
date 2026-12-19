@@ -10,7 +10,7 @@ from tests.story_fixtures import write_content
 from tests.voice_manifest_fixtures import write_player_candidate_manifest
 from vntts.document_identity import sha256_file
 from vntts.pregeneration.jobs.queue import PregenerationInputStore
-from vntts.pregeneration.jobs.setup import PregenerationJobStore, inspect_story_index
+from vntts.pregeneration.jobs.setup import PregenerationJobStore
 from vntts.pregeneration.jobs.voices import VoiceDecisionStore, VoicePlanStore
 from vntts.pregeneration.playback.audition import (
     COMPARISON_PREVIEW_TEXT,
@@ -21,6 +21,7 @@ from vntts.pregeneration.playback.reference_qualification import (
     qualify_story_references,
 )
 from vntts.preview_content_advisor import PreviewContentAdvisor
+from vntts.reading.content.story_index import inspect_story_index
 from vntts.settings import AppSettings
 from vntts.voice_library import VoiceLibrary, VoiceLibraryError
 from vntts.voices import (

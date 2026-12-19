@@ -14,8 +14,8 @@ from typing import TypeAlias
 from urllib.request import urlopen
 from zipfile import ZipFile
 
+from vntts.advisory_lock import AdvisoryLockBusyError, exclusive_advisory_lock
 from vntts.application_directories import get_local_data_directory
-from vntts.authoring.advisory_lock import AdvisoryLockBusyError, exclusive_advisory_lock
 from vntts.huggingface_assets import AssetProgress
 from vntts.model_assets import model_download_request
 from vntts.path_safety import open_regular_binary

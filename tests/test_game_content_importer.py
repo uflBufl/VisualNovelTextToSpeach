@@ -40,7 +40,8 @@ from vntts.games.reverse1999.importer import (
     _cached_playable_voice_roles,
     resolve_reverse1999_installation,
 )
-from vntts.pregeneration.jobs.setup import PregenerationJobStore, inspect_story_index
+from vntts.pregeneration.jobs.setup import PregenerationJobStore
+from vntts.reading.content.story_index import inspect_story_index
 from vntts.source_audio_progress import SourceAudioProgress
 from vntts.source_audio_semantics import (
     BOUNDED_SEMANTIC_EVIDENCE_METHOD,
@@ -172,11 +173,9 @@ class CoveringVoiceCatalogTest(unittest.TestCase):
         )
 
     def test_smaller_snapshot_keeps_all_alternatives_without_ranking_again(self):
-        from vntts.pregeneration.jobs.voices import (
-            PregenerationVoiceError,
-            VoicePlanStore,
-        )
+        from vntts.pregeneration.jobs.voices import VoicePlanStore
         from vntts.settings import AppSettings
+        from vntts.speech.voice_candidate import PregenerationVoiceError
         from vntts.voice_library import VoiceLibrary
         from vntts.voices import CharacterVoiceRegistry, remember_voice_binding
 
@@ -1862,9 +1861,11 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                     "_run",
                     side_effect=lambda *_args, **_kwargs: replacement.replace(story),
                 ),
-                patch("vntts.pregeneration.jobs.setup.story_catalog_minimum_bytes", 0),
                 patch(
-                    "vntts.pregeneration.jobs.setup._story_catalog_path",
+                    "vntts.reading.content.story_index.story_catalog_minimum_bytes", 0
+                ),
+                patch(
+                    "vntts.reading.content.story_index._story_catalog_path",
                     return_value=output / "catalog.sqlite3",
                 ),
                 self.assertRaises(GameContentImportCancelled),

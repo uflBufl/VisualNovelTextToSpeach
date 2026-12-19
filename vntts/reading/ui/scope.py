@@ -139,7 +139,7 @@ class LiveScopeController(QObject):
         self.request = request = _ScopeRequest(tray)
         tray.signals.live_changed.emit(False)
         if self.request is request:
-            tray.voice_auditions.suspend()
+            tray.suspend_voice_auditions()
             self._launch(request)
 
     def _launch(self, request: _ScopeRequest) -> None:

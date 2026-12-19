@@ -15,12 +15,11 @@ from tests.pregeneration.job_fixtures import FakeBackend, clean_wav_bytes
 from tests.story_fixtures import write_content
 from tests.voice_manifest_fixtures import write_player_candidate_manifest
 from vntts.document_identity import sha256_file
-from vntts.pregeneration.jobs.setup import PregenerationJobStore, inspect_story_index
+from vntts.pregeneration.jobs.setup import PregenerationJobStore
 from vntts.pregeneration.jobs.voices import (
     _REFERENCE_POLICY,
     PLAYER_VOICE_CANDIDATES_FIELD,
     PregenerationVoiceCancelled,
-    PregenerationVoiceError,
     VoicePlanStore,
 )
 from vntts.pregeneration.playback.audition import (
@@ -32,7 +31,9 @@ from vntts.pregeneration.playback.reference_qualification import (
     qualify_story_references,
 )
 from vntts.preview_content_advisor import PreviewContentAdvisor
+from vntts.reading.content.story_index import inspect_story_index
 from vntts.settings import AppSettings
+from vntts.speech.voice_candidate import PregenerationVoiceError
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import CharacterVoiceRegistry, remember_voice_binding
 

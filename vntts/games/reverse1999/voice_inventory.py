@@ -41,7 +41,7 @@ from r1999extractor.story_voice_candidates import (
 )
 from vntts_artifacts.voice_manifest import normalize_character_name
 
-from vntts.authoring.advisory_lock import exclusive_advisory_lock
+from vntts.advisory_lock import exclusive_advisory_lock
 from vntts.content_revision import SourceSignature, source_signature
 from vntts.path_safety import (
     contained_no_replace_destination,

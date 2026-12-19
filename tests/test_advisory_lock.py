@@ -4,8 +4,8 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from tests.symlink_support import symlink_or_skip
-from vntts.authoring import advisory_lock
-from vntts.authoring.advisory_lock import exclusive_advisory_lock
+from vntts import advisory_lock
+from vntts.advisory_lock import exclusive_advisory_lock
 
 
 class AdvisoryLockTest(unittest.TestCase):

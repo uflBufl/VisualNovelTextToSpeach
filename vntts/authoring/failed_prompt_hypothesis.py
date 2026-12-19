@@ -25,10 +25,9 @@ from vntts.authoring.missing_voice_reuse_review import (
     MissingVoiceReuseReviewError,
     load_missing_voice_reuse_review,
 )
-from vntts.authoring.publication import no_replace_destination
 from vntts.document_identity import file_sha256
 from vntts.json_types import decode_json
-from vntts.path_safety import read_regular_text
+from vntts.path_safety import no_replace_destination, read_regular_text
 
 FAILED_PROMPT_SELECTION_SCHEMA = "vntts.authoring-failed-prompt-selection"
 FAILED_PROMPT_SELECTION_VERSION = 1

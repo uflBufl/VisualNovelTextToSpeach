@@ -21,7 +21,7 @@ from vntts_artifacts.voice_manifest import write_voice_manifest
 from tests.bulk_generation_fixtures import SyntheticRenderer, write_queue
 from tests.story_fixtures import write_content
 from tests.voice_manifest_fixtures import write_manifest
-from vntts.authoring.audio_events import audio_event_plan_for_record
+from vntts.audio.events import audio_event_plan_for_record
 from vntts.authoring.bulk_generation import (
     is_spoken_queue_item,
     run_bulk_generation,
@@ -50,11 +50,9 @@ from vntts.pregeneration.jobs.queue import (
     initialize_audio_event_omissions,
 )
 from vntts.pregeneration.jobs.setup import (
-    GameContent,
     PregenerationJob,
     PregenerationJobStore,
     PreparationEstimate,
-    inspect_story_index,
 )
 from vntts.pregeneration.jobs.voices import (
     VoiceDecisionStore,
@@ -62,6 +60,7 @@ from vntts.pregeneration.jobs.voices import (
     VoicePlan,
     VoicePlanStore,
 )
+from vntts.reading.content.story_index import GameContent, inspect_story_index
 from vntts.settings import AppSettings
 from vntts.speech.synthesis import (
     SynthesisCompletion,

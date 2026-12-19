@@ -17,12 +17,15 @@ from vntts.generated_audio import GeneratedAudioEntryLike, recorded_voice_identi
 from vntts.json_types import decode_json
 from vntts.path_safety import read_regular_bytes
 from vntts.settings import AppSettings
-from vntts.voice_library import VoiceLibrary, VoiceLibraryReadSnapshot
+from vntts.voice_library import (
+    VoiceLibrary,
+    VoiceLibraryReadSnapshot,
+    voice_binding_original_references,
+)
 from vntts.voices import (
     ZONOS_AUTO_SPEAKER,
     built_in_speakers,
     synthesis_character_for_line,
-    voice_binding_original_references,
 )
 
 

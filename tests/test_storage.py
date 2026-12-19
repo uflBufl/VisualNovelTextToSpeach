@@ -13,8 +13,9 @@ from tests.symlink_support import symlink_or_skip
 from vntts.application_directories import data_folder_control_directory
 from vntts.audio.store import SharedAudioStore
 from vntts.data_folder import data_folder_size, request_data_folder_move
-from vntts.pregeneration.jobs.catalog import PreparationCatalog, PreparationCatalogError
-from vntts.pregeneration.jobs.setup import PregenerationJobStore, inspect_story_index
+from vntts.pregeneration.jobs.setup import PregenerationJobStore
+from vntts.prepared_audio.catalog import PreparationCatalog, PreparationCatalogError
+from vntts.reading.content.story_index import inspect_story_index
 from vntts.storage import (
     apply_pending_cleanup,
     cancel_cleanup,

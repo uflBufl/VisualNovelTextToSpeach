@@ -8,14 +8,14 @@ from pathlib import Path
 from typing import TypeAlias
 
 from vntts.authoring.authority import canonical_document_sha256
-from vntts.authoring.managed_model_installation import (
+from vntts.settings import get_local_data_directory
+from vntts.speech.managed_model_installation import (
     ManagedModelFiles,
     ManagedModelStatus,
     install_managed_model,
     managed_model_status,
     model_installation,
 )
-from vntts.settings import get_local_data_directory
 
 MODEL_ID = "speechbrain-ecapa-voxceleb"
 REPOSITORY = "speechbrain/spkrec-ecapa-voxceleb"

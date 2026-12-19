@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 
 from scripts import sync_speech_runtimes
 from tests.symlink_support import symlink_or_skip
-from vntts.authoring.advisory_lock import exclusive_advisory_lock
+from vntts.advisory_lock import exclusive_advisory_lock
 from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
 from vntts.speech.runtime.installation import (
     _nvidia_driver_status,
@@ -284,7 +284,7 @@ class RuntimeInstallationTest(unittest.TestCase):
                     use.begin_launch()
                     previous = use.path.read_bytes()
                     child = Mock(pid=pid, poll=Mock(return_value=0))
-                    with patch("vntts.authoring.generation_lease.native_os", native_os):
+                    with patch("vntts.process_status.native_os", native_os):
                         with self.assertRaisesRegex(TTSConfigurationError, "malformed"):
                             use.launched(child)
                     self.assertEqual(use.path.read_bytes(), previous)
@@ -306,7 +306,7 @@ class RuntimeInstallationTest(unittest.TestCase):
                     use = RuntimeUse(self.root / "claim-control")
                     use.begin_launch()
                     child = Mock(pid=pid, poll=Mock(return_value=0))
-                    with patch("vntts.authoring.generation_lease.native_os", native_os):
+                    with patch("vntts.process_status.native_os", native_os):
                         use.launched(child)
                     self.assertEqual(read_record(use.path)["children"], [pid])
                     self.assertFalse(read_record(use.path)["launching"])
@@ -324,7 +324,7 @@ class RuntimeInstallationTest(unittest.TestCase):
         new = self.prepared_runtime()
 
         with (
-            patch("vntts.authoring.generation_lease.native_os", "nt"),
+            patch("vntts.process_status.native_os", "nt"),
             patch(
                 "vntts.speech.runtime.ownership.inspect_process_status",
                 return_value="dead",

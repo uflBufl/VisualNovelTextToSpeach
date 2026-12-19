@@ -13,10 +13,9 @@ from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
 from tests.symlink_support import symlink_or_skip
 from tests.terminal_conflict_fixtures import create_terminal_conflict_fixture
 from vntts import generation_database, path_safety
+from vntts.advisory_lock import exclusive_advisory_lock
 from vntts.authoring import terminal_conflict_review as terminal_module
-from vntts.authoring.advisory_lock import exclusive_advisory_lock
 from vntts.authoring.authority import canonical_document_sha256
-from vntts.authoring.publication import AtomicPublicationError
 from vntts.authoring.reconciliation import (
     build_authoring_reconciliation,
     write_authoring_reconciliation,
@@ -36,6 +35,7 @@ from vntts.authoring.terminal_conflict_review import (
     record_terminal_conflict_decision,
     validate_terminal_conflict_review_document,
 )
+from vntts.directory_publication import AtomicPublicationError
 
 
 class TerminalConflictReviewTest(unittest.TestCase):
@@ -664,7 +664,7 @@ class TerminalConflictReviewTest(unittest.TestCase):
             (output / ".progress.lock.guard").write_bytes(b"\0")
             before = tree_hashes(output)
             with (
-                patch("vntts.authoring.generation_lease.native_os", "posix"),
+                patch("vntts.process_status.native_os", "posix"),
                 patch.object(terminal_module, "process_is_alive") as alive,
                 patch.object(
                     terminal_module, "process_started_at", return_value="own-start"

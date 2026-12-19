@@ -9,7 +9,7 @@ from typing import Protocol
 
 from vntts_artifacts.live_sequence import LiveSequenceEvent, LiveSequencePlan
 
-from vntts.authoring.audio_events import spoken_text_for_tts
+from vntts.audio.events import spoken_text_for_tts
 from vntts.dialog import is_symbol_only_text
 
 FISH_CONTEXT_VERSION = 2

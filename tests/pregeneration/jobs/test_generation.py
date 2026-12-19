@@ -55,13 +55,13 @@ from vntts.pregeneration.jobs.generation import (
 )
 from vntts.pregeneration.jobs.queue import PregenerationInput
 from vntts.pregeneration.jobs.recovery import _saved_generation_state
-from vntts.pregeneration.jobs.setup import load_verified_story_index_document
 from vntts.pregeneration.jobs.voices import VoicePlan
 from vntts.pregeneration.playback.audition import (
     VoiceAuditionError,
     VoiceAuditionPreviewService,
 )
 from vntts.pregeneration.playback.coordinator import VoiceAuditionCoordinator
+from vntts.reading.content.story_index import load_verified_story_index_document
 from vntts.settings import AppSettings
 from vntts.speech.synthesis import SynthesisCompletion
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
@@ -825,7 +825,7 @@ class OfflineGenerationSessionTest(unittest.TestCase):
     def test_unavailable_whisper_is_reported_once_and_keeps_optional_check_behavior(
         self,
     ):
-        from vntts.authoring.asr_model import ManagedAsrModelError
+        from vntts.speech.asr_model import ManagedAsrModelError
 
         plan = replace(self.plan, synthesis_backend="fish-s2-pro")
         with (

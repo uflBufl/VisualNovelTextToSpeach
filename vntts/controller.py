@@ -16,6 +16,9 @@ from PIL import Image
 
 from vntts.anecdote_speech import ANECDOTE_LINE_PREFIX
 from vntts.audio.control import AudioDeviceChangedError, PcmAdmissionRejected
+from vntts.audio.events import (
+    spoken_text_for_tts,
+)
 from vntts.audio.lifecycle import audio_lifecycle_context
 from vntts.audio.observer import observe_playback_start
 from vntts.audio.playback import (
@@ -26,9 +29,6 @@ from vntts.audio.playback import (
     play_voice_sequence,
     replay_audio_capture_context,
     spoken_text_for_backend,
-)
-from vntts.authoring.audio_events import (
-    spoken_text_for_tts,
 )
 from vntts.capture.screenshot import get_screenshot_directory
 from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
@@ -110,7 +110,7 @@ from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.ocr.worker import (
     probe_native_ocr,
 )
-from vntts.pregeneration.jobs.setup import PregenerationJobStore
+from vntts.prepared_audio.store import PreparedAudioStore
 from vntts.profiles import (
     GameProfileStore,
     resolve_capture_calibration,
@@ -521,7 +521,7 @@ class AppController:
         ] = load_live_sequence_plan,
         voice_library: VoiceLibrary | None = None,
         profile_store: GameProfileStore | None = None,
-        prepared_audio_store: PregenerationJobStore | None = None,
+        prepared_audio_store: PreparedAudioStore | None = None,
         prepared_audio_discovery_factory: Callable[
             ..., PreparedAudioSnapshot
         ] = discover_prepared_audio,
@@ -1079,7 +1079,7 @@ class AppController:
             if previous is None:
                 self.status_handler("Loading game dialogue...")
             inventory = self.prepared_audio_discovery_factory(
-                self.prepared_audio_store or PregenerationJobStore(),
+                self.prepared_audio_store or PreparedAudioStore(),
                 game_pack=settings.game_pack,
                 story_index=settings.story_index,
                 generated_audio_manifest=settings.generated_audio_manifest,

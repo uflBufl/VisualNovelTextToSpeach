@@ -7,6 +7,7 @@ from multiprocessing import freeze_support
 from pathlib import Path
 from threading import Event, Lock, Thread
 from time import monotonic, perf_counter
+from typing import TYPE_CHECKING
 
 # Frozen multiprocessing children must dispatch before importing the desktop UI.
 if getattr(sys, "frozen", False):
@@ -63,13 +64,13 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from vntts.action_icons import set_action_icon
+from vntts.advisory_lock import AdvisoryLockBusyError
 from vntts.application_bundle import configure_bundled_dependencies
 from vntts.application_directories import application_name
 from vntts.application_lifecycle import ApplicationLifecycle, QuitPhase
 from vntts.asset_ui import AssetManagerDialog
 from vntts.async_ui import LatestTaskRunner
 from vntts.audio.runtime import AudioRuntimeUnavailable, check_audio_runtime
-from vntts.authoring.advisory_lock import AdvisoryLockBusyError
 from vntts.capture.backends.windows import enable_windows_dpi_awareness
 from vntts.capture.targets import WindowCaptureTarget, list_windows
 from vntts.capture.window import (
@@ -105,8 +106,6 @@ from vntts.durable_settings import (
     remembered_game_content,
 )
 from vntts.fatal_crashes import configure_fatal_crash_log
-from vntts.game_narrator_ui import GameNarratorDialog
-from vntts.games.reverse1999.importer import Reverse1999GameImporter
 from vntts.generated_audio import AudioRouteTrace
 from vntts.history import DialogueHistory
 from vntts.history_ui import DialogueHistoryDialog
@@ -126,21 +125,13 @@ from vntts.ocr.ui.review import OCRReviewDialog
 from vntts.onboarding import OnboardingDiagnostics
 from vntts.package_self_test import run_package_ocr_self_test, run_package_self_test
 from vntts.player_session import PlayerSessionOwner
-from vntts.pregeneration.jobs.generation import OfflineGenerationWorker
-from vntts.pregeneration.jobs.setup import GameContent
-from vntts.pregeneration.jobs.voices import VoicePlan, resolve_pregeneration_settings
-from vntts.pregeneration.playback.audition import VoiceAuditionPreviewService
-from vntts.pregeneration.playback.coordinator import (
-    VoiceAuditionCoordinator,
-    VoiceAuditionSession,
-)
-from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog
 from vntts.profiles import GameProfileStore, resolve_capture_calibration
 from vntts.profiles_ui import GameProfilesDialog
 from vntts.readiness_ui import ReadinessDialog
 from vntts.reading.auto_advance_policy import (
     auto_advance_control_state,
 )
+from vntts.reading.content.story_index import GameContent
 from vntts.reading.live import ScreenObservation
 from vntts.reading.status import RuntimeControlState
 from vntts.reading.stop import ReadingStop, ReadingStopCoordinator, stop_reading
@@ -179,6 +170,7 @@ from vntts.speech.backends.moss.cpp_installation import MossCppInstallRequired
 from vntts.speech.backends.moss.runtime import RetainedMossRuntime
 from vntts.speech.errors import SpeechRuntimeError
 from vntts.speech.model_choices import POCKET_BACKEND
+from vntts.speech.offline_settings import resolve_pregeneration_settings
 from vntts.speech.presentation import (
     playback_status_label,
     speech_runtime_label,
@@ -210,6 +202,15 @@ from vntts.theme import (
 )
 from vntts.versioned_json import file_revision
 from vntts.voice_editor import VoiceEditorController
+
+if TYPE_CHECKING:
+    from vntts.game_narrator_ui import GameNarratorDialog
+    from vntts.games.reverse1999.importer import Reverse1999GameImporter
+    from vntts.pregeneration.playback.coordinator import (
+        VoiceAuditionCoordinator,
+        VoiceAuditionSession,
+    )
+    from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog
 
 
 def create_application_icon(style: QStyle, *, platform: str | None = None) -> QIcon:
@@ -433,12 +434,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             "pocket-tts",
             backend_factory=partial(create_pocket_worker_backend, allow_download=False),
         )
-        self.voice_auditions = VoiceAuditionCoordinator(
-            VoiceAuditionPreviewService(
-                backend_factory=self.moss_runtime.benchmark_backend
-            ),
-            background_available=self._voice_audition_background_available,
-        )
+        self._voice_auditions: VoiceAuditionCoordinator | None = None
         self.controller = controller_factory(
             runtime_settings,
             allow_model_downloads=False,
@@ -826,6 +822,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             if self._voices_landing_session is not None:
                 self._voices_landing_session.close()
                 self._voices_landing_session = None
+            self._ensure_story_library()
         elif self.narrator_dialog is None and (
             not self.settings.live_model_selected
             or not self.model_setup.is_ready_for_use(
@@ -887,7 +884,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.speaker_mapping.cancel_recovery()
         self.voice_editor.cancel_resume()
         self.live_scope.cancel()
-        self.voice_auditions.suspend()
+        self.suspend_voice_auditions()
         self._stop_live_then(
             partial(self._apply_capture_source, window),
             "Stopping reading before changing the capture source..."
@@ -1005,6 +1002,32 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             else "Stop reading and finish the current operation to manage OpenMOSS."
         )
 
+    @property
+    def voice_auditions(self) -> VoiceAuditionCoordinator:
+        if self._voice_auditions is None:
+            from vntts.pregeneration.playback.audition import (
+                VoiceAuditionPreviewService,
+            )
+            from vntts.pregeneration.playback.coordinator import (
+                VoiceAuditionCoordinator,
+            )
+
+            self._voice_auditions = VoiceAuditionCoordinator(
+                VoiceAuditionPreviewService(
+                    backend_factory=self.moss_runtime.benchmark_backend
+                ),
+                background_available=self._voice_audition_background_available,
+            )
+        return self._voice_auditions
+
+    def suspend_voice_auditions(self) -> None:
+        if self._voice_auditions is not None:
+            self._voice_auditions.suspend()
+
+    def _cancel_audition_warmup(self) -> None:
+        if self._voice_auditions is not None:
+            self._voice_auditions.cancel_warmup()
+
     def _voice_audition_background_available(self) -> bool:
         dialog = self.pregeneration_dialog
         reading = self.reading_controls.state()
@@ -1023,7 +1046,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         ):
             return
         if self.moss_runtime.loaded:
-            self.voice_auditions.suspend()
+            self.suspend_voice_auditions()
             self.moss_runtime.unload()
             self.set_status("OpenMOSS unloaded. It will load again on the next speech.")
             self._refresh_speech_runtime()
@@ -1108,7 +1131,6 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             self.dashboard.set_configuration(self.settings)
         self.dashboard.show_reading()
         if self._startup_game_pack_errors:
-            QTimer.singleShot(0, self, self._ensure_story_library)
             self.show_dashboard()
             self.last_controller_error = (
                 "Unable to open the saved game pack. Open Settings to select a "
@@ -1127,15 +1149,17 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.set_status("")
         if self.settings.onboarding_completed:
             self.schedule_hotkeys()
-        QTimer.singleShot(0, self, self._load_initial_library)
+        QTimer.singleShot(0, self, self._check_startup_audio)
 
-    def _load_initial_library(self) -> None:
+    def _check_startup_audio(self) -> None:
         self.session_timings.mark("desktop-event-loop-ready")
-        self._ensure_story_library()
         self._audio_runtime_available()
 
     def _ensure_story_library(self) -> None:
-        if self.pregeneration_dialog is None:
+        if (
+            self.dashboard.sections.currentWidget() is self.dashboard.stories_stack
+            and self.pregeneration_dialog is None
+        ):
             self.open_pregeneration(show=False)
 
     def _audio_runtime_available(self) -> bool:
@@ -1292,7 +1316,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if not self._audio_runtime_available():
             return
         self.session_timings.begin_reading(requested_at)
-        self.voice_auditions.suspend()
+        self.suspend_voice_auditions()
         self.preparation_reading.resume()
         if state.indexed_current:
             self.controller.read_indexed_current_dialogue()
@@ -1427,7 +1451,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
 
     def _toggle_controller_live(self) -> bool:
-        self.voice_auditions.suspend()
+        self.suspend_voice_auditions()
         self.preparation_reading.resume()
         running = self.controller.toggle_live()
         if running:
@@ -1436,7 +1460,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         return running
 
     def _start_live_from_ocr(self, *, new_session: bool = False) -> bool:
-        self.voice_auditions.suspend()
+        self.suspend_voice_auditions()
         self.preparation_reading.resume()
         running = bool(self.controller.start_live_from_ocr())
         if running and new_session:
@@ -1659,6 +1683,10 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         if show and self.lifecycle.busy:
             self.set_status("Controller reconfiguration is already in progress")
             return None
+        from vntts.games.reverse1999.importer import Reverse1999GameImporter
+        from vntts.pregeneration.jobs.generation import OfflineGenerationWorker
+        from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog
+
         audition_session = self.voice_auditions.session()
         playback_settings = self._runtime_settings()
         if self._story_importer is None:
@@ -1731,7 +1759,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             play()
 
     def _save_offline_preferences(self, selected: AppSettings) -> None:
-        self.voice_auditions.cancel_warmup()
+        self._cancel_audition_warmup()
         candidate = self.settings.with_offline_preferences(selected)
         try:
             self._save_settings_candidate(candidate)
@@ -1789,7 +1817,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return
         self.preparation_reading.activity_changed()
         if not self._voice_audition_background_available():
-            self.voice_auditions.cancel_warmup()
+            self._cancel_audition_warmup()
         self.reading_controls.refresh()
 
     def _preparation_close_cancelled(self) -> None:
@@ -2123,6 +2151,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     ) -> None:
         if self.lifecycle.closing:
             return
+        from vntts.game_narrator_ui import GameNarratorDialog
+
         session = self._voices_landing_session or self.voice_auditions.session()
         self._voices_landing_session = None
         if settings.speech_backend != "pocket-tts":
@@ -2143,6 +2173,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             or (for_preparation and self.pregeneration_dialog is not None),
         )
         if for_preparation and self.pregeneration_dialog is not None:
+            from vntts.pregeneration.jobs.voices import VoicePlan
+
             dialog.show_story_editor_scope()
             plan = self.pregeneration_dialog.voice_plan()
             content = self.pregeneration_dialog.current_content()
@@ -2458,7 +2490,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.reading_stop.cancel_action()
         self.speaker_mapping.cancel_recovery()
         self.voice_editor.cancel_resume()
-        self.voice_auditions.cancel_warmup()
+        self._cancel_audition_warmup()
         self.live_scope.cancel()
         self.live_diagnostics.cancel()
         if self.readiness_dialog is not None:
@@ -2612,7 +2644,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def _close_retained_runtimes(self) -> None:
         self.controller.shutdown_complete.wait()
         try:
-            self.voice_auditions.close()
+            if self._voice_auditions is not None:
+                self._voice_auditions.close()
             self.moss_runtime.shutdown()
             self.pocket_runtime.shutdown()
         finally:
@@ -2647,7 +2680,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.reading_calibration.shutdown()
         if self.readiness_dialog is not None:
             self.readiness_dialog.close()
-        self.voice_auditions.suspend()
+        self.suspend_voice_auditions()
         if self.narrator_dialog is not None:
             self.narrator_dialog.close()
         self.reading_stop.shutdown()

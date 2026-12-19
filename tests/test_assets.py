@@ -12,9 +12,9 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler
 
+import vntts.advisory_lock as advisory_lock
 import vntts.asset_integrity as asset_integrity
 import vntts.assets as assets
-import vntts.authoring.advisory_lock as advisory_lock
 import vntts.model_assets as model_assets
 import vntts.voice_packs as voice_packs
 from tests.regular_file_fixtures import swap_at_acquisition
@@ -1466,12 +1466,12 @@ class VoicePackManagerTest(unittest.TestCase):
         import numpy as np
         import soundfile as sf
 
-        from vntts.voice_library import VoiceLibrary, VoiceLibraryError
-        from vntts.voices import (
-            registry_with_voice_library,
-            remember_voice_binding,
+        from vntts.voice_library import (
+            VoiceLibrary,
+            VoiceLibraryError,
             voice_binding_matches_references,
         )
+        from vntts.voices import registry_with_voice_library, remember_voice_binding
 
         for extension, audio_format, subtype in (
             ("flac", "FLAC", "PCM_16"),
