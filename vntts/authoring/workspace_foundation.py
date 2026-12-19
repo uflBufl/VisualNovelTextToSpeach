@@ -156,7 +156,6 @@ class StagedWavs:
         self.snapshots = snapshots
         self.error_type = error_type
         self._owners: dict[Path, tuple[str, set[str]]] = {}
-        self._copied: set[tuple[Path, str]] = set()
         self._seeded: set[Path] = set()
 
     @staticmethod
@@ -196,38 +195,6 @@ class StagedWavs:
             )
             self._claim(relative, queue_id, digest, "Seed WAV")
             self._seeded.add(relative)
-
-    def copy(
-        self,
-        source_paths: ContainedPaths,
-        queue_id: str,
-        result: Mapping[str, object],
-        *,
-        label: str,
-    ) -> str:
-        relative = safe_relative_path(
-            result.get("path"), f"{label} for {queue_id!r}", error_type=self.error_type
-        )
-        digest = require_sha256(
-            result.get("file_sha256"),
-            f"{label} SHA-256 for {queue_id!r}",
-            error_type=self.error_type,
-        )
-        write = self._claim(relative, queue_id, digest, label)
-        source = source_paths.resolve(relative, label)
-        # Different workspaces can supply the same content-addressed WAV.
-        # Each distinct source must still match its own publication snapshot.
-        if not write and (source, digest) in self._copied:
-            return digest
-        payload = read_regular_file(source, label, error_type=self.error_type)
-        if hashlib.sha256(payload).hexdigest() != digest:
-            raise self.error_type(f"{label} changed for {queue_id!r}")
-        self._install(relative, payload, digest, label, write)
-        # Recheck the original location at publication, even if the copy
-        # followed a link to another recording within this source tree.
-        self.snapshots.append((source_paths.canonical_root / relative, digest))
-        self._copied.add((source, digest))
-        return digest
 
     def write_verified(
         self, queue_id: str, relative: Path, payload: bytes, digest: str, *, label: str
@@ -283,33 +250,10 @@ class StagedWavs:
         target.write_bytes(payload)
 
 
-def copy_generation_wavs(
-    base_directory: str | Path,
-    output: str | Path,
-    state: Mapping[str, object],
-    snapshots: MutableSequence[tuple[Path, str]],
-    target_label: str,
-    error_type: type[Exception] = ValueError,
-) -> StagedWavs:
-    """Copy checksum-bound generated WAVs into an immutable successor."""
-    items = state.get("items")
-    if not isinstance(items, Mapping):
-        raise error_type("Base generation state items are invalid")
-    staged = StagedWavs(output, snapshots, error_type=error_type)
-    source_paths = ContainedPaths(
-        Path(base_directory) / "generated-audio", error_type=error_type
-    )
-    for queue_id, result in items.items():
-        if isinstance(result, dict) and isinstance(result.get("path"), str):
-            staged.copy(source_paths, queue_id, result, label=target_label)
-    return staged
-
-
 __all__ = [
     "StagedWavs",
     "contained_path",
     "contained_regular_file",
-    "copy_generation_wavs",
     "copy_workspace_tree_snapshot",
     "load_json_object",
     "load_json_object_snapshot",

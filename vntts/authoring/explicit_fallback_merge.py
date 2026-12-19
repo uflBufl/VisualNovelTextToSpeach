@@ -38,31 +38,20 @@ from vntts.authoring.workbench import (
     WorkspaceCreationResult,
     default_workspaces_root,
     load_workspace_authority,
-    load_workspace_json,
-    read_workspace_file_bytes,
     require_workspace_sha256,
-    validate_workspace_provenance_extensions,
 )
 from vntts.authoring.workspace_config import (
     workspace_id_for_config,
     workspace_successor_config_fingerprint,
 )
-from vntts.authoring.workspace_foundation import (
-    copy_generation_wavs,
-    copy_workspace_tree_snapshot,
-)
 from vntts.authoring.workspace_state import (
     checked_workspace_queue,
     load_stable_workspace_generation_state,
+    shared_workspace_state_reads,
 )
+from vntts.authoring.workspace_successor import SuccessorBase, validate_staged_successor
 from vntts.document_identity import file_sha256
 from vntts.path_safety import PathChecks, contained_no_replace_destination
-
-_copy_base_wavs = partial(
-    copy_generation_wavs,
-    target_label="Merged base WAV",
-    error_type=AuthoringWorkbenchError,
-)
 
 SCHEMA = "vntts.authoring-explicit-fallback-merge"
 SCHEMA_VERSION = 2
@@ -71,16 +60,10 @@ Snapshot = tuple[Path, str]
 
 @dataclass(frozen=True)
 class _MergePlan:
-    base_directory: Path
-    base_document: JsonDocument
-    base_workspace_sha256: str
+    base: SuccessorBase
     source_directory: Path
     source_workspace_sha256: str
-    base_state: JsonDocument
-    base_state_sha256: str
     source_state_sha256: str
-    base_queue_path: Path
-    base_queue_sha256: str
     source_queue_path: Path
     source_queue_sha256: str
     selected_items: dict[str, JsonDocument]
@@ -105,7 +88,10 @@ def merge_explicit_live_fallbacks(
     workspaces_root: str | Path | None = None,
 ) -> WorkspaceCreationResult:
     """Publish a successor containing only named standalone fallback decisions."""
-    plan = _select_explicit_fallback_merge(base_workspace, source_workspace, queue_ids)
+    with shared_workspace_state_reads():
+        plan = _select_explicit_fallback_merge(
+            base_workspace, source_workspace, queue_ids
+        )
     identity = _explicit_fallback_identity(plan, workspaces_root)
     try:
         with staged_directory(
@@ -113,13 +99,13 @@ def merge_explicit_live_fallbacks(
         ) as staging:
             snapshots, output = _stage_explicit_fallback_merge(plan, staging)
             workspace = _mutate_explicit_fallback_merge(plan, identity, output)
-            _validate_staged_explicit_fallback_merge(staging, output, workspace)
+            validate_staged_successor(staging, workspace, "explicit fallback")
             result = _publish_explicit_fallback_merge(
                 plan, identity, staging, snapshots
             )
             if result is not None:
                 return result
-    except (BulkGenerationError, OSError) as error:
+    except (BulkGenerationError, OSError, ValueError) as error:
         raise AuthoringWorkbenchError(str(error)) from error
     return WorkspaceCreationResult(identity.destination, True)
 
@@ -129,13 +115,11 @@ def _select_explicit_fallback_merge(
     source_workspace: str | Path,
     queue_ids: Iterable[str],
 ) -> _MergePlan:
-    base_directory, base_document, base_workspace_sha256 = load_workspace_authority(
-        base_workspace
-    )
+    base = SuccessorBase.load(base_workspace, "explicit fallback base")
     source_directory, source_document, source_workspace_sha256 = (
         load_workspace_authority(source_workspace)
     )
-    if base_directory == source_directory:
+    if base.directory == source_directory:
         raise AuthoringWorkbenchError(
             "Explicit fallback source must differ from its base"
         )
@@ -144,19 +128,11 @@ def _select_explicit_fallback_merge(
         raise AuthoringWorkbenchError(
             "Explicit fallback merge requires unique exact queue IDs"
         )
-    if source_document["source"] != base_document["source"]:
+    if source_document["source"] != base.document["source"]:
         raise AuthoringWorkbenchError(
             "Explicit fallback workspaces must share one immutable import"
         )
 
-    base_queue, base_state, _base_payload, base_state_sha256 = (
-        load_stable_workspace_generation_state(
-            base_directory,
-            base_document,
-            "explicit fallback base",
-            error_type=AuthoringWorkbenchError,
-        )
-    )
     source_queue, source_state, _source_payload, source_state_sha256 = (
         load_stable_workspace_generation_state(
             source_directory,
@@ -165,35 +141,23 @@ def _select_explicit_fallback_merge(
             error_type=AuthoringWorkbenchError,
         )
     )
-    base_queue_path = base_directory / "queue.jsonl"
     source_queue_path = source_directory / "queue.jsonl"
-    base_queue_sha256 = _file_sha256(base_queue_path)
-    source_queue_sha256 = _file_sha256(source_queue_path)
-    same_queue = (
-        source_queue_sha256 == base_queue_sha256
-        and source_queue.metadata == base_queue.metadata
-        and [item.document for item in source_queue.items]
-        == [item.document for item in base_queue.items]
-    )
+    source_queue_sha256 = cast(str, source_state["queue_sha256"])
+    same_queue = source_queue_sha256 == base.queue_sha256
     additive_source = not same_queue and _is_additive_source_queue(
-        base_document,
-        base_queue,
-        source_queue,
-        base_queue_sha256,
-        source_queue_sha256,
+        base.document, base.queue, source_queue, base.queue_sha256, source_queue_sha256
     )
     if not same_queue and not additive_source:
         raise AuthoringWorkbenchError(
             "Explicit fallback source queue differs from its base"
         )
-    queue_by_id = {item.queue_id: item for item in base_queue.items}
-    base_items = _generation_state_items(base_state)
+    queue_by_id = {item.queue_id: item for item in base.queue.items}
     source_items = _generation_state_items(source_state)
     ledgers = []
     selected_items = {}
     for queue_id in selected_ids:
         ledger, source_item = _explicit_fallback_ledger(
-            queue_id, queue_by_id, base_items, source_items
+            queue_id, queue_by_id, base.items, source_items
         )
         if same_queue:
             source_item = {
@@ -208,9 +172,9 @@ def _select_explicit_fallback_merge(
     merge = {
         "schema": SCHEMA,
         "schema_version": 1 if same_queue else SCHEMA_VERSION,
-        "base_workspace_id": base_document["workspace_id"],
-        "base_workspace_sha256": base_workspace_sha256,
-        "base_state_sha256": base_state_sha256,
+        "base_workspace_id": base.document["workspace_id"],
+        "base_workspace_sha256": base.workspace_sha256,
+        "base_state_sha256": base.state_sha256,
         "source_workspace_id": source_document["workspace_id"],
         "source_workspace_sha256": source_workspace_sha256,
         "source_config_fingerprint": source_document["config_fingerprint"],
@@ -218,25 +182,19 @@ def _select_explicit_fallback_merge(
         "items": ledgers,
     }
     if same_queue:
-        merge["queue_sha256"] = base_queue_sha256
+        merge["queue_sha256"] = base.queue_sha256
     else:
         merge.update(
             {
-                "base_queue_sha256": base_queue_sha256,
+                "base_queue_sha256": base.queue_sha256,
                 "source_queue_sha256": source_queue_sha256,
             }
         )
     return _MergePlan(
-        base_directory,
-        base_document,
-        base_workspace_sha256,
+        base,
         source_directory,
         source_workspace_sha256,
-        base_state,
-        base_state_sha256,
         source_state_sha256,
-        base_queue_path,
-        base_queue_sha256,
         source_queue_path,
         source_queue_sha256,
         selected_items,
@@ -289,7 +247,7 @@ def _explicit_fallback_ledger(
 def _explicit_fallback_identity(
     plan: _MergePlan, workspaces_root: str | Path | None
 ) -> _MergeIdentity:
-    base_document = plan.base_document
+    base_document = plan.base.document
     import_id = _workspace_import_id(base_document)
     config_fingerprint = workspace_successor_config_fingerprint(
         base_document,
@@ -311,14 +269,9 @@ def _explicit_fallback_identity(
 def _stage_explicit_fallback_merge(
     plan: _MergePlan, staging: Path
 ) -> tuple[tuple[Snapshot, ...], Path]:
-    base_snapshots = [
-        (plan.base_directory / "workspace.json", plan.base_workspace_sha256),
-        (
-            plan.base_directory / "generated-audio/generation-state.sqlite3",
-            plan.base_state_sha256,
-        ),
-        (plan.base_queue_path, plan.base_queue_sha256),
-    ]
+    output, base_snapshots = plan.base.stage(
+        staging, None, "Merged base", replaced=plan.selected_items.keys()
+    )
     source_snapshots = [
         (plan.source_directory / "workspace.json", plan.source_workspace_sha256),
         (
@@ -327,19 +280,6 @@ def _stage_explicit_fallback_merge(
         ),
         (plan.source_queue_path, plan.source_queue_sha256),
     ]
-    for tree_name in ("provenance", "inputs"):
-        copy_workspace_tree_snapshot(
-            plan.base_directory / tree_name,
-            staging / tree_name,
-            base_snapshots,
-            error_type=AuthoringWorkbenchError,
-        )
-    (staging / "queue.jsonl").write_bytes(
-        read_workspace_file_bytes(plan.base_queue_path, "explicit fallback base queue")
-    )
-    output = staging / "generated-audio"
-    output.mkdir()
-    _copy_base_wavs(plan.base_directory, output, plan.base_state, base_snapshots)
     return (*base_snapshots, *source_snapshots), output
 
 
@@ -349,12 +289,12 @@ def _mutate_explicit_fallback_merge(
     output: Path,
 ) -> JsonDocument:
     target_state = {
-        **plan.base_state,
-        "items": _state_items(plan.base_state) | plan.selected_items,
+        **plan.base.state,
+        "items": plan.base.items | plan.selected_items,
         "active": None,
     }
     write_generation_state(output / "generation-state.sqlite3", target_state)
-    workspace = plan.base_document.copy()
+    workspace = plan.base.document.copy()
     workspace.update(
         {
             "workspace_id": identity.workspace_id,
@@ -367,16 +307,6 @@ def _mutate_explicit_fallback_merge(
     return workspace
 
 
-def _validate_staged_explicit_fallback_merge(
-    staging: Path, output: Path, workspace: dict[str, object]
-) -> None:
-    import_snapshot = load_workspace_json(
-        staging / "provenance/import.json", "explicit fallback import snapshot"
-    )
-    validate_workspace_provenance_extensions(staging, workspace, import_snapshot)
-    load_generation_state(output / "generation-state.sqlite3", staging / "queue.jsonl")
-
-
 def _publish_explicit_fallback_merge(
     plan: _MergePlan,
     identity: _MergeIdentity,
@@ -386,7 +316,7 @@ def _publish_explicit_fallback_merge(
     try:
         with generation_publication_leases(
             (
-                (plan.base_directory / "generated-audio", plan.base_queue_sha256),
+                (plan.base.directory / "generated-audio", plan.base.queue_sha256),
                 (plan.source_directory / "generated-audio", plan.source_queue_sha256),
             ),
             process_checker=process_is_alive,
@@ -416,7 +346,7 @@ def _validate_explicit_fallback_publication_sources(
 ) -> None:
     if any(
         any((directory / "generated-audio").rglob("*.partial.wav"))
-        for directory in (plan.base_directory, plan.source_directory)
+        for directory in (plan.base.directory, plan.source_directory)
     ):
         raise AuthoringWorkbenchError(
             "Explicit fallback source became active before publication"
@@ -447,7 +377,8 @@ def _matching_explicit_fallback_result(
 ) -> WorkspaceCreationResult | None:
     if not destination.exists():
         return None
-    _directory, existing, _sha256 = load_workspace_authority(destination)
+    with shared_workspace_state_reads(fresh=True):
+        _directory, existing, _sha256 = load_workspace_authority(destination)
     return (
         WorkspaceCreationResult(destination, False)
         if existing.get("explicit_fallback_merge") == merge

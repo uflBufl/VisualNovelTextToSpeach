@@ -15,19 +15,23 @@ from vntts_artifacts.voice_generation_queue import (
 
 import vntts.authoring.explicit_fallback_merge as fallback_merge_module
 from tests.authoring_fixtures import (
+    create_carry_source_workspace,
     create_explicit_fallback_merge_fixture,
 )
 from tests.generation_state_fixtures import replace_generation_state
 from tests.symlink_support import symlink_or_skip
-from vntts import generation_database
+from vntts import generation_database, path_safety
 from vntts.authoring.authority import canonical_document_sha256
 from vntts.authoring.explicit_fallback_merge import (
     merge_explicit_live_fallbacks,
 )
+from vntts.authoring.generation_fallback import authorize_live_fallback
 from vntts.authoring.queue_extension import publish_additive_generation_queue
 from vntts.authoring.workbench import (
     AuthoringWorkbenchError,
+    create_resume_workspace,
     inspect_workspace,
+    load_workspace_authority,
 )
 from vntts.authoring.workspace_state import (
     load_stable_workspace_generation_state,
@@ -35,7 +39,162 @@ from vntts.authoring.workspace_state import (
 )
 
 
+def _recorded_fallback(root):
+    fixture, imported, created = create_carry_source_workspace(root, item_count=4)
+    base = created.directory
+    source = create_resume_workspace(
+        imported, root / "workspaces", generation_profile="fallback-source"
+    ).directory
+    selected = fixture["queue_id"]
+    database = source / "generated-audio/generation-state.sqlite3"
+    state = generation_database.read_state(database)
+    state["items"].pop(selected)
+    replace_generation_state(database, state)
+    authorize_live_fallback(
+        database,
+        source / "queue.jsonl",
+        selected,
+        reason="reference_unavailable_after_audit",
+        model="pocket-tts",
+    )
+    database = base / "generated-audio/generation-state.sqlite3"
+    state = generation_database.read_state(database)
+    items = state["items"]
+    first, second, retained = (row for key, row in items.items() if key != selected)
+    shared = f"audio/{first['file_sha256']}.wav"
+    (database.parent / shared).write_bytes(
+        (database.parent / first["path"]).read_bytes()
+    )
+    first["path"] = second["path"] = shared
+    for row in (items[selected], retained):
+        row["status"] = "failed"
+        for field in ("review_status", "quality", "speech_quality"):
+            del row[field]
+    replace_generation_state(database, state)
+    return base, source, selected, items
+
+
 class ExplicitFallbackMergeTests(unittest.TestCase):
+    def test_records_are_audited_once_then_rechecked_under_lease(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            base, source, selected, items = _recorded_fallback(root)
+            audio = base / "generated-audio"
+            destination = root / "merged"
+            originals = {audio / row["path"] for row in items.values()}
+            retained = {
+                Path(row["path"]) for key, row in items.items() if key != selected
+            }
+            acquired, rechecked, staged = [], [], []
+            acquire = path_safety.open_regular_candidate
+
+            def track(path, flags):
+                wav = Path(path)
+                if wav in originals:
+                    reads = (
+                        rechecked
+                        if (audio / ".generation-lease.json").exists()
+                        else acquired
+                    )
+                    reads.append(wav)
+                elif wav.is_relative_to(destination) and wav.suffix == ".wav":
+                    if "generated-audio" in wav.parts:
+                        staged.append(Path(*wav.relative_to(destination).parts[2:]))
+                return acquire(path, flags)
+
+            with patch.object(path_safety, "open_regular_candidate", track):
+                result = merge_explicit_live_fallbacks(
+                    base, source, (selected,), destination
+                )
+            self.assertCountEqual(acquired, originals)
+            self.assertCountEqual(rechecked, originals)
+            # The staged failed take has no quality claim. The two successful
+            # rows share a single, independently audited output file.
+            generated = {
+                Path(row["path"])
+                for row in items.values()
+                if row["status"] == "generated"
+            }
+            self.assertCountEqual(staged, generated)
+            output = result.directory / "generated-audio"
+            self.assertEqual(
+                {wav.relative_to(output) for wav in output.rglob("*.wav")}, retained
+            )
+            for name in retained:
+                self.assertEqual(
+                    (output / name).read_bytes(), (audio / name).read_bytes()
+                )
+            self.assertEqual(inspect_workspace(result.directory).live_fallback, 1)
+
+    def test_source_and_staged_recordings_are_checked_independently(self):
+        for target, reason in (
+            ("replaced", "changed before publication"),
+            ("redirect", "changed before publication"),
+            ("staged", "checksum mismatch"),
+        ):
+            with self.subTest(target=target), TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                base, source, selected, items = _recorded_fallback(root)
+                destination = root / "merged"
+                validate = fallback_merge_module.validate_staged_successor
+                shared = next(
+                    row["path"]
+                    for row in items.values()
+                    if row["status"] == "generated"
+                )
+
+                def damage(staging, workspace, label):
+                    if target == "staged":
+                        (staging / "generated-audio" / shared).write_bytes(b"changed")
+                    validate(staging, workspace, label)
+                    if target == "redirect":
+                        wav = base / "generated-audio" / shared
+                        symlink_or_skip(wav, wav.rename(wav.with_name("another.wav")))
+                    if target == "replaced":
+                        (
+                            base / "generated-audio" / items[selected]["path"]
+                        ).write_bytes(b"changed")
+
+                with (
+                    patch.object(
+                        fallback_merge_module, "validate_staged_successor", damage
+                    ),
+                    self.assertRaisesRegex(AuthoringWorkbenchError, reason),
+                ):
+                    merge_explicit_live_fallbacks(
+                        base, source, (selected,), destination
+                    )
+                self.assertEqual(list(destination.iterdir()), [])
+
+    def test_reading_a_workspace_does_not_authorize_an_active_source(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            base, source, key = create_explicit_fallback_merge_fixture(root)
+            existing = merge_explicit_live_fallbacks(
+                base, source, (key,), root / "first"
+            ).directory
+            database = existing / "generated-audio/generation-state.sqlite3"
+            state = generation_database.read_state(database)
+            state["active"] = {
+                "queue_id": key,
+                "phase": "retrying",
+                "attempt": 1,
+                "attempt_limit": 3,
+                "total_attempts": 4,
+                "started_at": "2026-08-16T17:00:00+00:00",
+                "updated_at": "2026-08-16T17:00:01+00:00",
+            }
+            replace_generation_state(database, state)
+            with shared_workspace_state_reads():
+                load_workspace_authority(existing)
+                with self.assertRaisesRegex(
+                    AuthoringWorkbenchError, "active generation attempt"
+                ):
+                    merge_explicit_live_fallbacks(
+                        base, existing, (key,), root / "second"
+                    )
+            self.assertFalse((root / "second").exists())
+
     def _additive_queues(self, root):
         _legacy_base, source, _queue_id = create_explicit_fallback_merge_fixture(root)
         source_queue = VoiceGenerationQueue.load(source / "queue.jsonl")
@@ -119,7 +278,7 @@ class ExplicitFallbackMergeTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             base, source, queue_id = create_explicit_fallback_merge_fixture(root)
-            validate = fallback_merge_module._validate_staged_explicit_fallback_merge
+            validate = fallback_merge_module.validate_staged_successor
 
             def redirect(*args):
                 validate(*args)
@@ -130,7 +289,7 @@ class ExplicitFallbackMergeTests(unittest.TestCase):
             with (
                 patch.object(
                     fallback_merge_module,
-                    "_validate_staged_explicit_fallback_merge",
+                    "validate_staged_successor",
                     redirect,
                 ),
                 self.assertRaisesRegex(

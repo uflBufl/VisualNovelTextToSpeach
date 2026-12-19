@@ -62,8 +62,8 @@ class ChecksumBoundaryTest(unittest.TestCase):
             root = Path(directory)
             base, source, queue_id = create_explicit_fallback_merge_fixture(root)
             self._disappear_after(
-                explicit_fallback_merge,
-                "load_stable_workspace_generation_state",
+                workspace_successor,
+                "load_workspace_transfer_state",
                 base / "queue.jsonl",
                 lambda: explicit_fallback_merge.merge_explicit_live_fallbacks(
                     base, source, (queue_id,), root / "outputs"

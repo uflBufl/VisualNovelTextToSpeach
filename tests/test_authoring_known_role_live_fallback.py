@@ -15,7 +15,7 @@ from tests.missing_voice_reuse_fixtures import (
     create_missing_voice_live_fallback_fixture,
 )
 from tests.symlink_support import symlink_or_skip
-from vntts import generation_database
+from vntts import generation_database, path_safety
 from vntts.authoring.authority import canonical_document_sha256
 from vntts.authoring.generation_manifest import approved_manifest_entries
 from vntts.authoring.known_role_live_fallback import (
@@ -133,26 +133,30 @@ class KnownRoleLiveFallbackTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             base, evidence, queue_id = self._fixture(root)
-            created = create_known_role_live_fallback_workspace(
-                base, ((queue_id, evidence),), root / "workspaces"
-            ).directory
+            publish = root.resolve() / "published"
+            acquire = path_safety.open_regular_candidate
+            queue_reads = []
+
+            def track(path, flags):
+                path = Path(path)
+                if path.is_relative_to(publish) and path.name == "queue.jsonl":
+                    queue_reads.append(path)
+                return acquire(path, flags)
+
+            with patch.object(path_safety, "open_regular_candidate", track):
+                created = create_known_role_live_fallback_workspace(
+                    base, ((queue_id, evidence),), publish
+                ).directory
+            self.assertEqual(len(queue_reads), 1)
             workspace = json.loads((created / "workspace.json").read_text())
-            with (
-                patch.object(
-                    fallback_module,
-                    "load_generation_state",
-                    wraps=fallback_module.load_generation_state,
-                ) as plain,
-                patch.object(
-                    workspace_state_module,
-                    "validate_generation_state_snapshot",
-                    wraps=workspace_state_module.validate_generation_state_snapshot,
-                ) as validation,
-            ):
+            with patch.object(
+                workspace_state_module,
+                "validate_generation_state_snapshot",
+                wraps=workspace_state_module.validate_generation_state_snapshot,
+            ) as validation:
                 fallback_module.validate_known_role_live_fallback_workspace(
                     created, workspace
                 )
-            plain.assert_not_called()
             validation.assert_called_once()
 
     def test_public_validation_rejects_noninteger_batch_versions(self):
@@ -290,7 +294,7 @@ class KnownRoleLiveFallbackTests(unittest.TestCase):
             base_before = base_state.read_bytes()
             evidence_state = evidence / "generated-audio/generation-state.sqlite3"
             changed_evidence = evidence_state.read_bytes() + b"\n"
-            original_validate = fallback_module._validate_staged_known_role_fallback
+            original_validate = fallback_module.validate_staged_successor
 
             def change_evidence_after_staging(*args, **kwargs):
                 original_validate(*args, **kwargs)
@@ -307,7 +311,7 @@ class KnownRoleLiveFallbackTests(unittest.TestCase):
                 with (
                     patch.object(
                         fallback_module,
-                        "_validate_staged_known_role_fallback",
+                        "validate_staged_successor",
                         side_effect=change_evidence_after_staging,
                     ) as validate,
                     self.assertRaisesRegex(
@@ -318,7 +322,7 @@ class KnownRoleLiveFallbackTests(unittest.TestCase):
                         base, ((queue_id, evidence),), workspaces
                     )
             self.assertEqual(states, before)
-            workspace = validate.call_args.args[2]
+            workspace = validate.call_args.args[1]
             ledger = workspace["known_role_live_fallback"]["items"][0]
             self.assertIs(ledger["evidence_item"], states[1]["items"][queue_id])
             self.assertEqual(set(workspaces.iterdir()), directories_before)
@@ -329,7 +333,7 @@ class KnownRoleLiveFallbackTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             base, evidence, queue_id = self._fixture(root)
-            validate = fallback_module._validate_staged_known_role_fallback
+            validate = fallback_module.validate_staged_successor
 
             def redirect(*args):
                 validate(*args)
@@ -338,9 +342,7 @@ class KnownRoleLiveFallbackTests(unittest.TestCase):
                 symlink_or_skip(queue, original)
 
             with (
-                patch.object(
-                    fallback_module, "_validate_staged_known_role_fallback", redirect
-                ),
+                patch.object(fallback_module, "validate_staged_successor", redirect),
                 self.assertRaisesRegex(
                     AuthoringWorkbenchError, "authority changed before publication"
                 ),

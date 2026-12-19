@@ -16,7 +16,7 @@
 ## Stories generation performance
 
 - [ ] On Windows, profile repeated SQLite opens during selected generation. Only retain a connection if an in-place restore can be detected even when file size, mtime and the SQLite header are unchanged. Verify with a replaced cancellation record.
-- [ ] In explicit and known-role fallback workspaces, stage base WAVs during the recording audit with `SuccessorBase`. Remove `copy_generation_wavs` and `StagedWavs.copy` once both callers migrate. Check shared recordings, retained failed takes and redirects under the publication lease. Verify one base read plus the final publication check and compare ledgers and WAV hashes on Fish and MOSS.
+- [ ] After a config rebase, reuse WAV digests in `_validate_rebase_current_audio` only from the current recording audit. Verify one read per terminal WAV during load and transfer. Detect a later file swap even with cached UI or caller-supplied state and keep publication checks independent.
 - [ ] At the next shared queue library update, expose a byte or stream loader using its existing parser. Replace the temporary file in `load_generation_queue_snapshot` and verify equivalent queue identity and malformed-input errors.
 - [ ] Trace `_validate_voice_input` and the subsequent workbench read together. Reuse the authority's typed catalog where input identity is unchanged, retaining independent checks at publication and generation. Test a file swap between validation and display.
 - [ ] Reuse the checked manifest and reference hashes in `reviewed_waveform_publication`, `reviewed_rejection_fallback` and `known_role_reuse`. Preserve the legacy narrator rules, strict queue ID overrides and independent publication checks. Compare ledger identities and test changed inputs.

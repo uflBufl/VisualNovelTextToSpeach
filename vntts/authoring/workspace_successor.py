@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import stat
-from collections.abc import MutableSequence
+from collections.abc import Collection, MutableSequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -100,6 +100,7 @@ class SuccessorBase:
                 self.directory,
                 self.document,
                 (self.queue, self.state, self.state_payload, self.state_sha256),
+                inactive=True,
             )
             validate_workspace_state_extensions(
                 self.directory, self.document, self.state
@@ -165,29 +166,43 @@ class SuccessorBase:
         (staging / "queue.jsonl").write_bytes(self.queue_payload)
 
     def stage(
-        self, staging: Path, input_name: str, label: str
+        self,
+        staging: Path,
+        input_name: str | None,
+        label: str,
+        *,
+        replaced: Collection[str] = (),
     ) -> tuple[Path, list[tuple[Path, str]]]:
         snapshots = self.control_snapshots()
         self.stage_inputs(staging, snapshots)
-        inputs = staging / "inputs" / input_name
-        inputs.mkdir(parents=True)
-        (inputs / "base-workspace.json").write_bytes(self.workspace_payload)
-        (inputs / "base-generation-state.sqlite3").write_bytes(self.state_payload)
+        if input_name is not None:
+            inputs = staging / "inputs" / input_name
+            inputs.mkdir(parents=True)
+            (inputs / "base-workspace.json").write_bytes(self.workspace_payload)
+            (inputs / "base-generation-state.sqlite3").write_bytes(self.state_payload)
         output = staging / "generated-audio"
         output.mkdir()
         staged = StagedWavs(output, snapshots, error_type=AuthoringWorkbenchError)
-        self.audit_recordings(dict.fromkeys(self.items, staged), f"{label} WAV")
+        # A failed take can still bind the base even when its row is replaced.
+        # Only write recordings with at least one remaining owner.
+        retained = dict.fromkeys(self.items, staged)
+        for key in replaced:
+            retained.pop(key, None)
+        self.audit_recordings(
+            retained,
+            f"{label} WAV",
+            discarded_snapshots=snapshots if replaced else None,
+        )
         return output, snapshots
 
 
 def validate_staged_successor(
     staging: Path, workspace: dict[str, object], label: str
 ) -> None:
-    """Each successor extension reads back and audits the persisted state."""
+    """Audit the persisted result independently of the source recordings."""
     snapshot = load_json_object(
         staging / "provenance/import.json",
         f"{label} import",
         error_type=AuthoringWorkbenchError,
     )
-    with shared_workspace_state_reads(fresh=True):
-        validate_workspace_provenance_extensions(staging, workspace, snapshot)
+    validate_workspace_provenance_extensions(staging, workspace, snapshot)

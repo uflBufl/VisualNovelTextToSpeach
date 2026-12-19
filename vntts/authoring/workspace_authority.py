@@ -425,7 +425,7 @@ def _load_workspace_validation_state(
         ) as error:
             raise AuthoringWorkbenchError(str(error)) from error
         share_workspace_generation_state(
-            directory, workspace, (queue, state, payload, state_sha256)
+            directory, workspace, (queue, state, payload, state_sha256), inactive=False
         )
         return state, state_sha256, signature
     return None, None, None
@@ -689,34 +689,12 @@ def _validate_workspace_queue_extension(
 def validate_workspace_provenance_extensions(
     directory: Path, workspace: WorkspaceDocument, import_snapshot: ImportSnapshot
 ) -> None:
-    """Validate the optional provenance layers attached to one workspace."""
+    """Read back the staged state once, independent of all source captures."""
     _validate_workspace_carry_forward(directory, workspace)
     _validate_workspace_input_config(directory, workspace, import_snapshot)
-    _validate_workspace_offline_fallback_state(directory, workspace)
-    _validate_workspace_outcome_merge(directory, workspace)
-    _validate_workspace_terminal_conflict_merge(directory, workspace)
-    if workspace.get("explicit_fallback_merge") is not None:
-        module = importlib.import_module("vntts.authoring.explicit_fallback_merge")
-        module.validate_explicit_fallback_merge_workspace(directory, workspace)
-    if workspace.get("known_role_live_fallback") is not None:
-        module = importlib.import_module("vntts.authoring.known_role_live_fallback")
-        module.validate_known_role_live_fallback_workspace(directory, workspace)
-    if workspace.get("audio_event_omission") is not None:
-        module = importlib.import_module("vntts.authoring.audio_event_omission")
-        module.validate_audio_event_omission_workspace(directory, workspace)
-    if workspace.get("audio_event_projection_fallback") is not None:
-        module = importlib.import_module(
-            "vntts.authoring.audio_event_projection_fallback"
-        )
-        module.validate_audio_event_projection_fallback_workspace(directory, workspace)
-    if workspace.get("reviewed_waveform_publication") is not None:
-        module = importlib.import_module(
-            "vntts.authoring.reviewed_waveform_publication"
-        )
-        module.validate_reviewed_waveform_publication_workspace(directory, workspace)
-    if workspace.get("reviewed_rejection_live_fallback") is not None:
-        module = importlib.import_module("vntts.authoring.reviewed_rejection_fallback")
-        module.validate_reviewed_rejection_fallback_workspace(directory, workspace)
+    with shared_workspace_state_reads(fresh=True):
+        _, persisted, _, _ = _stable_workspace_state(directory, workspace, "staged")
+        validate_workspace_state_extensions(directory, workspace, persisted)
 
 
 def _validate_workspace_carry_forward(

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 from collections.abc import Iterable, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -41,17 +40,7 @@ from vntts.authoring.workbench_contracts import (
     AuthoringWorkbenchError,
     WorkspaceCreationResult,
 )
-from vntts.authoring.workspace_authority import (
-    _load_json,
-    _load_workspace,
-    _required_text,
-    _stable_workspace_state,
-    _validate_workspace_carry_forward,
-    _validate_workspace_input_config,
-    _validate_workspace_offline_fallback_state,
-    _validate_workspace_outcome_merge,
-    _validate_workspace_terminal_conflict_merge,
-)
+from vntts.authoring.workspace_authority import _load_workspace, _required_text
 from vntts.authoring.workspace_config import (
     workspace_id_for_config,
     workspace_successor_config_fingerprint,
@@ -61,7 +50,7 @@ from vntts.authoring.workspace_creation import (
 )
 from vntts.authoring.workspace_foundation import StagedWavs
 from vntts.authoring.workspace_state import shared_workspace_state_reads
-from vntts.authoring.workspace_successor import SuccessorBase
+from vntts.authoring.workspace_successor import SuccessorBase, validate_staged_successor
 from vntts.document_identity import sha256_file
 from vntts.path_safety import PathChecks, contained_no_replace_destination
 
@@ -375,19 +364,7 @@ def _write_outcome_merge_workspace(
         }
     )
     atomic_write_json(staging / "workspace.json", workspace, sort_keys=True)
-    import_snapshot = _load_json(
-        staging / "provenance/import.json", "merged import snapshot"
-    )
-    _validate_workspace_carry_forward(staging, workspace)
-    _validate_workspace_input_config(staging, workspace, import_snapshot)
-    # Reopen the persisted output independently of both input captures.
-    _, persisted, _, _ = _stable_workspace_state(staging, workspace, "staged")
-    _validate_workspace_offline_fallback_state(staging, workspace, state=persisted)
-    _validate_workspace_outcome_merge(staging, workspace, state=persisted)
-    _validate_workspace_terminal_conflict_merge(staging, workspace, state=persisted)
-    if workspace.get("config_rebase") is not None:
-        module = importlib.import_module("vntts.authoring.config_rebase")
-        module.validate_config_rebase_workspace(staging, workspace, persisted)
+    validate_staged_successor(staging, workspace, "merged")
 
 
 def _commit_staged_outcome_merge(
@@ -508,16 +485,15 @@ def _merge_workspace_outcomes(
                 error_type=AuthoringWorkbenchError,
             )
             base.stage_inputs(staging, snapshots)
-            with shared_workspace_state_reads(fresh=True):
-                _write_outcome_merge_workspace(
-                    base,
-                    staging,
-                    output,
-                    target_state,
-                    workspace_id,
-                    outcome_merge,
-                    config_fingerprint,
-                )
+            _write_outcome_merge_workspace(
+                base,
+                staging,
+                output,
+                target_state,
+                workspace_id,
+                outcome_merge,
+                config_fingerprint,
+            )
         except (BulkGenerationError, ValueError) as error:
             raise AuthoringWorkbenchError(str(error)) from error
         return _publish_staged_outcome_merge(

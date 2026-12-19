@@ -5,23 +5,14 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from functools import partial
 from pathlib import Path
-from typing import cast
 
 from durable_file import atomic_write_json
-from vntts_artifacts.voice_generation_queue import (
-    VoiceGenerationQueue,
-    VoiceGenerationQueueItem,
-)
+from vntts_artifacts.voice_generation_queue import VoiceGenerationQueueItem
 from vntts_artifacts.voice_manifest import normalize_character_name
 
 from vntts.authoring.authority import canonical_document_sha256
-from vntts.authoring.bulk_generation import (
-    BulkGenerationError,
-    load_generation_state,
-    process_is_alive,
-)
+from vntts.authoring.bulk_generation import BulkGenerationError, process_is_alive
 from vntts.authoring.bulk_generation import (
     _state_items as _generation_state_items,
 )
@@ -31,7 +22,6 @@ from vntts.authoring.generation_state import (
     KNOWN_ROLE_LIVE_FALLBACK_EVIDENCE_SCHEMA,
     LIVE_FALLBACK_HYPOTHESES_EXHAUSTED,
     LIVE_FALLBACK_KNOWN_ROLE_EVIDENCE_VERSION,
-    StateItems,
     live_fallback_decision,
     write_generation_state,
 )
@@ -53,31 +43,22 @@ from vntts.authoring.workbench import (
     contained_workspace_path,
     default_workspaces_root,
     load_workspace_authority,
-    load_workspace_json,
-    read_workspace_file_bytes,
     require_workspace_sha256,
     safe_workspace_relative_path,
-    validate_workspace_provenance_extensions,
 )
 from vntts.authoring.workspace_config import (
     workspace_id_for_config,
     workspace_successor_config_fingerprint,
 )
-from vntts.authoring.workspace_foundation import (
-    copy_generation_wavs,
-    copy_workspace_tree_snapshot,
+from vntts.authoring.workspace_state import (
+    load_stable_workspace_generation_state,
+    shared_workspace_state_reads,
 )
-from vntts.authoring.workspace_state import load_stable_workspace_generation_state
+from vntts.authoring.workspace_successor import SuccessorBase, validate_staged_successor
 from vntts.document_identity import sha256_file
 from vntts.json_types import has_schema_version
 from vntts.path_safety import PathChecks, contained_no_replace_destination
 from vntts.voices import load_voice_manifest
-
-_copy_base_wavs = partial(
-    copy_generation_wavs,
-    target_label="Known-role base WAV",
-    error_type=AuthoringWorkbenchError,
-)
 
 SCHEMA = "vntts.authoring-known-role-live-fallback-batch"
 SCHEMA_VERSION = 1
@@ -85,22 +66,14 @@ SCHEMA_VERSION = 1
 
 @dataclass(frozen=True)
 class _KnownRoleSelection:
-    base_directory: Path
-    base_document: dict[str, object]
-    base_workspace_sha256: str
-    base_queue: VoiceGenerationQueue
-    base_state: dict[str, object]
-    base_state_sha256: str
-    base_queue_path: Path
-    queue_sha256: str
-    manifest_path: Path
+    base: SuccessorBase
+    queue_by_id: dict[str, VoiceGenerationQueueItem]
     manifest_sha256: str
     route_sha256: str
     combined_override_sha256: str
     source_character: str
     synthesis_character: str
     import_id: str
-    narrator_character: str
     run_config: Mapping[str, object]
     ledgers: list[dict[str, object]]
     evidence_sources: dict[Path, dict[str, str]]
@@ -137,13 +110,14 @@ def create_known_role_live_fallback_workspace(
     workspaces_root: str | Path | None = None,
 ) -> WorkspaceCreationResult:
     """Publish live Pocket routing for exact absent IDs with failed evidence."""
-    selection = _select_known_role_fallback(base_workspace, evidence_pairs)
-    identity = _known_role_identity(selection, workspaces_root)
     try:
+        with shared_workspace_state_reads():
+            selection = _select_known_role_fallback(base_workspace, evidence_pairs)
+        identity = _known_role_identity(selection, workspaces_root)
         with staged_directory(identity.root, prefix=".known-role-fallback-") as staging:
             staged = _stage_known_role_fallback(selection, staging)
             workspace = _mutate_known_role_fallback(selection, identity, staged)
-            _validate_staged_known_role_fallback(staging, staged, workspace)
+            validate_staged_successor(staging, workspace, "known-role fallback")
             result = _publish_known_role_fallback(selection, identity, staging, staged)
             if result is not None:
                 return result
@@ -156,9 +130,7 @@ def _select_known_role_fallback(
     base_workspace: str | Path,
     evidence_pairs: Iterable[tuple[object, str | Path]],
 ) -> _KnownRoleSelection:
-    base_directory, base_document, base_workspace_sha256 = load_workspace_authority(
-        base_workspace
-    )
+    base = SuccessorBase.load(base_workspace, "known-role fallback base")
     pairs = tuple(
         (str(queue_id), Path(path).expanduser().resolve())
         for queue_id, path in evidence_pairs
@@ -168,29 +140,13 @@ def _select_known_role_fallback(
             "Known-role live fallback requires unique exact evidence pairs"
         )
     pairs = tuple(sorted(pairs, key=lambda value: value[0]))
-    base_queue, base_state, _payload, base_state_sha256 = (
-        load_stable_workspace_generation_state(
-            base_directory,
-            base_document,
-            "known-role fallback base",
-            error_type=AuthoringWorkbenchError,
-        )
-    )
-    if base_state.get("active") is not None:
-        raise AuthoringWorkbenchError("Known-role fallback base is active")
-    base_items = _generation_state_items(base_state)
-    import_id, narrator_character, run_config = _workspace_creation_fields(
-        base_document
-    )
-    base_queue_path = base_directory / "queue.jsonl"
-    queue_sha256 = sha256_file(base_queue_path)
-    queue_by_id = {item.queue_id: item for item in base_queue.items}
-    manifest_relative = _voice_manifest_relative_path(base_document)
+    import_id, run_config = _workspace_creation_fields(base.document)
+    queue_by_id = {item.queue_id: item for item in base.queue.items}
+    manifest_relative, manifest_sha256 = _voice_manifest_binding(base.document)
     manifest_path = contained_workspace_path(
-        base_directory, manifest_relative, "Known-role voice manifest"
+        base.directory, manifest_relative, "Known-role voice manifest"
     )
-    manifest = load_workspace_json(manifest_path, "known-role voice manifest")
-    _metadata, voices = load_voice_manifest(manifest_path, allow_legacy=False)
+    manifest, voices = load_voice_manifest(manifest_path, allow_legacy=False)
     all_overrides = queue_voice_overrides_from_manifest(
         manifest, queue_ids=queue_by_id, voices=voices
     )
@@ -205,43 +161,29 @@ def _select_known_role_fallback(
     synthesis_character = _required_text(
         route.get("reuse_voice_character"), "Known-role synthesis character"
     )
-    manifest_sha256 = sha256_file(manifest_path)
-
     evidence_sources: dict[Path, _KnownRoleEvidence] = {}
     ledgers = []
     for queue_id, evidence_directory in pairs:
         ledger = _known_role_evidence_ledger(
             queue_id,
             evidence_directory,
-            base_directory,
-            base_document,
-            base_queue,
-            base_items,
+            base,
             queue_by_id,
             all_overrides,
-            queue_sha256,
             source_character,
             synthesis_character,
             evidence_sources,
         )
         ledgers.append(ledger)
     return _KnownRoleSelection(
-        base_directory,
-        base_document,
-        base_workspace_sha256,
-        base_queue,
-        base_state,
-        base_state_sha256,
-        base_queue_path,
-        queue_sha256,
-        manifest_path,
+        base,
+        queue_by_id,
         manifest_sha256,
         route_sha256,
         combined_override_sha256,
         source_character,
         synthesis_character,
         import_id,
-        narrator_character,
         run_config,
         ledgers,
         {source.directory: source.digests for source in evidence_sources.values()},
@@ -251,13 +193,9 @@ def _select_known_role_fallback(
 def _known_role_evidence_ledger(
     queue_id: str,
     evidence_directory: Path,
-    base_directory: Path,
-    base_document: Mapping[str, object],
-    base_queue: VoiceGenerationQueue,
-    base_items: Mapping[str, dict[str, object]],
+    base: SuccessorBase,
     queue_by_id: Mapping[str, VoiceGenerationQueueItem],
     overrides: Mapping[str, str],
-    queue_sha256: str,
     source_character: str,
     synthesis_character: str,
     evidence_sources: dict[Path, _KnownRoleEvidence],
@@ -267,7 +205,7 @@ def _known_role_evidence_ledger(
         raise AuthoringWorkbenchError(
             f"Known-role fallback queue ID is unavailable: {queue_id!r}"
         )
-    if base_items.get(queue_id) is not None:
+    if queue_id in base.items:
         raise AuthoringWorkbenchError(
             f"Known-role fallback base item is not absent: {queue_id!r}"
         )
@@ -283,9 +221,7 @@ def _known_role_evidence_ledger(
         )
     source = evidence_sources.get(evidence_directory)
     if source is None:
-        source = _load_known_role_evidence(
-            evidence_directory, base_directory, base_document, base_queue, queue_sha256
-        )
+        source = _load_known_role_evidence(evidence_directory, base)
         evidence_sources[evidence_directory] = source
     source_item = source.items.get(queue_id)
     if (
@@ -315,42 +251,29 @@ def _known_role_evidence_ledger(
 
 def _load_known_role_evidence(
     evidence_directory: Path,
-    base_directory: Path,
-    base_document: Mapping[str, object],
-    base_queue: VoiceGenerationQueue,
-    queue_sha256: str,
+    base: SuccessorBase,
 ) -> _KnownRoleEvidence:
     source_directory, source_document, source_workspace_sha256 = (
         load_workspace_authority(evidence_directory)
     )
-    if source_directory == base_directory:
+    if source_directory == base.directory:
         raise AuthoringWorkbenchError(
             "Known-role fallback evidence must differ from its base"
         )
-    if source_document["source"] != base_document["source"]:
+    if source_document["source"] != base.document["source"]:
         raise AuthoringWorkbenchError(
             "Known-role fallback evidence has another immutable import"
         )
-    source_queue, source_state, _source_payload, source_state_sha256 = (
-        load_stable_workspace_generation_state(
-            source_directory,
-            source_document,
-            "known-role fallback evidence",
-            error_type=AuthoringWorkbenchError,
-        )
+    _, source_state, _, source_state_sha256 = load_stable_workspace_generation_state(
+        source_directory,
+        source_document,
+        "known-role fallback evidence",
+        error_type=AuthoringWorkbenchError,
     )
-    source_queue_path = source_directory / "queue.jsonl"
-    if (
-        sha256_file(source_queue_path) != queue_sha256
-        or source_queue.metadata != base_queue.metadata
-        or [item.document for item in source_queue.items]
-        != [item.document for item in base_queue.items]
-    ):
+    if source_state["queue_sha256"] != base.queue_sha256:
         raise AuthoringWorkbenchError(
             "Known-role fallback evidence queue differs from its base"
         )
-    if source_state.get("active") is not None:
-        raise AuthoringWorkbenchError("Known-role fallback evidence is active")
     return _KnownRoleEvidence(
         source_directory,
         source_document,
@@ -358,7 +281,7 @@ def _load_known_role_evidence(
         {
             "workspace": source_workspace_sha256,
             "state": source_state_sha256,
-            "queue": queue_sha256,
+            "queue": base.queue_sha256,
         },
     )
 
@@ -366,15 +289,15 @@ def _load_known_role_evidence(
 def _known_role_identity(
     selection: _KnownRoleSelection, workspaces_root: str | Path | None
 ) -> _KnownRoleIdentity:
-    base_document = selection.base_document
+    base_document = selection.base.document
 
     batch_body = {
         "schema": SCHEMA,
         "schema_version": SCHEMA_VERSION,
         "base_workspace_id": base_document["workspace_id"],
-        "base_workspace_sha256": selection.base_workspace_sha256,
-        "base_state_sha256": selection.base_state_sha256,
-        "queue_sha256": selection.queue_sha256,
+        "base_workspace_sha256": selection.base.workspace_sha256,
+        "base_state_sha256": selection.base.state_sha256,
+        "queue_sha256": selection.base.queue_sha256,
         "voice_manifest_sha256": selection.manifest_sha256,
         "route_binding_sha256": selection.route_sha256,
         "queue_voice_overrides_sha256": selection.combined_override_sha256,
@@ -409,15 +332,7 @@ def _known_role_identity(
 def _stage_known_role_fallback(
     selection: _KnownRoleSelection, staging: Path
 ) -> _KnownRoleStaging:
-    base_snapshots = [
-        (selection.base_directory / "workspace.json", selection.base_workspace_sha256),
-        (
-            selection.base_directory / "generated-audio/generation-state.sqlite3",
-            selection.base_state_sha256,
-        ),
-        (selection.base_queue_path, selection.queue_sha256),
-        (selection.manifest_path, selection.manifest_sha256),
-    ]
+    output, base_snapshots = selection.base.stage(staging, None, "Known-role base")
     evidence_snapshots: list[tuple[Path, str]] = []
     for directory, digests in selection.evidence_sources.items():
         evidence_snapshots.extend(
@@ -430,23 +345,6 @@ def _stage_known_role_fallback(
                 (directory / "queue.jsonl", digests["queue"]),
             )
         )
-    for tree_name in ("provenance", "inputs"):
-        copy_workspace_tree_snapshot(
-            selection.base_directory / tree_name,
-            staging / tree_name,
-            base_snapshots,
-            error_type=AuthoringWorkbenchError,
-        )
-    (staging / "queue.jsonl").write_bytes(
-        read_workspace_file_bytes(
-            selection.base_queue_path, "known-role fallback queue"
-        )
-    )
-    output = staging / "generated-audio"
-    output.mkdir()
-    _copy_base_wavs(
-        selection.base_directory, output, selection.base_state, base_snapshots
-    )
     return _KnownRoleStaging(output, base_snapshots, evidence_snapshots)
 
 
@@ -455,16 +353,15 @@ def _mutate_known_role_fallback(
     identity: _KnownRoleIdentity,
     staged: _KnownRoleStaging,
 ) -> dict[str, object]:
-    queue_by_id = {item.queue_id: item for item in selection.base_queue.items}
     # Only insert whole rows. Existing rows and nested evidence stay read-only.
-    target_items = cast(StateItems, selection.base_state["items"]).copy()
+    target_items = selection.base.items.copy()
     decided_at = datetime.now(timezone.utc).isoformat()
     synthesis_configuration = _synthesis_configuration(
         selection.run_config, selection.combined_override_sha256
     )
     for ledger in selection.ledgers:
         queue_id = _required_text(ledger.get("queue_id"), "Known-role queue ID")
-        queue_item = queue_by_id[queue_id]
+        queue_item = selection.queue_by_id[queue_id]
         evidence = {
             "schema": KNOWN_ROLE_LIVE_FALLBACK_EVIDENCE_SCHEMA,
             "schema_version": 1,
@@ -513,9 +410,9 @@ def _mutate_known_role_fallback(
             "live_fallback": decision,
             "updated_at": decided_at,
         }
-    target_state = {**selection.base_state, "items": target_items, "active": None}
+    target_state = {**selection.base.state, "items": target_items, "active": None}
     write_generation_state(staged.output / "generation-state.sqlite3", target_state)
-    workspace = selection.base_document.copy()
+    workspace = selection.base.document.copy()
     workspace.update(
         {
             "workspace_id": identity.workspace_id,
@@ -530,18 +427,6 @@ def _mutate_known_role_fallback(
     return workspace
 
 
-def _validate_staged_known_role_fallback(
-    staging: Path, staged: _KnownRoleStaging, workspace: dict[str, object]
-) -> None:
-    import_snapshot = load_workspace_json(
-        staging / "provenance/import.json", "known-role fallback import"
-    )
-    validate_workspace_provenance_extensions(staging, workspace, import_snapshot)
-    load_generation_state(
-        staged.output / "generation-state.sqlite3", staging / "queue.jsonl"
-    )
-
-
 def _publish_known_role_fallback(
     selection: _KnownRoleSelection,
     identity: _KnownRoleIdentity,
@@ -549,9 +434,9 @@ def _publish_known_role_fallback(
     staged: _KnownRoleStaging,
 ) -> WorkspaceCreationResult | None:
     lease_directories = [
-        (selection.base_directory / "generated-audio", selection.queue_sha256),
+        (selection.base.directory / "generated-audio", selection.base.queue_sha256),
         *(
-            (directory / "generated-audio", selection.queue_sha256)
+            (directory / "generated-audio", selection.base.queue_sha256)
             for directory in selection.evidence_sources
         ),
     ]
@@ -588,7 +473,7 @@ def _validate_known_role_publication_authority(
 ) -> None:
     if any(
         any((directory / "generated-audio").rglob("*.partial.wav"))
-        for directory in (selection.base_directory, *selection.evidence_sources)
+        for directory in (selection.base.directory, *selection.evidence_sources)
     ):
         raise AuthoringWorkbenchError("Known-role fallback authority became active")
     paths = PathChecks()
@@ -606,7 +491,8 @@ def _existing_known_role_destination(
 ) -> WorkspaceCreationResult | None:
     if not identity.destination.exists():
         return None
-    _directory, existing, _sha256 = load_workspace_authority(identity.destination)
+    with shared_workspace_state_reads(fresh=True):
+        _directory, existing, _sha256 = load_workspace_authority(identity.destination)
     if existing.get("known_role_live_fallback") != identity.batch:
         raise AuthoringWorkbenchError("Known-role fallback destination conflicts")
     return WorkspaceCreationResult(identity.destination, False)
@@ -678,13 +564,11 @@ def _known_role_validation_inputs(
     dict[str, VoiceGenerationQueueItem],
     Mapping[str, str],
 ]:
+    relative, _ = _voice_manifest_binding(workspace)
     manifest_path = contained_workspace_path(
-        root,
-        _voice_manifest_relative_path(workspace),
-        "Known-role fallback manifest",
+        root, relative, "Known-role fallback manifest"
     )
-    manifest = load_workspace_json(manifest_path, "known-role fallback manifest")
-    _metadata, voices = load_voice_manifest(manifest_path, allow_legacy=False)
+    manifest, voices = load_voice_manifest(manifest_path, allow_legacy=False)
     queue, state, _payload, _state_sha256 = load_stable_workspace_generation_state(
         root,
         workspace,
@@ -805,26 +689,24 @@ def _synthesis_configuration(
 
 def _workspace_creation_fields(
     workspace: Mapping[str, object],
-) -> tuple[str, str, Mapping[str, object]]:
+) -> tuple[str, Mapping[str, object]]:
     source = workspace.get("source")
     import_id = source.get("import_id") if isinstance(source, dict) else None
-    narrator = workspace.get("narrator_character")
     run_config = workspace.get("run_config")
-    if (
-        not isinstance(import_id, str)
-        or not isinstance(narrator, str)
-        or not isinstance(run_config, dict)
-    ):
+    if not isinstance(import_id, str) or not isinstance(run_config, dict):
         raise AuthoringWorkbenchError("Known-role fallback base is malformed")
-    return import_id, narrator, run_config
+    return import_id, run_config
 
 
-def _voice_manifest_relative_path(workspace: Mapping[str, object]) -> Path:
+def _voice_manifest_binding(workspace: Mapping[str, object]) -> tuple[Path, str]:
     manifest = workspace.get("voice_manifest")
     if not isinstance(manifest, dict):
         raise AuthoringWorkbenchError("Known-role fallback manifest is malformed")
-    return safe_workspace_relative_path(
+    relative = safe_workspace_relative_path(
         manifest.get("path"), "Known-role fallback manifest"
+    )
+    return relative, require_workspace_sha256(
+        manifest.get("sha256"), "Known-role voice manifest"
     )
 
 

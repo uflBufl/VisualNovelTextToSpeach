@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping, MutableSequence, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
@@ -27,7 +28,15 @@ from vntts.authoring.workspace_foundation import StagedWavs
 from vntts.path_safety import ContainedPaths, safe_relative_path
 
 WorkspaceState = tuple[VoiceGenerationQueue, dict[str, object], bytes, str]
-WorkspaceStateCache = dict[tuple[str, object], WorkspaceState]
+
+
+@dataclass
+class _WorkspaceRead:
+    snapshot: WorkspaceState
+    inactive: bool
+
+
+WorkspaceStateCache = dict[tuple[str, object], _WorkspaceRead]
 
 _SHARED_STATE_READS: ContextVar[WorkspaceStateCache | None] = ContextVar(
     "shared_workspace_state_reads", default=None
@@ -50,10 +59,15 @@ def shared_workspace_state_reads(*, fresh: bool = False) -> Iterator[None]:
 def cached_workspace_generation_state(
     directory: str | Path, workspace: Mapping[str, object]
 ) -> WorkspaceState | None:
+    entry = _cached_read(directory, workspace)
+    return entry.snapshot if entry is not None else None
+
+
+def _cached_read(
+    directory: str | Path, workspace: Mapping[str, object]
+) -> _WorkspaceRead | None:
     cache = _SHARED_STATE_READS.get()
-    if cache is None:
-        return None
-    return cache.get(_state_cache_key(directory, workspace))
+    return cache.get(_state_cache_key(directory, workspace)) if cache else None
 
 
 def checked_workspace_queue(
@@ -68,10 +82,12 @@ def share_workspace_generation_state(
     directory: str | Path,
     workspace: Mapping[str, object],
     result: WorkspaceState,
+    *,
+    inactive: bool,
 ) -> None:
     cache = _SHARED_STATE_READS.get()
     if cache is not None:
-        cache[_state_cache_key(directory, workspace)] = result
+        cache[_state_cache_key(directory, workspace)] = _WorkspaceRead(result, inactive)
 
 
 def load_stable_workspace_generation_state(
@@ -83,9 +99,16 @@ def load_stable_workspace_generation_state(
 ) -> WorkspaceState:
     """Capture one inactive queue-bound state and its exact payload identity."""
     directory = Path(directory).expanduser().resolve()
-    cached = cached_workspace_generation_state(directory, workspace)
+    cached = _cached_read(directory, workspace)
     if cached is not None:
-        return cached
+        # A workbench read may audit the rows of an active generation.
+        # Only the first consumer requiring an inactive source needs this gate.
+        if not cached.inactive:
+            _require_inactive(
+                directory / "generated-audio", cached.snapshot[1], label, error_type
+            )
+            cached.inactive = True
+        return cached.snapshot
     expected_queue_sha256 = workspace_queue_sha256(workspace, error_type=error_type)
     queue_path = directory / "queue.jsonl"
     if queue_path.is_symlink() or not queue_path.is_file():
@@ -102,7 +125,7 @@ def load_stable_workspace_generation_state(
     result = _load_stable_workspace_generation_state(
         directory, queue, queue_sha256, label, error_type
     )
-    share_workspace_generation_state(directory, workspace, result)
+    share_workspace_generation_state(directory, workspace, result, inactive=True)
     return result
 
 
