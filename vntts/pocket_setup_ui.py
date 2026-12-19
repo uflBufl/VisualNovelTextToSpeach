@@ -49,6 +49,7 @@ class HubSignInPanel(QWidget):
     """Browser device authorization shared with Pocket model preparation."""
 
     supports_terms = False
+    starting = Signal()
     settled = Signal(bool)
     progressChanged = Signal()
 
@@ -129,6 +130,7 @@ class HubSignInPanel(QWidget):
         self.cancel_event = Event()
         self.continue_event = Event()
         self.destroyed.connect(self.cancel_event.set)
+        self.starting.emit()
         self._clear_authorization()
         self._show_progress(self._initial_activity())
         self.retry_button.setEnabled(True)

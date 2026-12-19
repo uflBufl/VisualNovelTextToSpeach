@@ -124,22 +124,27 @@ class ModelDownloadUITest(unittest.TestCase):
 
     def test_catalogue_refreshes_pocket_login_and_blocks_sign_out_during_download(self):
         setup = self.make_setup()
+        pool, prepare = self.stub_cloning_worker()
         owner = self.make_owner()
         with (
             patch("vntts.speech.catalog.speech_catalog_entries", return_value={}),
             patch("vntts.speech.ui.hub_account.sign_out_of_hub") as sign_out,
         ):
             panel = ModelCatalogPanel(setup, owner)
+            prepare.side_effect = TTSConfigurationError("Retry after login")
+            setup.open_pocket_cloning(owner, Mock())
             self.hub_account.return_value = "signed-in"
-            setup._cloning_settled(False)
+            pool.run_next()
             self.assertEqual(panel.hub_button.text(), "Sign out")
-            setup._operation = "download"
-            setup.changed.emit()
             self.assertFalse(panel.hub_button.isEnabled())
+            self.assertFalse(setup.catalog_busy)
+            setup._dialog.panel.cloning.retry_button.click()
+            self.assertTrue(setup.catalog_busy)
             panel._hub_account_action()
             sign_out.assert_not_called()
-            setup._operation = None
-            setup.changed.emit()
+            setup.cancel_download()
+            self.assertTrue(setup.catalog_busy)
+            pool.run_next()
             self.assertTrue(panel.hub_button.isEnabled())
 
     def test_hugging_face_sign_in_updates_catalogue_and_close_action(self):
@@ -402,6 +407,142 @@ class ModelDownloadUITest(unittest.TestCase):
             setup._dialog.windowModality(), Qt.WindowModality.ApplicationModal
         )
 
+    def stub_cloning_worker(self):
+        pool = ManualThreadPool()
+        self.enterContext(
+            patch("vntts.async_ui.QThreadPool.globalInstance", return_value=pool)
+        )
+        installed = set()
+        readiness = self.enterContext(pocket_model_readiness(False))
+        readiness.side_effect = lambda model_name: model_name in installed
+
+        def install(*, model_name, cancel_event, **_kwargs):
+            if not cancel_event.is_set():
+                installed.add(model_name)
+
+        prepare = self.enterContext(
+            patch("vntts.pocket_setup_ui.prepare_pocket_model", side_effect=install)
+        )
+        return pool, prepare
+
+    def test_cloning_result_survives_opening_another_variant_from_models_changed(self):
+        setup = self.make_setup()
+        pool, _ = self.stub_cloning_worker()
+        first, second = self.make_owner(), self.make_owner()
+        first.show()
+        original, replacement = Mock(), Mock()
+        installed = []
+        setup.pocket_cloning_installed.connect(installed.append)
+        setup.open_pocket_cloning(first, original)
+
+        def switch_variant():
+            first.hide()
+            setup.open_pocket_cloning(second, replacement, POCKET_18M_MODEL)
+
+        setup.models_changed.connect(
+            switch_variant, Qt.ConnectionType.SingleShotConnection
+        )
+        pool.run_next()
+        self.assertEqual(installed, [POCKET_BACKEND])
+        self.assertTrue(setup.catalog_busy)
+        original.assert_not_called()
+        replacement.assert_not_called()
+        pool.run_next()
+        self.assertEqual(installed, [POCKET_BACKEND, POCKET_18M_MODEL])
+        replacement.assert_called_once_with()
+        original.assert_not_called()
+        self.assertIsNone(setup._dialog)
+
+    def test_reopening_another_cloning_variant_waits_for_the_cancelled_worker(self):
+        setup = self.make_setup()
+        pool, prepare = self.stub_cloning_worker()
+        original, replacement = Mock(), Mock()
+        installed = []
+        setup.pocket_cloning_installed.connect(installed.append)
+        setup.open_pocket_cloning(self.make_owner(), original)
+        dialog = setup._dialog
+        dialog.close()
+        setup.open_pocket_cloning(self.make_owner(), replacement, POCKET_18M_MODEL)
+        self.assertIs(setup._dialog, dialog)
+        self.assertEqual(len(pool.tasks), 1)
+        pool.run_next()
+        self.assertEqual(installed, [])
+        self.assertEqual(dialog.windowTitle(), "Pocket TTS 18M voice cloning")
+        self.assertEqual(len(pool.tasks), 1)
+        pool.run_next()
+        self.assertEqual(prepare.call_args.kwargs["model_name"], POCKET_18M_MODEL)
+        self.assertEqual(installed, [POCKET_18M_MODEL])
+        original.assert_not_called()
+        replacement.assert_called_once_with()
+        self.assertFalse(setup.catalog_busy)
+
+    def test_cloning_keeps_dialog_alive_from_first_progress_through_runner_exit(self):
+        for close_at, shutdown in (
+            ("initial progress", False),
+            ("runner inactive", False),
+            ("initial progress", True),
+            ("runner inactive", True),
+        ):
+            with self.subTest(close_at=close_at, shutdown=shutdown):
+                setup = self.make_setup()
+                pool, _ = self.stub_cloning_worker()
+                owner, ready, installed = self.make_owner(), Mock(), Mock()
+                owner.show()
+                setup.pocket_cloning_installed.connect(installed)
+                setup.open_dialog(backend=POCKET_CLONING)
+                dialog = setup._dialog
+                destroyed = destruction_threads(dialog)
+                cloning = dialog.panel.cloning
+                busy = []
+
+                def close():
+                    if shutdown:
+                        setup.shutdown()
+                    else:
+                        owner.hide()
+                    flush_deferred_deletes()
+                    busy.append(setup.catalog_busy)
+
+                if close_at == "initial progress":
+                    cloning.progressChanged.connect(
+                        close, Qt.ConnectionType.SingleShotConnection
+                    )
+                else:
+                    cloning.runner.activeChanged.connect(
+                        lambda active: None if active else close()
+                    )
+                setup.open_pocket_cloning(owner, ready)
+                pool.run_next()
+                self.assertEqual(busy, [True])
+                self.assertFalse(destroyed)
+                flush_deferred_deletes()
+                self.assertEqual(destroyed, [get_ident()])
+                self.assertIsNone(setup._dialog)
+                self.assertFalse(setup.catalog_busy)
+                ready.assert_not_called()
+                installed.assert_not_called()
+
+    def test_cloning_releases_dialog_even_if_setup_is_deleted_before_worker_exit(self):
+        setup = ModelSetup()
+        pool, _ = self.stub_cloning_worker()
+        ready, installed = Mock(), Mock()
+        setup.pocket_cloning_installed.connect(installed)
+        setup.open_pocket_cloning(self.make_owner(), ready)
+        dialog = setup._dialog
+        destroyed = destruction_threads(dialog)
+        cancelled = dialog.panel.cloning.cancel_event
+        setup.shutdown()
+        self.assertTrue(cancelled.is_set())
+        self.assertFalse(dialog.isVisible())
+        setup.deleteLater()
+        flush_deferred_deletes()
+        self.assertFalse(destroyed)
+        pool.run_next()
+        flush_deferred_deletes()
+        self.assertEqual(destroyed, [get_ident()])
+        ready.assert_not_called()
+        installed.assert_not_called()
+
     def test_cloning_renews_and_resumes_download_in_shared_models_window(self):
         ready = self.enterContext(pocket_model_readiness(False))
         pool = ManualThreadPool()
@@ -594,7 +735,7 @@ class ModelDownloadUITest(unittest.TestCase):
         self.addCleanup(setup.deleteLater)
         self.addCleanup(setup.shutdown)
         dialog = setup._dialog
-        cancelled = setup._cloning_panel.cancel_event
+        cancelled = dialog.panel.cloning.cancel_event
         owner.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.assertTrue(cancelled.is_set())
@@ -2394,7 +2535,9 @@ class ModelDownloadUITest(unittest.TestCase):
                 self.assertEqual(
                     setup.backend, POCKET_CLONING_CHOICES[POCKET_18M_MODEL]
                 )
-                self.assertEqual(setup._cloning_panel.model_name, POCKET_18M_MODEL)
+                self.assertEqual(
+                    setup._dialog.panel.cloning.model_name, POCKET_18M_MODEL
+                )
 
     def test_pocket_repair_replaces_pending_size_check_and_keeps_prompt_open(self):
         setup = self.make_setup()

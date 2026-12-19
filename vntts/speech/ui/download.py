@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from vntts.pocket_setup_ui import PocketCloningPanel
+from vntts.speech.ui.pocket_cloning import PocketCloning
 from vntts.speech.ui.progress import ModelDownloadState, cloning_state
 
 if TYPE_CHECKING:
@@ -102,6 +103,7 @@ class ModelDownloadPanel(QWidget):
             assert isinstance(caption, QLabel)
             caption.setForegroundRole(QPalette.ColorRole.PlaceholderText)
         self.cloning = PocketCloningPanel(self, status=self.phase_label)
+        self.cloning_session = PocketCloning(parent, self.cloning)
         self.cloning.progressChanged.connect(self.refresh)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(parent.close)
@@ -130,11 +132,9 @@ class ModelDownloadPanel(QWidget):
             self.setup.action()
 
     def refresh(self) -> None:
-        showing_cloning = self.setup.is_cloning(self.cloning)
+        showing_cloning = self.cloning_session.engaged
         self.cloning.setVisible(showing_cloning)
-        self.close_button.setText(
-            "Cancel" if showing_cloning and self.cloning.active else "Close"
-        )
+        self.close_button.setText("Cancel" if self.cloning_session.running else "Close")
         if showing_cloning:
             self.detail.hide()
             activity = self.cloning.activity

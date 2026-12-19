@@ -57,7 +57,6 @@ class PocketCloningPanelTest(unittest.TestCase):
         self.setup.backend = POCKET_CLONING
         self.download_panel = ModelDownloadPanel(self.setup, self.owner)
         self.panel = self.download_panel.cloning
-        self.setup._cloning_panel = self.panel
         self.status = self.download_panel.phase_label
         self.progress = self.download_panel.progress
         layout = QVBoxLayout(self.owner)

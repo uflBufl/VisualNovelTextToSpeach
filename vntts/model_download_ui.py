@@ -29,7 +29,6 @@ from vntts.model_activity import (
 )
 from vntts.model_assets import ModelAssetManager
 from vntts.model_catalog_assets import managed_model_removable
-from vntts.pocket_setup_ui import PocketCloningPanel
 from vntts.release_backends import (
     FISH_4BIT_CHOICE,
     FISH_GGUF_CHOICES,
@@ -62,6 +61,7 @@ from vntts.speech.ui.progress import (
 
 if TYPE_CHECKING:
     from vntts.speech.ui.download import ModelDownloadDialog
+    from vntts.speech.ui.pocket_cloning import CloningResult, PocketCloning
 
 POCKET_CLONING = "pocket-voice-cloning"
 POCKET_CLONING_CHOICES = {
@@ -189,7 +189,6 @@ class ModelSetup(QObject):
         self._activity_owner: ModelActivity | None = None
         self._dismissed_owners: dict[str, ModelActivity | None] = {}
         self._dialog: ModelDownloadDialog | None = None
-        self._cloning_panel: PocketCloningPanel | None = None
         self._temporary_dialog = False
         self._hub = HubAccount(self)
         self._hub.changed.connect(self.hub_account_changed)
@@ -259,7 +258,7 @@ class ModelSetup(QObject):
 
     def check(self) -> None:
         if self.backend in POCKET_CLONING_MODELS:
-            if self._cloning_panel is None:
+            if self._cloning is None:
                 self._checked = True
                 self._ready = pocket_model.pocket_model_ready(
                     POCKET_CLONING_MODELS[self.backend]
@@ -294,7 +293,8 @@ class ModelSetup(QObject):
         if self._operation in {"download", "remove"}:
             return
         self._discard_check()
-        self._cloning_panel = None
+        if self._cloning is not None:
+            self._cloning.dismiss()
         self._repair_verified = False
         if backend not in POCKET_MODELS:
             self._repair_reason = ""
@@ -384,9 +384,7 @@ class ModelSetup(QObject):
             busy=busy,
             issue=self._issue,
             account=self._hub.status,
-            can_change_account=not self._closing
-            and not busy
-            and self._cloning_panel is None,
+            can_change_account=not self._closing and not busy and self._cloning is None,
         )
 
     def change_hub_account(self, owner: QWidget) -> None:
@@ -561,8 +559,16 @@ class ModelSetup(QObject):
         ):
             on_ready(backend)
             return
-        # Keep an existing transfer selected until it finishes.
-        if self._operation == "download" and backend not in (None, self.backend):
+        # A new Pocket request can wait for the cancelled variant to exit.
+        if (
+            self._operation == "download"
+            and backend not in (None, self.backend)
+            and not (
+                backend in POCKET_CLONING_MODELS
+                and self._cloning is not None
+                and self._cloning.stopping
+            )
+        ):
             if on_cancel is not None:
                 on_cancel()
             self.open_dialog()
@@ -593,7 +599,7 @@ class ModelSetup(QObject):
             self.changed.emit()
 
     def open_hub_sign_in(self, owner: QWidget) -> None:
-        if not self._closing and self._cloning_panel is None:
+        if not self._closing and self._cloning is None:
             self._hub.sign_in(owner)
 
     def open_pocket_cloning(
@@ -609,7 +615,7 @@ class ModelSetup(QObject):
         request = self._pending
         if request is not None and request.owner is owner and request.backend == key:
             self.open_dialog()
-            if self._pending is request and self._cloning_panel is None:
+            if self._pending is request and self._cloning is None:
                 self.action()
 
     def cancel_request(self, owner: QObject) -> bool:
@@ -689,8 +695,8 @@ class ModelSetup(QObject):
             self._dialog = dialog
             self._temporary_dialog = temporary
             dialog.finished.connect(self._dialog_closed)
-            cloning = dialog.panel.cloning
-            cloning.runner.activeChanged.connect(self._cloning_active_changed)
+            cloning = dialog.panel.cloning_session
+            cloning.started.connect(self._cloning_started)
             cloning.settled.connect(self._cloning_settled)
         elif not temporary and self._temporary_dialog:
             self._dialog.promote()
@@ -701,15 +707,19 @@ class ModelSetup(QObject):
         if self._dialog is current:
             current.present(MODEL_NAMES.get(self.backend, "Models"))
 
-    def is_cloning(self, panel: PocketCloningPanel) -> bool:
-        return self._cloning_panel is panel
+    @property
+    def _cloning(self) -> PocketCloning | None:
+        if self._dialog is None:
+            return None
+        session = self._dialog.panel.cloning_session
+        return session if session.engaged else None
 
     def _dialog_closed(self) -> None:
         request, self._pending = self._pending, None
         self._download_requested = False
-        if self._cloning_panel is not None and self._cloning_panel.active:
-            # Keep the task and its signals alive until the subprocess exits.
-            self._cloning_panel.cancel()
+        cloning = self._cloning
+        if cloning is not None and cloning.running:
+            cloning.dismiss()
         else:
             self._release_dialog()
         self.changed.emit()
@@ -723,8 +733,7 @@ class ModelSetup(QObject):
             and not self._dialog.preserve_transfer
         ):
             self._cancel.set()
-        cloning = self._cloning_panel
-        self._cloning_panel = None
+        cloning = self._cloning
         if self._temporary_dialog:
             self._dismissed_owners[self.backend] = self._activity_owner
         else:
@@ -749,10 +758,10 @@ class ModelSetup(QObject):
                 return
             if self._ready:
                 self._complete_pending()
-            elif self._dialog is not None and self._cloning_panel is None:
-                self._cloning_panel = self._dialog.panel.cloning
-                self._cloning_panel.model_name = POCKET_CLONING_MODELS[self.backend]
-                self._cloning_panel.start()
+            elif self._dialog is not None:
+                self._dialog.panel.cloning_session.start(
+                    POCKET_CLONING_MODELS[self.backend]
+                )
             return
         if self._operation == "download":
             self.cancel_download()
@@ -827,6 +836,9 @@ class ModelSetup(QObject):
 
     def cancel_download(self) -> None:
         if self._operation == "download":
+            if self._dialog is not None and self._cloning is not None:
+                self._dialog.reject()
+                return
             request, self._pending = self._pending, None
             self._cancel.set()
             self.changed.emit()
@@ -897,47 +909,40 @@ class ModelSetup(QObject):
         self._cancel.set()
         self.runner.cancel()
         if self._dialog is not None:
-            if self._cloning_panel is not None:
-                self._cloning_panel.cancel()
-                self._cloning_panel = None
-                self._dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
             self._dialog.reject()
 
-    def _cloning_active_changed(self, active: bool) -> None:
-        if active and self._dialog is not None:
-            self._operation = "download"
-            self._dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
-            self.changed.emit()
+    def _cloning_started(self) -> None:
+        self._operation = "download"
+        self.changed.emit()
         self.hub_account_changed.emit()
 
-    def _cloning_settled(self, ready: bool) -> None:
-        panel, dialog = self._cloning_panel, self._dialog
-        if panel is None or dialog is None:
-            self.hub_account_changed.emit()
+    def _cloning_settled(self, result: CloningResult) -> None:
+        dialog, request = self._dialog, self._pending
+        if dialog is None or self.sender() is not dialog.panel.cloning_session:
             return
         self._operation = None
-        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        if self._closing:
+            self._dialog = None
+            return
         if not dialog.isVisible():
             self._dialog_closed()
-            dialog.deleteLater()
+            self.hub_account_changed.emit()
             return
-        self._ready = ready
-        if ready:
+        self._ready = result.ready
+        if result.ready:
             self.models_changed.emit()
-        if self._ready or panel.cancel_event.is_set():
-            self._cloning_panel = None
         self.hub_account_changed.emit()
         self.changed.emit()
-        if (
-            panel.cancel_event.is_set()
-            and self._pending is not None
-            and self._pending.backend in POCKET_CLONING_MODELS
-        ):
-            self.action()
-        elif self._ready:
-            choice = speech_model_choice(POCKET_BACKEND, panel.model_name)
-            self._complete_pending()
-            self.pocket_cloning_installed.emit(choice)
+        # Observers may have closed this owner and opened another variant.
+        if request is not None and self._pending is request and self._dialog is dialog:
+            if result.ready:
+                self._complete_pending()
+            elif result.cancelled and request.backend in POCKET_CLONING_MODELS:
+                self.open_dialog(backend=request.backend)
+                if self._pending is request:
+                    self.action()
+        if result.ready:
+            self.pocket_cloning_installed.emit(result.choice)
 
     def _finished(self, result: object, error: Exception | None) -> None:
         operation = self._operation
