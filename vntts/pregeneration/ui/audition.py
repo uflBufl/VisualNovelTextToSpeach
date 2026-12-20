@@ -317,14 +317,47 @@ def _reference_text_parts(candidate: VoiceCandidate) -> tuple[str, str]:
     return subtitle, transcript
 
 
-def _reference_text(candidate: VoiceCandidate, *, identify_source: bool) -> str:
-    subtitle, transcript = _reference_text_parts(candidate)
-    if not identify_source or not subtitle:
-        return transcript or subtitle
-    text = f"Game subtitle\n{subtitle}"
-    if transcript:
-        text += f"\n\nReference transcript\n{transcript}"
-    return text
+class _RecordingText(QWidget):
+    """Keep the original caption separate from the words used for cloning."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+        self.heading = QLabel()
+        self.body = QLabel()
+        self.spoken_heading = QLabel("Spoken words")
+        self.spoken = QLabel()
+        for heading, value in (
+            (self.heading, self.body),
+            (self.spoken_heading, self.spoken),
+        ):
+            heading.setProperty("step", True)
+            heading.setBuddy(value)
+            value.setWordWrap(True)
+            value.setTextFormat(Qt.TextFormat.PlainText)
+            value.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse
+                | Qt.TextInteractionFlag.TextSelectableByKeyboard
+            )
+            value.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            layout.addWidget(heading)
+            layout.addWidget(value)
+        self.set_words()
+
+    def set_words(
+        self, subtitle: str = "", transcript: str = "", *, message: str = ""
+    ) -> None:
+        heading = "Game subtitle" if subtitle else "Spoken words" if transcript else ""
+        self.heading.setText(heading)
+        self.heading.setVisible(bool(heading))
+        self.body.setText(subtitle or transcript or message)
+        extra = transcript if subtitle else ""
+        self.spoken_heading.setVisible(bool(extra))
+        self.spoken.setText(extra)
+        self.spoken.setVisible(bool(extra))
+        self.setVisible(bool(self.body.text()))
 
 
 _REFERENCE_SEARCH_ROLE = Qt.ItemDataRole.UserRole + 2
@@ -470,6 +503,7 @@ class VoiceAuditionPanel(QGroupBox):
         self._group: VoiceGroup | None = None
         self._candidate_offset = 0
         self._candidate_entries: tuple[CandidateEntry, ...] = ()
+        self._whisper_drafts: set[str] = set()
         self._selected_reference_cache_only = False
         self._initialize_preview_state(thread_pool)
         self._sample_text: str | None = None
@@ -597,28 +631,22 @@ class VoiceAuditionPanel(QGroupBox):
     def _build_original_reference(self) -> QWidget:
         box = QWidget()
         box.setAccessibleName("Voice sample")
-        self.a_reason = QLabel()
-        self.a_reason.setAccessibleName("Voice sample details")
-        self.a_reason.setWordWrap(True)
-        self.a_reason.setTextFormat(Qt.TextFormat.PlainText)
-        self.a_reason.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-            | Qt.TextInteractionFlag.TextSelectableByKeyboard
-        )
-        self.a_reason.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.candidate_text = _RecordingText()
         self.a_original = QPushButton("Original")
         set_action_icon(self.a_original, "play")
         self.a_original.setAccessibleName("Play original reference")
         self.a_original.clicked.connect(self._play_original)
         candidate_layout = QVBoxLayout(box)
-        candidate_layout.addWidget(self.a_reason)
+        candidate_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        candidate_layout.addWidget(self.candidate_text)
         self.add_reference_transcript = QPushButton("Add transcript (optional)…")
         self.add_reference_transcript.setAutoDefault(False)
         self.add_reference_transcript.clicked.connect(self._open_reference_transcript)
         candidate_layout.addWidget(
             self.add_reference_transcript, alignment=Qt.AlignmentFlag.AlignLeft
         )
-        self.reference_transcript_label = QLabel("Reference transcript (optional)")
+        self.reference_transcript_label = QLabel("Spoken words")
+        self.reference_transcript_label.setProperty("step", True)
         self.reference_transcript_label.setWordWrap(True)
         self.reference_transcript = QPlainTextEdit(tabChangesFocus=True)
         self.reference_transcript_label.setBuddy(self.reference_transcript)
@@ -636,8 +664,20 @@ class VoiceAuditionPanel(QGroupBox):
             self.reference_transcript.toolTip()
         )
         self.reference_transcript.textChanged.connect(self._reference_transcript_edited)
-        candidate_layout.addWidget(self.reference_transcript_label)
+        transcript_actions = QHBoxLayout()
+        transcript_actions.addWidget(self.reference_transcript_label, 1)
+        self.subtitle_action = QPushButton()
+        self.subtitle_action.setAutoDefault(False)
+        self.subtitle_action.setProperty("transport", True)
+        self.subtitle_action.clicked.connect(self._toggle_subtitle_edit)
+        transcript_actions.addWidget(self.subtitle_action)
+        # A row with both controls hidden must not cap the text column at zero.
+        transcript_actions.addStretch()
+        candidate_layout.addLayout(transcript_actions)
         candidate_layout.addWidget(self.reference_transcript)
+        self.transcript_hint = QLabel("Match the original audio for voice cloning.")
+        self.transcript_hint.setWordWrap(True)
+        candidate_layout.addWidget(self.transcript_hint)
         return box
 
     def _build_preview(self) -> None:
@@ -705,12 +745,7 @@ class VoiceAuditionPanel(QGroupBox):
         self.current_voice_label = QLabel()
         self.current_voice_label.setTextFormat(Qt.TextFormat.PlainText)
         self.current_voice_label.setWordWrap(True)
-        self.current_reason = QLabel()
-        self.current_reason.setTextFormat(Qt.TextFormat.PlainText)
-        self.current_reason.setWordWrap(True)
-        self.current_reason.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-        )
+        self.current_text = _RecordingText()
         self.current_original = QPushButton("Original")
         set_action_icon(self.current_original, "play")
         self.current_original.setAccessibleName("Play current voice original reference")
@@ -726,7 +761,7 @@ class VoiceAuditionPanel(QGroupBox):
             layout, self.current_voice_label
         )
         layout.addLayout(self._listen_actions(self.current_original, self.current_play))
-        layout.addWidget(self.current_reason)
+        layout.addWidget(self.current_text)
         box.hide()
         return box
 
@@ -756,7 +791,7 @@ class VoiceAuditionPanel(QGroupBox):
         self._set_playback_status("", current_voice=True)
         self.current_voice_label.setText(label)
         self.current_voice_label.setToolTip(label)
-        self.current_reason.setText(error or "No current voice is available.")
+        self.current_text.set_words(message=error or "No current voice is available.")
         if plan is not None and not error:
             if len(plan.groups) != 1:
                 raise VoiceAuditionUIError(
@@ -783,15 +818,12 @@ class VoiceAuditionPanel(QGroupBox):
                 )
                 with QSignalBlocker(self.preview_text):
                     self.preview_text.setPlainText(self._sample_text)
-            self.current_reason.setText(
-                _reference_text(candidate, identify_source=True)
-                or (
-                    "Transcript unavailable. Use Original to listen to the recording."
-                    if candidate.reference_sha256s
-                    else ""
-                )
+            self.current_text.set_words(
+                *_reference_text_parts(candidate),
+                message="Transcript unavailable. Use Original to listen to the recording."
+                if candidate.reference_sha256s
+                else "",
             )
-        self.current_reason.setVisible(bool(self.current_reason.text()))
         self._refresh_saved_reference()
         if self._candidate_entries:
             self._refresh_reference_state()
@@ -905,10 +937,7 @@ class VoiceAuditionPanel(QGroupBox):
         self.reference_search.setClearButtonEnabled(True)
         self.recording_toolbar = QHBoxLayout()
         layout.addLayout(self.recording_toolbar)
-        self.recording_filters = QWidget()
-        self.recording_toolbar.addWidget(self.recording_filters, 1)
-        recording_tools = QHBoxLayout(self.recording_filters)
-        recording_tools.setContentsMargins(0, 0, 0, 0)
+        recording_tools = self.recording_toolbar
         recording_tools.setSpacing(8)
         recording_tools.addWidget(self.reference_search, 1)
         self.select_current = QPushButton()
@@ -1270,6 +1299,10 @@ class VoiceAuditionPanel(QGroupBox):
         self._show_group(selected_recording)
 
     @property
+    def selected_recording_number(self) -> int:
+        return self._candidate_offset + 1
+
+    @property
     def selected_recording(self) -> RecordingIdentity | None:
         """Stable recording identity, independent of reference table ordering."""
         if self._policy_choice is not None or not self._candidate_entries:
@@ -1474,6 +1507,7 @@ class VoiceAuditionPanel(QGroupBox):
             self.preview_service.close()
 
     def _show_group(self, selected_recording: RecordingIdentity | None) -> None:
+        self._whisper_drafts.clear()
         self._cancel_transcription()
         previous_source = (
             self._current_entry()[0].source_id if self._candidate_entries else None
@@ -1900,6 +1934,23 @@ class VoiceAuditionPanel(QGroupBox):
         self._set_transcript_label("Transcribing English locally…")
         self._start_transcription(self._current_entry()[0])
 
+    def _toggle_subtitle_edit(self) -> None:
+        candidate = self._current_entry()[0]
+        if self.reference_transcript.isHidden():
+            with QSignalBlocker(self.reference_transcript):
+                self.reference_transcript.setPlainText(
+                    candidate.reference_transcript or ""
+                )
+            self.reference_transcript.show()
+            self.reference_transcript_label.show()
+            self._refresh_reference_text()
+            self.reference_transcript.setFocus()
+            self.reference_transcript.selectAll()
+        else:
+            # Use the same preview invalidation and Save path as a manual edit.
+            self.reference_transcript.setPlainText(candidate.source_excerpts[0])
+            self._show_reference_text(self._current_entry()[0], can_edit=True)
+
     def _start_transcription(self, candidate: VoiceCandidate) -> None:
         if self._transcriber is None:
             self._transcriber = ReferenceTranscriber()
@@ -1936,7 +1987,7 @@ class VoiceAuditionPanel(QGroupBox):
                 if self._pending_playback_source == "preview":
                     self._stop_player()
                 self._refresh_progress()
-            self._set_transcript_label("Reference transcript (optional)")
+            self._set_transcript_label("Spoken words")
 
     def _set_transcript_label(self, text: str) -> None:
         self.reference_transcript_label.setText(text)
@@ -1961,7 +2012,8 @@ class VoiceAuditionPanel(QGroupBox):
             )
             return
         self.reference_transcript.setPlainText(text)
-        self._set_transcript_label("Whisper draft (check against Original)")
+        self._whisper_drafts.add(self._current_entry()[0].source_id)
+        self._set_transcript_label("Whisper draft")
 
     def _show_reference_text(
         self, candidate: VoiceCandidate, *, can_edit: bool
@@ -1973,43 +2025,37 @@ class VoiceAuditionPanel(QGroupBox):
         self.add_reference_transcript.setVisible(
             can_edit and not show_editor and not subtitle
         )
+        self.subtitle_action.setVisible(
+            can_edit
+            and len(candidate.source_excerpts) == 1
+            and candidate.reference_transcript is not None
+        )
         self.reference_transcript.setVisible(show_editor)
         self.reference_transcript_label.setVisible(show_editor)
         self._refresh_reference_text()
 
     def _refresh_reference_text(self) -> None:
         candidate = self._current_entry()[0]
-        subtitle = "\n".join(candidate.source_excerpts)
-        transcript = candidate.reference_transcript or ""
-        show_editor = not self.reference_transcript.isHidden()
-        editor_shows_subtitle = (
-            show_editor and bool(subtitle) and transcript.strip() == subtitle.strip()
-        )
+        subtitle, transcript = _reference_text_parts(candidate)
+        editing = not self.reference_transcript.isHidden()
         self._set_transcript_label(
-            "Game subtitle"
-            if editor_shows_subtitle
-            else "Reference transcript (optional)"
+            "Whisper draft"
+            if candidate.source_id in self._whisper_drafts
+            else "Spoken words"
         )
-        if show_editor:
-            text = (
-                f"Game subtitle\n{subtitle}"
-                if subtitle and not editor_shows_subtitle
-                else ""
+        self.subtitle_action.setText("Use subtitle" if editing else "Edit spoken words")
+        self.transcript_hint.setVisible(editing)
+        message = ""
+        if not editing and self._candidate_has_reference(candidate):
+            message = (
+                "An exact transcript can improve voice cloning. "
+                "Whisper can draft one locally for English speech."
+                if not self.add_reference_transcript.isHidden()
+                else "Transcript unavailable. Use Original to listen to the recording."
             )
-        else:
-            text = _reference_text(candidate, identify_source=True)
-        if not text and not show_editor and self._candidate_has_reference(candidate):
-            if not self.add_reference_transcript.isHidden():
-                text = (
-                    "An exact transcript can improve voice cloning. "
-                    "Whisper can draft one locally for English speech."
-                )
-            else:
-                text = (
-                    "Transcript unavailable. Use Original to listen to the recording."
-                )
-        self.a_reason.setText(text)
-        self.a_reason.setVisible(bool(text))
+        self.candidate_text.set_words(
+            subtitle, "" if editing else transcript, message=message
+        )
 
     def _reference_transcript_edited(self) -> None:
         self._cancel_transcription()
@@ -2029,6 +2075,10 @@ class VoiceAuditionPanel(QGroupBox):
         candidate = self._current_entry()[0]
         was_saved_reference = self.matches_saved_voice(candidate)
         candidate = replace(candidate, reference_transcript=transcript)
+        if automatic and _reference_text_parts(candidate)[1]:
+            self._whisper_drafts.add(candidate.source_id)
+        else:
+            self._whisper_drafts.discard(candidate.source_id)
 
         def updated(value: VoiceCandidate) -> VoiceCandidate:
             return candidate if value.source_id == candidate.source_id else value
@@ -2368,7 +2418,7 @@ class VoiceAuditionPanel(QGroupBox):
         subtitles_only = any(
             candidate.source_excerpts for candidate, *_ in self._candidate_entries
         ) and not any(
-            _reference_text_parts(candidate)[1]
+            candidate.reference_transcript and not candidate.source_excerpts
             for candidate, *_ in self._candidate_entries
         )
         heading = self.reference_model.horizontalHeaderItem(ReferenceColumn.TEXT)
@@ -2408,7 +2458,10 @@ class VoiceAuditionPanel(QGroupBox):
                     )
                     else "Story reference"
                 )
-                text = _reference_text(candidate, identify_source=False)
+                # Recognition and corrections belong to the recording details.
+                # Keep the row, its tooltip and sort key anchored to the game.
+                subtitle, transcript = _reference_text_parts(candidate)
+                text = subtitle or transcript
                 search_text = "\n".join(
                     (
                         str(index + 1),
@@ -2416,8 +2469,11 @@ class VoiceAuditionPanel(QGroupBox):
                         f"Source: {_candidate_name(candidate)}",
                         origin,
                         *candidate.source_titles,
-                        _reference_text(candidate, identify_source=True)
-                        or "No transcript",
+                        "Game subtitle" if subtitle else "",
+                        text or "No transcript",
+                        f"Reference transcript\n{transcript}"
+                        if subtitle and transcript
+                        else "",
                         self.reference_model.item(index, ReferenceColumn.LENGTH).text(),
                         availability,
                     )
@@ -2697,6 +2753,7 @@ class VoiceAuditionPanel(QGroupBox):
         self.game_phrase_button.setEnabled(enabled and bool(self._game_phrases))
         self.preview_text.setEnabled(enabled)
         self.add_reference_transcript.setEnabled(enabled)
+        self.subtitle_action.setEnabled(enabled)
         self.reference_transcript.setEnabled(enabled)
         self._refresh_current_actions()
         if not enabled:

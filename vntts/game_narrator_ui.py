@@ -33,8 +33,10 @@ from PySide6.QtGui import (
     QShowEvent,
 )
 from PySide6.QtWidgets import (
+    QBoxLayout,
     QDialog,
     QFrame,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLayout,
@@ -47,7 +49,6 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QStackedWidget,
-    QTabBar,
     QVBoxLayout,
     QWidget,
     QWidgetAction,
@@ -194,7 +195,11 @@ class GameNarratorDialog(QDialog):
         editor_layout.addWidget(self.listening_comparison)
         editor_layout.addWidget(self.pocket_setup)
         editor_layout.addWidget(self.voice_panel.reference_browser)
-        editor_layout.addWidget(self.content_scroll, 1)
+        recordings = QHBoxLayout()
+        recordings.setSpacing(12)
+        recordings.addWidget(self.voice_panel.recording_results, 3)
+        recordings.addWidget(self.content_scroll, 2)
+        editor_layout.addLayout(recordings, 1)
         editor_layout.addWidget(self.voice_panel.phrase_box)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -233,23 +238,28 @@ class GameNarratorDialog(QDialog):
         for layout in (current_layout, panel_layout):
             layout.setContentsMargins(12, 8, 12, 11)
             layout.setSpacing(8)
-        current_layout.removeWidget(self.voice_panel.current_reason)
-        self.current_reference_details = QWidget()
-        current_details = QVBoxLayout(self.current_reference_details)
-        current_details.setContentsMargins(0, 0, 0, 0)
-        current_details.setAlignment(Qt.AlignmentFlag.AlignTop)
-        current_details.addWidget(self.voice_panel.current_reason)
-        self.candidate_reference_details = QWidget()
-        candidate_details = QVBoxLayout(self.candidate_reference_details)
-        candidate_details.setContentsMargins(0, 0, 0, 0)
-        candidate_details.setAlignment(Qt.AlignmentFlag.AlignTop)
-        candidate_details.addWidget(self.voice_panel.a_box)
-        reference_details = QHBoxLayout()
-        reference_details.setSpacing(comparison.spacing())
-        reference_details.setAlignment(Qt.AlignmentFlag.AlignTop)
-        reference_details.addWidget(self.current_reference_details, 1)
-        reference_details.addWidget(self.candidate_reference_details, 1)
-        content.addLayout(reference_details)
+        current_layout.removeWidget(self.voice_panel.current_text)
+        self.current_reference_details = QGroupBox("Current voice")
+        self.candidate_reference_details = QGroupBox()
+        self.reference_details = QBoxLayout(QBoxLayout.Direction.RightToLeft)
+        self.reference_details.setSpacing(comparison.spacing())
+        self.reference_details.setAlignment(Qt.AlignmentFlag.AlignTop)
+        for card, body in (
+            (self.candidate_reference_details, self.voice_panel.a_box),
+            (self.current_reference_details, self.voice_panel.current_text),
+        ):
+            body_font = body.font()
+            body_font.setBold(False)
+            body.setFont(body_font)
+            title = card.font()
+            title.setBold(True)
+            card.setFont(title)
+            details = QVBoxLayout(card)
+            details.setContentsMargins(12, 8, 12, 12)
+            details.setAlignment(Qt.AlignmentFlag.AlignTop)
+            details.addWidget(body)
+            self.reference_details.addWidget(card, 1, Qt.AlignmentFlag.AlignTop)
+        content.addLayout(self.reference_details)
         self.voice_panel.current_voice_box.installEventFilter(self)
         self.tts_model_label = QLabel()
         model_font = self.font()
@@ -365,35 +375,71 @@ class GameNarratorDialog(QDialog):
         self.content_scroll.setWidgetResizable(True)
         self.content_scroll.setWidget(self.controls)
         self.content_scroll.setMinimumHeight(48)
-        self.recording_tabs = QTabBar()
-        self.recording_tabs.setProperty("compactNav", True)
-        self.recording_tabs.setAccessibleName("Voice recordings and transcript")
-        self.recording_tabs.setDrawBase(False)
-        self.recording_tabs.setExpanding(False)
-        self.recording_tabs.addTab("Recordings")
-        self.recording_tabs.addTab("Transcript")
         panel_layout = self.voice_panel.layout()
         assert panel_layout is not None
         panel_layout.removeWidget(self.voice_panel.reference_browser)
-        self.voice_panel.recording_toolbar.insertWidget(0, self.recording_tabs)
-        self.recording_tabs.currentChanged.connect(self._show_recording_view)
+        browser_layout = self.voice_panel.reference_browser.layout()
+        assert browser_layout is not None
+        browser_layout.removeWidget(self.voice_panel.recording_results)
+        self.recordings_label = QLabel()
+        self.recordings_label.setBuddy(self.voice_panel.reference_search)
+        self.recording_details_button = QPushButton("Transcript")
+        self.recording_details_button.setAutoDefault(False)
+        self.recording_details_button.setCheckable(True)
+        self.recording_details_button.toggled.connect(self._show_recording_view)
+        self.voice_panel.reference_table.selectionModel().currentRowChanged.connect(
+            lambda: self.content_scroll.verticalScrollBar().setValue(0)
+        )
+        toolbar = self.voice_panel.recording_toolbar
+        toolbar.insertWidget(0, self.recordings_label)
+        toolbar.addWidget(self.recording_details_button)
         self.voice_panel.installEventFilter(self)
         self._build_editor_layout()
         self._connect_voice_controls(defer_voice_context=defer_voice_context)
 
     def _show_recording_view(self) -> None:
         panel = self.voice_panel
-        browse = (
-            not panel.reference_browser.isHidden()
-            and self.recording_tabs.currentIndex() == 0
+        browsing = not panel.reference_browser.isHidden()
+        toggle = self.recording_details_button
+        expanded = toggle.isChecked()
+        set_action_icon(toggle, "panel-right-active" if expanded else "panel-right")
+        toggle.setToolTip(
+            "Hide transcript"
+            if expanded
+            else "Show the transcript for the selected recording on the right"
         )
-        panel.recording_filters.setVisible(browse)
-        panel.recording_results.setVisible(browse)
-        self.content_scroll.setVisible(not browse)
-        if browse:
-            # Give a long inventory all available space without pushing actions off screen.
-            self.recording_tabs.setTabText(
-                0, f"Recordings ({panel.reference_model.rowCount()})"
+        panel.recording_results.setVisible(browsing)
+        self.content_scroll.setVisible(not browsing or expanded)
+        direction = (
+            QBoxLayout.Direction.TopToBottom
+            if browsing
+            else QBoxLayout.Direction.RightToLeft
+        )
+        if self.reference_details.direction() != direction:
+            self.reference_details.setDirection(direction)
+            for index in range(self.reference_details.count()):
+                self.reference_details.setStretch(index, 0 if browsing else 1)
+        self.current_reference_details.setVisible(
+            not panel.current_voice_box.isHidden()
+            and not panel.current_text.isHidden()
+            and (not browsing or panel.has_current_voice)
+        )
+        self.candidate_reference_details.setVisible(
+            not panel.isHidden()
+            and not panel.a_box.isHidden()
+            and not (
+                panel.candidate_text.isHidden()
+                and panel.reference_transcript.isHidden()
+            )
+        )
+        self.candidate_reference_details.setTitle(
+            f"Recording {panel.selected_recording_number}"
+            if browsing
+            else "Selected recording"
+        )
+        if browsing:
+            self.recordings_label.setText(
+                f"Recordings ({panel.reference_model.rowCount()})"
             )
             panel.reference_table.setMinimumHeight(
                 panel.reference_table.verticalHeader().defaultSectionSize()
@@ -860,22 +906,15 @@ class GameNarratorDialog(QDialog):
             return True
         if event.type() in (QEvent.Type.Show, QEvent.Type.Hide):
             if watched is self.voice_panel:
-                self.candidate_reference_details.setVisible(
-                    not self.voice_panel.isHidden()
-                )
-            elif watched is self.voice_panel.current_voice_box:
-                self.current_reference_details.setVisible(
-                    not self.voice_panel.current_voice_box.isHidden()
-                )
-        if watched is self.voice_panel and event.type() in (
-            QEvent.Type.Show,
-            QEvent.Type.Hide,
-        ):
-            self.voice_panel.update_reference_browser_visibility()
-            self._show_recording_view()
-            if self.voice_panel.isHidden():
-                self.voice_panel.status.clear()
-                self.voice_panel.current_voice_box.show()
+                self.voice_panel.update_reference_browser_visibility()
+                if self.voice_panel.isHidden():
+                    self.voice_panel.status.clear()
+                    self.voice_panel.current_voice_box.show()
+            if (
+                watched is self.voice_panel
+                or watched is self.voice_panel.current_voice_box
+            ):
+                self._show_recording_view()
         return super().eventFilter(watched, event)
 
     def _build_editor_actions(self, content: QVBoxLayout) -> None:
@@ -1263,7 +1302,6 @@ class GameNarratorDialog(QDialog):
         )
         self._panel_draft_context = context
         self._candidate_plan = plan
-        self.recording_tabs.setCurrentIndex(0)
         self.content_scroll.verticalScrollBar().setValue(0)
         self.voice_panel.start(
             plan,

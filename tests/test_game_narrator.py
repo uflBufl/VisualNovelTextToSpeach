@@ -316,7 +316,9 @@ class GameNarratorTest(unittest.TestCase):
         font.setPointSizeF(font.pointSizeF() * 2)
         dialog.setFont(font)
         dialog.resize(860, 560)
-        dialog.voice_panel.current_reason.setText("Long reference transcript. " * 120)
+        dialog.voice_panel.current_text.body.setText(
+            "Long reference transcript. " * 120
+        )
         dialog.show()
         self.application.processEvents()
         scroll = dialog.content_scroll
@@ -527,7 +529,7 @@ class GameNarratorTest(unittest.TestCase):
         self.select(dialog, "donor", source="character:centurion")
         self.assertFalse(dialog.voice_panel.current_original.isEnabled())
         self.assertFalse(dialog.voice_panel.current_voice_box.isHidden())
-        self.assertTrue(dialog.voice_panel.current_reason.text())
+        self.assertTrue(dialog.voice_panel.current_text.body.text())
         self.listen(dialog, original=True)
 
     def test_saved_voice_auditions_and_returning_to_it_leave_save_disabled(self):
@@ -602,7 +604,7 @@ class GameNarratorTest(unittest.TestCase):
         dialog = self.editor(settings=settings)
         self.assertEqual(len(dialog._preset_choices), 0)
         self.assertNotEqual(dialog._mode, "preset")
-        self.assertIn("unavailable", dialog.voice_panel.current_reason.text())
+        self.assertIn("unavailable", dialog.voice_panel.current_text.body.text())
         self.assertEqual(self.library.binding("Narrator"), saved)
 
         pocket = self.editor(settings=settings, use_offline_engine=True)
@@ -696,8 +698,8 @@ class GameNarratorTest(unittest.TestCase):
         dialog = self.editor()
         self.select(dialog, "donor", source="character:centurion")
         panel = dialog.voice_panel
-        panel.a_reason.setText("Long candidate transcript. " * 100)
-        panel.current_reason.setText("Long saved transcript. " * 100)
+        panel.candidate_text.body.setText("Long candidate transcript. " * 100)
+        panel.current_text.body.setText("Long saved transcript. " * 100)
         with patch(
             "vntts.voice_roles.application_voice_library", return_value=self.library
         ):
@@ -746,8 +748,8 @@ class GameNarratorTest(unittest.TestCase):
         dialog = self.editor()
         self.select(dialog, "donor", source="character:centurion")
         panel = dialog.voice_panel
-        panel.a_reason.setText("A long reference transcript. " * 200)
-        panel.current_reason.setText(
+        panel.candidate_text.body.setText("A long reference transcript. " * 200)
+        panel.current_text.body.setText(
             "The saved reference has a longer transcript. " * 8
         )
         dialog.show()
@@ -758,14 +760,14 @@ class GameNarratorTest(unittest.TestCase):
             self.assertFalse(panel.reference_search.isVisible())
             self.assertTrue(panel.preview_text.isVisible())
             self.assertEqual(dialog.content_scroll.horizontalScrollBar().maximum(), 0)
-            for label in (panel.a_reason, panel.current_reason):
+            for label in (panel.candidate_text.body, panel.current_text.body):
                 self.assertGreaterEqual(
                     label.height(), label.heightForWidth(label.width())
                 )
             for current, candidate in (
                 (panel.current_original, panel.a_original),
                 (panel.current_play, panel.a_play),
-                (panel.current_reason, panel.a_reason),
+                (panel.current_text.body, panel.candidate_text.body),
             ):
                 self.assertEqual(
                     current.mapTo(dialog, QPoint()).y(),
@@ -773,7 +775,7 @@ class GameNarratorTest(unittest.TestCase):
                 )
             self.assertLess(
                 panel.a_play.mapTo(dialog, QPoint()).y() + panel.a_play.height(),
-                panel.a_reason.mapTo(dialog, QPoint()).y(),
+                panel.candidate_text.body.mapTo(dialog, QPoint()).y(),
             )
             for button in (dialog.cancel_button, panel.a_use):
                 self.assertTrue(dialog.rect().contains(button.geometry()))
@@ -1575,6 +1577,35 @@ class GameNarratorTest(unittest.TestCase):
             dashboard.close()
             dashboard.deleteLater()
 
+    def test_transcript_follows_keyboard_selection_without_replacing_recordings(self):
+        dialog = self.recording_draft_editor()
+        panel = dialog.voice_panel
+        dialog.show()
+        self.application.processEvents()
+        table = panel.reference_table
+        toggle = dialog.recording_details_button
+        before = table.height()
+        QTest.keyClick(toggle, Qt.Key.Key_Space)
+        self.application.processEvents()
+        self.assertTrue(toggle.isChecked())
+        self.assertEqual(table.height(), before)
+        self.assertTrue(table.isVisible())
+        self.assertTrue(panel.reference_search.isVisible())
+        self.assertEqual(dialog.candidate_reference_details.title(), "Recording 2")
+        self.assertEqual(
+            panel.candidate_text.body.text(), "The last train leaves at dawn."
+        )
+        table.setFocus()
+        QTest.keyClick(table, Qt.Key.Key_Down)
+        self.application.processEvents()
+        self.assertEqual(dialog.candidate_reference_details.title(), "Recording 1")
+        self.assertNotIn("last train", panel.candidate_text.body.text())
+        self.assertEqual(dialog.content_scroll.horizontalScrollBar().maximum(), 0)
+        self.assertTrue(table.isVisible())
+        self.assertTrue(panel.a_original.isVisible())
+        self.assertTrue(panel.a_play.isVisible())
+        self.assertTrue(panel.a_use.isVisible())
+
     def test_row_play_after_sort_and_transcript_round_trip_preserves_selection(self):
         dialog = self.recording_draft_editor()
         panel = dialog.voice_panel
@@ -1616,13 +1647,16 @@ class GameNarratorTest(unittest.TestCase):
         selected = panel.selected_recording
         panel.reference_search.setText("unlisted")
         self.assertTrue(panel.no_recordings.isVisible())
-        dialog.recording_tabs.setCurrentIndex(1)
+        dialog.recording_details_button.click()
         self.application.processEvents()
         self.assertTrue(panel.a_box.isVisible())
-        self.assertFalse(panel.reference_search.isVisible())
+        self.assertTrue(panel.reference_search.isVisible())
+        self.assertTrue(panel.no_recordings.isVisible())
+        self.assertEqual(panel.selected_recording, selected)
+        self.assertTrue(dialog.content_scroll.isVisible())
         self.assertTrue(panel.a_original.isVisible())
         self.assertTrue(panel.preview_text.isVisible())
-        dialog.recording_tabs.setCurrentIndex(0)
+        dialog.recording_details_button.click()
         self.assertEqual(panel.reference_search.text(), "unlisted")
         panel.reference_search.clear()
         self.assertEqual(panel.selected_recording, selected)
@@ -1775,7 +1809,7 @@ class GameNarratorTest(unittest.TestCase):
         panel = dialog.voice_panel
         self.assertIn("Rhiannon", panel.current_voice_label.text())
         self.assertEqual(panel.candidate_voice_label.text(), "Rhiannon")
-        self.assertEqual(panel.current_reason.text(), old_text)
+        self.assertEqual(panel.current_text.body.text(), old_text)
         self.assertEqual(
             panel.reference_model.item(0, ReferenceColumn.TEXT).text(), old_text
         )
@@ -1790,11 +1824,18 @@ class GameNarratorTest(unittest.TestCase):
         self.assertTrue(panel.current_recording.text().startswith("Ref 1"))
         self.assertTrue(panel.candidate_recording.text().startswith("Ref 2"))
         self.assertTrue(panel.select_current.isVisible())
-        self.assertEqual(panel.a_reason.text(), new_text)
-        dialog.recording_tabs.setCurrentIndex(1)
+        self.assertEqual(panel.candidate_text.body.text(), new_text)
+        dialog.recording_details_button.click()
         self.application.processEvents()
-        self.assertTrue(panel.current_reason.isVisible())
-        self.assertTrue(panel.a_reason.isVisible())
+        self.assertTrue(panel.current_text.body.isVisible())
+        self.assertTrue(panel.candidate_text.body.isVisible())
+        self.assertTrue(panel.reference_table.isVisible())
+        self.assertLess(
+            panel.reference_table.mapTo(
+                dialog, panel.reference_table.rect().topRight()
+            ).x(),
+            dialog.content_scroll.mapTo(dialog, QPoint()).x(),
+        )
         self.assertNotEqual(
             panel._current_voice[2].reference_sha256s,
             panel.current_selection[1]
@@ -1851,14 +1892,14 @@ class GameNarratorTest(unittest.TestCase):
         dialog.set_voice_context(plan, character=group.character)
         self.drain()
         panel = dialog.voice_panel
-        self.assertEqual(panel.a_reason.text(), f"Game subtitle\n{subtitle}")
+        self.assertEqual(panel.candidate_text.body.text(), subtitle)
         self.assertFalse(panel.reference_transcript.isHidden())
         self.assertEqual(
             panel.reference_transcript.toPlainText(), "The exact recorded words."
         )
         panel.reference_transcript.clear()
-        self.assertEqual(panel.a_reason.text(), f"Game subtitle\n{subtitle}")
-        self.assertFalse(panel.a_reason.isHidden())
+        self.assertEqual(panel.candidate_text.body.text(), subtitle)
+        self.assertFalse(panel.candidate_text.isHidden())
         self.assertTrue(panel.add_reference_transcript.isHidden())
         self.assertEqual(panel._current_entry()[0].reference_transcript, "")
 
@@ -1880,9 +1921,7 @@ class GameNarratorTest(unittest.TestCase):
         dialog = self.editor()
         dialog.set_voice_context(plan, character=group.character)
         self.drain()
-        self.assertEqual(
-            dialog.voice_panel.a_reason.text(), f"Game subtitle\n{old_text}"
-        )
+        self.assertEqual(dialog.voice_panel.candidate_text.body.text(), old_text)
         self.listen(dialog, original=True)
         self.save(dialog)
         binding = self.library.binding(group.character)
@@ -1898,8 +1937,8 @@ class GameNarratorTest(unittest.TestCase):
         panel = reopened.voice_panel
         self.assertIn("Rhiannon", panel.current_voice_label.text())
         self.assertEqual(panel.candidate_voice_label.text(), "Rhiannon")
-        self.assertEqual(panel.current_reason.text(), f"Game subtitle\n{old_text}")
-        self.assertEqual(panel.a_reason.text(), new_text)
+        self.assertEqual(panel.current_text.body.text(), old_text)
+        self.assertEqual(panel.candidate_text.body.text(), new_text)
         self.assertIsNone(panel._current_voice[2].reference_transcript)
 
     def test_game_voice_defaults_to_an_eligible_main_voice_recording(self):
@@ -2017,7 +2056,7 @@ class GameNarratorTest(unittest.TestCase):
         self.assertTrue(panel.reference_browser.isHidden())
         self.assertIn("Loading references...", dialog.voice_heading.toolTip())
         self.assertTrue(panel.current_voice_box.isVisible())
-        self.assertTrue(panel.current_reason.isVisible())
+        self.assertTrue(panel.current_text.body.isVisible())
         self.assertTrue(panel.current_original.isEnabled())
         self.assertTrue(panel.current_play.isEnabled())
         self.drain()
@@ -2030,7 +2069,7 @@ class GameNarratorTest(unittest.TestCase):
             "No reference recordings available", dialog.voice_heading.toolTip()
         )
         self.assertTrue(panel.current_voice_box.isVisible())
-        self.assertTrue(panel.current_reason.isVisible())
+        self.assertTrue(panel.current_text.body.isVisible())
         self.assertTrue(panel.current_original.isEnabled())
         self.assertTrue(panel.current_play.isEnabled())
         self.assertFalse(panel.a_use.isEnabled())
@@ -3549,7 +3588,7 @@ class GameNarratorTest(unittest.TestCase):
         )
         self.assertEqual(dialog._mode, "preset")
         self.assertTrue(dialog.voice_panel.a_original.isHidden())
-        self.assertTrue(dialog.voice_panel.a_reason.isHidden())
+        self.assertTrue(dialog.voice_panel.candidate_text.isHidden())
         self.assertTrue(dialog.voice_panel.game_phrase_button.isHidden())
         selection = dialog.voice_panel.current_selection
         dialog._open_voice_menu()

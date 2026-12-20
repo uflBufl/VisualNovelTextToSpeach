@@ -439,7 +439,9 @@ class CharacterVoicePanelTest(unittest.TestCase):
         self.panel.set_current_voice(
             None, "Saved voice", error="Reference is unavailable."
         )
-        self.assertEqual(self.panel.current_reason.text(), "Reference is unavailable.")
+        self.assertEqual(
+            self.panel.current_text.body.text(), "Reference is unavailable."
+        )
         self.assertFalse(self.panel.current_voice_box.isHidden())
         self.assertFalse(self.panel.current_play.isEnabled())
         self.assertFalse(self.panel.current_original.isEnabled())
@@ -539,8 +541,8 @@ class CharacterVoicePanelTest(unittest.TestCase):
         self.assertTrue(self.panel.status.isHidden())
         self.assertEqual(self.panel.status.toPlainText(), "")
         self.assertFalse(self.panel.a_box.inherits("QGroupBox"))
-        self.assertNotIn("Voice:", self.panel.a_reason.text())
-        self.assertNotIn("Original spoken text:", self.panel.a_reason.text())
+        self.assertNotIn("Voice:", self.panel.candidate_text.body.text())
+        self.assertNotIn("Original spoken text:", self.panel.candidate_text.body.text())
         for row in range(self.panel.reference_model.rowCount()):
             label = self.panel.reference_model.item(row, ReferenceColumn.NUMBER).text()
             self.assertEqual(label, str(row + 1))
@@ -560,16 +562,14 @@ class CharacterVoicePanelTest(unittest.TestCase):
             self.group, candidates=(candidate,), candidate_inventory=(candidate,)
         )
         self.panel.start(replace(self.plan, groups=(group,)), group_id=group.group_id)
-        self.assertEqual(
-            self.panel.a_reason.text(),
-            "Game subtitle\nThe full original line.\n\n"
-            "Reference transcript\nThe verified original line.",
-        )
-        self.panel.a_reason.setSelection(0, len(self.panel.a_reason.text()))
-        self.assertEqual(
-            self.panel.a_reason.selectedText().replace("\u2029", "\n"),
-            self.panel.a_reason.text(),
-        )
+        details = self.panel.candidate_text
+        self.assertEqual(details.heading.text(), "Game subtitle")
+        self.assertEqual(details.body.text(), "The full original line.")
+        self.assertEqual(details.spoken_heading.text(), "Spoken words")
+        self.assertEqual(details.spoken.text(), "The verified original line.")
+        for label in (details.body, details.spoken):
+            label.setSelection(0, len(label.text()))
+            self.assertEqual(label.selectedText(), label.text())
 
     def test_editing_preview_text_replays_only_the_recording_for_that_phrase(self):
         original = self.group.sample_text

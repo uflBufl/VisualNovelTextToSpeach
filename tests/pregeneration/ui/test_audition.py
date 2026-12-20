@@ -267,7 +267,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             panel.reference_table.setCurrentIndex(panel.reference_proxy.index(0, 0))
             self.assertEqual(panel._current_entry()[0].source_id, "reference:499")
             self.assertEqual(
-                panel.a_reason.text(), "Game subtitle\nFull reference sentence 499"
+                panel.candidate_text.body.text(), "Full reference sentence 499"
             )
             panel.reference_search.setText("not present")
             self.assertEqual(panel.reference_proxy.rowCount(), 0)
@@ -407,7 +407,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             panel.start(plan, group_id=group.group_id)
             self.assertTrue(panel.current_voice_box.isHidden())
             self.assertTrue(panel.reference_transcript_label.isHidden())
-            self.assertIn("improve voice cloning", panel.a_reason.text())
+            self.assertIn("improve voice cloning", panel.candidate_text.body.text())
             self.assertTrue(panel.a_original.isEnabled())
             self.assertTrue(panel.a_play.isEnabled())
             self.assertFalse(panel.reference_model.item(0, 0).icon().isNull())
@@ -457,9 +457,9 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.assertTrue(panel.add_reference_transcript.isHidden())
             self.assertEqual(
                 panel.reference_transcript_label.text(),
-                "Reference transcript (optional)",
+                "Spoken words",
             )
-            self.assertTrue(panel.a_reason.isHidden())
+            self.assertTrue(panel.candidate_text.isHidden())
             self.assertTrue(panel.current_voice_box.isHidden())
             panel.reference_transcript.setPlainText("Different exact words")
             self.assertFalse(panel.current_voice_box.isHidden())
@@ -479,13 +479,13 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             panel.a_play.click()
             cached.assert_not_called()
             self.assertEqual(len(pool.tasks), 1)
-            self.assertEqual(panel.a_reason.text(), f"Game subtitle\n{subtitle}")
+            self.assertEqual(panel.candidate_text.body.text(), subtitle)
             self.assertTrue(panel.reference_transcript.isHidden())
             self.finish_task(pool.tasks.pop(0))
             service.reference_audio.assert_not_called()
             cached.assert_called_once_with(selected.reference_sha256s[0])
-            self.assertEqual(panel.a_reason.text(), f"Game subtitle\n{subtitle}")
-            self.assertFalse(panel.a_reason.isHidden())
+            self.assertEqual(panel.candidate_text.body.text(), subtitle)
+            self.assertFalse(panel.candidate_text.isHidden())
             self.assertTrue(panel.reference_transcript.isHidden())
             self.assertTrue(panel.reference_transcript_label.isHidden())
             self.assertTrue(panel.add_reference_transcript.isHidden())
@@ -501,6 +501,87 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             )
             self.assertIsNone(preview.candidate_inventory[1].reference_transcript)
             panel.player.play_bytes.assert_called_once()
+
+    def test_preview_keeps_game_text_and_sort_key_when_recognized_words_differ(self):
+        spoken = "Something else entirely."
+        with (
+            TemporaryDirectory() as directory,
+            patch(
+                "vntts.reference_transcripts.cached_observation", return_value=spoken
+            ),
+        ):
+            panel, pool, service = self._draft_panel(Path(directory), subtitles=True)
+            selected = panel._current_entry()[0]
+            subtitle = selected.source_excerpts[0]
+            panel.reference_table.sortByColumn(
+                ReferenceColumn.TEXT, Qt.SortOrder.AscendingOrder
+            )
+            row = panel.reference_table.currentIndex().row()
+            cell = panel.reference_model.item(0, ReferenceColumn.TEXT)
+            panel.a_play.click()
+            self.finish_task(pool.tasks.pop(0))
+            self.assertEqual(cell.text(), subtitle)
+            self.assertEqual(cell.toolTip(), subtitle)
+            self.assertEqual(
+                cell.data(Qt.ItemDataRole.UserRole + 1), subtitle.casefold()
+            )
+            self.assertEqual(panel.reference_table.currentIndex().row(), row)
+            self.assertEqual(panel.candidate_text.heading.text(), "Game subtitle")
+            self.assertEqual(panel.candidate_text.body.text(), subtitle)
+            self.assertEqual(panel.reference_transcript.toPlainText(), spoken)
+            self.assertEqual(panel.reference_transcript_label.text(), "Whisper draft")
+            self.finish_task(pool.tasks.pop(0))
+            preview = service.generate.call_args.args[1]
+            self.assertEqual(preview.candidates[0].reference_transcript, spoken)
+            for query in (subtitle, spoken):
+                panel.reference_search.setText(query)
+                self.assertTrue(panel.reference_table.currentIndex().isValid())
+            panel.reference_search.clear()
+            panel.reference_transcript.setPlainText("Corrected by hand.")
+            panel._refresh_sample_previews()
+            self.assertEqual(cell.text(), subtitle)
+            self.assertEqual(panel.reference_transcript_label.text(), "Spoken words")
+            self.assertEqual(
+                panel._current_entry()[0].reference_transcript, "Corrected by hand."
+            )
+
+    def test_use_subtitle_replaces_only_the_selected_draft_and_saves_game_words(self):
+        with (
+            TemporaryDirectory() as directory,
+            patch(
+                "vntts.reference_transcripts.cached_observation",
+                return_value="Other words.",
+            ),
+        ):
+            panel, pool, service = self._draft_panel(Path(directory), subtitles=True)
+            subtitle = panel._current_entry()[0].source_excerpts[0]
+            self.finish_task(pool.tasks.pop(0))
+            self.assertEqual(panel.subtitle_action.text(), "Use subtitle")
+            self.assertFalse(panel.subtitle_action.isHidden())
+            panel.subtitle_action.click()
+            self.assertTrue(panel.reference_transcript.isHidden())
+            self.assertEqual(panel.candidate_text.body.text(), subtitle)
+            self.assertEqual(panel._current_entry()[0].reference_transcript, subtitle)
+            self.assertEqual(panel.subtitle_action.text(), "Edit spoken words")
+            panel.subtitle_action.click()
+            self.assertEqual(panel.reference_transcript.toPlainText(), subtitle)
+            panel.reference_transcript.setPlainText("A manual correction.")
+            panel.subtitle_action.click()
+            select_reference(panel, 1)
+            self.finish_task(pool.tasks.pop(0))
+            self.assertEqual(panel.reference_transcript_label.text(), "Whisper draft")
+            select_reference(panel, 0)
+            self.assertTrue(panel.reference_transcript.isHidden())
+            panel.a_use.click()
+            self.finish_task(pool.tasks.pop(0))
+            ((saved, source),) = panel.decisions.remember_many.call_args.args[0]
+            self.assertEqual(
+                saved.candidates_by_source[source].reference_transcript, subtitle
+            )
+            self.assertEqual(
+                saved.candidate_inventory[1].reference_transcript, "Other words."
+            )
+            service.generate.assert_not_called()
 
     def test_immediate_save_uses_spoken_words_from_deferred_reference(self):
         with (
@@ -532,7 +613,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.assertFalse(defer.call_args.kwargs["for_cloning"])
             self.assertEqual(defer.call_args.args[2], selected.source_id)
             self.assertEqual(
-                panel.a_reason.text(), f"Game subtitle\n{selected.source_excerpts[0]}"
+                panel.candidate_text.body.text(), selected.source_excerpts[0]
             )
             self.assertEqual(panel.reference_transcript.toPlainText(), spoken)
             self.assertFalse(panel.reference_transcript.isHidden())
@@ -572,7 +653,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                 self.assertTrue(resolve.call_args.kwargs["cancellation"].is_set())
                 self.assertEqual(pool.tasks, [])
                 self.assertEqual(
-                    panel.a_reason.text(), f"Game subtitle\n{first.source_excerpts[0]}"
+                    panel.candidate_text.body.text(), first.source_excerpts[0]
                 )
                 self.assertEqual(panel.reference_transcript.isHidden(), not edit)
                 self.assertEqual(panel.reference_transcript.toPlainText(), edit)
@@ -616,7 +697,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             panel, pool, _ = self._draft_panel(Path(directory), subtitles=True)
             subtitle = panel._current_entry()[0].source_excerpts[0]
             self.finish_task(pool.tasks.pop(0))
-            self.assertEqual(panel.a_reason.text(), f"Game subtitle\n{subtitle}")
+            self.assertEqual(panel.candidate_text.body.text(), subtitle)
             self.assertTrue(panel.reference_transcript.isHidden())
             self.assertTrue(panel.a_play.isEnabled())
             self.assertTrue(panel.a_use.isEnabled())
@@ -649,12 +730,16 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                 self.assertTrue(panel.a_use.isEnabled())
                 if supported:
                     self.assertIn("optional", panel.add_reference_transcript.text())
-                    self.assertIn("improve voice cloning", panel.a_reason.text())
+                    self.assertIn(
+                        "improve voice cloning", panel.candidate_text.body.text()
+                    )
                     panel.add_reference_transcript.click()
                     self.assertFalse(panel.reference_transcript.isHidden())
                     self.assertEqual(panel.reference_transcript.toPlainText(), "")
                 else:
-                    self.assertIn("Transcript unavailable", panel.a_reason.text())
+                    self.assertIn(
+                        "Transcript unavailable", panel.candidate_text.body.text()
+                    )
                 self.assertIsNone(panel._current_entry()[0].reference_transcript)
 
     def _draft_panel(
@@ -1148,7 +1233,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             select_reference(panel, 1)
             panel.show()
             self.application.processEvents()
-            controls = (panel.current_play, panel.a_play, panel.a_reason)
+            controls = (panel.current_play, panel.a_play, panel.candidate_text.body)
             geometry = [control.geometry() for control in controls]
             size = panel.size()
             for current_voice, button in (
@@ -1980,15 +2065,15 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                 self.assertTrue(panel.reference_table.currentIndex().isValid())
             panel.reference_search.clear()
             self.assertNotIn("abcdef123456", reference_text(panel))
-            self.assertNotIn("abcdef123456", panel.a_reason.text())
+            self.assertNotIn("abcdef123456", panel.candidate_text.body.text())
             self.assertEqual(
-                panel.a_reason.text(), "Game subtitle\nGood morning, traveller."
+                panel.candidate_text.body.text(), "Good morning, traveller."
             )
             self.assertEqual(
                 panel.reference_model.horizontalHeaderItem(ReferenceColumn.TEXT).text(),
                 "Game subtitle",
             )
-            self.assertNotIn("Greeting:", panel.a_reason.text())
+            self.assertNotIn("Greeting:", panel.candidate_text.body.text())
             panel.cancel()
 
     def test_reference_tooltip_wraps_only_clipped_transcript(self):
@@ -2187,7 +2272,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
 
             panel.reference_search.setText("Unlinked game-bank audio")
             self.assertTrue(panel.reference_table.currentIndex().isValid())
-            self.assertIn("Transcript unavailable", panel.a_reason.text())
+            self.assertIn("Transcript unavailable", panel.candidate_text.body.text())
             panel.cancel()
 
     def test_shutdown_waits_for_save_without_emitting_terminal_signals(self):
