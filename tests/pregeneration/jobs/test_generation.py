@@ -712,13 +712,35 @@ class OfflineGenerationSessionTest(unittest.TestCase):
             self.assertEqual(self.worker.generation_batch_size, 1)
             memory.assert_not_called()
 
-    def test_single_line_fish_overlaps_whisper_only_when_requested(self):
-        for enabled in (False, True):
-            with self.subTest(enabled=enabled), TemporaryDirectory() as directory:
+    def test_single_line_fish_overlap_defaults_to_windows_and_respects_overrides(self):
+        from vntts.speech.backends.fish.model import MODEL_GGUF_IDENTITY
+
+        for windows, override, enabled in (
+            (True, None, True),
+            (True, "0", False),
+            (False, None, False),
+            (False, "1", True),
+        ):
+            with (
+                self.subTest(windows=windows, override=override),
+                TemporaryDirectory() as directory,
+                patch.dict(os.environ, {"VNTTS_FISH_GGUF_BATCH_SIZE": "1"}),
+                patch(
+                    "vntts.pregeneration.jobs.generation.is_windows_x64",
+                    return_value=windows,
+                ),
+            ):
+                if override is None:
+                    os.environ.pop(FISH_SCALAR_PREFETCH, None)
+                else:
+                    os.environ[FISH_SCALAR_PREFETCH] = override
                 root = Path(directory)
                 source, plan, items, renderer, factory, generator = (
                     self.retained_generation(root, "fish-s2-pro")
                 )
+                if windows:
+                    plan = replace(plan, synthesis_model=MODEL_GGUF_IDENTITY)
+                    renderer.model_name = plan.synthesis_model
                 worker = OfflineRecoveryWorker(generator)
                 owner = get_ident()
                 rendering, checking = Event(), Event()
@@ -747,13 +769,7 @@ class OfflineGenerationSessionTest(unittest.TestCase):
                 renderer.synthesis_key = lambda request: request.text
                 renderer.render_batch = Mock(side_effect=AssertionError("scalar only"))
                 with (
-                    patch.dict(
-                        os.environ,
-                        {
-                            FISH_SCALAR_PREFETCH: "1" if enabled else "0",
-                            PROFILE_DIRECTORY: directory,
-                        },
-                    ),
+                    patch.dict(os.environ, {PROFILE_DIRECTORY: directory}),
                     patch(
                         "vntts.pregeneration.jobs.generation.fish_batch_capacity",
                         return_value=1,

@@ -3,7 +3,8 @@
 Run 'uv run --no-project python -m scripts.profile_stories --compare --send'
 to compare both modes automatically on a private copy of a saved English Fish
 story. Close VNTTS first. Use --compare --retry to resend the saved comparison.
-For a manual app session omit --compare and optionally add --overlap.
+For manual sessions the profiler forces a sequential single-line Fish baseline
+even on Windows. Add --overlap to render during English speech checks.
 In Stories, generate audio for unfinished lines, wait for the results
 and quit VNTTS from the tray. The normal generation saves recordings as usual.
 Only aggregate counts and microseconds are exported. Total time includes all

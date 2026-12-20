@@ -13,10 +13,6 @@
 
 - [ ] Verify the Windows portable bundle self-test imports `vntts._windows_crash`. On the next real SIGABRT, check that `fatal-crashes.json` contains the UTC time, native caller offsets and Python frames in the same entry.
 
-## Stories generation performance
-
-- [ ] Test delaying single-line Fish lookahead until the first new recording is published. Check late Reading seeks during background synthesis and keep the two-line overlap probe meaningful. Compare the candidate against sequential generation on Windows with the same timing and output checks before changing defaults.
-
 ## Live Reading OCR
 
 - [ ] Distinguish an initial `I` from a literal `|` during English OCR. Verify both versions of “I remember this station from the summer we met.” in white 30 px Helvetica and Arial on a dark background at 2x scale. Require both characters to reach speech intact in automatic and explicit dialogue areas. A text-only replacement would corrupt genuine pipes.

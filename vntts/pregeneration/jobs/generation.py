@@ -87,6 +87,7 @@ from vntts.speech.backends.fish.batch import fish_batch_capacity
 from vntts.speech.backends.fish.model import fish_gguf_requested
 from vntts.speech.backends.moss.cpp_installation import moss_cpp_requested
 from vntts.speech.lifecycle import shutdown_speech_backend
+from vntts.speech.runtime.platform import is_windows_x64
 from vntts.speech.worker.factories import (
     FishWorkerHandoff,
     RetainedWorkerRuntime,
@@ -498,7 +499,10 @@ class OfflineGenerationWorker:
                 elif session.batch_size > 1:
                     yield session.fish_prefetch
                 else:
-                    overlap = os.getenv(FISH_SCALAR_PREFETCH) == "1"
+                    # Windows x64 routes Fish to GGUF. Its single lane can
+                    # render the next line while Whisper checks this one.
+                    override = os.getenv(FISH_SCALAR_PREFETCH)
+                    overlap = is_windows_x64() if override is None else override == "1"
                     # Record the effective mode even when no pair was eligible.
                     with measure_generation_phase(
                         "fish-scalar-overlap" if overlap else "fish-scalar-sequential"
