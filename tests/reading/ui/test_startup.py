@@ -11,7 +11,10 @@ from tests.story_fixtures import write_synthetic_game_pack
 from vntts.app import TrayApplication
 from vntts.capture.window import WindowNotFoundError
 from vntts.game_pack import apply_game_pack
+from vntts.ocr.assets import RecognitionFilesUnavailable
 from vntts.settings import AppSettings
+from vntts.speech.backends.moss.cpp_installation import MossCppInstallRequired
+from vntts.speech.errors import SpeechRuntimeError
 
 
 class ReadingStartupTest(ReadingTrayTestCase):
@@ -244,6 +247,55 @@ class ReadingStartupTest(ReadingTrayTestCase):
         self.assertIsNone(tray.last_controller_error)
         controller.start.assert_not_called()
         controller.toggle_live.assert_not_called()
+
+    def test_retired_errors_cannot_change_recovery_or_request_model_repair(self):
+        tray, controller, _panel = self._window_tray()
+        controller.settings = controller.settings.updated(speech_backend="pocket-tts")
+        for error in (
+            RuntimeError("retired reader"),
+            SpeechRuntimeError("retired voice"),
+            MossCppInstallRequired(4096, 8192, 16384),
+            RecognitionFilesUnavailable("retired OCR"),
+        ):
+            with (
+                self.subTest(error=type(error).__name__),
+                patch.object(tray, "show_error") as show,
+                patch.object(tray.model_setup, "require_pocket_repair") as repair,
+                patch.object(tray, "_set_reading_status") as status,
+            ):
+                worker = Thread(target=tray.report_controller_error, args=(error,))
+                worker.start()
+                worker.join(timeout=2)
+                self.assertFalse(worker.is_alive())
+                self.assertIsNone(tray.last_controller_error)
+                self.assertFalse(tray._moss_setup_required)
+                self.assertFalse(tray._speech_runtime_failure)
+                tray.lifecycle.begin_stop()
+                tray.reading_startup.retry_settings = controller.settings
+                self.application.processEvents()
+                self.assertEqual(
+                    tray.reading_startup.retry_settings, controller.settings
+                )
+                self.assertIsNone(tray.last_controller_error)
+                show.assert_not_called()
+                repair.assert_not_called()
+                status.assert_not_called()
+
+    def test_current_worker_error_is_applied_on_the_ui_thread(self):
+        tray, _controller, _panel = self._window_tray()
+        with patch.object(tray, "show_error") as show:
+            worker = Thread(
+                target=tray.report_controller_error,
+                args=(RuntimeError("current reader"),),
+            )
+            worker.start()
+            worker.join(timeout=2)
+            self.assertFalse(worker.is_alive())
+            self.assertIsNone(tray.last_controller_error)
+            show.assert_not_called()
+            self.application.processEvents()
+            show.assert_called_once_with(tray.last_controller_error)
+            self.assertIn("current reader", tray.last_controller_error)
 
     def test_queued_window_error_cannot_block_new_screen_capture(self):
         tray, controller, _panel = self._window_tray()

@@ -2,8 +2,7 @@
 
 ## Reading controls and story discovery
 
-- [ ] Route controller failures through one generation-checked Qt callback. Verify replaced workers cannot report a stale error, change repair state or clear a newer retry. Keep current failures actionable.
-- [ ] Keep a verified game pack's dialogue catalog available without generated audio. Verify configured pack scope, refresh and invalidation, original dialogue and isolation from other games with and without recordings.
+- [ ] Keep dialogue available when a configured pack has no generated audio or an explicit story has no game ID. Verify pack and path scope, refresh and invalidation, original dialogue and isolation from other games.
 
 ## Map notes and conversations
 

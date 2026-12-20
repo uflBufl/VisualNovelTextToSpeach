@@ -148,12 +148,14 @@ class PlayerSessionOwner:
                 error = operation_error
                 raise
             finally:
-                del self._operation.generation
-                with self._state_lock:
-                    self._active = False
-                    stale = self._closed or generation != self._generation
-                if stale:
-                    self._shutdown_after_operation(error)
+                try:
+                    with self._state_lock:
+                        self._active = False
+                        stale = self._closed or generation != self._generation
+                    if stale:
+                        self._shutdown_after_operation(error)
+                finally:
+                    del self._operation.generation
 
     def _shutdown_after_operation(self, error: BaseException | None = None) -> None:
         attempt_cleanup(

@@ -5,7 +5,7 @@ from __future__ import annotations
 from time import monotonic
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QObject, QSignalBlocker, Signal
+from PySide6.QtCore import QObject, QSignalBlocker
 
 from vntts.application_lifecycle import ReadingStart
 from vntts.async_ui import LatestTaskRunner
@@ -46,8 +46,6 @@ def _same_target(first: AppSettings, second: AppSettings) -> bool:
 class ReadingStartupController(QObject):
     """Own the requested source and its retry until Reading takes over."""
 
-    _window_failed = Signal(int, str, str)
-
     def __init__(self, tray: TrayApplication) -> None:
         super().__init__(tray)
         self.tray = tray
@@ -56,7 +54,6 @@ class ReadingStartupController(QObject):
         self.retry_settings: AppSettings | None = None
         self._retry_start: ReadingStart | None = None
         self.window_hint: str | None = None
-        self._window_failed.connect(self._window_error)
 
     def clear_retry(self) -> None:
         self.retry_settings = None
@@ -80,16 +77,8 @@ class ReadingStartupController(QObject):
                 candidate
             )
 
-    def report_window_error(self, hint: str, message: str) -> None:
-        # Capture failures can be reported by the reader's worker thread.
-        self._window_failed.emit(
-            self.tray.session_owner.reporting_generation, hint, message
-        )
-
-    def _window_error(self, generation: int, hint: str, message: str) -> None:
+    def window_failed(self, hint: str, message: str) -> None:
         tray = self.tray
-        if not tray.lifecycle.is_current(generation):
-            return
         # A worker can report the failure before applying the requested
         # settings. The currently loaded story may belong to a previous start.
         start = tray.lifecycle.reading_start

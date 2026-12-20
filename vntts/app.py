@@ -256,7 +256,7 @@ class AppSignals(QObject):
     ready_changed = Signal(bool)
     live_changed = Signal(bool)
     speech_paused_changed = Signal(bool)
-    error_reported = Signal(object)
+    error_reported = Signal(int, object)
     diagnostics_changed = Signal(object)
     sequence_status_changed = Signal(object)
     hotkeys_requested = Signal()
@@ -2578,27 +2578,27 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def report_controller_error(self, error: BaseException) -> None:
         logging.getLogger(__name__).error("Controller operation failed", exc_info=error)
-        if isinstance(error, RecognitionFilesUnavailable):
-            self.signals.error_reported.emit(error)
+        self.signals.error_reported.emit(self.session_owner.reporting_generation, error)
+
+    def _show_controller_error(self, generation: int, error: BaseException) -> None:
+        # A queued report can outlive the session that produced it. Only the
+        # desktop thread may change recovery state for the current generation.
+        if not self.lifecycle.is_current(generation):
             return
         message = format_runtime_error(error)
+        if isinstance(error, RecognitionFilesUnavailable):
+            self.support_log.add("error", message)
+            self._set_reading_status(error.recovery)
+            return
         hint = window_recovery_hint(error)
         if hint is not None:
-            self.reading_startup.report_window_error(hint, message)
+            self.reading_startup.window_failed(hint, message)
             return
         self.last_controller_error = message
         self._moss_setup_required = isinstance(error, MossCppInstallRequired)
         self._speech_runtime_failure = (
             str(error) if isinstance(error, SpeechRuntimeError) else ""
         )
-        self.signals.error_reported.emit(error)
-
-    def _show_controller_error(self, error: BaseException) -> None:
-        message = format_runtime_error(error)
-        if isinstance(error, RecognitionFilesUnavailable):
-            self.support_log.add("error", message)
-            self._set_reading_status(error.recovery)
-            return
         if (
             isinstance(error, SpeechRuntimeError)
             and self.controller.settings.speech_backend == POCKET_BACKEND
