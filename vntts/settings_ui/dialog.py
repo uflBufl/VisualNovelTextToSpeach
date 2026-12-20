@@ -36,7 +36,7 @@ from vntts.capture.ui.picker import GameWindowPicker
 from vntts.configuration_apply import EDIT_READING_AREAS
 from vntts.data_folder_ui import DataFolderPanel
 from vntts.game_pack import game_pack_component_paths
-from vntts.games.reverse1999.layout import anecdote_calibration_enabled
+from vntts.games import reading_layout_for_target
 from vntts.hotkey_ui import HotkeyRecorder, hotkey_recording_errors
 from vntts.inline_notice import NoticeFrame
 from vntts.model_download_ui import ModelSetup
@@ -723,6 +723,7 @@ class SettingsDialog(QDialog):
         self.capture_mode.currentIndexChanged.connect(self.update_capture_controls)
         self.game_window.selection_changed.connect(self.update_capture_controls)
         self.detect_anecdotes.toggled.connect(self.update_capture_controls)
+        self.read_map_content.toggled.connect(self.update_capture_controls)
         self.speech_models.changed.connect(self.update_speech_backend_controls)
         self.auto_advance.toggled.connect(self.update_auto_advance_controls)
         self.auto_advance_key.currentIndexChanged.connect(
@@ -1078,8 +1079,10 @@ class SettingsDialog(QDialog):
         self.area_summary.update_areas(
             *self.capture_areas(),
             self.scene_enabled(),
-            anecdotes=anecdote_calibration_enabled(
-                *self.area_target(), detect_anecdotes=self.detect_anecdotes.isChecked()
+            game_layout=reading_layout_for_target(
+                *self.area_target(),
+                detect_anecdotes=self.detect_anecdotes.isChecked(),
+                read_map_content=self.read_map_content.isChecked(),
             ),
         )
         self.speak_anecdote_hints.setEnabled(self.detect_anecdotes.isChecked())

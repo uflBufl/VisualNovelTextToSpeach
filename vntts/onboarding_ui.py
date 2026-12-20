@@ -76,7 +76,7 @@ from vntts.game_pack import (
     apply_game_pack,
     game_pack_component_paths,
 )
-from vntts.games.reverse1999.layout import anecdote_calibration_enabled
+from vntts.games import reading_layout
 from vntts.hotkey_ui import HotkeyRecorder, hotkey_recording_errors
 from vntts.inline_notice import InlineNotice
 from vntts.macos_ui import MacOSPermissionsDialog
@@ -1616,11 +1616,7 @@ class CalibrationPage(QWizardPage):
             dialogue,
             scene,
             settings.discover_text_layouts,
-            anecdotes=anecdote_calibration_enabled(
-                settings.capture_mode,
-                settings.game_window_title,
-                detect_anecdotes=settings.detect_anecdotes,
-            ),
+            game_layout=reading_layout(settings),
         )
         self.status_notice.show_message(
             "Adjust the scene area to include the dialogue box."
@@ -1753,11 +1749,7 @@ class CalibrationPage(QWizardPage):
                 capture_region=self.capture_region,
                 story_region=self.story_region,
                 discover_text_layouts=settings.discover_text_layouts,
-                anecdotes=anecdote_calibration_enabled(
-                    settings.capture_mode,
-                    settings.game_window_title,
-                    detect_anecdotes=settings.detect_anecdotes,
-                ),
+                game_layout=reading_layout(settings),
                 language=settings.ocr_language,
                 minimum_confidence=settings.ocr_minimum_confidence,
                 save_areas=validate_selection,

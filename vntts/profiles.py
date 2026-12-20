@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Self, TypeAlias
 from uuid import uuid4
 
-from vntts.games.reverse1999.layout import repair_legacy_scene
+from vntts.games import reading_layout
 from vntts.ocr.regions import (
     CAPTURE_COORDINATE_SPACE,
     DialogRegion,
@@ -537,7 +537,13 @@ def resolve_capture_calibration(
         if settings.active_profile_id is not None:
             saved_dialogue = split = None
     if story is not None and not story.contains(dialogue):
-        story = repair_legacy_scene(settings, story, dialogue, binding=binding)
+        story = (
+            reading_layout(settings, binding=binding).repair_legacy_scene(
+                story, dialogue
+            )
+            if settings.discover_text_layouts
+            else None
+        )
     return CaptureCalibration(target, dialogue, split, story, saved_dialogue)
 
 

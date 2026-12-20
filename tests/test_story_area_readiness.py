@@ -97,6 +97,25 @@ class StoryAreaReadinessTest(unittest.TestCase):
         )
         self.assertFalse(self.store.path.exists())
 
+    def test_map_only_scene_preference_is_explained_for_the_bound_game(self):
+        self.settings = self.settings.updated(
+            game_window_title="Reverse: 1999",
+            detect_anecdotes=False,
+            read_map_content=True,
+        )
+        self.profile(target=self.settings.game_window_title, story=self.story)
+        diagnostics = self.diagnostics()
+        self.assertIn(
+            "checks scene text before",
+            diagnostics._check_story_area(self.settings).message,
+        )
+        self.assertIn(
+            "gives priority to the dialogue box",
+            diagnostics._check_story_area(
+                self.settings.updated(read_map_content=False)
+            ).message,
+        )
+
     def test_target_mismatch_and_noncontaining_profile_never_reuse_permission(self):
         self.global_story_area()
         other_target = self.settings.updated(game_window_title="Other window")

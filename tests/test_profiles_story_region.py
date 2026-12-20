@@ -139,6 +139,34 @@ class StoryRegionPersistenceTest(unittest.TestCase):
                             )
                         )
 
+    def test_clipped_game_scene_is_recovered_in_memory_only_for_its_profile(self):
+        settings = self.settings.updated(
+            game_window_title="Reverse: 1999", discover_text_layouts=True
+        )
+        clipped = DialogRegion(0.1, 0.2, 0.8, 0.55)
+        with TemporaryDirectory() as directory:
+            store = GameProfileStore(Path(directory) / "profiles.json")
+            profile = store.create("Story", settings, region=self.dialogue)
+            store.update_story_region(profile.id, clipped)
+            before = store.path.read_bytes()
+            active = profile.apply(settings)
+            self.assertEqual(
+                resolve_story_region(active.updated(detect_anecdotes=False), store),
+                clipped.enclosing(self.dialogue),
+            )
+            recovered = resolve_story_region(
+                active.updated(detect_anecdotes=True), store
+            )
+            self.assertTrue(recovered.contains(self.dialogue))
+            self.assertTrue(recovered.contains(DialogRegion(0.04, 0.10, 0.92, 0.85)))
+            self.assertIsNone(
+                resolve_story_region(
+                    active.updated(game_window_title="REVERSE: 1999"), store
+                )
+            )
+            self.assertEqual(store.get(profile.id).story_region, clipped)
+            self.assertEqual(store.path.read_bytes(), before)
+
     def test_effective_dialogue_must_remain_inside_saved_permission(self):
         with TemporaryDirectory() as directory:
             store = GameProfileStore(Path(directory) / "profiles.json")

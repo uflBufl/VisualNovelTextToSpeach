@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from vntts.calibration import DialogRegionOverlay  # noqa: E402
 from vntts.durable_settings import DurableSettingsMixin  # noqa: E402
+from vntts.games import reading_layout  # noqa: E402
 from vntts.ocr.regions import (
     DialogRegion,
     get_story_region,
@@ -184,7 +185,9 @@ class StoryAreaSetupTest(unittest.TestCase):
                     capture_region=self.dialogue,
                     story_region=saved,
                     discover_text_layouts=False,
-                    anecdotes=True,
+                    game_layout=reading_layout(
+                        self.settings.updated(game_window_title="Reverse: 1999")
+                    ),
                 )
                 self.addCleanup(overlay.reject)
                 self.assertFalse(overlay.scene_toggle.isChecked())

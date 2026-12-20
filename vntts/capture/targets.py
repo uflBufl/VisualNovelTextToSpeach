@@ -437,6 +437,14 @@ class WindowCaptureTarget(DisplayCaptureTarget):
         return expected == actual or expected in actual
 
 
+def capture_target_binding(target: object) -> tuple[str, str | None] | None:
+    if isinstance(target, WindowCaptureTarget):
+        return "window", target.window_title
+    if isinstance(target, DisplayCaptureTarget):
+        return "screen", None
+    return None
+
+
 def list_windows(backend: WindowBackend | None = None) -> list[WindowInfo]:
     backend = backend or create_window_backend()
     return backend.list_windows()

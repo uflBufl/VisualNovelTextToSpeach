@@ -17,11 +17,16 @@ from vntts.calibration import (
     capture_calibration_preview,
     show_calibration_overlay,
 )
-from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
+from vntts.capture.targets import (
+    DisplayCaptureTarget,
+    WindowCaptureTarget,
+    capture_target_binding,
+)
 from vntts.capture.window import WindowGeometry
-from vntts.games.reverse1999.layout import anecdote_calibration_enabled
+from vntts.games import reading_layout_for_target
 from vntts.ocr.regions import CaptureRegionNeedsCalibration
 from vntts.reading.areas import ReadingAreas
+from vntts.settings import capture_target_identity
 
 if TYPE_CHECKING:
     from vntts.app import TrayApplication
@@ -36,6 +41,19 @@ class _Binding:
     mode: str
     title: str | None
     window: tuple[int, int, str] | None
+
+    def matches_target(self, target: object) -> bool:
+        actual = capture_target_binding(target)
+        if actual is None or capture_target_identity(
+            *actual
+        ) != capture_target_identity(self.mode, self.title):
+            return False
+        if self.window is None:
+            return True
+        selected = (
+            target.selected_window if isinstance(target, WindowCaptureTarget) else None
+        )
+        return selected is not None and selected.identity == self.window
 
 
 @dataclass
@@ -158,14 +176,21 @@ class ReadingCalibration(QObject):
             200 if screen else 0, self, partial(self._start_capture, edit)
         )
 
-    def _capture_target(self, edit: _Edit) -> object | None:
+    def _capture_target(self, edit: _Edit) -> object:
         dialog = edit.dialog
         if dialog is None:
-            return self.tray.controller.capture_target
+            # A cancelled settings apply can leave the reader on the previous game.
+            target = self.tray.controller.capture_target
+            if edit.binding.matches_target(target):
+                return target
         if edit.binding.mode != "window":
-            return None
-        title = dialog.game_window.selected_text()
-        selected = dialog.game_window.selected_window()
+            return DisplayCaptureTarget()
+        title = (
+            dialog.game_window.selected_text()
+            if dialog is not None
+            else edit.binding.title
+        )
+        selected = dialog.game_window.selected_window() if dialog is not None else None
         if selected is None:
             return self.tray.controller.window_capture_target(title)
         target = WindowCaptureTarget(title)
@@ -229,7 +254,7 @@ class ReadingCalibration(QObject):
         else:
             try:
                 calibration = self.tray.controller._capture_calibration(
-                    include_scene=True
+                    settings=self.tray.settings, target=edit.target, include_scene=True
                 )
                 dialogue, scene = calibration.dialogue, calibration.scene
             except CaptureRegionNeedsCalibration:
@@ -246,17 +271,18 @@ class ReadingCalibration(QObject):
             capture_region=dialogue,
             story_region=scene,
             discover_text_layouts=enabled,
-            anecdotes=anecdote_calibration_enabled(
-                edit.binding.mode, edit.binding.title, detect_anecdotes=detect_anecdotes
+            game_layout=reading_layout_for_target(
+                edit.binding.mode,
+                edit.binding.title,
+                detect_anecdotes=detect_anecdotes,
+                read_map_content=read_map_content,
             ),
             story_recognizer=partial(
                 self.tray.controller.preview_story_area,
                 minimum_confidence=minimum,
                 detect_anecdotes=detect_anecdotes,
                 read_map_content=read_map_content,
-                target=edit.target
-                if edit.target is not None
-                else DisplayCaptureTarget(),
+                target=edit.target,
             ),
             draft=dialog is not None,
             language=language,

@@ -5,6 +5,8 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
+from vntts.capture.targets import WindowCaptureTarget
+from vntts.capture.window import WindowInfo
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame, recognize_live_frame
 from vntts.ocr.corrections import OCRCorrectionDictionary
@@ -367,6 +369,50 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
             self.assertFalse(second.text)
             dialogue.assert_called_once()
             publish.assert_not_called()
+
+    def test_draft_window_decides_whether_a_readable_lower_line_hides_the_scene(self):
+        controller = self.controller
+        self.worker.detect.return_value = ScreenTextDetection(
+            (self.line(self.caption.text),)
+        )
+
+        def capture(*args, canonical_handler, **kwargs):
+            canonical_handler(self.image)
+            return self.frame.image, None
+
+        game = "Reverse: 1999"
+        for saved, draft, expected in (
+            ("Novel", game, self.caption.text),
+            (game, "Novel", self.dialogue.text),
+        ):
+            controller.settings = controller.settings.updated(
+                capture_mode="window",
+                game_window_title=saved,
+                detect_anecdotes=False,
+                read_map_content=True,
+            )
+            controller.capture_target = WindowCaptureTarget(saved)
+            self.worker.reset_mock()
+            with (
+                self.subTest(draft=draft),
+                patch("vntts.dialog_capture.capture_dialog", side_effect=capture),
+                patch(
+                    "vntts.dialog_capture.recognize_dialog_image_result",
+                    return_value=OCRResult(
+                        "Hedone", self.dialogue.text, 95, "dialogue", 1
+                    ),
+                ) as dialogue,
+                patch.object(type(controller.diagnostic_tools), "test_dialog_audio"),
+            ):
+                _, text = controller.test_current_dialog(
+                    prepare_live=Mock(),
+                    window=WindowInfo(11, draft, 42),
+                    region=self.region,
+                    story_region=self.story,
+                )
+                self.assertEqual(text, expected)
+                self.assertEqual(self.worker.detect.called, draft == game)
+                self.assertEqual(dialogue.called, draft != game)
 
     def test_preview_and_live_use_source_authority_without_mutating_matching_state(
         self,

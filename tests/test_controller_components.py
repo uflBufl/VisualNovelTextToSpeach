@@ -21,7 +21,9 @@ from vntts.game_audio_decoder import DecoderSetupCancelled
 from vntts.games.reverse1999.voices import LiveGameVoiceReferences
 from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.ocr.corrections import OCRCorrectionStore
+from vntts.ocr.regions import DialogRegion
 from vntts.reading.announcements import ReadingSpeakerAnnouncements
+from vntts.reading.areas import CaptureCalibration
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_routing import ReadingAudioRouting
 from vntts.reading.dialogue import ChapterDialogue
@@ -815,10 +817,23 @@ class RuntimeLifecycleTest(unittest.TestCase):
         ):
             with self.subTest(overrides=overrides):
                 controller.settings = settings.updated(**overrides)
+                controller._capture_calibration.return_value = CaptureCalibration(
+                    (
+                        controller.settings.capture_mode,
+                        controller.settings.game_window_title,
+                    ),
+                    DialogRegion(0, 0.7, 1, 0.3),
+                    None,
+                    DialogRegion(0, 0, 1, 1),
+                )
                 self.assertTrue(lifecycle._configure_dialog_read())
                 prepare = controller.dialog_read_scheduler_factory.call_args.args[1]
                 read = prepare(Event())
                 self.assertEqual(read.prefer_dialogue, prefer_dialogue)
+                self.assertEqual(
+                    read.frame_selector is not None,
+                    controller.settings.discover_text_layouts,
+                )
 
     def test_only_installed_english_sparse_model_is_enabled(self):
         controller = SimpleNamespace(
@@ -872,6 +887,17 @@ class RuntimeLifecycleTest(unittest.TestCase):
         backend = Mock()
         reader = Mock(is_running=False)
         scheduler_factory = Mock()
+        self.enterContext(
+            patch(
+                "vntts.controller.resolve_capture_calibration",
+                return_value=CaptureCalibration(
+                    ("screen", None),
+                    DialogRegion(0, 0.7, 1, 0.3),
+                    None,
+                    DialogRegion(0, 0, 1, 1),
+                ),
+            )
+        )
         with (
             patch(
                 "vntts.reading.ocr_runtime.cached_sparse_ocr_model",

@@ -19,7 +19,11 @@ from vntts.audio.playback import (
     spoken_text_for_backend,
 )
 from vntts.capture.screenshot import get_screenshot_directory
-from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
+from vntts.capture.targets import (
+    DisplayCaptureTarget,
+    WindowCaptureTarget,
+    capture_target_binding,
+)
 from vntts.capture.window import (
     WindowCaptureUnavailableError,
     WindowGeometry,
@@ -989,7 +993,7 @@ class AppController:
     ) -> CaptureCalibration:
         settings = self.settings if settings is None else settings
         binding = settings.capture_mode, settings.game_window_title
-        actual = self._capture_target_binding(target)
+        actual = capture_target_binding(target)
         if actual is not None and capture_target_identity(
             *actual
         ) != capture_target_identity(*binding):
@@ -1001,18 +1005,10 @@ class AppController:
             target_binding=binding,
         )
 
-    @staticmethod
-    def _capture_target_binding(target: object) -> tuple[str, str | None] | None:
-        if isinstance(target, WindowCaptureTarget):
-            return "window", target.window_title
-        if isinstance(target, DisplayCaptureTarget):
-            return "screen", None
-        return None
-
     def _preview_matches_capture_target(
         self, settings: AppSettings, target: object
     ) -> bool:
-        binding = self._capture_target_binding(target)
+        binding = capture_target_binding(target)
         if binding is None or capture_target_identity(
             *binding
         ) != capture_target_identity(settings.capture_mode, settings.game_window_title):

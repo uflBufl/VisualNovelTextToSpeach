@@ -8,7 +8,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Literal
 
 from vntts.capture.screenshot import PathInput, get_screenshot_directory
-from vntts.capture.targets import WindowCaptureTarget
+from vntts.capture.targets import WindowCaptureTarget, capture_target_binding
 from vntts.diagnostics import DiagnosticSnapshot
 from vntts.dialog_capture import (
     CapturedDialogFrame,
@@ -16,13 +16,15 @@ from vntts.dialog_capture import (
     DialogVoiceRouter,
     OCRUncertainError,
 )
-from vntts.games.reverse1999.layout import prefer_scene_text
+from vntts.games import reading_layout
 from vntts.ocr.corrections import OCRCorrectionDictionary
 from vntts.ocr.parsing import VoiceRegistry
 from vntts.ocr.regions import DialogRegion, OCRRegions
 from vntts.ocr.result import OCRResult, default_minimum_ocr_confidence
 from vntts.ocr.review import UncertainFrameRecorder
 from vntts.ocr.timeout import CancellationSignal, check_cancelled
+from vntts.reading.areas import CaptureCalibration
+from vntts.settings import capture_target_identity
 
 if TYPE_CHECKING:
     from vntts.controller import AppController
@@ -111,18 +113,27 @@ class SnapshotSource:
         )
         check_cancelled(cancelled)
         corrections = app.correction_dictionary
-        calibration = None
         if region is None:
             calibration = app._capture_calibration(settings=settings, target=target)
-            region = calibration.dialogue
-        # A draft dialogue box without an explicit scene is dialogue-only.
+        else:
+            # A draft owns its geometry. Never inherit a saved split or scene.
+            binding = capture_target_binding(target) or (
+                settings.capture_mode,
+                settings.game_window_title,
+            )
+            calibration = CaptureCalibration(
+                capture_target_identity(*binding), region, None, story_region
+            )
+        prefer_dialogue = mode in ("one-shot", "preview")
         select = None
-        if calibration is not None or story_region is not None:
+        if settings.discover_text_layouts and calibration.scene is not None:
+            if prefer_dialogue:
+                layout = reading_layout(settings, binding=calibration.target)
+                prefer_dialogue = not layout.prefer_scene_text
             select = partial(
                 app.scene.select,
                 calibration=calibration,
                 settings=settings,
-                story_region=story_region,
                 cancel_event=_CaptureCancellation(cancelled),
                 require_model=mode == "preview",
                 corrections=corrections,
@@ -139,16 +150,15 @@ class SnapshotSource:
             voice_resolver=app._resolve_voice_label,
             ocr_language=settings.ocr_language,
             correction_dictionary=corrections,
-            region=region,
-            ocr_regions=calibration.ocr_regions if calibration is not None else None,
+            region=calibration.dialogue,
+            ocr_regions=calibration.ocr_regions,
             result_resolver=partial(
                 app.recognition.resolve_text,
                 cancelled=cancelled,
                 lease=lease,
             ),
             frame_selector=select,
-            prefer_dialogue=mode in ("one-shot", "preview")
-            and not prefer_scene_text(settings),
+            prefer_dialogue=prefer_dialogue,
             cancelled=cancelled,
         )
 

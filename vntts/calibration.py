@@ -51,7 +51,7 @@ from vntts.async_ui import LatestTaskRunner
 from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
 from vntts.capture.window import WindowCaptureError, WindowGeometry
 from vntts.diagnostics_ui import DiagnosticsDialog
-from vntts.games.reverse1999.layout import anecdote_scene_region
+from vntts.games import DEFAULT_READING_LAYOUT, ReadingLayout
 from vntts.ocr.assets import RecognitionFilesUnavailable
 from vntts.ocr.regions import (
     CaptureRegionNeedsCalibration,
@@ -231,7 +231,7 @@ class DialogRegionOverlay(QDialog):
         capture_region: DialogRegion | None = None,
         story_region: DialogRegion | None = None,
         discover_text_layouts: bool = True,
-        anecdotes: bool = False,
+        game_layout: ReadingLayout = DEFAULT_READING_LAYOUT,
         save_areas: Callable[[ReadingAreas], None] | None = None,
         recognizer: Callable[[Image.Image], OCRResult] = recognize_dialog_image_result,
         story_recognizer: StoryAreaRecognizer | None = None,
@@ -267,6 +267,7 @@ class DialogRegionOverlay(QDialog):
         self._debounce.timeout.connect(self._preview_dialogue)
         self.capture_preview: QDialog | None = None
 
+        anecdotes = game_layout.anecdote_region is not None
         areas = ReadingAreas(
             capture_region or default_dialog_region,
             story_region,
@@ -275,7 +276,7 @@ class DialogRegionOverlay(QDialog):
         self.canvas = ReadingAreaCanvas(
             background,
             areas,
-            suggested_scene=anecdote_scene_region if anecdotes else None,
+            suggested_scene=game_layout.anecdote_region,
         )
         self.canvas.setMinimumSize(250, 154)
         self.scene_toggle = QCheckBox(
@@ -314,6 +315,8 @@ class DialogRegionOverlay(QDialog):
             QLabel(
                 "Include the dialogue box and the full anecdote text column. Leave menus out."
                 if anecdotes
+                else "Include the dialogue box and the scene text you want to read. Leave menus out."
+                if game_layout.prefer_scene_text
                 else "Include the dialogue box and leave menus out. Scene text is read when there’s no dialogue.",
                 wordWrap=True,
             )
@@ -692,7 +695,7 @@ def show_calibration_overlay(
     capture_region: DialogRegion | None = None,
     story_region: DialogRegion | None = None,
     discover_text_layouts: bool = True,
-    anecdotes: bool = False,
+    game_layout: ReadingLayout = DEFAULT_READING_LAYOUT,
     story_recognizer: StoryAreaRecognizer | None = None,
     draft: bool = False,
     recognizer: Callable[[Image.Image], OCRResult] = recognize_dialog_image_result,
@@ -709,7 +712,7 @@ def show_calibration_overlay(
         capture_region=capture_region,
         story_region=story_region,
         discover_text_layouts=discover_text_layouts,
-        anecdotes=anecdotes,
+        game_layout=game_layout,
         story_recognizer=story_recognizer,
         draft=draft,
         language=language,

@@ -12,7 +12,7 @@ from PIL import Image
 from PySide6.QtWidgets import QApplication
 
 from tests.ocr import test_adaptive as test_adaptive_ocr
-from vntts.capture.targets import WindowCaptureTarget
+from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
 from vntts.controller import AppController
 from vntts.ocr.detection import ScreenTextDetection
 from vntts.ocr.regions import (
@@ -22,11 +22,13 @@ from vntts.ocr.regions import (
     get_dialog_region,
     load_dialog_region,
     save_dialog_region,
+    save_story_region,
 )
 from vntts.ocr.result import OCRResult
 from vntts.path_safety import read_regular_text
 from vntts.profiles import GameProfileStore
 from vntts.profiles_ui import GameProfilesDialog
+from vntts.reading.snapshot import SnapshotSource
 from vntts.settings import AppSettings
 
 
@@ -297,6 +299,54 @@ class ProfileCaptureRegionTest(unittest.TestCase):
             self.assertIs(capture.call_args.args[1], second)
             self.assertEqual(capture.call_args.kwargs["region"], region)
             self.assertIsNone(capture.call_args.kwargs["ocr_regions"])
+
+    def test_one_shot_uses_the_layout_of_the_calibrated_source(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        path = root / "dialog-region.json"
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                {"VNTTS_DIALOG_REGION_FILE": str(path), "VNTTS_DIALOG_REGION": ""},
+            )
+        )
+        game = "Reverse: 1999"
+        save_dialog_region(DialogRegion(0, 0.7, 1, 0.3), path)
+        save_story_region(
+            DialogRegion(0, 0, 1, 1),
+            path,
+            capture_mode="window",
+            game_window_title=game,
+        )
+        controller = AppController(
+            AppSettings(
+                capture_mode="screen", detect_anecdotes=True, discover_text_layouts=True
+            ),
+            profile_store=GameProfileStore(root / "profiles.json"),
+        )
+        controller.capture_target = WindowCaptureTarget(game)
+        source = SnapshotSource.current(controller)
+        self.assertFalse(source.prepare("one-shot").prefer_dialogue)
+        draft = source.prepare("preview", region=DialogRegion(0, 0.7, 1, 0.3))
+        self.assertTrue(draft.prefer_dialogue)
+        self.assertIsNone(draft.frame_selector)
+
+        controller.settings = controller.settings.updated(
+            capture_mode="window", game_window_title=game
+        )
+        controller.capture_target = DisplayCaptureTarget()
+        source = SnapshotSource.current(controller)
+        self.assertIsNone(source.prepare("one-shot").frame_selector)
+        save_story_region(
+            DialogRegion(0, 0, 1, 1),
+            path,
+            capture_mode="screen",
+            game_window_title=None,
+        )
+        manual = source.prepare("one-shot")
+        self.assertIsNotNone(manual.frame_selector)
+        self.assertTrue(manual.prefer_dialogue)
+        self.assertFalse(source.prepare("inspect").prefer_dialogue)
+        self.assertFalse(source.prepare("scope").prefer_dialogue)
 
     def test_profile_selection_preserves_global_region_file(self):
         with TemporaryDirectory() as directory:

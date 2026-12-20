@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from vntts.action_icons import set_action_icon
+from vntts.games import DEFAULT_READING_LAYOUT, ReadingLayout
 from vntts.ocr.regions import DialogRegion
 from vntts.reading.areas import ReadingAreas
 
@@ -91,8 +92,9 @@ class ReadingAreasSummary(QWidget):
         scene: DialogRegion | None,
         enabled: bool,
         *,
-        anecdotes: bool = False,
+        game_layout: ReadingLayout = DEFAULT_READING_LAYOUT,
     ) -> None:
+        anecdotes = game_layout.anecdote_region is not None
         both = enabled and scene is not None
         self.diagram.areas = ReadingAreas(dialogue, scene, both) if dialogue else None
         self.diagram.setVisible(dialogue is not None)
@@ -108,6 +110,8 @@ class ReadingAreasSummary(QWidget):
             self.hint.setText(
                 "Reading detects anecdote pages automatically."
                 if anecdotes
+                else "Reading checks scene text before reading the dialogue box."
+                if game_layout.prefer_scene_text
                 else "Scene text is read when the dialogue box is empty."
             )
         else:

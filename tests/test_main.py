@@ -65,6 +65,7 @@ from vntts.ocr.layout import detect_standalone_ellipsis_frame
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
 from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.reading.areas import CaptureCalibration
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_routes import (
     AudioRouteTrace,
@@ -2857,10 +2858,11 @@ class MainTest(unittest.TestCase):
                     options["frame_selector"](image)
                     select.assert_called_once_with(
                         image,
-                        story_region=story,
                         require_model=True,
                         settings=settings,
-                        calibration=None,
+                        calibration=CaptureCalibration(
+                            ("window", "game"), dialogue, None, story
+                        ),
                         cancel_event=ANY,
                         corrections=controller.correction_dictionary,
                     )

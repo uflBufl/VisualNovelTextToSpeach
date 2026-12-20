@@ -75,7 +75,10 @@ from vntts.audio.runtime import AudioRuntimeUnavailable  # noqa: E402
 from vntts.calibration import DialogRegionOverlay  # noqa: E402
 from vntts.capture.native import CaptureError  # noqa: E402
 from vntts.capture.screenshot import ScreenCaptureError  # noqa: E402
-from vntts.capture.targets import WindowCaptureTarget  # noqa: E402
+from vntts.capture.targets import (  # noqa: E402
+    DisplayCaptureTarget,
+    WindowCaptureTarget,
+)
 from vntts.capture.window import (  # noqa: E402
     WindowAmbiguousError,
     WindowGeometry,
@@ -93,6 +96,7 @@ from vntts.diagnostics import DiagnosticSnapshot  # noqa: E402
 from vntts.dialog_capture import CapturedDialogFrame  # noqa: E402
 from vntts.game_narrator_ui import GameNarratorDialog  # noqa: E402
 from vntts.game_pack import apply_game_pack, import_game_pack  # noqa: E402
+from vntts.games import DEFAULT_READING_LAYOUT, reading_layout  # noqa: E402
 from vntts.history import DialogueHistory  # noqa: E402
 from vntts.hotkey_ui import HotkeyRecorder  # noqa: E402
 from vntts.ocr.corrections import OCRCorrectionStore  # noqa: E402
@@ -7017,6 +7021,9 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertTrue(saved.speak_anecdote_hints)
         self.assertFalse(dialog.speak_anecdote_hints.isEnabled())
         self.assertNotIn("anecdote", dialog.area_summary.hint.text())
+        self.assertIn("dialogue box is empty", dialog.area_summary.hint.text())
+        dialog.read_map_content.click()
+        self.assertIn("checks scene text before", dialog.area_summary.hint.text())
         self.assertNotIn("anecdote", dialog.auto_advance.toolTip())
         reopened = SettingsDialog(saved)
         self.addCleanup(delete_dialog, reopened)
@@ -13060,10 +13067,57 @@ class TrayApplicationTest(unittest.TestCase):
             patch(
                 "vntts.reading.ui.calibration.capture_calibration_preview",
                 return_value=(None, background),
-            ),
+            ) as capture,
         ):
             calibration.start()
             timer.singleShot.call_args.args[-1]()
+        return capture.call_args.args[0]
+
+    def test_area_editor_and_setup_use_the_saved_profile_after_cancelled_apply(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        store = GameProfileStore(root / "profiles.json")
+        previous = AppSettings(capture_mode="window", game_window_title="Previous game")
+        old = store.create("Old", previous, region=DialogRegion(0, 0.6, 1, 0.4))
+        tray = TrayApplication(
+            self.application, old.apply(previous), profile_store=store
+        )
+        self.addCleanup(tray.shutdown)
+        stale = tray.controller.capture_target = WindowCaptureTarget("Previous game")
+        dialogue = DialogRegion(0.1, 0.7, 0.8, 0.2)
+        scene = DialogRegion(0, 0.1, 1, 0.9)
+        saved = AppSettings(
+            capture_mode="window",
+            game_window_title="Reverse: 1999",
+            discover_text_layouts=True,
+            onboarding_completed=True,
+        )
+        current = store.create("New", saved, region=dialogue, story_region=scene)
+        tray.settings = current.apply(saved)
+        with patch("vntts.reading.ui.calibration.show_calibration_overlay") as editor:
+            target = self._open_area_editor(tray, Image.new("RGB", (800, 600)))
+            options = editor.call_args.kwargs
+            self.assertIsInstance(target, WindowCaptureTarget)
+            self.assertEqual(target.window_title, saved.game_window_title)
+            self.assertIs(options["story_recognizer"].keywords["target"], target)
+            self.assertEqual(options["capture_region"], dialogue)
+            self.assertEqual(options["story_region"], scene)
+            self.assertTrue(options["game_layout"].prefer_scene_text)
+            tray.reading_calibration.cancel()
+
+            tray.settings = AppSettings(capture_mode="screen")
+            target = self._open_area_editor(tray, Image.new("RGB", (800, 600)))
+            self.assertIs(type(target), DisplayCaptureTarget)
+            self.assertEqual(
+                editor.call_args.kwargs["game_layout"], DEFAULT_READING_LAYOUT
+            )
+            tray.reading_calibration.cancel()
+
+        tray.settings = current.apply(saved)
+        tray.run_onboarding()
+        page = tray.reading_setup.wizard.calibration_page
+        self.assertEqual((page.capture_region, page.story_region), (dialogue, scene))
+        self.assertIs(tray.controller.capture_target, stale)
+        self.assertEqual(tray.controller.settings.active_profile_id, old.id)
 
     def test_direct_calibration_rejects_another_window_with_the_same_title(self):
         controller = Mock(
@@ -13241,7 +13295,7 @@ class TrayApplicationTest(unittest.TestCase):
                 language=tray_application.settings.ocr_language,
                 minimum_confidence=tray_application.settings.ocr_minimum_confidence,
                 discover_text_layouts=tray_application.settings.discover_text_layouts,
-                anecdotes=True,
+                game_layout=reading_layout(tray_application.settings),
                 story_recognizer=ANY,
             )
         tray_application.shutdown()
@@ -13853,7 +13907,7 @@ class TrayApplicationTest(unittest.TestCase):
                 language=tray_application.settings.ocr_language,
                 minimum_confidence=tray_application.settings.ocr_minimum_confidence,
                 discover_text_layouts=tray_application.settings.discover_text_layouts,
-                anecdotes=False,
+                game_layout=DEFAULT_READING_LAYOUT,
                 story_recognizer=ANY,
             )
 
@@ -15967,7 +16021,7 @@ class TrayApplicationTest(unittest.TestCase):
             wizard.draft_settings.game_window_title,
         )
         wizard.draft_settings = wizard.draft_settings.updated(
-            ocr_minimum_confidence=75, detect_anecdotes=False
+            ocr_minimum_confidence=75, detect_anecdotes=False, read_map_content=False
         )
         image = Image.new("RGB", (800, 600))
         with (
@@ -15989,6 +16043,7 @@ class TrayApplicationTest(unittest.TestCase):
             cancelled,
             minimum_confidence=75,
             detect_anecdotes=False,
+            read_map_content=False,
             target=ANY,
         )
         self.assertEqual(

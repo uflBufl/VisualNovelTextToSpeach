@@ -135,7 +135,9 @@ class ReadingSetupController(QObject):
             return
 
         try:
-            calibration = self.tray.controller._capture_calibration(include_scene=True)
+            calibration = self.tray.controller._capture_calibration(
+                settings=self.tray.settings, include_scene=True
+            )
             dialogue_region, story_region = calibration.dialogue, calibration.scene
         except CaptureRegionNeedsCalibration:
             dialogue_region = None
@@ -167,6 +169,7 @@ class ReadingSetupController(QObject):
                 self.tray.controller.preview_story_area,
                 minimum_confidence=settings.ocr_minimum_confidence,
                 detect_anecdotes=settings.detect_anecdotes,
+                read_map_content=settings.read_map_content,
                 target=target,
             ),
         )

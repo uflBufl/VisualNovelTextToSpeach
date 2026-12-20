@@ -15,7 +15,7 @@ from vntts.capture.native import (
 from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
 from vntts.capture.window import WindowInfo
 from vntts.cleanup import cleanup_on_exit
-from vntts.games.reverse1999.layout import anecdote_calibration_enabled
+from vntts.games import reading_layout
 from vntts.hotkeys import (
     HotkeyValidationError,
     validate_hotkey_assignments,
@@ -166,15 +166,18 @@ class OnboardingDiagnostics:
                 "Until then, reading uses only the dialogue box.",
                 "story-area",
             )
-        if anecdote_calibration_enabled(
-            settings.capture_mode,
-            settings.game_window_title,
-            detect_anecdotes=settings.detect_anecdotes,
-        ):
+        layout = reading_layout(settings)
+        if layout.anecdote_region is not None:
             return DiagnosticResult(
                 "Scene area",
                 "ok",
                 "Reading detects dialogue, scene text and anecdote pages automatically.",
+            )
+        if layout.prefer_scene_text:
+            return DiagnosticResult(
+                "Scene area",
+                "ok",
+                "Reading checks scene text before reading the dialogue box.",
             )
         return DiagnosticResult(
             "Scene area",
