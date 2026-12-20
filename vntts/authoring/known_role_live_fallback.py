@@ -143,16 +143,14 @@ def _select_known_role_fallback(
     pairs = tuple(sorted(pairs, key=lambda value: value[0]))
     import_id, run_config = _workspace_creation_fields(base.document)
     queue_by_id = {item.queue_id: item for item in base.queue.items}
-    manifest_relative, manifest_sha256 = _voice_manifest_binding(base.document)
-    manifest_path = contained_workspace_path(
-        base.directory, manifest_relative, "Known-role voice manifest"
-    )
-    manifest, voices = load_voice_manifest(manifest_path, allow_legacy=False)
+    if base.voices is None:
+        raise AuthoringWorkbenchError("Known-role fallback manifest is malformed")
+    manifest = base.voices.versioned_manifest
     all_overrides = queue_voice_overrides_from_manifest(
-        manifest, queue_ids=queue_by_id, voices=voices
+        manifest.document, queue_ids=queue_by_id, voices=manifest.entries
     )
     combined_override_sha256 = queue_voice_overrides_sha256(all_overrides)
-    route = manifest.get(KNOWN_ROLE_REUSE_BINDING_FIELD)
+    route = manifest.document.get(KNOWN_ROLE_REUSE_BINDING_FIELD)
     if not isinstance(route, dict):
         raise AuthoringWorkbenchError("Known-role reuse authority is unavailable")
     route_sha256 = canonical_document_sha256(route)
@@ -179,7 +177,7 @@ def _select_known_role_fallback(
     return _KnownRoleSelection(
         base,
         queue_by_id,
-        manifest_sha256,
+        manifest.sha256,
         route_sha256,
         combined_override_sha256,
         source_character,

@@ -406,7 +406,7 @@ class AuthoringMissingVoiceReuseBindingTest(unittest.TestCase):
             root = Path(directory)
             (root / "bundle.json").write_text("[]", encoding="utf-8")
             with self.assertRaisesRegex(
-                MissingVoiceReuseBindingError, "binding bundle.*JSON object"
+                MissingVoiceReuseBindingError, "(?i)binding bundle.*JSON object"
             ):
                 binding_module._validate_binding_bundle(root, {}, {})
 

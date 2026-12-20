@@ -263,7 +263,16 @@ class KnownRoleLiveFallbackTests(unittest.TestCase):
                     loads.append(path)
                 return original_load(path)
 
+            read_manifest = fallback_module.load_voice_manifest
+
+            def independent_manifest(path, **kwargs):
+                self.assertNotEqual(Path(path), base / "inputs/voice/manifest.json")
+                return read_manifest(path, **kwargs)
+
             with (
+                patch.object(
+                    fallback_module, "load_voice_manifest", independent_manifest
+                ),
                 patch.object(
                     fallback_module,
                     "_known_role_evidence_ledger",

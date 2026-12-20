@@ -186,12 +186,11 @@ class SchemaVersionAdmissionTest(unittest.TestCase):
                     "binding": {},
                 }
                 decision["decision_id"] = canonical_document_sha256(decision)
+                (root / "decision.json").write_text(
+                    json.dumps(decision), encoding="utf-8"
+                )
                 with (
                     self.subTest(version=version),
-                    patch(
-                        "vntts.authoring.missing_voice_live_fallback._read_json",
-                        return_value=decision,
-                    ),
                     self.assertRaisesRegex(
                         MissingVoiceLiveFallbackError,
                         "decision identity is invalid",

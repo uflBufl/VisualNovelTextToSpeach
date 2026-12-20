@@ -133,7 +133,7 @@ class ChecksumBoundaryTest(unittest.TestCase):
             before = state.read_bytes()
             self._disappear_after(
                 missing_voice_live_fallback,
-                "_read_json",
+                "load_missing_voice_workspace",
                 workspace / "workspace.json",
                 lambda: (
                     missing_voice_live_fallback.authorize_missing_voice_live_fallback(

@@ -9,7 +9,7 @@ from functools import partial
 from pathlib import Path
 from typing import TypedDict
 
-from vntts_artifacts import VoiceGenerationQueueItem
+from vntts_artifacts import VoiceGenerationQueue, VoiceGenerationQueueItem
 
 from vntts.authoring.authority import canonical_document_sha256
 from vntts.authoring.bulk_generation import (
@@ -17,26 +17,42 @@ from vntts.authoring.bulk_generation import (
     BulkGenerationSourceChangedError,
 )
 from vntts.authoring.generation_lease import GenerationLease
+from vntts.authoring.generation_manifest import GenerationVoiceManifest
 from vntts.authoring.generation_state import (
     LIVE_FALLBACK_MISSING_VOICE_EVIDENCE_VERSION,
     MISSING_VOICE_LIVE_FALLBACK_EVIDENCE_SCHEMA,
+    generation_state_sha256,
     live_fallback_decision,
+    load_generation_queue_snapshot,
     load_generation_state_object_snapshot,
-    load_stable_generation_queue,
     validate_generation_state_snapshot,
     write_generation_state,
 )
 from vntts.authoring.missing_voice_reuse import (
+    MissingVoiceReuseError,
     _validate_plan,
-    load_missing_voice_reuse_plan,
 )
 from vntts.authoring.missing_voice_reuse_binding import (
     MISSING_VOICE_REUSE_DECISION_SCHEMA,
     MissingVoiceReuseBindingError,
     _validate_binding_bundle,
 )
-from vntts.authoring.workbench import inspect_workspace
-from vntts.authoring.workspace_foundation import load_json_object
+from vntts.authoring.workbench_contracts import VoiceControl, verify_voice_controls
+from vntts.authoring.workspace_authority import (
+    load_workspace_transfer_inputs,
+    requires_stable_workspace_state,
+    validate_workspace_state_extensions,
+)
+from vntts.authoring.workspace_foundation import (
+    load_json_object,
+    load_json_object_snapshot,
+)
+from vntts.authoring.workspace_state import (
+    check_generation_artifacts,
+    share_workspace_generation_state,
+    shared_workspace_state_reads,
+)
+from vntts.authoring.workspace_voice_runtime import WorkspaceVoiceRouting
 from vntts.document_identity import file_sha256
 from vntts.json_types import has_schema_version
 from vntts.process_status import process_is_alive
@@ -52,7 +68,79 @@ class MissingVoiceAuthority(TypedDict):
     bundle: JsonObject
     bundle_sha256: str
     plan: Mapping[str, object]
-    snapshots: tuple[tuple[Path, str], ...]
+    files: dict[Path, str]
+    manifest: GenerationVoiceManifest
+
+
+@dataclass(frozen=True)
+class MissingVoiceWorkspace:
+    directory: Path
+    document: JsonObject
+    document_sha256: str
+    queue: VoiceGenerationQueue
+    queue_sha256: str
+    queue_by_id: dict[str, VoiceGenerationQueueItem]
+    state: JsonObject
+    state_sha256: str
+    routing: WorkspaceVoiceRouting | None
+    controls: tuple[VoiceControl, ...]
+
+    def assert_current(self, error_type: type[Exception]) -> None:
+        verify_voice_controls(self.controls, final=True)
+        for name, digest in (
+            ("workspace.json", self.document_sha256),
+            ("queue.jsonl", self.queue_sha256),
+        ):
+            path = self.directory / name
+            if path.is_symlink() or file_sha256(path, error_type=error_type) != digest:
+                raise error_type(f"Workspace {name} was modified")
+        output = self.directory / "generated-audio"
+        if generation_state_sha256(
+            output / "generation-state.sqlite3", error_type=error_type
+        ) != self.state_sha256 or any(output.rglob("*.partial.wav")):
+            raise error_type("Workspace generation state changed")
+
+
+def load_missing_voice_workspace(
+    workspace: Path, label: str, error_type: type[Exception]
+) -> MissingVoiceWorkspace:
+    document, digest, _, queue_file, voices = load_workspace_transfer_inputs(workspace)
+    output = workspace / "generated-audio"
+    state, state_sha256, payload = load_generation_state_object_snapshot(
+        output / "generation-state.sqlite3", "generation state", error_type=error_type
+    )
+    if state.get("active") is not None:
+        raise error_type(f"{label} requires an inactive workspace")
+    if requires_stable_workspace_state(document):
+        check_generation_artifacts(output, label, error_type)
+    elif any(output.rglob("*.partial.wav")):
+        raise error_type(f"{label} requires an inactive workspace")
+    try:
+        queue = load_generation_queue_snapshot(queue_file.path, queue_file.payload)
+        validate_generation_state_snapshot(state, output, queue, queue_file.sha256)
+    except BulkGenerationError as error:
+        raise error_type(str(error)) from error
+    # Extensions may borrow the audited rows. Never expose mutable fallback
+    # decisions to an enclosing workbench read.
+    with shared_workspace_state_reads(fresh=True):
+        share_workspace_generation_state(
+            workspace, document, (queue, state, payload, state_sha256), inactive=True
+        )
+        validate_workspace_state_extensions(
+            workspace, document, state, recordings_audited=True, voices=voices
+        )
+    return MissingVoiceWorkspace(
+        workspace,
+        document,
+        digest,
+        queue,
+        queue_file.sha256,
+        {item.queue_id: item for item in queue.items},
+        state,
+        state_sha256,
+        voices.routing if voices else None,
+        voices.controls if voices else (),
+    )
 
 
 class MissingVoiceLiveFallbackError(RuntimeError):
@@ -92,27 +180,16 @@ def authorize_missing_voice_live_fallback(
     authority_directory = Path(authority_directory).expanduser().resolve()
     character = _required_text(character, "Missing-voice fallback character")
     state_path = workspace / "generated-audio/generation-state.sqlite3"
-    queue_path = workspace / "queue.jsonl"
-    workspace_path = workspace / "workspace.json"
-    inspect_workspace(workspace)
-    workspace_document = _read_json(workspace_path, "workspace")
-    workspace_sha256 = _file_sha256(workspace_path)
+    snapshot = load_missing_voice_workspace(
+        workspace, "Missing-voice fallback", MissingVoiceLiveFallbackError
+    )
+    workspace_document, workspace_sha256 = snapshot.document, snapshot.document_sha256
     narrator_character = _required_text(
         workspace_document.get("narrator_character"), "Configured narrator character"
     )
-    queue, queue_sha256 = load_stable_generation_queue(queue_path)
-    queue_by_id: dict[str, VoiceGenerationQueueItem] = {
-        item.queue_id: item for item in queue.items
-    }
-    state, state_sha256, _ = load_generation_state_object_snapshot(
-        state_path, "generation state", error_type=MissingVoiceLiveFallbackError
-    )
-    validate_generation_state_snapshot(state, state_path.parent, queue, queue_sha256)
-    if state.get("active") is not None or any(state_path.parent.rglob("*.partial.wav")):
-        raise MissingVoiceLiveFallbackError(
-            "Missing-voice fallback requires an inactive workspace"
-        )
-
+    queue, queue_sha256 = snapshot.queue, snapshot.queue_sha256
+    queue_by_id = snapshot.queue_by_id
+    state, state_sha256 = snapshot.state, snapshot.state_sha256
     authority = _load_authority(authority_directory)
     plan = authority["plan"]
     authority_decision = authority["decision"]
@@ -128,8 +205,10 @@ def authorize_missing_voice_live_fallback(
     source_workspace = Path(
         _text_field(plan_source, "workspace", "Missing-voice fallback source workspace")
     ).resolve()
-    source_document = _read_json(
-        source_workspace / "workspace.json", "source workspace"
+    source_document = (
+        workspace_document
+        if source_workspace == workspace
+        else _read_json(source_workspace / "workspace.json", "source workspace")
     )
     if (
         workspace_document.get("source") != source_document.get("source")
@@ -154,6 +233,7 @@ def authorize_missing_voice_live_fallback(
         narrator_character,
     )
     if already_applied is not None:
+        snapshot.assert_current(MissingVoiceLiveFallbackError)
         return MissingVoiceLiveFallbackResult(
             workspace,
             character,
@@ -195,6 +275,7 @@ def authorize_missing_voice_live_fallback(
     }
     batch_id = canonical_document_sha256(batch_body)
     if not accept_known_role_narrator_fallback:
+        snapshot.assert_current(MissingVoiceLiveFallbackError)
         return MissingVoiceLiveFallbackResult(
             workspace,
             character,
@@ -259,30 +340,23 @@ def authorize_missing_voice_live_fallback(
             "live_fallback": decision,
             "updated_at": decided_at,
         }
-    validate_generation_state_snapshot(state, state_path.parent, queue, queue_sha256)
     try:
         with GenerationLease(
             state_path.parent,
             queue_sha256,
             process_checker=process_is_alive,
         ) as lease:
-            if _file_sha256(queue_path) != queue_sha256:
-                raise BulkGenerationSourceChangedError(
-                    "Generation queue changed before missing-voice fallback commit"
-                )
-            if _file_sha256(state_path) != state_sha256:
-                raise BulkGenerationSourceChangedError(
-                    "Generation state changed before missing-voice fallback commit"
-                )
-            for path, digest in authority["snapshots"]:
+            # A recording can change without altering the database while the
+            # review bundle is being checked. Audit the proposed state under lease.
+            validate_generation_state_snapshot(
+                state, state_path.parent, queue, queue_sha256
+            )
+            for path, digest in authority["files"].items():
                 if not path.is_file() or _file_sha256(path) != digest:
                     raise BulkGenerationSourceChangedError(
                         "Missing-voice fallback authority changed before commit"
                     )
-            if _file_sha256(workspace_path) != workspace_sha256:
-                raise BulkGenerationSourceChangedError(
-                    "Workspace changed before missing-voice fallback commit"
-                )
+            snapshot.assert_current(MissingVoiceLiveFallbackError)
             lease.assert_owned()
             write_generation_state(
                 state_path,
@@ -322,7 +396,11 @@ def _load_authority(directory: Path) -> MissingVoiceAuthority:
         )
     decision_path = directory / "decision.json"
     bundle_path = directory / "bundle.json"
-    decision = _read_json(decision_path, "missing-voice decision")
+    decision, decision_sha256, _ = load_json_object_snapshot(
+        decision_path,
+        "missing-voice decision",
+        error_type=MissingVoiceLiveFallbackError,
+    )
     expected_fields = {
         "schema",
         "schema_version",
@@ -356,7 +434,10 @@ def _load_authority(directory: Path) -> MissingVoiceAuthority:
         .expanduser()
         .resolve()
     )
-    if not plan_path.is_file() or _file_sha256(plan_path) != _text_field(
+    plan_document, plan_sha256, _ = load_json_object_snapshot(
+        plan_path, "missing-voice reuse plan", error_type=MissingVoiceLiveFallbackError
+    )
+    if plan_sha256 != _text_field(
         decision, "plan_sha256", "Missing-voice fallback plan checksum"
     ):
         raise MissingVoiceLiveFallbackError(
@@ -371,35 +452,21 @@ def _load_authority(directory: Path) -> MissingVoiceAuthority:
         raise MissingVoiceLiveFallbackError(
             "Missing-voice fallback review session authority changed"
         )
-    plan = _validate_plan(load_missing_voice_reuse_plan(plan_path))
     try:
-        _validate_binding_bundle(directory, plan, binding)
-    except MissingVoiceReuseBindingError as error:
+        plan = _validate_plan(plan_document)
+        checked = _validate_binding_bundle(
+            directory, plan, binding, decision_snapshot=(decision, decision_sha256)
+        )
+    except (MissingVoiceReuseError, MissingVoiceReuseBindingError) as error:
         raise MissingVoiceLiveFallbackError(str(error)) from error
-    bundle = _read_json(bundle_path, "missing-voice binding bundle")
-    snapshots: list[tuple[Path, str]] = []
-    for record in _object_list(
-        bundle.get("inventory"), "Missing-voice binding inventory"
-    ):
-        path = directory / _text_field(
-            record, "path", "Missing-voice binding artifact path"
-        )
-        snapshots.append(
-            (
-                path,
-                _text_field(
-                    record, "sha256", "Missing-voice binding artifact checksum"
-                ),
-            )
-        )
-    snapshots.append((bundle_path, _file_sha256(bundle_path)))
     return {
         "decision": decision,
-        "decision_sha256": _file_sha256(decision_path),
-        "bundle": bundle,
-        "bundle_sha256": _file_sha256(bundle_path),
+        "decision_sha256": decision_sha256,
+        "bundle": checked.document,
+        "bundle_sha256": checked.files[bundle_path],
         "plan": plan,
-        "snapshots": tuple(snapshots),
+        "files": checked.files,
+        "manifest": checked.manifest,
     }
 
 

@@ -452,16 +452,10 @@ class WorkspaceInputAdmissionTest(unittest.TestCase):
                 create_missing_voice_live_fallback_fixture(root)
             )
             output = root / "known-role"
-            gate = {
+            gate: RegularFileGate = {
                 "path": workspace / "generated-audio/generation-state.sqlite3",
-                "armed": False,
+                "armed": True,
             }
-            original = known_role.load_stable_generation_queue
-
-            def arm(*args, **kwargs):
-                result = original(*args, **kwargs)
-                gate["armed"] = True
-                return result
 
             def publish():
                 return known_role.publish_known_role_reuse_binding(
@@ -476,9 +470,6 @@ class WorkspaceInputAdmissionTest(unittest.TestCase):
             before = tree_hashes(root)
             with (
                 swap_at_acquisition(self, gate),
-                patch.object(
-                    known_role, "load_stable_generation_queue", side_effect=arm
-                ),
                 self.assertRaisesRegex(known_role.KnownRoleReuseError, "regular file"),
             ):
                 publish()

@@ -22,17 +22,15 @@ from vntts.authoring.bulk_generation import (
     BulkGenerationError,
     is_spoken_queue_item,
 )
-from vntts.authoring.generation_state import (
-    load_generation_state_object_snapshot,
-    load_stable_generation_queue,
-    validate_generation_state_snapshot,
-)
+from vntts.authoring.generation_manifest import GenerationVoiceManifest
 from vntts.authoring.missing_voice_live_fallback import (
     JsonObject,
     MissingVoiceAuthority,
     MissingVoiceLiveFallbackError,
+    MissingVoiceWorkspace,
     _load_authority,
     _validated_targets,
+    load_missing_voice_workspace,
 )
 from vntts.authoring.publication import publication_errors
 from vntts.authoring.source_reference_bindings import (
@@ -50,16 +48,17 @@ from vntts.authoring.source_reference_bindings import (
 from vntts.authoring.workbench import (
     AuthoringWorkbenchError,
     contained_workspace_path,
-    inspect_workspace,
     safe_workspace_relative_path,
 )
-from vntts.authoring.workspace_config import selected_voice_manifest_path
-from vntts.authoring.workspace_foundation import load_json_object
+from vntts.authoring.workspace_foundation import (
+    load_json_object,
+    load_json_object_snapshot,
+)
 from vntts.directory_publication import rename_directory_no_replace, staged_directory
 from vntts.document_identity import file_sha256
 from vntts.json_types import has_schema_version
 from vntts.path_safety import copy_regular_file, no_replace_destination
-from vntts.voices import load_voice_manifest, synthesis_character_for_line
+from vntts.voices import synthesis_character_for_line, voice_manifest_entries_at_path
 
 KNOWN_ROLE_REUSE_DECISION_SCHEMA = "vntts.authoring-known-role-reuse-decision"
 KNOWN_ROLE_REUSE_DECISION_VERSION = 1
@@ -90,18 +89,6 @@ class RetiredRecord(TypedDict):
 
 
 @dataclass(frozen=True)
-class WorkspaceSnapshot:
-    directory: Path
-    document: JsonObject
-    document_sha256: str
-    queue_items: tuple[VoiceGenerationQueueItem, ...]
-    queue_sha256: str
-    queue_by_id: dict[str, VoiceGenerationQueueItem]
-    state: JsonObject
-    state_sha256: str
-
-
-@dataclass(frozen=True)
 class UnresolvedAuthoritySnapshot:
     directory: Path
     authority: MissingVoiceAuthority
@@ -113,13 +100,11 @@ class UnresolvedAuthoritySnapshot:
 @dataclass(frozen=True)
 class ManifestSelection:
     successor: JsonObject
-    manifest_path: Path
     source_manifest_sha256: str
     authority_document: JsonObject
-    voices: Sequence[VoiceManifestEntry]
     reuse_voice: VoiceManifestEntry
     all_references: list[ReferenceRecord]
-    reuse_references: list[ReferenceRecord]
+    reuse_hashes: list[str]
 
 
 @dataclass(frozen=True)
@@ -180,7 +165,9 @@ def publish_known_role_reuse_binding(
             output_directory,
         )
     )
-    snapshot = _load_workspace_snapshot(workspace)
+    snapshot = load_missing_voice_workspace(
+        workspace, "Known-role reuse", KnownRoleReuseError
+    )
     unresolved = _load_unresolved_authority(
         unresolved_directory, source_character, snapshot.queue_by_id
     )
@@ -212,13 +199,27 @@ def publish_known_role_reuse_binding(
         False,
     )
     if not accept_known_role_reuse:
+        snapshot.assert_current(KnownRoleReuseError)
         return result
+    expected_files = {
+        record["relative"]: record["sha256"] for record in selection.all_references
+    }
+    expected_files.update(
+        {
+            Path("authority/unresolved")
+            / path.relative_to(unresolved_directory): digest
+            for path, digest in unresolved.authority["files"].items()
+        }
+    )
     if output.exists():
         _validate_bundle(
-            output, identity.binding, identity.decision_body, snapshot.queue_by_id
+            output, identity, selection, snapshot.queue_by_id, expected_files
         )
+        snapshot.assert_current(KnownRoleReuseError)
         return result
-    _publish_bundle(output, unresolved_directory, snapshot, selection, identity)
+    _publish_bundle(
+        output, unresolved_directory, snapshot, selection, identity, expected_files
+    )
     return KnownRoleReuseResult(**{**asdict(result), "created": True})
 
 
@@ -241,32 +242,6 @@ def _publish_inputs(
     return workspace_path, unresolved_path, output_path, source, reuse
 
 
-def _load_workspace_snapshot(workspace: Path) -> WorkspaceSnapshot:
-    inspect_workspace(workspace)
-    workspace_path = workspace / "workspace.json"
-    document = _read_json(workspace_path, "workspace")
-    document_sha256 = file_sha256(workspace_path, error_type=OSError)
-    queue, queue_sha256 = load_stable_generation_queue(workspace / "queue.jsonl")
-    queue_by_id = {item.queue_id: item for item in queue.items}
-    state_path = workspace / "generated-audio/generation-state.sqlite3"
-    state, state_sha256, _ = load_generation_state_object_snapshot(
-        state_path, "generation state", error_type=KnownRoleReuseError
-    )
-    validate_generation_state_snapshot(state, state_path.parent, queue, queue_sha256)
-    if state.get("active") is not None or any(state_path.parent.rglob("*.partial.wav")):
-        raise KnownRoleReuseError("Known-role reuse requires an inactive workspace")
-    return WorkspaceSnapshot(
-        workspace,
-        document,
-        document_sha256,
-        tuple(queue.items),
-        queue_sha256,
-        queue_by_id,
-        state,
-        state_sha256,
-    )
-
-
 def _load_unresolved_authority(
     directory: Path,
     source_character: str,
@@ -287,15 +262,19 @@ def _load_unresolved_authority(
 
 
 def _validate_unresolved_workspace(
-    snapshot: WorkspaceSnapshot, unresolved: UnresolvedAuthoritySnapshot
+    snapshot: MissingVoiceWorkspace, unresolved: UnresolvedAuthoritySnapshot
 ) -> None:
     plan = unresolved.authority["plan"]
     plan_source = _object_field(plan, "source", "Known-role unresolved plan source")
     source_workspace = Path(
         _text_field(plan_source, "workspace", "Known-role unresolved source workspace")
     ).resolve()
-    source_document = _read_json(
-        source_workspace / "workspace.json", "unresolved source workspace"
+    source_document = (
+        snapshot.document
+        if source_workspace == snapshot.directory
+        else _read_json(
+            source_workspace / "workspace.json", "unresolved source workspace"
+        )
     )
     if (
         snapshot.document.get("source") != source_document.get("source")
@@ -312,83 +291,55 @@ def _validate_unresolved_workspace(
 
 
 def _select_manifest(
-    snapshot: WorkspaceSnapshot,
+    snapshot: MissingVoiceWorkspace,
     unresolved: UnresolvedAuthoritySnapshot,
     reuse_character: str,
 ) -> ManifestSelection:
-    selected_path = selected_voice_manifest_path(
-        snapshot.directory, snapshot.document, error_type=AuthoringWorkbenchError
-    )
-    if selected_path is None:
+    if snapshot.routing is None:
         raise KnownRoleReuseError("Known-role selected voice manifest is unavailable")
-    selected_sha256 = file_sha256(selected_path, error_type=OSError)
-    workspace_manifest = _object_field(
-        snapshot.document, "voice_manifest", "Known-role workspace voice manifest"
-    )
-    if selected_sha256 != _text_field(
-        workspace_manifest, "sha256", "Known-role workspace voice manifest"
-    ):
-        raise KnownRoleReuseError("Known-role source voice manifest changed")
-    authority_path = unresolved.directory / "manifest.json"
+    selected = snapshot.routing.manifest
+    authority = unresolved.authority["manifest"]
     try:
-        selected_document = _read_json(selected_path, "selected voice manifest")
-        _metadata, selected_voices = load_voice_manifest(
-            selected_path, allow_legacy=False
-        )
-        authority_document = _read_json(authority_path, "authority voice manifest")
-        _metadata, authority_voices = load_voice_manifest(
-            authority_path, allow_legacy=False
-        )
-        queue_voice_overrides_from_manifest(
-            selected_document,
-            queue_ids=snapshot.queue_by_id,
-            voices=selected_voices,
-        )
-        queue_voice_overrides_from_manifest(
-            authority_document,
-            queue_ids=snapshot.queue_by_id,
-            voices=authority_voices,
-        )
-    except (VoiceManifestError, SourceReferenceBindingError) as error:
+        for catalog in (selected, authority):
+            queue_voice_overrides_from_manifest(
+                catalog.document, queue_ids=snapshot.queue_by_id, voices=catalog.entries
+            )
+    except SourceReferenceBindingError as error:
         raise KnownRoleReuseError(str(error)) from error
-    successor, manifest_path, voices = _manifest_successor(
-        selected_document,
-        authority_document,
-        selected_path,
-        authority_path,
-        selected_voices,
-        authority_voices,
-        unresolved.binding,
-        selected_sha256,
+    source = _manifest_successor(selected, authority, unresolved.binding)
+    reuse_voice = _resolve_exact_voice(source.entries, reuse_character)
+    digests = (
+        snapshot.routing.references
+        if source is selected
+        else unresolved.authority["files"]
     )
-    if authority_document.get(MISSING_VOICE_REUSE_BINDING_FIELD) != unresolved.binding:
-        raise KnownRoleReuseError(
-            "Source manifest does not contain the exact unresolved authority"
-        )
-    reuse_voice = _resolve_exact_voice(voices, reuse_character)
-    references = tuple(reference for voice in voices for reference in voice.references)
+    records = _reference_records(
+        source.path.parent,
+        tuple(ref for voice in source.entries for ref in voice.references),
+        digests,
+    )
+    reused = set(reuse_voice.references)
     return ManifestSelection(
-        successor,
-        manifest_path,
-        selected_sha256,
-        authority_document,
-        voices,
+        copy.deepcopy(source.document),
+        selected.sha256,
+        authority.document,
         reuse_voice,
-        _reference_records(manifest_path.parent, references),
-        _reference_records(manifest_path.parent, reuse_voice.references),
+        records,
+        sorted(
+            record["sha256"]
+            for record in records
+            if record["relative"].as_posix() in reused
+        ),
     )
 
 
 def _manifest_successor(
-    selected_document: JsonObject,
-    authority_document: JsonObject,
-    selected_path: Path,
-    authority_path: Path,
-    selected_voices: Sequence[VoiceManifestEntry],
-    authority_voices: Sequence[VoiceManifestEntry],
+    selected: GenerationVoiceManifest,
+    authority: GenerationVoiceManifest,
     binding: JsonObject,
-    selected_sha256: str,
-) -> tuple[JsonObject, Path, Sequence[VoiceManifestEntry]]:
+) -> GenerationVoiceManifest:
+    selected_document = selected.document
+    authority_document = authority.document
     if KNOWN_ROLE_REUSE_BINDING_FIELD in selected_document or (
         KNOWN_ROLE_REUSE_BINDING_FIELD in authority_document
     ):
@@ -411,11 +362,11 @@ def _manifest_successor(
             "Unresolved authority belongs to different selected voice controls"
         )
     if selected_reuse is None:
-        if binding.get("source_voice_manifest_sha256") != selected_sha256:
+        if binding.get("source_voice_manifest_sha256") != selected.sha256:
             raise KnownRoleReuseError(
                 "Unresolved authority belongs to different selected voice controls"
             )
-        return copy.deepcopy(authority_document), authority_path, authority_voices
+        return authority
     if not isinstance(selected_reuse, dict) or (
         selected_reuse.get("schema_version")
         != MISSING_VOICE_REUSE_APPROVED_BINDING_VERSION
@@ -426,11 +377,11 @@ def _manifest_successor(
         raise KnownRoleReuseError(
             "Selected voice controls are not an additive reviewed reuse overlay"
         )
-    return copy.deepcopy(selected_document), selected_path, selected_voices
+    return selected
 
 
 def _select_targets(
-    snapshot: WorkspaceSnapshot,
+    snapshot: MissingVoiceWorkspace,
     unresolved: UnresolvedAuthoritySnapshot,
     authority_document: JsonObject,
     source_character: str,
@@ -438,7 +389,7 @@ def _select_targets(
     unresolved_ids = unresolved.target_ids
     role_items = [
         item
-        for item in snapshot.queue_items
+        for item in snapshot.queue.items
         if is_spoken_queue_item(item)
         and normalize_character_name(
             synthesis_character_for_line(item.speaker, item.voice_character)
@@ -541,7 +492,7 @@ def _retired_records(
 
 
 def _publication_identity(
-    snapshot: WorkspaceSnapshot,
+    snapshot: MissingVoiceWorkspace,
     unresolved: UnresolvedAuthoritySnapshot,
     selection: ManifestSelection,
     targets: TargetSelection,
@@ -573,9 +524,7 @@ def _publication_identity(
         "queue_sha256": snapshot.queue_sha256,
         "source_character": source_character,
         "reuse_voice_character": selection.reuse_voice.character,
-        "reuse_reference_sha256s": sorted(
-            record["sha256"] for record in selection.reuse_references
-        ),
+        "reuse_reference_sha256s": selection.reuse_hashes,
         "unresolved_authority": {
             "bundle_id": _text_field(
                 unresolved.authority["bundle"],
@@ -612,9 +561,10 @@ def _publication_identity(
 def _publish_bundle(
     output: Path,
     unresolved_directory: Path,
-    snapshot: WorkspaceSnapshot,
+    snapshot: MissingVoiceWorkspace,
     selection: ManifestSelection,
     identity: PublicationIdentity,
+    expected_files: Mapping[Path, str],
 ) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -622,21 +572,17 @@ def _publish_bundle(
             _copy_references(staging, selection.all_references)
             manifest_path = staging / "manifest.json"
             write_voice_manifest(manifest_path, selection.successor)
-            queue_voice_overrides_from_manifest(
-                selection.successor,
-                queue_ids=snapshot.queue_by_id,
-                voices=load_voice_manifest(manifest_path, allow_legacy=False)[1],
-            )
             atomic_write_json(
                 staging / "decision.json",
                 {**identity.decision_body, "decision_id": identity.decision_id},
                 sort_keys=True,
             )
             _copy_tree(unresolved_directory, staging / "authority" / "unresolved")
-            _write_bundle(staging, identity.decision_id)
+            _write_bundle(staging, identity.decision_id, expected_files)
             _validate_bundle(
-                staging, identity.binding, identity.decision_body, snapshot.queue_by_id
+                staging, identity, selection, snapshot.queue_by_id, expected_files
             )
+            snapshot.assert_current(KnownRoleReuseError)
             rename_directory_no_replace(staging, output)
     except (
         AuthoringWorkbenchError,
@@ -652,18 +598,18 @@ def _copy_references(staging: Path, references: list[ReferenceRecord]) -> None:
         target = staging / reference["relative"]
         target.parent.mkdir(parents=True, exist_ok=True)
         copy_regular_file(reference["source"], target)
-        if file_sha256(target, error_type=OSError) != reference["sha256"]:
-            raise KnownRoleReuseError("Known-role voice reference changed while copied")
 
 
-def _write_bundle(staging: Path, decision_id: str) -> None:
+def _write_bundle(
+    staging: Path, decision_id: str, expected_files: Mapping[Path, str]
+) -> None:
+    # Copied artifacts must match the admitted sources. Hash the staged files
+    # independently in _validate_bundle, just as on a repeat publication.
+    files = dict(expected_files)
+    for name in ("decision.json", "manifest.json"):
+        files[Path(name)] = file_sha256(staging / name, error_type=OSError)
     inventory = [
-        {
-            "path": path.relative_to(staging).as_posix(),
-            "sha256": file_sha256(path, error_type=OSError),
-        }
-        for path in sorted(staging.rglob("*"))
-        if path.is_file()
+        {"path": path.as_posix(), "sha256": files[path]} for path in sorted(files)
     ]
     body = {
         "schema": KNOWN_ROLE_REUSE_BUNDLE_SCHEMA,
@@ -679,17 +625,45 @@ def _write_bundle(staging: Path, decision_id: str) -> None:
 
 
 def _validate_bundle(
-    directory: str | Path,
-    expected_binding: dict[str, object],
-    decision_body: dict[str, object],
+    directory: Path,
+    identity: PublicationIdentity,
+    selection: ManifestSelection,
     queue_by_id: dict[str, VoiceGenerationQueueItem],
+    expected_files: Mapping[Path, str],
 ) -> None:
-    directory = Path(directory).resolve()
     bundle = _read_json(directory / "bundle.json", "known-role bundle")
-    inventory = _validated_bundle_inventory(bundle, decision_body)
-    _validate_inventory_files(directory, inventory)
-    _validate_bundle_decision(directory, expected_binding, decision_body)
-    _validate_bundle_manifest(directory, expected_binding, queue_by_id)
+    inventory = _validated_bundle_inventory(bundle, identity.decision_body)
+    documents = _validate_inventory_files(directory, inventory, expected_files)
+    decision, decision_sha256, _ = load_json_object_snapshot(
+        directory / "decision.json",
+        "known-role decision",
+        error_type=KnownRoleReuseError,
+    )
+    manifest_path = directory / "manifest.json"
+    manifest, manifest_sha256, _ = load_json_object_snapshot(
+        manifest_path, "known-role manifest", error_type=KnownRoleReuseError
+    )
+    if documents != {
+        Path("manifest.json"): manifest_sha256,
+        Path("decision.json"): decision_sha256,
+    }:
+        raise KnownRoleReuseError("Known-role bundle artifact changed")
+    if decision != {**identity.decision_body, "decision_id": identity.decision_id}:
+        raise KnownRoleReuseError("Known-role decision changed")
+    if manifest != selection.successor:
+        raise KnownRoleReuseError("Known-role manifest changed")
+    try:
+        voices = voice_manifest_entries_at_path(
+            manifest, manifest_path, allow_legacy=False
+        )
+        queue_voice_overrides_from_manifest(
+            manifest, queue_ids=queue_by_id, voices=voices
+        )
+    except (VoiceManifestError, SourceReferenceBindingError) as error:
+        raise KnownRoleReuseError(str(error)) from error
+    for reference in selection.all_references:
+        if not (directory / reference["relative"]).is_file():
+            raise KnownRoleReuseError("Known-role manifest reference is missing")
 
 
 def _validated_bundle_inventory(
@@ -709,7 +683,12 @@ def _validated_bundle_inventory(
     return inventory
 
 
-def _validate_inventory_files(directory: Path, inventory: list[object]) -> None:
+def _validate_inventory_files(
+    directory: Path,
+    inventory: list[object],
+    expected_files: Mapping[Path, str],
+) -> dict[Path, str]:
+    documents: dict[Path, str] = {}
     declared = set()
     for record in inventory:
         if not isinstance(record, dict) or set(record) != {"path", "sha256"}:
@@ -721,63 +700,27 @@ def _validate_inventory_files(directory: Path, inventory: list[object]) -> None:
             directory, relative, "Known-role bundle artifact"
         )
         if (
-            artifact.is_symlink()
+            artifact != directory / relative
             or not artifact.is_file()
+            or relative in declared
+        ):
+            raise KnownRoleReuseError("Known-role bundle artifact changed")
+        if relative in (Path("manifest.json"), Path("decision.json")):
+            documents[relative] = record["sha256"]
+        elif (
+            record["sha256"] != expected_files.get(relative)
             or file_sha256(artifact, error_type=OSError) != record["sha256"]
         ):
             raise KnownRoleReuseError("Known-role bundle artifact changed")
-        declared.add(relative.as_posix())
+        declared.add(relative)
     actual = {
-        path.relative_to(directory).as_posix()
+        path.relative_to(directory)
         for path in directory.rglob("*")
         if path.is_file() and path != directory / "bundle.json"
     }
-    if declared != actual:
+    if declared != actual or declared != expected_files.keys() | documents.keys():
         raise KnownRoleReuseError("Known-role bundle inventory is incomplete")
-
-
-def _validate_bundle_decision(
-    directory: Path, expected_binding: JsonObject, decision_body: JsonObject
-) -> None:
-    decision = _read_json(directory / "decision.json", "known-role decision")
-    if (
-        decision
-        != {**decision_body, "decision_id": canonical_document_sha256(decision_body)}
-        or decision.get("binding") != expected_binding
-    ):
-        raise KnownRoleReuseError("Known-role decision changed")
-
-
-def _validate_bundle_manifest(
-    directory: Path,
-    expected_binding: JsonObject,
-    queue_by_id: dict[str, VoiceGenerationQueueItem],
-) -> None:
-    manifest_path = directory / "manifest.json"
-    manifest = _read_json(manifest_path, "known-role manifest")
-    try:
-        _metadata, voices = load_voice_manifest(manifest_path, allow_legacy=False)
-        queue_voice_overrides_from_manifest(
-            manifest,
-            queue_ids=queue_by_id,
-            voices=voices,
-        )
-    except (VoiceManifestError, SourceReferenceBindingError) as error:
-        raise KnownRoleReuseError(str(error)) from error
-    for voice in voices:
-        for value in voice.references:
-            relative = safe_workspace_relative_path(
-                value, "Known-role manifest reference"
-            )
-            reference = contained_workspace_path(
-                directory, relative, "Known-role manifest reference"
-            )
-            if reference.is_symlink() or not reference.is_file():
-                raise KnownRoleReuseError(
-                    f"Known-role manifest reference is missing: {value!r}"
-                )
-    if manifest.get(KNOWN_ROLE_REUSE_BINDING_FIELD) != expected_binding:
-        raise KnownRoleReuseError("Known-role manifest binding changed")
+    return documents
 
 
 def _resolve_exact_voice(
@@ -797,7 +740,7 @@ def _resolve_exact_voice(
 
 
 def _reference_records(
-    root: Path, references: tuple[str, ...]
+    root: Path, references: tuple[str, ...], digests: Mapping[Path, str]
 ) -> list[ReferenceRecord]:
     records: list[ReferenceRecord] = []
     seen: set[str] = set()
@@ -807,7 +750,7 @@ def _reference_records(
             continue
         seen.add(relative.as_posix())
         source = contained_workspace_path(root, relative, "Known-role voice reference")
-        if source.is_symlink() or not source.is_file():
+        if source not in digests or source.is_symlink() or not source.is_file():
             raise KnownRoleReuseError(
                 f"Known-role voice reference is unsafe: {value!r}"
             )
@@ -815,7 +758,7 @@ def _reference_records(
             {
                 "relative": relative,
                 "source": source,
-                "sha256": file_sha256(source, error_type=OSError),
+                "sha256": digests[source],
             }
         )
     if not records:
@@ -835,10 +778,6 @@ def _copy_tree(source: Path, destination: Path) -> None:
         target = destination / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         copy_regular_file(path, target)
-        if file_sha256(target, error_type=OSError) != file_sha256(
-            path, error_type=OSError
-        ):
-            raise KnownRoleReuseError("Known-role authority changed while copied")
 
 
 def _read_json(path: str | Path, label: str) -> dict[str, object]:

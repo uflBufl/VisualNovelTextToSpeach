@@ -23,6 +23,7 @@ from vntts.authoring.authority import (
     canonical_document_sha256,
     capture_authority_file,
 )
+from vntts.authoring.generation_manifest import GenerationVoiceManifest
 from vntts.authoring.missing_voice_reuse import (
     MissingVoiceReuseError,
     _require_fresh_plan,
@@ -49,14 +50,13 @@ from vntts.authoring.workbench import (
     contained_workspace_path,
     safe_workspace_relative_path,
 )
-from vntts.authoring.workspace_foundation import load_json_object
+from vntts.authoring.workspace_foundation import load_json_object_snapshot
 from vntts.directory_publication import rename_directory_no_replace, staged_directory
 from vntts.document_identity import file_sha256
-from vntts.json_types import decode_json, has_schema_version
+from vntts.json_types import has_schema_version
 from vntts.path_safety import (
     copy_regular_file,
     no_replace_destination,
-    read_regular_text,
 )
 from vntts.voices import voice_manifest_entries_at_path
 
@@ -435,17 +435,26 @@ def _capture_binding_source_manifest(
     return source_snapshot, source_document, source_voices
 
 
+@dataclass(frozen=True)
+class CheckedBindingBundle:
+    document: JsonObject
+    manifest: GenerationVoiceManifest
+    files: dict[Path, str]
+
+
 def _validate_binding_bundle(
     directory: str | Path,
     plan: Mapping[str, object],
     expected_binding: JsonObject,
-) -> None:
+    *,
+    decision_snapshot: tuple[JsonObject, str] | None = None,
+) -> CheckedBindingBundle:
     directory = Path(directory).resolve()
-    bundle = load_json_object(
-        directory / "bundle.json",
+    bundle_path = directory / "bundle.json"
+    bundle, bundle_sha256, _ = load_json_object_snapshot(
+        bundle_path,
         "Missing-voice binding bundle",
         error_type=MissingVoiceReuseBindingError,
-        object_label="Missing-voice binding bundle",
     )
     if (
         bundle.get("schema") != MISSING_VOICE_REUSE_BINDING_BUNDLE_SCHEMA
@@ -462,7 +471,10 @@ def _validate_binding_bundle(
     inventory = bundle.get("inventory")
     if not isinstance(inventory, list) or not inventory:
         raise MissingVoiceReuseBindingError("Missing-voice binding inventory is empty")
-    declared = set()
+    decision_path = directory / "decision.json"
+    manifest_path = directory / "manifest.json"
+    documents = {decision_path, manifest_path}
+    files: dict[Path, str] = {}
     for item in inventory:
         if not isinstance(item, dict) or set(item) != {"path", "sha256"}:
             raise MissingVoiceReuseBindingError(
@@ -474,35 +486,44 @@ def _validate_binding_bundle(
         artifact = contained_workspace_path(
             directory, relative, "Missing-voice binding artifact"
         )
-        if (
-            artifact.is_symlink()
-            or not artifact.is_file()
-            or _file_sha256(artifact) != item["sha256"]
-        ):
+        if artifact != directory / relative or not artifact.is_file():
             raise MissingVoiceReuseBindingError(
                 "Missing-voice binding artifact changed"
             )
-        key = relative.as_posix()
-        if key in declared:
+        if artifact in files:
             raise MissingVoiceReuseBindingError(
                 "Missing-voice binding inventory contains duplicate paths"
             )
-        declared.add(key)
+        if artifact not in documents and _file_sha256(artifact) != item["sha256"]:
+            raise MissingVoiceReuseBindingError(
+                "Missing-voice binding artifact changed"
+            )
+        files[artifact] = item["sha256"]
     actual = {
-        path.relative_to(directory).as_posix()
-        for path in directory.rglob("*")
-        if path.is_file() and path != directory / "bundle.json"
+        path for path in directory.rglob("*") if path.is_file() and path != bundle_path
     }
-    if declared != actual:
+    if files.keys() != actual or not documents <= files.keys():
         raise MissingVoiceReuseBindingError(
             "Missing-voice binding inventory is incomplete"
         )
-    decision = load_json_object(
-        directory / "decision.json",
-        "Missing-voice binding decision",
+    if decision_snapshot is None:
+        decision, decision_sha256, _ = load_json_object_snapshot(
+            decision_path,
+            "Missing-voice binding decision",
+            error_type=MissingVoiceReuseBindingError,
+        )
+    else:
+        decision, decision_sha256 = decision_snapshot
+    manifest, manifest_sha256, _ = load_json_object_snapshot(
+        manifest_path,
+        "Missing-voice binding manifest",
         error_type=MissingVoiceReuseBindingError,
-        object_label="Missing-voice binding decision",
     )
+    if (
+        files[decision_path] != decision_sha256
+        or files[manifest_path] != manifest_sha256
+    ):
+        raise MissingVoiceReuseBindingError("Missing-voice binding artifact changed")
     if (
         decision.get("schema") != MISSING_VOICE_REUSE_DECISION_SCHEMA
         or not has_schema_version(decision, MISSING_VOICE_REUSE_DECISION_VERSION)
@@ -515,24 +536,15 @@ def _validate_binding_bundle(
         raise MissingVoiceReuseBindingError(
             "Missing-voice binding decision identity changed"
         )
-    manifest_path = directory / "manifest.json"
     try:
-        manifest = decode_json(read_regular_text(manifest_path, encoding="utf-8"))
         voices = voice_manifest_entries_at_path(
             manifest, manifest_path, allow_legacy=False
         )
-        assert isinstance(manifest, dict)
         combined_overrides = queue_voice_overrides_from_manifest(
             manifest,
             voices=voices,
         )
-    except (
-        OSError,
-        UnicodeDecodeError,
-        json.JSONDecodeError,
-        VoiceManifestError,
-        SourceReferenceBindingError,
-    ) as error:
+    except (OSError, VoiceManifestError, SourceReferenceBindingError) as error:
         raise MissingVoiceReuseBindingError(str(error)) from error
     if manifest.get(MISSING_VOICE_REUSE_BINDING_FIELD) != expected_binding:
         raise MissingVoiceReuseBindingError("Missing-voice binding manifest changed")
@@ -545,6 +557,12 @@ def _validate_binding_bundle(
         queue_id: combined_overrides.get(queue_id) for queue_id in expected_overrides
     } != expected_overrides:
         raise MissingVoiceReuseBindingError("Missing-voice binding overrides changed")
+    files[bundle_path] = bundle_sha256
+    return CheckedBindingBundle(
+        bundle,
+        GenerationVoiceManifest(manifest_path, manifest_sha256, manifest, voices),
+        files,
+    )
 
 
 def _result(

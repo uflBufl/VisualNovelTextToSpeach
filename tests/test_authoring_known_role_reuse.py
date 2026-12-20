@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import unittest
+from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -14,6 +15,7 @@ from tests.missing_voice_reuse_fixtures import (
 )
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
 from tests.symlink_support import symlink_or_skip
+from vntts import path_safety
 from vntts.authoring import known_role_reuse as known_role_module
 from vntts.authoring.known_role_reuse import (
     KnownRoleReuseError,
@@ -185,6 +187,173 @@ class AuthoringKnownRoleReuseTest(unittest.TestCase):
             manifest[KNOWN_ROLE_REUSE_BINDING_FIELD]["source_character"], "Aderyn"
         )
 
+    def test_one_authority_read_per_input_and_independent_output_checks(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            workspace, unresolved, _queue_id = self.fixture(root)
+            output = root / "known-role"
+            native = path_safety.open_regular_candidate
+            reads = Counter()
+
+            def track(path, flags):
+                candidate = Path(path)
+                if candidate.is_relative_to(root):
+                    relative = candidate.relative_to(root)
+                    if relative.parts[0].startswith(".known-role-reuse-"):
+                        candidate = output.joinpath(*relative.parts[1:])
+                reads[candidate] += 1
+                return native(path, flags)
+
+            decision_ids = set()
+            for accept, created in ((False, False), (True, True), (True, False)):
+                reads.clear()
+                with patch.object(path_safety, "open_regular_candidate", track):
+                    result = publish_known_role_reuse_binding(
+                        workspace,
+                        unresolved,
+                        "Aderyn",
+                        "Rhiannon",
+                        output,
+                        accept_known_role_reuse=accept,
+                    )
+                self.assertEqual(result.created, created)
+                decision_ids.add(result.decision_id)
+                for name in ("manifest.json", "rhiannon.wav", "adult.wav"):
+                    # Workspace admission and final freshness are independent.
+                    self.assertEqual(reads[workspace / "inputs/voice" / name], 2)
+                    # Publishing copies the source into the embedded authority,
+                    # and the WAVs also become references in the new catalog.
+                    copies = (1 if name == "manifest.json" else 2) if created else 0
+                    self.assertEqual(reads[unresolved / name], 1 + copies)
+                self.assertEqual(reads[workspace / "workspace.json"], 2)
+                self.assertEqual(reads[workspace / "queue.jsonl"], 2)
+                if accept:
+                    for name in ("rhiannon.wav", "authority/unresolved/rhiannon.wav"):
+                        self.assertEqual(reads[output / name], 1)
+            self.assertEqual(len(decision_ids), 1)
+
+    def test_staged_copy_and_resealed_output_must_match_the_admitted_authority(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            workspace, unresolved, _queue_id = self.fixture(root)
+            output = root / "known-role"
+
+            def publish():
+                return publish_known_role_reuse_binding(
+                    workspace,
+                    unresolved,
+                    "Aderyn",
+                    "Rhiannon",
+                    output,
+                    accept_known_role_reuse=True,
+                )
+
+            copy = known_role_module.copy_regular_file
+
+            def change_copy(source, target):
+                copy(source, target)
+                if target.name == "rhiannon.wav":
+                    target.write_bytes(b"changed")
+
+            with (
+                patch.object(known_role_module, "copy_regular_file", change_copy),
+                self.assertRaisesRegex(KnownRoleReuseError, "artifact changed"),
+            ):
+                publish()
+            self.assertFalse(output.exists())
+            self.assertEqual(list(root.glob(".known-role-reuse-*")), [])
+            publish()
+            bundle_path = output / "bundle.json"
+            original = bundle_path.read_bytes()
+            for name in ("rhiannon.wav", "authority/unresolved/rhiannon.wav"):
+                path = output / name
+                payload = path.read_bytes()
+                path.write_bytes(b"changed")
+                bundle = json.loads(original)
+                del bundle["bundle_id"]
+                for record in bundle["inventory"]:
+                    if record["path"] == name:
+                        record["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+                bundle["bundle_id"] = known_role_module.canonical_document_sha256(
+                    bundle
+                )
+                bundle_path.write_text(json.dumps(bundle), encoding="utf-8")
+                with (
+                    self.subTest(path=name),
+                    self.assertRaisesRegex(KnownRoleReuseError, "artifact changed"),
+                ):
+                    publish()
+                path.write_bytes(payload)
+                bundle_path.write_bytes(original)
+            self.assertFalse(publish().created)
+
+    def test_workspace_change_during_selection_prevents_publication(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            workspace, unresolved, _queue_id = self.fixture(root)
+            output = root / "known-role"
+            select = known_role_module._select_manifest
+            for name in ("inputs/voice/rhiannon.wav", "workspace.json", "queue.jsonl"):
+                source = workspace / name
+                original = source.read_bytes()
+
+                def change_input(*args):
+                    selection = select(*args)
+                    source.write_bytes(b"x" * len(original))
+                    return selection
+
+                for accept in (False, True):
+                    with (
+                        self.subTest(name=name, accept=accept),
+                        patch.object(
+                            known_role_module, "_select_manifest", change_input
+                        ),
+                        self.assertRaisesRegex(
+                            (AuthoringWorkbenchError, KnownRoleReuseError), "modified"
+                        ),
+                    ):
+                        publish_known_role_reuse_binding(
+                            workspace,
+                            unresolved,
+                            "Aderyn",
+                            "Rhiannon",
+                            output,
+                            accept_known_role_reuse=accept,
+                        )
+                    source.write_bytes(original)
+                    self.assertFalse(output.exists())
+                    self.assertEqual(list(root.glob(".known-role-reuse-*")), [])
+
+    def test_output_manifest_is_read_after_references(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            workspace, unresolved, _queue_id = self.fixture(root)
+            output = root / "known-role"
+            validate = known_role_module._validate_inventory_files
+
+            def change_after_inventory(directory, *args):
+                documents = validate(directory, *args)
+                (directory / "manifest.json").write_text("{}", encoding="utf-8")
+                return documents
+
+            with (
+                patch.object(
+                    known_role_module,
+                    "_validate_inventory_files",
+                    change_after_inventory,
+                ),
+                self.assertRaisesRegex(KnownRoleReuseError, "artifact changed"),
+            ):
+                publish_known_role_reuse_binding(
+                    workspace,
+                    unresolved,
+                    "Aderyn",
+                    "Rhiannon",
+                    output,
+                    accept_known_role_reuse=True,
+                )
+            self.assertFalse(output.exists())
+
     def test_missing_voice_and_tampered_output_fail_closed(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -288,12 +457,6 @@ class AuthoringKnownRoleReuseTest(unittest.TestCase):
     )
     def test_file_phases_refuse_swapped_acquisition_clean_up_and_recover(self):
         phases = (
-            ("_load_workspace_snapshot", False, False, "file_sha256"),
-            ("_select_manifest", False, False, "file_sha256"),
-            ("_reference_records", False, False, "file_sha256"),
-            ("_copy_references", False, False, "file_sha256"),
-            ("_copy_tree", False, False, "file_sha256"),
-            ("_copy_tree", True, False, "file_sha256"),
             ("_write_bundle", False, False, "file_sha256"),
             ("_validate_inventory_files", False, False, "file_sha256"),
             ("_validate_inventory_files", False, True, "file_sha256"),
@@ -404,22 +567,43 @@ class AuthoringKnownRoleReuseTest(unittest.TestCase):
     @unittest.skipUnless(
         hasattr(os, "mkfifo") and hasattr(os, "O_NONBLOCK"), "POSIX FIFO"
     )
-    def test_reference_checksum_retains_raw_oserror(self):
+    def test_workspace_and_authority_acquisitions_refuse_swapped_files(self):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
-            source = root / "reference.wav"
-            payload = b"exact-reference"
-            source.write_bytes(payload)
-            gate: RegularFileGate = {"path": source, "armed": True}
-            with (
-                swap_at_acquisition(self, gate),
-                self.assertRaisesRegex(OSError, "regular file"),
+            workspace, unresolved, _queue_id = self.fixture(root)
+            output = root / "known-role"
+            before = tree_hashes(root)
+            for path, error in (
+                (workspace / "workspace.json", AuthoringWorkbenchError),
+                (workspace / "inputs/voice/manifest.json", AuthoringWorkbenchError),
+                (workspace / "inputs/voice/rhiannon.wav", AuthoringWorkbenchError),
+                (unresolved / "manifest.json", KnownRoleReuseError),
+                (unresolved / "rhiannon.wav", KnownRoleReuseError),
             ):
-                known_role_module._reference_records(root, (source.name,))
-            self.assertEqual(source.read_bytes(), payload)
-            self.assertEqual(
-                known_role_module._reference_records(root, (source.name,))[0]["sha256"],
-                hashlib.sha256(payload).hexdigest(),
+                gate: RegularFileGate = {"path": path, "armed": True}
+                with (
+                    self.subTest(path=path),
+                    swap_at_acquisition(self, gate),
+                    self.assertRaisesRegex(error, "regular file"),
+                ):
+                    publish_known_role_reuse_binding(
+                        workspace,
+                        unresolved,
+                        "Aderyn",
+                        "Rhiannon",
+                        output,
+                        accept_known_role_reuse=True,
+                    )
+                self.assertEqual(tree_hashes(root), before)
+            self.assertTrue(
+                publish_known_role_reuse_binding(
+                    workspace,
+                    unresolved,
+                    "Aderyn",
+                    "Rhiannon",
+                    output,
+                    accept_known_role_reuse=True,
+                ).created
             )
 
     @unittest.skipUnless(
@@ -456,7 +640,9 @@ class AuthoringKnownRoleReuseTest(unittest.TestCase):
             alias = references / "alias.wav"
             symlink_or_skip(alias, source)
             records = known_role_module._reference_records(
-                references, (source.name, alias.name, source.name)
+                references,
+                (source.name, alias.name, source.name),
+                {source: hashlib.sha256(payload).hexdigest()},
             )
             self.assertEqual(
                 records,
@@ -474,7 +660,7 @@ class AuthoringKnownRoleReuseTest(unittest.TestCase):
             escape = references / "escape.wav"
             symlink_or_skip(escape, outside)
             with self.assertRaisesRegex(AuthoringWorkbenchError, "owning directory"):
-                known_role_module._reference_records(references, (escape.name,))
+                known_role_module._reference_records(references, (escape.name,), {})
             with self.assertRaisesRegex(KnownRoleReuseError, "contains a symlink"):
                 known_role_module._copy_tree(references, root / "copied")
 
