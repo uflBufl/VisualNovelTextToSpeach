@@ -13,6 +13,11 @@ from typing import Any
 from durable_file import atomic_output_path
 from vntts_artifacts.hashing import text_sha256
 
+from vntts.games.reverse1999.map_chapters import (
+    DIALOGUE_PREFIX,
+    NOTE_PREFIX,
+    PANEL_LABELS,
+)
 from vntts.path_safety import open_regular_binary
 
 MAP_CONTENT_VERSION = 2
@@ -195,7 +200,7 @@ class _Object:
     ) -> Iterator[Row]:
         from r1999extractor.story_index import classify_speakable_english
 
-        chapter = f"map:note:{source}:{key}"
+        chapter = f"{NOTE_PREFIX}{source}:{key}"
         parts = [
             text
             for text in _paragraphs(body)
@@ -389,7 +394,7 @@ def _content(
             continue
         speaker = _clean(language.get(turn[4], "")) or "Narrator"
         text = _clean(language.get(turn[5], ""))
-        chapter_id = f"map:dialogue:{_COLLEGE}:{turn[0]}"
+        chapter_id = f"{DIALOGUE_PREFIX}{_COLLEGE}:{turn[0]}"
         if text and classify_speakable_english(text, chapter_id)[0]:
             additions.append(
                 owner.line(chapter_id, _COLLEGE, turn[1], speaker, text, "dialogue")
@@ -490,7 +495,7 @@ def include_map_content(index: Path, configs: Path) -> bool:
                 map_content_kind="dialogue",
                 story_title=item.title,
                 episode_title=item.title,
-                chapter=f"map:dialogue:{source}:{group}",
+                chapter=f"{DIALOGUE_PREFIX}{source}:{group}",
             )
             replacements[line["line_id"]] = _encode(line)
     for row in additions:
@@ -504,7 +509,7 @@ def include_map_content(index: Path, configs: Path) -> bool:
             ),
         )
     metadata["map_content_version"] = MAP_CONTENT_VERSION
-    metadata["map_panel_labels"] = controls
+    metadata[PANEL_LABELS] = controls
     if parents:
         # A flat catalog uses chapters for ordinary rows. Adding the first
         # map collection must not remove those chapters from Stories.

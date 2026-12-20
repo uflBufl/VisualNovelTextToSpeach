@@ -16,6 +16,7 @@ from vntts.dialog_capture import (
     recognize_live_frame,
 )
 from vntts.games.reverse1999.anecdote_caption import requires_script
+from vntts.games.reverse1999.map_chapters import is_map_chapter
 from vntts.ocr.result import OCRResult
 from vntts.ocr.screen_text import ScreenTextDetection
 from vntts.ocr.timeout import CancellationSignal, OCRPreviewCancelled
@@ -616,13 +617,20 @@ class StoryRecognition:
                 recover_crop_noise=True,
                 fully_observed_line_id=fully_observed_line_id,
             )
-            if matched.line is not None and matched.line.chapter.startswith("map:"):
+            if matched.line is not None and is_map_chapter(matched.line.chapter):
                 # A fragment must pass the map matcher, including when the
                 # setting is disabled or the game is still typing a reply.
                 return StoryObservationMatch(None, "expected-no-match")
-            if not matched.complete and matcher.equivalent_speech_candidates(
+            if matched.complete:
+                return matched
+            equivalents = matcher.equivalent_speech_candidates(
                 speaker or "Narrator", corrected
-            ):
+            )
+            if equivalents:
+                # Ambiguous duplicates have no matched.line. Only an ordinary
+                # story occurrence can authorize the caption in that case.
+                if all(is_map_chapter(row.chapter) for row in equivalents):
+                    return StoryObservationMatch(None, "expected-no-match")
                 return StoryObservationMatch(
                     None, "expected-equivalent-speech", complete=True
                 )

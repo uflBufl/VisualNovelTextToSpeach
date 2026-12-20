@@ -43,7 +43,7 @@ from vntts.story_text_matching import (
 )
 
 if TYPE_CHECKING:
-    from vntts.reading.map_text import MapTextIndex
+    from vntts.reading.map_text import MapReader
 
 
 class DialogueMatcher:
@@ -76,10 +76,10 @@ class DialogueMatcher:
         self._matching_cancelled: Callable[[], bool] | None = None
 
     @cached_property
-    def map_text(self) -> "MapTextIndex":
-        from vntts.reading.map_text import MapTextIndex
+    def map_reader(self) -> "MapReader | None":
+        from vntts.reading.map_text import MapReader
 
-        return MapTextIndex.from_store(self.store)
+        return MapReader.from_store(self.store)
 
     @property
     def has_dialogue(self) -> bool:

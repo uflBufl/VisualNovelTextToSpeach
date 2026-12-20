@@ -157,7 +157,7 @@ class ReadingScene:
         matcher = app.dialogue_matcher
         sources = SceneDocuments(
             documents,
-            matcher.map_text
+            matcher.map_reader
             if read_map_content and not app.navigation.audio_active()
             else None,
         )

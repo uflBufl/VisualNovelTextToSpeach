@@ -39,6 +39,7 @@ def check_reading(root):
         inspect_story_index,
         open_reading_catalog,
     )
+    from vntts.reading.matching.matcher import DialogueMatcher
     from vntts.settings import AppSettings
 
     path = root / "story-index.jsonl"
@@ -66,6 +67,8 @@ def check_reading(root):
     )
     catalog = open_reading_catalog(path)
     assert isinstance(catalog.store, MemoryDialogueStore)
+    assert DialogueMatcher(catalog.store).map_reader is None
+    assert "vntts.games.reverse1999.map_text" not in sys.modules
     assert catalog.live_voice_references is None
     line = catalog.store.line_for_id("available")
     check_generic_audio(catalog.store)

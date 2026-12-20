@@ -42,8 +42,12 @@ def projection_may_match(
 class DialogueStore:
     """One immutable dialogue source, with bounded hydration and candidate queries."""
 
-    def map_panel_labels(self) -> Iterable[tuple[str, str]]:
-        return ()
+    _metadata: Mapping[str, object] | None = None
+
+    def metadata_values(self, key: str) -> Iterator[object]:
+        """Return the requested metadata field from each contributing catalog."""
+        if self._metadata is not None and key in self._metadata:
+            yield self._metadata[key]
 
     def ensure_open(self) -> None:
         """Check the lifetime of a backing resource before returning cached rows."""
@@ -146,8 +150,10 @@ class MemoryDialogueStore(DialogueStore):
         rows: Iterable[ChapterDialogue] = (),
         *,
         voice_roles: Mapping[str, str] | None = None,
+        metadata: Mapping[str, object] | None = None,
     ) -> None:
         self.rows = tuple(rows)
+        self._metadata = metadata
         self._voice_roles = voice_roles or {}
         self.by_id = {row.line_id: row for row in self.rows if row.line_id}
         self._chapters: dict[str, tuple[ChapterDialogue, ...]] = {}
@@ -260,22 +266,11 @@ class MemoryDialogueStore(DialogueStore):
 class IndexedDialogueStore(DialogueStore):
     def __init__(self, catalog: DialogueCatalog) -> None:
         self.catalog = catalog
+        self._metadata = catalog.metadata
         self._rows: BoundedCache[str, ChapterDialogue] = BoundedCache(512)
         self._chapters: BoundedCache[str, tuple[ChapterDialogue, ...]] = BoundedCache(2)
         self._chapter_ids = catalog.chapter_ids()
         self._speakers = catalog.speakers()
-
-    def map_panel_labels(self) -> Iterable[tuple[str, str]]:
-        labels = self.catalog.metadata.get("map_panel_labels")
-        if isinstance(labels, list):
-            for pair in labels:
-                if (
-                    isinstance(pair, list)
-                    and len(pair) == 2
-                    and isinstance(pair[0], str)
-                    and isinstance(pair[1], str)
-                ):
-                    yield pair[0], pair[1]
 
     def __len__(self) -> int:
         return self.catalog.count

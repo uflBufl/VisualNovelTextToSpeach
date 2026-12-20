@@ -8,9 +8,11 @@ from unittest.mock import patch
 from vntts_artifacts import write_story_index_document
 
 from vntts.games.reverse1999 import catalog as reverse_catalog
+from vntts.games.reverse1999.map_chapters import panel_labels
 from vntts.games.reverse1999.map_content import include_map_content
 from vntts.pregeneration.jobs.setup import PregenerationJobStore
-from vntts.reading.content.story_index import inspect_story_index
+from vntts.reading.content import story_cache
+from vntts.reading.content.story_index import inspect_story_index, open_reading_catalog
 
 MAP_DIALOGUE = "json_chapter_map_element_dialog"
 DIALOGUE_STEP = "json_dialog_step"
@@ -98,6 +100,33 @@ class MapContentImportTest(unittest.TestCase):
             include_map_content(self.index, self.configs)
         metadata, *lines = map(json.loads, self.index.read_bytes().splitlines())
         return metadata, lines
+
+    def test_map_panel_labels_survive_both_reading_catalog_paths(self):
+        labels = [["Morning news", "Read the newspaper"]]
+        write_story_index_document(
+            self.index,
+            {"game": "Reverse: 1999", "language": "en", "map_panel_labels": labels},
+            [
+                dict(
+                    _line(MAP_DIALOGUE, 41, 1, "The gate is still open."),
+                    chapter="map:dialogue:harbor",
+                    kind="dialogue",
+                )
+            ],
+        )
+        expected = [("Morning news", "Read the newspaper")]
+        self.assertEqual(
+            list(panel_labels(open_reading_catalog(self.index).store)), expected
+        )
+        with (
+            patch.object(story_cache, "story_catalog_minimum_bytes", 0),
+            patch.object(
+                story_cache, "get_local_data_directory", return_value=self.index.parent
+            ),
+        ):
+            store = open_reading_catalog(self.index).store
+            with store.catalog:
+                self.assertEqual(list(panel_labels(store)), expected)
 
     def test_flat_catalog_keeps_selectable_chapters_with_or_without_notes(self):
         language = {"area": "The Pier", "text": "The gate is still open."}

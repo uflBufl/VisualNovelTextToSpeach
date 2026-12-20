@@ -183,6 +183,7 @@ def open_reading_catalog(
     assert document is not None
     store = MemoryDialogueStore(
         dialogue_from_story_index(path, document, game_id=content.game_id),
+        metadata=document.metadata,
         voice_roles={
             record.line_id: record.voice_character for record in document.records
         },

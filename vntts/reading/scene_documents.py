@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING
 
-from vntts.ocr.result import OCRResult
 from vntts.reading.anecdote_documents import visible_document
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.documents import ReadingDocument
@@ -19,7 +18,7 @@ if TYPE_CHECKING:
     from vntts.controller import AppController
     from vntts.dialog_capture import CapturedDialogFrame
     from vntts.ocr.screen_text import ScreenTextDetection
-    from vntts.reading.map_text import MapTextIndex
+    from vntts.reading.map_text import MapReader
 
 
 @dataclass(frozen=True)
@@ -27,12 +26,12 @@ class SceneDocuments:
     """Use the same document candidates for the OCR area and the resulting lines."""
 
     letters: tuple[ReadingDocument, ...]
-    map_index: MapTextIndex | None
+    map_reader: MapReader | None
 
     @property
     def covers_dialogue(self) -> bool:
         # The bottom of an opened sheet can overlap the ordinary dialogue strip.
-        return bool(self.letters or self.map_index)
+        return bool(self.letters) or self.map_reader is not None
 
     def select(
         self,
@@ -49,50 +48,9 @@ class SceneDocuments:
             )
             if document is not None:
                 return frame.as_pending("anecdote", document=document)
-        return self._map_frame(frame, detection, minimum, current)
-
-    def _map_frame(
-        self,
-        frame: CapturedDialogFrame,
-        detection: ScreenTextDetection,
-        minimum: float,
-        current: ReadingDocument | None,
-    ) -> CapturedDialogFrame | None:
-        index = self.map_index
-        if not index or detection.dialogue_text_present:
+        if self.map_reader is None:
             return None
-        pending = frame.as_pending("map")
-        match = index.match(
-            detection.lines, minimum, current_id=current.id if current else None
-        )
-        if index.controls_visible(detection.lines, minimum, match):
-            return pending
-        if match is None:
-            return pending if index.dialogue_pending(detection.lines, minimum) else None
-        first = match.rows[0]
-        if match.kind == "note":
-            title = first.text if first.sequence == 0 else "Map note"
-        else:
-            title = first.speaker
-        document = ReadingDocument(
-            match.id,
-            title,
-            "\n".join(row.text for row in match.rows),
-            match.kind,
-            match.rows,
-        )
-        return replace(
-            pending,
-            document=document,
-            recognized_result=OCRResult(
-                first.speaker,
-                document.text,
-                min(line.confidence for line in match.lines),
-                f"map-{match.kind}",
-                1,
-                source_text_confirmed=True,
-            ),
-        )
+        return self.map_reader.select(frame, detection, minimum, current)
 
 
 def _read_document(

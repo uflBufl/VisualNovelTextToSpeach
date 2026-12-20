@@ -10,6 +10,7 @@ from tests.reading.test_map_text import line, row
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus
 from vntts.controller import AppController, create_dialog_read_scheduler
 from vntts.dialog_capture import CapturedDialogFrame
+from vntts.dialogue_search import MemoryDialogueStore
 from vntts.games.reverse1999.anecdote_actions import AnecdoteScript
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.screen_text import ScreenTextDetection
@@ -65,18 +66,16 @@ class MapPlaybackTest(unittest.TestCase):
             speaker="Ada",
         )
         self.controller.dialogue_matcher = DialogueMatcher(
-            (*self.note, self.pilot, self.next)
-        )
-        self.enterContext(
-            patch.object(
-                self.controller.dialogue_matcher.store,
-                "map_panel_labels",
-                return_value=(
-                    ("On the pier", "Read the log"),
-                    ("Letter from home", ""),
-                    ("Handbook of Harbor Signals II", ""),
-                    ("Ada", ""),
-                ),
+            MemoryDialogueStore(
+                (*self.note, self.pilot, self.next),
+                metadata={
+                    "map_panel_labels": [
+                        ["On the pier", "Read the log"],
+                        ["Letter from home", ""],
+                        ["Handbook of Harbor Signals II", ""],
+                        ["Ada", ""],
+                    ]
+                },
             )
         )
         screen = Image.new("RGB", (800, 480))
@@ -332,6 +331,59 @@ class MapPlaybackTest(unittest.TestCase):
             self.detector.detect.call_args.kwargs["covered_region"],
             self.frame.capture_region,
         )
+        self.assertFalse(self.playback.jobs)
+
+    def test_active_audio_sequence_keeps_map_text_out_of_scene_reading(self):
+        with patch.object(
+            self.controller.navigation, "audio_active", return_value=True
+        ):
+            frame = self.capture(line(self.note[1].text))
+            self.assertNotEqual(frame.layout_id, "map")
+            self.assertIsNone(frame.document)
+            self.assertIsNone(frame.recognized_result)
+            self.assertEqual(
+                self.detector.detect.call_args.kwargs["covered_region"],
+                self.frame.capture_region,
+            )
+            self.assertEqual(
+                self.detector.detect.call_args.kwargs["dialogue_region"],
+                self.frame.dialogue_text_region,
+            )
+
+            ordinary = self.capture(line("Our train leaves in an hour.", y=0.85))
+            self.assertEqual(ordinary.layout_kind, "dialogue")
+            self.assertIs(ordinary.image, self.frame.image)
+        self.assertIsNone(self.reader.open_document)
+        self.assertFalse(self.playback.jobs)
+
+    def test_disabled_map_requires_story_evidence_for_repeated_caption_text(self):
+        self.controller.settings = self.controller.settings.updated(
+            read_map_content=False
+        )
+        text = self.note[1].text
+        map_rows = (*self.note, row("map:note:duplicate", 1, text))
+        self.controller.dialogue_matcher = DialogueMatcher(map_rows)
+
+        frame = self.capture(line(text))
+        self.assertNotEqual(frame.layout_id, "map")
+        self.assertIsNone(frame.document)
+        self.assertIsNone(frame.recognized_result)
+        self.assertEqual(
+            self.detector.detect.call_args.kwargs["covered_region"],
+            self.frame.capture_region,
+        )
+
+        story = row("story", 1, text)
+        for story_rows in ((story,), (story, row("other-story", 1, text))):
+            with self.subTest(story_rows=story_rows):
+                self.controller.dialogue_matcher = DialogueMatcher(
+                    (*map_rows, *story_rows)
+                )
+                frame = self.capture(line(text))
+                self.assertEqual(frame.layout_kind, "caption")
+                self.assertEqual(frame.recognized_result.text, text)
+                self.assertIsNone(frame.document)
+        self.assertIsNone(self.reader.open_document)
         self.assertFalse(self.playback.jobs)
 
     def read_once(self, *lines):
