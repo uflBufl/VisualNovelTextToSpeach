@@ -577,13 +577,7 @@ class ReadingAudioRouting:
         if audio is None or isinstance(prepared.payload, SilentPlayback):
             return route
         if isinstance(route, (LiveFallbackRoute, LiveTTSRoute)):
-            return replace(
-                route,
-                prepared=audio,
-                synthesis_ms=audio.synthesis_ms,
-                first_audio_ms=audio.first_audio_ms,
-                cache_source=audio.cache_source,
-            )
+            return replace(route, prepared=audio)
         return audio
 
     def needs_live_voice(self, character: str, text: str) -> bool:

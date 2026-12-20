@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypeAlias, TypedDict
 
 if TYPE_CHECKING:
@@ -112,26 +112,35 @@ class PendingGeneratedAudioRoute:
 
 
 @dataclass(frozen=True)
-class LiveFallbackRoute:
+class _LiveRoute:
+    """Preparation metrics follow the current audio, even after materialization."""
+
     prepared: PreparedPlayback
-    decision: LiveFallbackDecision
-    trace: AudioRouteTrace
-    synthesis_ms: float | None
-    first_audio_ms: float | None
-    cache_source: str | None = None
-    source_audio_lead_seconds: float = 0.0
-    source_audio_lead_deadline: float | None = None
+    source_audio_lead_seconds: float = field(default=0.0, kw_only=True)
+    source_audio_lead_deadline: float | None = field(default=None, kw_only=True)
+
+    @property
+    def synthesis_ms(self) -> float | None:
+        return self.prepared.synthesis_ms
+
+    @property
+    def first_audio_ms(self) -> float | None:
+        return self.prepared.first_audio_ms
+
+    @property
+    def cache_source(self) -> str | None:
+        return self.prepared.cache_source
 
 
 @dataclass(frozen=True)
-class LiveTTSRoute:
-    prepared: PreparedPlayback
+class LiveFallbackRoute(_LiveRoute):
+    decision: LiveFallbackDecision
     trace: AudioRouteTrace
-    synthesis_ms: float | None
-    first_audio_ms: float | None
-    cache_source: str | None = None
-    source_audio_lead_seconds: float = 0.0
-    source_audio_lead_deadline: float | None = None
+
+
+@dataclass(frozen=True)
+class LiveTTSRoute(_LiveRoute):
+    trace: AudioRouteTrace
 
 
 @dataclass(frozen=True)

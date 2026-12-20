@@ -84,7 +84,7 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
                 controller.route_trace_handler = Mock()
                 controller.last_audio_source_description = "Current source"
                 current = controller.last_audio_route_trace = trace("exact", "new")
-                route = LiveTTSRoute(prepared(), trace(), None, None)
+                route = LiveTTSRoute(prepared(), trace())
 
                 def prepare(*_args):
                     if reason == "replaced":
@@ -112,9 +112,7 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
                 controller = self.controller()
                 backend = Mock(spec=GeneratedAudioFallbackBackend)
                 backend.live_backend = SimpleNamespace(name="test")
-                backend.prepare_route.return_value = LiveTTSRoute(
-                    prepared(), trace(), None, None
-                )
+                backend.prepare_route.return_value = LiveTTSRoute(prepared(), trace())
                 controller.speech_backend = backend
                 controller.audio_routing.materialize_route = lambda route, _cancelled: (
                     route
@@ -205,25 +203,25 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
     def test_only_unindexed_no_match_live_route_allows_replacement(self):
         chunk = SpeechChunk(1, "Narrator", "Current words.")
         for route, active_chunk, eligible in (
-            (LiveTTSRoute(prepared(), trace(), None, None), chunk, True),
+            (LiveTTSRoute(prepared(), trace()), chunk, True),
             (
-                LiveTTSRoute(prepared(), trace("exact", "line"), None, None),
+                LiveTTSRoute(prepared(), trace("exact", "line")),
                 chunk,
                 False,
             ),
-            (LiveTTSRoute(prepared(), trace("skipped"), None, None), chunk, False),
+            (LiveTTSRoute(prepared(), trace("skipped")), chunk, False),
             (
-                LiveTTSRoute(prepared(), trace("no-match", "line"), None, None),
+                LiveTTSRoute(prepared(), trace("no-match", "line")),
                 chunk,
                 False,
             ),
             (
-                LiveTTSRoute(prepared(), trace(), None, None),
+                LiveTTSRoute(prepared(), trace()),
                 SpeechChunk(1, "Narrator", "Current words.", line_id="line"),
                 False,
             ),
             (
-                LiveTTSRoute(prepared(), trace(), None, None),
+                LiveTTSRoute(prepared(), trace()),
                 SpeechChunk(1, "Narrator", "Current words.", explicit_replay=True),
                 False,
             ),
@@ -290,7 +288,7 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
     def test_output_change_during_announcement_pauses_before_dialogue(self):
         controller = self.controller()
         chunk = SpeechChunk(1, "Ada", "Current words.")
-        announcement = LiveTTSRoute(prepared(), trace(), None, None)
+        announcement = LiveTTSRoute(prepared(), trace())
         audio = PreparedLiveChunkRoutes(
             prepared(), speaker_announcement=announcement, announced_speaker="Ada"
         )
@@ -333,7 +331,7 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
                         )
                     controller.speech_backend = SimpleNamespace(play_route=play)
                     chunk = SpeechChunk(1, "Ada", "Current words.")
-                    route = LiveTTSRoute(prepared(), trace(), None, None)
+                    route = LiveTTSRoute(prepared(), trace())
                     if announcement:
                         outcome = controller._play_speaker_announcement(
                             chunk, route, "Ada"

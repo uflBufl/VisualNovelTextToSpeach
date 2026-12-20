@@ -4021,15 +4021,11 @@ class LiveDialogReaderTest(unittest.TestCase):
                             PreparedPlayback("fallback", None, None, None, "live"),
                             Mock(),
                             replace(trace, effective_source="live-fallback"),
-                            None,
-                            None,
                         )
                     )
                 announcement = LiveTTSRoute(
                     PreparedPlayback(object(), None, None, None, "live"),
                     replace(trace, effective_source="live-accessibility-announcement"),
-                    None,
-                    None,
                 )
 
                 def advance_at(phase):

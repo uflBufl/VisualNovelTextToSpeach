@@ -573,14 +573,12 @@ class GeneratedAudioFallbackBackend:
         source_audio_lead_deadline: float | None,
     ) -> LiveTTSRoute | LiveFallbackRoute:
         prepared = self._prepare_live_speech(character, text, trace, fallback)
-        metrics = prepared.synthesis_ms, prepared.first_audio_ms, prepared.cache_source
         if fallback is None:
             return LiveTTSRoute(
                 prepared,
                 replace(trace, effective_source=prepared.audio_source),
-                *metrics,
-                source_audio_lead_seconds,
-                source_audio_lead_deadline,
+                source_audio_lead_seconds=source_audio_lead_seconds,
+                source_audio_lead_deadline=source_audio_lead_deadline,
             )
         return LiveFallbackRoute(
             prepared,
@@ -599,9 +597,8 @@ class GeneratedAudioFallbackBackend:
                 ),
                 artifact_preflight_state="live-fallback-authorized",
             ),
-            *metrics,
-            source_audio_lead_seconds,
-            source_audio_lead_deadline,
+            source_audio_lead_seconds=source_audio_lead_seconds,
+            source_audio_lead_deadline=source_audio_lead_deadline,
         )
 
     def _resolve_route_line(

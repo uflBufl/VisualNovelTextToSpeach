@@ -3117,16 +3117,7 @@ class AppController:
             self.error_handler(error)
         if recording is not None:
             return GeneratedAudioRoute(recording, trace), announcement_speaker
-        return (
-            LiveTTSRoute(
-                prepared,
-                trace,
-                prepared.synthesis_ms,
-                prepared.first_audio_ms,
-                prepared.cache_source,
-            ),
-            announcement_speaker,
-        )
+        return LiveTTSRoute(prepared, trace), announcement_speaker
 
     def _prepare_live_speaker_announcement(self, label: str) -> PreparedPlayback:
         backend = getattr(self.speech_backend, "live_backend", self.speech_backend)

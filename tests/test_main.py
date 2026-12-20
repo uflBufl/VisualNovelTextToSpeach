@@ -4444,8 +4444,6 @@ class MainTest(unittest.TestCase):
         announcement = LiveTTSRoute(
             PreparedPlayback("announcement", None, None, None, "live:test"),
             stub_route_trace("live-accessibility-announcement"),
-            None,
-            None,
         )
         dialogue = PreparedPlayback("dialogue", None, None, None, "live:test")
         played = []
@@ -5533,8 +5531,6 @@ class MainTest(unittest.TestCase):
                     "reverse1999:1:2",
                     "not-applicable",
                 ),
-                None,
-                None,
             )
         )
         live_backend.materialize_prepared = Mock(return_value=materialized)
@@ -7654,8 +7650,6 @@ class MainTest(unittest.TestCase):
         route = LiveTTSRoute(
             PreparedPlayback("live", 10.0, 5.0, None, "live:pocket-tts"),
             stub_route_trace("live:pocket-tts", "reverse1999:1:2"),
-            10.0,
-            5.0,
             source_audio_lead_seconds=1.6,
         )
 
@@ -7679,8 +7673,6 @@ class MainTest(unittest.TestCase):
         route = LiveTTSRoute(
             PreparedPlayback("live", 10.0, 5.0, None, "live:pocket-tts"),
             stub_route_trace("live:pocket-tts", "reverse1999:1:2"),
-            10.0,
-            5.0,
             source_audio_lead_seconds=1.6,
         )
 
@@ -9121,8 +9113,6 @@ class MainTest(unittest.TestCase):
                     "b" * 64,
                 ),
                 stub_route_trace("live-fallback", queue_id),
-                None,
-                None,
             )
 
         aderyn_fallback, aderyn_label = controller._prepare_speaker_announcement(
@@ -9222,7 +9212,7 @@ class MainTest(unittest.TestCase):
                     controller.last_visible_speaker_key = None
                     prepared = backend.prepare_playback(role, "Line.")
                     route = (
-                        LiveTTSRoute(prepared, stub_route_trace("live-tts"), None, None)
+                        LiveTTSRoute(prepared, stub_route_trace("live-tts"))
                         if typed
                         else prepared
                     )

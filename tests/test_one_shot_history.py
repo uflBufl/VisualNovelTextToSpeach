@@ -349,8 +349,6 @@ class OneShotHistoryTests(unittest.TestCase):
                 None,
                 "not-applicable",
             ),
-            None,
-            None,
         )
         reader.prepare_chunk = lambda _chunk: PreparedLiveChunkRoutes(
             backend.prepare_playback("Marcus", text), announcement, "Marcus"

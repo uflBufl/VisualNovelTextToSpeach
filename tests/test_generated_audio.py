@@ -53,6 +53,7 @@ from vntts.generated_audio import (
 )
 from vntts.ocr.result import OCRResult
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
+from vntts.reading.audio_diagnostics import diagnostic_route_metrics
 from vntts.reading.audio_routes import (
     AudioEventOmissionRoute,
     GeneratedAudioRoute,
@@ -4041,6 +4042,49 @@ for module in sys.modules:
             [outcome.status for outcome in outcomes],
             [PlaybackStatus.COMPLETED, PlaybackStatus.COMPLETED],
         )
+
+    def test_replaced_live_audio_supplies_diagnostics_and_playback_failure_metrics(
+        self,
+    ):
+        with TemporaryDirectory() as directory:
+            fallback = self.create_live_fallback_library(
+                Path(directory), spoken_text="Hello."
+            )
+            for library, expected in (
+                (None, LiveTTSRoute),
+                (fallback, LiveFallbackRoute),
+            ):
+                with self.subTest(route=expected.__name__):
+                    live = self.create_live_backend()
+                    live.play_prepared.side_effect = RuntimeError("Output failed")
+                    backend = GeneratedAudioFallbackBackend(
+                        live,
+                        library,
+                        self.create_resolver(),
+                        audio_output=FakeAudioOutput(),
+                    )
+                    route = backend.prepare_route("Ada", "Hello.", line_id="game:1")
+                    self.assertIsInstance(route, expected)
+                    audio = replace(
+                        route.prepared,
+                        payload="ready",
+                        synthesis_ms=12.0,
+                        first_audio_ms=3.0,
+                        cache_source="memory-cache",
+                    )
+
+                    ready = replace(route, prepared=audio)
+                    diagnostic = diagnostic_route_metrics(ready)
+                    outcome = backend.play_route(ready)
+
+                    self.assertEqual(outcome.status, PlaybackStatus.FAILED)
+                    self.assertEqual(outcome.audio_source, route.trace.effective_source)
+                    for metrics in (ready, diagnostic, outcome):
+                        self.assertEqual(metrics.synthesis_ms, audio.synthesis_ms)
+                        self.assertEqual(metrics.first_audio_ms, audio.first_audio_ms)
+                        self.assertEqual(metrics.cache_source, audio.cache_source)
+                    self.assertIsNone(route.first_audio_ms)
+                    self.assertEqual(route.cache_source, "fresh-generation")
 
     def test_live_route_keeps_prepare_metrics_and_propagates_limited_result(self):
         live = self.create_live_backend()
