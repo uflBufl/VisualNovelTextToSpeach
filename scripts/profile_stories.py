@@ -1,7 +1,9 @@
 """Measure selected Stories generation on this computer.
 
-Run from the checkout with 'uv run --no-project python -m scripts.profile_stories
---overlap --send'. Omit --overlap for the sequential Windows baseline.
+Run 'uv run --no-project python -m scripts.profile_stories --compare --send'
+to compare both modes automatically on a private copy of a saved English Fish
+story. Close VNTTS first. Use --compare --retry to resend the saved comparison.
+For a manual app session omit --compare and optionally add --overlap.
 In Stories, generate audio for unfinished lines, wait for the results
 and quit VNTTS from the tray. The normal generation saves recordings as usual.
 Only aggregate counts and microseconds are exported. Total time includes all
@@ -21,6 +23,7 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from scripts.build import ROOT, build
+from scripts.stories_report import read_comparison
 from vntts.generation_profile import (
     FISH_SCALAR_PREFETCH,
     PROFILE_DIRECTORY,
@@ -106,14 +109,18 @@ def _git(*args: str, payload: bytes = b"") -> str:
     )
 
 
-def publish(report: Path) -> str:
+def publish(report: Path, *, comparison: bool = False) -> str:
     """Create a root commit from canonical numbers only, without using the index."""
-    metrics = read_metrics(report)
-    if not metrics["selected_batches"] or not (
-        metrics["sqlite-open-read_count"] or metrics["sqlite-open-write_count"]
-    ):
-        raise ValueError("Empty Stories report")
-    payload = (json.dumps(metrics, sort_keys=True, indent=2) + "\n").encode("ascii")
+    if comparison:
+        data: object = {"comparison_version": 1, "trials": read_comparison(report)}
+    else:
+        metrics = read_metrics(report)
+        if not metrics["selected_batches"] or not (
+            metrics["sqlite-open-read_count"] or metrics["sqlite-open-write_count"]
+        ):
+            raise ValueError("Empty Stories report")
+        data = metrics
+    payload = (json.dumps(data, sort_keys=True, indent=2) + "\n").encode("ascii")
     blob = _git("hash-object", "-w", "--stdin", payload=payload)
     tree = _git(
         "mktree", payload=f"100644 blob {blob}\tmeasurements.json\n".encode("ascii")
@@ -147,6 +154,39 @@ def publish(report: Path) -> str:
     return branch
 
 
+def _compare(pending: Path, partial: Path) -> None:
+    # Running modules from the checkout avoids compiling the desktop crash
+    # extension. Leave other installed tools and the user's application intact.
+    subprocess.run(
+        ["uv", "sync", "--frozen", "--no-install-project", "--inexact"],
+        cwd=ROOT,
+        check=True,
+    )
+    subprocess.run(
+        [
+            "uv",
+            "run",
+            "--no-sync",
+            "python",
+            "-u",
+            "-m",
+            "scripts.compare_stories",
+            str(pending),
+            str(partial),
+        ],
+        cwd=ROOT,
+        check=True,
+        env={
+            **os.environ,
+            "VNTTS_FISH_GGUF_BATCH_SIZE": "1",
+            "VNTTS_SPEECH_LOCAL_ASSETS_ONLY": "1",
+            "HF_HUB_OFFLINE": "1",
+            "TOKENIZERS_PARALLELISM": "false",
+        },
+    )
+    read_comparison(pending)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
@@ -160,7 +200,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="Send the saved report to origin without running VNTTS again.",
     )
-    parser.add_argument(
+    runs = parser.add_mutually_exclusive_group()
+    runs.add_argument(
+        "--compare",
+        action="store_true",
+        help="Run both Fish modes in isolation on the same saved dialogue without opening VNTTS.",
+    )
+    runs.add_argument(
         "--overlap",
         action="store_true",
         help="Let single-line Fish render the next line during English speech checks.",
@@ -168,17 +214,40 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.retry and args.overlap:
         parser.error("--overlap requires a new run")
-    report = ROOT / "logs" / "stories-measurements.json"
+    name = "stories-comparison.json" if args.compare else "stories-measurements.json"
+    report = ROOT / "logs" / name
     try:
         if not args.retry:
-            metrics = measure(overlap=args.overlap)
             report.parent.mkdir(exist_ok=True)
-            report.write_text(
-                json.dumps(metrics, sort_keys=True, indent=2) + "\n", encoding="ascii"
-            )
-            print("Saved logs/stories-measurements.json")
+            with TemporaryDirectory(dir=report.parent) as scratch:
+                pending = Path(scratch) / name
+                if args.compare:
+                    if args.send:
+                        _git("ls-remote", "--exit-code", "origin", "HEAD")
+                    _compare(pending, report.with_suffix(".partial.json"))
+                else:
+                    metrics = measure(overlap=args.overlap)
+                    pending.write_text(
+                        json.dumps(metrics, sort_keys=True, indent=2) + "\n",
+                        encoding="ascii",
+                    )
+                pending.replace(report)
+            print(f"Saved logs/{name}")
         if args.send or args.retry:
-            print(f"Sent to origin/{publish(report)}")
+            try:
+                branch = (
+                    publish(report, comparison=True)
+                    if args.compare
+                    else publish(report)
+                )
+            except subprocess.CalledProcessError:
+                flags = "--compare --retry" if args.compare else "--retry"
+                print(
+                    f"Retry the saved report with uv run --no-project python -m scripts.profile_stories {flags}",
+                    file=sys.stderr,
+                )
+                raise
+            print(f"Sent to origin/{branch}")
         return 0
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
         print(f"Stories profiling failed: {error}", file=sys.stderr)

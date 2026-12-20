@@ -198,6 +198,9 @@ class _GenerationBackendSession:
         voice_plan: VoicePlan,
         factory: Callable[..., object],
         handoff: FishWorkerHandoff | None = None,
+        *,
+        load_whisper: Callable[[], Callable[[bytes], str]],
+        single_line_fish: bool,
     ) -> None:
         self.generation_input = generation_input
         self.voice_plan = voice_plan
@@ -214,10 +217,11 @@ class _GenerationBackendSession:
             else RetainedVoiceReferences()
         )
         self._transcribe: Callable[[bytes], str] | None = None
+        self._load_whisper = load_whisper
         self._loading_whisper: Future[Callable[[bytes], str]] | None = None
         self._transcription_unavailable = False
         self.batch_size = 1
-        if voice_plan.synthesis_backend == "fish-s2-pro":
+        if voice_plan.synthesis_backend == "fish-s2-pro" and not single_line_fish:
             if fish_gguf_requested(voice_plan.synthesis_model):
                 # A second native lane needs its own CUDA KV cache. Keep this
                 # opt-in until measured alongside a game on smaller GPUs.
@@ -259,7 +263,7 @@ class _GenerationBackendSession:
         if self._transcribe is None and not self._transcription_unavailable:
             try:
                 # The loader owns no session state. Only the owner accepts its result.
-                self._loading_whisper = _whisper_startup.submit(_load_whisper)
+                self._loading_whisper = _whisper_startup.submit(self._load_whisper)
             except RuntimeError as error:
                 logging.getLogger(__name__).info(
                     "Whisper will load on demand: %s", error
@@ -288,7 +292,7 @@ class _GenerationBackendSession:
             if cancel_event is not None and cancel_event.is_set():
                 raise BulkGenerationError("Generation cancelled by user")
             if self._transcribe is None:
-                self._transcribe = _load_whisper()
+                self._transcribe = self._load_whisper()
             return self._transcribe(wav)
         except WhisperDecodeLimit as error:
             # Only this clip failed verification. Keep the model for the next one.
@@ -407,10 +411,14 @@ class OfflineGenerationWorker:
         popen_factory: Callable[..., subprocess.Popen[str]] = subprocess.Popen,
         backend_factory: Callable[..., object] | None = None,
         retain_isolated_backend: bool = False,
+        load_whisper: Callable[[], Callable[[bytes], str]] | None = None,
+        single_line_fish: bool = False,
     ) -> None:
         if not isinstance(retain_isolated_backend, bool):
             raise TypeError("retain_isolated_backend must be boolean")
         self.retain_isolated_backend = retain_isolated_backend
+        self._load_whisper = load_whisper
+        self._single_line_fish = single_line_fish
         self._configured_command = tuple(command) if command else None
         self.popen_factory = popen_factory
         self.backend_factory = (
@@ -523,7 +531,12 @@ class OfflineGenerationWorker:
                 generation_input.queue_sha256,
             )
             session = _GenerationBackendSession(
-                generation_input, voice_plan, self.backend_factory, handoff
+                generation_input,
+                voice_plan,
+                self.backend_factory,
+                handoff,
+                load_whisper=self._load_whisper or _load_whisper,
+                single_line_fish=self._single_line_fish,
             )
             self._backend_session = session
             yield
