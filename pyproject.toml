@@ -90,7 +90,7 @@ cache-keys = [
     { file = "vntts/_windows_crash.c" },
 ]
 # The application owns the artifact release used by its pinned extractor too.
-override-dependencies = ["vntts-artifacts[audio]==0.7.4"]
+override-dependencies = ["vntts-artifacts[audio]==0.7.5"]
 
 [tool.uv.sources]
 torch = [
@@ -105,7 +105,7 @@ torchcodec = [
     { index = "pytorch-cpu", marker = "sys_platform != 'linux' and sys_platform != 'win32'" },
     { index = "pytorch-cu130", marker = "sys_platform == 'linux'" },
 ]
-vntts-artifacts = { git = "https://github.com/AlexRedby/vntts-artifacts.git", rev = "d99f0d2b7353c5a1e3bfc8c6eb3b9bc8e5140890" }
+vntts-artifacts = { git = "https://github.com/AlexRedby/vntts-artifacts.git", rev = "bd9c281e4997024fe1e92b6d4faa0cd0f02199ca" }
 reverse1999-extractor = { git = "https://github.com/AlexRedby/r1999-extractor.git", rev = "e2eb75b1728cd9b3fbed3d7837662d1eab7c5922" }
 
 durable-file = { git = "https://github.com/AlexRedby/vntts-artifacts.git", rev = "0e22c629dde9de070eb7f13c87609e5905277ab9" }

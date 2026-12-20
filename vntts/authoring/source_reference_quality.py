@@ -55,7 +55,6 @@ from vntts.authoring.source_reference_review import (
     _variant_evaluation_queue_ids,
     load_source_reference_plan,
 )
-from vntts.cleanup import temporary_directory
 from vntts.cli import cli_error, cli_success
 from vntts.directory_publication import rename_directory_no_replace, staged_directory
 from vntts.document_identity import file_sha256, sha256_file
@@ -163,8 +162,6 @@ def _load_quality_review_evaluation(
     queue_sha256 = _required_sha256(
         document.get("queue_sha256"), "evaluation queue hash"
     )
-    if _file_sha256(queue_path) != queue_sha256:
-        raise SourceReferenceQualityError("Evaluation queue changed")
     try:
         queue_payload = read_regular_bytes(queue_path)
     except OSError as error:
@@ -172,7 +169,7 @@ def _load_quality_review_evaluation(
             f"Unable to read evaluation queue {queue_path}: {error}"
         ) from error
     if hashlib.sha256(queue_payload).hexdigest() != queue_sha256:
-        raise SourceReferenceQualityError("Evaluation queue changed while loaded")
+        raise SourceReferenceQualityError("Evaluation queue changed")
     return _QualityReviewEvaluation(
         path,
         directory,
@@ -191,10 +188,9 @@ def _load_quality_review_generation(
     state = decode_generation_state_snapshot(state_payload)
     state_sha256 = hashlib.sha256(state_payload).hexdigest()
     try:
-        with temporary_directory(prefix="vntts-quality-queue-") as directory:
-            queue_snapshot = Path(directory) / "queue.jsonl"
-            queue_snapshot.write_bytes(evaluation.queue_payload)
-            queue = VoiceGenerationQueue.load(queue_snapshot)
+        queue = VoiceGenerationQueue.from_bytes(
+            evaluation.queue_path, evaluation.queue_payload
+        )
         validate_generation_state_snapshot(
             state, state_path.parent, queue, evaluation.queue_sha256
         )

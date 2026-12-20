@@ -1275,17 +1275,13 @@ def _load_json_snapshot(path: str | Path, description: str) -> tuple[JsonDocumen
 def _load_queue_snapshot(path: str | Path) -> tuple[VoiceGenerationQueue, str]:
     path = Path(path).expanduser().resolve()
     payload, digest = _read_snapshot(path, "generation queue")
-    with temporary_directory(prefix="vntts-legacy-queue-") as directory:
-        snapshot = Path(directory) / "queue.jsonl"
-        snapshot.write_bytes(payload)
-        try:
-            parsed = VoiceGenerationQueue.load(snapshot)
-        except VoiceGenerationQueueError as error:
-            raise LegacyAuthoringImportError(
-                f"Incompatible generation queue {path}: {error}. "
-                "Re-export it with vntts-artifacts v0.6 before importing."
-            ) from error
-    return VoiceGenerationQueue(path, parsed.metadata, parsed.items), digest
+    try:
+        return VoiceGenerationQueue.from_bytes(path, payload), digest
+    except VoiceGenerationQueueError as error:
+        raise LegacyAuthoringImportError(
+            f"Incompatible generation queue {path}: {error}. "
+            "Re-export it with vntts-artifacts v0.6 before importing."
+        ) from error
 
 
 def _load_generated_index_snapshot(

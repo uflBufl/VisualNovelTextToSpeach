@@ -210,8 +210,8 @@ class ResumeTransferTest(unittest.TestCase):
             patch.object(path_safety, "open_regular_candidate", track),
             patch.object(
                 creation.VoiceGenerationQueue,
-                "load",
-                wraps=creation.VoiceGenerationQueue.load,
+                "from_bytes",
+                wraps=creation.VoiceGenerationQueue.from_bytes,
             ) as parse,
         ):
             output = self.resume()
@@ -504,8 +504,8 @@ class MergedResumeTest(unittest.TestCase):
                 ) as opens,
                 patch.object(
                     creation.VoiceGenerationQueue,
-                    "load",
-                    wraps=creation.VoiceGenerationQueue.load,
+                    "from_bytes",
+                    wraps=creation.VoiceGenerationQueue.from_bytes,
                 ) as parse,
             ):
                 output = self.resume()

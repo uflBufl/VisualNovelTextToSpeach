@@ -205,12 +205,12 @@ class QueueExtensionTest(unittest.TestCase):
                     root / "extension.jsonl", metadata, [item(2)]
                 )
                 source = base if source_index == 1 else extension
-                load = VoiceGenerationQueue.load
+                load = VoiceGenerationQueue.from_bytes
                 loads = 0
 
-                def replace_after_parse(path):
+                def replace_after_parse(path, payload):
                     nonlocal loads
-                    queue = load(path)
+                    queue = load(path, payload)
                     loads += 1
                     if loads == source_index:
                         write_voice_generation_queue(
@@ -223,7 +223,9 @@ class QueueExtensionTest(unittest.TestCase):
                 output = root / "combined.jsonl"
                 with (
                     patch.object(
-                        VoiceGenerationQueue, "load", side_effect=replace_after_parse
+                        VoiceGenerationQueue,
+                        "from_bytes",
+                        side_effect=replace_after_parse,
                     ),
                     self.assertRaisesRegex(QueueExtensionError, f"{label} changed"),
                 ):

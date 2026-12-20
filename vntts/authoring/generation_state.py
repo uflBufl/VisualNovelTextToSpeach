@@ -59,7 +59,6 @@ from vntts.authoring.terminal_conflict_records import (
     TerminalConflictRecordError,
     validate_terminal_conflict_item_provenance,
 )
-from vntts.cleanup import temporary_directory
 from vntts.document_identity import is_lowercase_sha256
 from vntts.generation_database import STATE_SCHEMA, STATE_VERSION
 from vntts.json_types import has_schema_version as _has_exact_schema_version
@@ -198,11 +197,7 @@ def load_generation_queue_snapshot(
 ) -> VoiceGenerationQueue:
     """Parse captured queue bytes and keep the original source path."""
     try:
-        with temporary_directory() as directory:
-            snapshot = Path(directory) / "queue.jsonl"
-            snapshot.write_bytes(payload)
-            queue = VoiceGenerationQueue.load(snapshot)
-        return VoiceGenerationQueue(queue_path.resolve(), queue.metadata, queue.items)
+        return VoiceGenerationQueue.from_bytes(queue_path, payload)
     except (OSError, VoiceGenerationQueueError) as error:
         raise BulkGenerationError(str(error)) from error
 

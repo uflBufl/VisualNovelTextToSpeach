@@ -1846,7 +1846,9 @@ class PregenerationInputStoreTest(unittest.TestCase):
             expected_queue = VoiceGenerationQueue.load(first.queue)
             with (
                 patch.object(
-                    VoiceGenerationQueue, "load", wraps=VoiceGenerationQueue.load
+                    VoiceGenerationQueue,
+                    "from_bytes",
+                    wraps=VoiceGenerationQueue.from_bytes,
                 ) as read,
                 patch.object(
                     queue_module,
@@ -2016,7 +2018,9 @@ class PregenerationInputStoreTest(unittest.TestCase):
                 preview = store.materialize(job, plan, defer_recordings=True)
                 with (
                     patch.object(
-                        VoiceGenerationQueue, "load", wraps=VoiceGenerationQueue.load
+                        VoiceGenerationQueue,
+                        "from_bytes",
+                        wraps=VoiceGenerationQueue.from_bytes,
                     ) as loaded,
                     patch.object(
                         queue_module,
@@ -2029,7 +2033,9 @@ class PregenerationInputStoreTest(unittest.TestCase):
                 fresh = PregenerationInputStore(PregenerationJobStore(jobs.root))
                 cold = fresh.materialize(job, plan, defer_recordings=True)
                 with patch.object(
-                    VoiceGenerationQueue, "load", wraps=VoiceGenerationQueue.load
+                    VoiceGenerationQueue,
+                    "from_bytes",
+                    wraps=VoiceGenerationQueue.from_bytes,
                 ) as cold_reads:
                     self.assertEqual(
                         changes,

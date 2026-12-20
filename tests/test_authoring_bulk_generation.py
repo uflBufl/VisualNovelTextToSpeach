@@ -64,6 +64,7 @@ from vntts.authoring.generation_review import (
 )
 from vntts.authoring.generation_state import (
     control_directory_digest,
+    load_generation_queue_snapshot,
     validate_synthesis_controls,
 )
 from vntts.authoring.missing_voice_policy import NARRATOR_ROLES, MissingVoicePolicy
@@ -270,6 +271,19 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                 self.assertEqual(measure.call_count, 1)
                 self.assertEqual(composition.call_count, 2)
 
+    def test_queue_snapshot_uses_original_path_and_never_stages_or_reopens_data(self):
+        with TemporaryDirectory() as directory:
+            path = write_queue(Path(directory) / "original.jsonl", [queue_item()])
+            expected = bulk_module.VoiceGenerationQueue.load(path)
+            payload = path.read_bytes()
+            path.unlink()
+            with patch.object(Path, "open", side_effect=AssertionError("queue I/O")):
+                self.assertEqual(
+                    load_generation_queue_snapshot(path, payload), expected
+                )
+                with self.assertRaisesRegex(BulkGenerationError, "original.jsonl"):
+                    load_generation_queue_snapshot(path, b"{")
+
     def test_state_loader_uses_queue_bytes_from_one_snapshot(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -278,16 +292,16 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             result = self.run_generation(
                 queue_path, root / "output", SyntheticRenderer()
             )
-            original_load = bulk_module.VoiceGenerationQueue.load
+            original_load = bulk_module.VoiceGenerationQueue.from_bytes
 
-            def replace_queue_after_parse(path):
-                parsed = original_load(path)
+            def replace_queue_after_parse(path, payload):
+                parsed = original_load(path, payload)
                 write_queue(queue_path, [{**item, "speaker": "Other"}])
                 return parsed
 
             with patch.object(
                 bulk_module.VoiceGenerationQueue,
-                "load",
+                "from_bytes",
                 side_effect=replace_queue_after_parse,
             ):
                 state = load_generation_state(result.state, queue_path)
@@ -306,16 +320,16 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                 SyntheticRenderer([SynthesisCompletion.LIMITED]),
                 retries=0,
             )
-            original_load = bulk_module.VoiceGenerationQueue.load
+            original_load = bulk_module.VoiceGenerationQueue.from_bytes
 
-            def replace_queue_after_parse(path):
-                queue = original_load(path)
+            def replace_queue_after_parse(path, payload):
+                queue = original_load(path, payload)
                 write_queue(queue_path, [{**item, "speaker": "Other"}])
                 return queue
 
             with patch.object(
                 bulk_module.VoiceGenerationQueue,
-                "load",
+                "from_bytes",
                 side_effect=replace_queue_after_parse,
             ):
                 report = generation_failure_report(result.state, queue_path)

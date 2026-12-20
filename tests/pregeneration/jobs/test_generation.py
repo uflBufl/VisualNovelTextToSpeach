@@ -424,7 +424,7 @@ class OfflineGenerationSessionTest(unittest.TestCase):
                 with (
                     patch.object(
                         VoiceGenerationQueue,
-                        "load",
+                        "from_bytes",
                         side_effect=AssertionError("reparsed queue"),
                     ),
                     patch(

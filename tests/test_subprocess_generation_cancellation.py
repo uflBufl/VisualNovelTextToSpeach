@@ -182,7 +182,9 @@ class SubprocessGenerationCancellationTest(unittest.TestCase):
                 payload = audio.read_bytes() if audio.exists() else partial.read_bytes()
                 witness = self.witness()
                 with patch.object(
-                    VoiceGenerationQueue, "load", wraps=VoiceGenerationQueue.load
+                    VoiceGenerationQueue,
+                    "from_bytes",
+                    wraps=VoiceGenerationQueue.from_bytes,
                 ) as parse:
                     self.assertTrue(self.finish_cancel(witness))
                     parse.assert_called_once()

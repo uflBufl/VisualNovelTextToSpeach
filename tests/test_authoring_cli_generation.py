@@ -247,7 +247,9 @@ class AuthoringGenerationVoiceInputTest(unittest.TestCase):
 
             check = Mock(side_effect=[item["text"] for item in items])
             with patch.object(
-                VoiceGenerationQueue, "load", wraps=VoiceGenerationQueue.load
+                VoiceGenerationQueue,
+                "from_bytes",
+                wraps=VoiceGenerationQueue.from_bytes,
             ) as parse:
                 for _ in range(2):
                     parse.reset_mock()

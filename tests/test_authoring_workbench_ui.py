@@ -2327,8 +2327,8 @@ class AuthoringWorkbenchUiTest(unittest.TestCase):
                 ) as workspace_load,
                 patch.object(
                     workspace_inspection_module.VoiceGenerationQueue,
-                    "load",
-                    wraps=workspace_inspection_module.VoiceGenerationQueue.load,
+                    "from_bytes",
+                    wraps=workspace_inspection_module.VoiceGenerationQueue.from_bytes,
                 ) as queue_load,
                 patch.object(
                     workspace_inspection_module,

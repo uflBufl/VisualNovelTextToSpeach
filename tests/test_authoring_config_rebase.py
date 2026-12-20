@@ -850,7 +850,9 @@ class AuthoringConfigRebaseTest(unittest.TestCase):
             selection = config_rebase_module._select_rebase_authorities(source, target)
             routes = config_rebase_module._select_rebase_routes(selection, None)
             with patch.object(
-                VoiceGenerationQueue, "load", wraps=VoiceGenerationQueue.load
+                VoiceGenerationQueue,
+                "from_bytes",
+                wraps=VoiceGenerationQueue.from_bytes,
             ) as load:
                 state = config_rebase_module._load_rebase_state(selection)
                 load.assert_called_once()

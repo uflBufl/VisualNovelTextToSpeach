@@ -110,7 +110,7 @@ class WorkspaceQueueReuseTests(unittest.TestCase):
 
                 path.write_bytes(b"changed")
                 with (
-                    patch.object(VoiceGenerationQueue, "load") as parse,
+                    patch.object(VoiceGenerationQueue, "from_bytes") as parse,
                     self.assertRaisesRegex(AuthoringWorkbenchError, "queue"),
                 ):
                     authority.load_workspace_authority(directory)
@@ -173,7 +173,7 @@ class WorkspaceQueueReuseTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             fixture, imported, base = create_carry_source_workspace(root)
-            with patch.object(VoiceGenerationQueue, "load") as parse:
+            with patch.object(VoiceGenerationQueue, "from_bytes") as parse:
                 authority.load_workspace_authority(base.directory)
             parse.assert_not_called()
             addition = write_voice_generation_queue(

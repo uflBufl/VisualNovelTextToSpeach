@@ -2005,7 +2005,9 @@ class OfflinePackPublisherTest(unittest.TestCase):
             job, prepared, result, _items = fixture(Path(directory))
             publisher = OfflinePackPublisher()
             with patch.object(
-                VoiceGenerationQueue, "load", wraps=VoiceGenerationQueue.load
+                VoiceGenerationQueue,
+                "from_bytes",
+                wraps=VoiceGenerationQueue.from_bytes,
             ) as parse:
                 estimate = estimate_generation_resources(prepared)
                 self.assertEqual(
@@ -2017,10 +2019,10 @@ class OfflinePackPublisherTest(unittest.TestCase):
     def test_change_summary_uses_one_queue_snapshot(self):
         with TemporaryDirectory() as directory:
             job, generation_input, _result, items = fixture(Path(directory))
-            original_load = VoiceGenerationQueue.load
+            original_load = VoiceGenerationQueue.from_bytes
 
-            def replace_queue_after_parse(path):
-                queue = original_load(path)
+            def replace_queue_after_parse(path, payload):
+                queue = original_load(path, payload)
                 write_voice_generation_queue(
                     generation_input.queue,
                     {"game": "Synthetic Game", "language": "en"},
@@ -2029,7 +2031,9 @@ class OfflinePackPublisherTest(unittest.TestCase):
                 return queue
 
             with patch.object(
-                VoiceGenerationQueue, "load", side_effect=replace_queue_after_parse
+                VoiceGenerationQueue,
+                "from_bytes",
+                side_effect=replace_queue_after_parse,
             ):
                 summary = OfflinePackPublisher().inspect_changes(job, generation_input)
 
@@ -2045,10 +2049,10 @@ class OfflinePackPublisherTest(unittest.TestCase):
     def test_terminal_generation_uses_the_validated_queue_snapshot(self):
         with TemporaryDirectory() as directory:
             _job, generation_input, result, items = fixture(Path(directory))
-            original_load = VoiceGenerationQueue.load
+            original_load = VoiceGenerationQueue.from_bytes
 
-            def replace_queue_after_parse(path):
-                queue = original_load(path)
+            def replace_queue_after_parse(path, payload):
+                queue = original_load(path, payload)
                 write_voice_generation_queue(
                     generation_input.queue,
                     {"game": "Synthetic Game", "language": "en"},
@@ -2058,7 +2062,9 @@ class OfflinePackPublisherTest(unittest.TestCase):
 
             with (
                 patch.object(
-                    VoiceGenerationQueue, "load", side_effect=replace_queue_after_parse
+                    VoiceGenerationQueue,
+                    "from_bytes",
+                    side_effect=replace_queue_after_parse,
                 ),
                 patch(
                     "vntts.pregeneration.jobs.pack.load_generation_state_from_snapshot",

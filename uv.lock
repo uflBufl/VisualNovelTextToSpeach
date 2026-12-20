@@ -13,7 +13,7 @@ resolution-markers = [
 ]
 
 [manifest]
-overrides = [{ name = "vntts-artifacts", extras = ["audio"], git = "https://github.com/AlexRedby/vntts-artifacts.git?rev=d99f0d2b7353c5a1e3bfc8c6eb3b9bc8e5140890" }]
+overrides = [{ name = "vntts-artifacts", extras = ["audio"], git = "https://github.com/AlexRedby/vntts-artifacts.git?rev=bd9c281e4997024fe1e92b6d4faa0cd0f02199ca" }]
 
 [[package]]
 name = "absl-py"
@@ -4753,7 +4753,7 @@ requires-dist = [
     { name = "torchcodec", marker = "sys_platform == 'linux'", specifier = ">=0.17,<0.18", index = "https://download.pytorch.org/whl/cu130" },
     { name = "torchcodec", marker = "sys_platform == 'win32'", specifier = ">=0.17,<0.18" },
     { name = "transformers", specifier = ">=5.17,<5.24" },
-    { name = "vntts-artifacts", extras = ["audio"], git = "https://github.com/AlexRedby/vntts-artifacts.git?rev=d99f0d2b7353c5a1e3bfc8c6eb3b9bc8e5140890" },
+    { name = "vntts-artifacts", extras = ["audio"], git = "https://github.com/AlexRedby/vntts-artifacts.git?rev=bd9c281e4997024fe1e92b6d4faa0cd0f02199ca" },
 ]
 provides-extras = ["reverse1999"]
 
@@ -4774,8 +4774,8 @@ reverse1999 = [{ name = "reverse1999-extractor", git = "https://github.com/AlexR
 
 [[package]]
 name = "vntts-artifacts"
-version = "0.7.4"
-source = { git = "https://github.com/AlexRedby/vntts-artifacts.git?rev=d99f0d2b7353c5a1e3bfc8c6eb3b9bc8e5140890#d99f0d2b7353c5a1e3bfc8c6eb3b9bc8e5140890" }
+version = "0.7.5"
+source = { git = "https://github.com/AlexRedby/vntts-artifacts.git?rev=bd9c281e4997024fe1e92b6d4faa0cd0f02199ca#bd9c281e4997024fe1e92b6d4faa0cd0f02199ca" }
 dependencies = [
     { name = "durable-file" },
 ]

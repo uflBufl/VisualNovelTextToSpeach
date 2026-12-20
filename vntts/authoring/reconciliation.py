@@ -66,7 +66,6 @@ from vntts.authoring.workbench import (
 from vntts.authoring.workspace_config import (
     workspace_audio_event_spoken_projection_queue_ids,
 )
-from vntts.cleanup import temporary_directory
 from vntts.document_identity import is_lowercase_sha256, sha256_file
 from vntts.json_types import decode_json
 
@@ -360,7 +359,10 @@ def _load_workspace_snapshot(
     directory, workspace, workspace_sha256 = load_workspace_authority(workspace_path)
     summary = inspect_workspace(directory)
     queue_snapshot = _capture_snapshot(summary.queue, "workspace queue")
-    queue = _load_queue_snapshot(queue_snapshot.payload)
+    try:
+        queue = VoiceGenerationQueue.from_bytes(summary.queue, queue_snapshot.payload)
+    except (OSError, VoiceGenerationQueueError) as error:
+        raise AuthoringReconciliationError(str(error)) from error
     _remember_snapshot(snapshots, summary.queue, queue_snapshot.sha256)
     configuration = directory / "workspace.json"
     configuration_snapshot = _capture_snapshot(configuration, "workspace configuration")
@@ -1152,16 +1154,6 @@ def _snapshot_quality_card(
                 f"Quality review artifact changed: {path}"
             )
         _remember_snapshot(snapshots, path, snapshot.sha256)
-
-
-def _load_queue_snapshot(payload: bytes) -> VoiceGenerationQueue:
-    try:
-        with temporary_directory(prefix="vntts-reconciliation-queue-") as directory:
-            path = Path(directory) / "queue.jsonl"
-            path.write_bytes(payload)
-            return VoiceGenerationQueue.load(path)
-    except (OSError, VoiceGenerationQueueError) as error:
-        raise AuthoringReconciliationError(str(error)) from error
 
 
 def _read_json_snapshot(
