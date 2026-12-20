@@ -41,7 +41,7 @@ class CompleteStoryMatchingTest(unittest.TestCase):
             return compare_text(*args, **kwargs)
 
         with patch(
-            "vntts.chapter_voice_preload.compare_text",
+            "vntts.reading.matching.evidence.compare_text",
             side_effect=stop_during_comparison,
         ) as compare:
             with self.assertRaises(StoryMatchingCancelled):
@@ -51,6 +51,34 @@ class CompleteStoryMatchingTest(unittest.TestCase):
         self.assertEqual(compare.call_count, 1)
         self.assertEqual(preloader.current_match.sequence, first.sequence)
         self.assertEqual(preloader.last_resolution_diagnostics, {})
+        self.assertEqual(snapshot.last_resolution_diagnostics, {})
+
+    def test_cancellation_during_last_comparison_preserves_prior_diagnostics(self):
+        first = dialogue("The first complete dialogue.", "first", sequence=1)
+        second = dialogue("The next complete dialogue.", "second", sequence=2)
+        preloader = ChapterVoicePreloader((first, second))
+        preloader.resolve_complete_among(first.speaker, first.text, [first.line_id])
+        previous = preloader.last_resolution_diagnostics.copy()
+        stopped = Event()
+        snapshot = preloader.matching_snapshot(cancelled=stopped.is_set)
+
+        def stop_after_comparison(*args, **kwargs):
+            evidence = compare_text(*args, **kwargs)
+            stopped.set()
+            return evidence
+
+        with (
+            patch(
+                "vntts.reading.matching.evidence.compare_text",
+                side_effect=stop_after_comparison,
+            ),
+            self.assertRaises(StoryMatchingCancelled),
+        ):
+            snapshot.resolve_complete_among(
+                "Ada", "An unrelated sentence.", [second.line_id]
+            )
+        self.assertEqual(snapshot.last_resolution_diagnostics, previous)
+        self.assertEqual(snapshot.current_match, preloader.current_match)
 
     def test_matching_snapshot_shares_index_without_publishing_query_state(self):
         first = dialogue("The first complete dialogue.", "first", sequence=1)

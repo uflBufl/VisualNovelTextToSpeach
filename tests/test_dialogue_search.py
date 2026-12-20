@@ -17,6 +17,8 @@ from vntts.dialogue_search import (
 from vntts.reading.content.dialogue_store import PreparedDialogueStore
 from vntts.reading.content.story_index import open_reading_catalog
 from vntts.reading.content.story_source import cached_story_index_document
+from vntts.reading.matching.candidates import indexed_candidates
+from vntts.reading.matching.query import Observation
 from vntts.story_catalog import StoryCatalogError
 from vntts.story_text_matching import compare_text, edit_budget, prepare_text
 
@@ -326,8 +328,8 @@ class IndexedDialogueSearchTests(unittest.TestCase):
         self.assertTrue(evidence.complete)
         self.assertGreater(evidence.distance, edit_budget(observed))
         self.assertLessEqual(evidence.distance, edit_budget(source))
-        candidates = preloader._indexed_candidates(
-            "Go", allow_prefix=False, prefer_synthesis=True
+        candidates = indexed_candidates(
+            Observation(source=preloader, text="Go", prefer_synthesis=True)
         )
         self.assertIn("original", {row.line_id for row in candidates})
         match = self.assert_same_resolution(

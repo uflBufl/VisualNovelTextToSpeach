@@ -209,7 +209,7 @@ class IndexedStoryDiscoveryTests(unittest.TestCase):
             return compare_text(*args, **kwargs)
 
         with patch(
-            "vntts.chapter_voice_preload.compare_text",
+            "vntts.reading.matching.evidence.compare_text",
             side_effect=stop_during_comparison,
         ):
             with self.assertRaises(StoryMatchingCancelled):
