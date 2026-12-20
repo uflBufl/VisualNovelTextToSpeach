@@ -1217,7 +1217,15 @@ class GenerationDatabaseTest(unittest.TestCase):
                 self.assertFalse(current.reset_progress)
                 self.assertEqual(current.initial_progress, ())
 
+    @patch.object(database, "can_reuse_stat", new=lambda _: False)
+    @patch.object(database._BatchSession, "matches", new=lambda *_: True)
     def test_session_discards_page_cache_when_change_times_are_unreliable(self):
+        self._check_replaced_cancellation()
+
+    def test_native_session_detects_replaced_cancellation(self):
+        self._check_replaced_cancellation()
+
+    def _check_replaced_cancellation(self):
         with TemporaryDirectory() as directory:
             path = database.state_path(Path(directory))
             replacement = path.with_name("replacement.sqlite3")
@@ -1233,11 +1241,7 @@ class GenerationDatabaseTest(unittest.TestCase):
             payload = replacement.read_bytes()
             self.assertEqual(len(payload), before.st_size)
             self.assertEqual(payload[:100], path.read_bytes()[:100])
-            with (
-                database.generation_batch_session(path),
-                patch.object(database, "can_reuse_stat", return_value=False),
-                patch.object(database._BatchSession, "matches", return_value=True),
-            ):
+            with database.generation_batch_session(path):
                 self.assertEqual(
                     database.read_progress_queue_sha256(path), value["queue_sha256"]
                 )

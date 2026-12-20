@@ -3404,7 +3404,6 @@ def run_bulk_generation(
     )
 
 
-@measure_generation_run()
 def _run_generation_execution(
     *,
     output_directory: Path,
@@ -3452,6 +3451,9 @@ def _run_generation_execution(
     queue = snapshot.queue
     queue_sha256 = snapshot.sha256
     with (
+        measure_generation_run(
+            selected=len(selected_queue_ids) if selected_queue_ids else 0
+        ),
         _GenerationLease(
             output_directory,
             queue_sha256,

@@ -10,7 +10,7 @@ import sqlite3
 import stat
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import closing, contextmanager
+from contextlib import AbstractContextManager, closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from itertools import chain
@@ -23,6 +23,7 @@ from uuid import uuid4
 from vntts.audio.store import _sync_directory, _sync_regular_file
 from vntts.content_revision import can_reuse_stat
 from vntts.document_identity import canonical_document_sha256, sha256_file
+from vntts.generation_profile import PROFILE_DIRECTORY, write_sample
 from vntts.json_types import decode_json
 from vntts.path_safety import read_regular_bytes
 
@@ -78,9 +79,27 @@ class _PhaseMeasurement:
     failed: bool = False
 
 
-_generation_measurements: ContextVar[dict[str, _PhaseMeasurement] | None] = ContextVar(
+@dataclass
+class _RunMeasurements:
+    phases: dict[str, _PhaseMeasurement] = field(default_factory=dict)
+    profile_directory: str | None = field(
+        default_factory=lambda: os.getenv(PROFILE_DIRECTORY)
+    )
+    selected_items: int = 0
+    selected_batches: int = 0
+
+
+_generation_measurements: ContextVar[_RunMeasurements | None] = ContextVar(
     "generation_measurements", default=None
 )
+_NO_TIMING = nullcontext()
+
+
+def _sqlite_phase(name: str) -> AbstractContextManager[None]:
+    run = _generation_measurements.get()
+    if run is None or not run.profile_directory:
+        return _NO_TIMING
+    return measure_generation_phase(name)
 
 
 @contextmanager
@@ -98,7 +117,7 @@ def measure_generation_phase(name: str) -> Iterator[None]:
         failed = True
         raise
     finally:
-        phase = measurements.setdefault(name, _PhaseMeasurement())
+        phase = measurements.phases.setdefault(name, _PhaseMeasurement())
         phase.elapsed += perf_counter() - started
         phase.cpu += process_time() - cpu_started
         phase.count += 1
@@ -106,14 +125,18 @@ def measure_generation_phase(name: str) -> Iterator[None]:
 
 
 @contextmanager
-def measure_generation_run() -> Iterator[None]:
+def measure_generation_run(*, selected: int = 0) -> Iterator[None]:
     """Flush bounded inclusive phase totals once, including failed executions."""
     from vntts.support import performance_operation_id, record_background_operation
 
-    if _generation_measurements.get() is not None:
+    current = _generation_measurements.get()
+    measurements = current or _RunMeasurements()
+    if selected:
+        measurements.selected_items += selected
+        measurements.selected_batches += 1
+    if current is not None:
         yield
         return
-    measurements: dict[str, _PhaseMeasurement] = {}
     token = _generation_measurements.set(measurements)
     operation_id = uuid4().hex
     operation_token = performance_operation_id.set(operation_id)
@@ -123,7 +146,17 @@ def measure_generation_run() -> Iterator[None]:
     finally:
         _generation_measurements.reset(token)
         performance_operation_id.reset(operation_token)
-        for name, phase in measurements.items():
+        if measurements.profile_directory and measurements.selected_batches:
+            write_sample(
+                Path(measurements.profile_directory),
+                measurements.selected_batches,
+                measurements.selected_items,
+                {name: (p.count, p.elapsed) for name, p in measurements.phases.items()},
+                failed=measurements.phases["total"].failed,
+            )
+        for name, phase in measurements.phases.items():
+            if name.startswith("sqlite-"):
+                continue
             record_background_operation(
                 f"bulk-generation-{name}",
                 phase.elapsed * 1000,
@@ -315,7 +348,7 @@ class _BatchSession:
         self.preflight = None
         self.identity = None
         if self.connection is not None:
-            self.connection.close()
+            _close(self.connection)
             self.connection = None
 
 
@@ -431,17 +464,20 @@ def _verify(connection: sqlite3.Connection, *, snapshot: bool = False) -> None:
 
 
 def _connect(path: Path, *, write: bool) -> sqlite3.Connection:
-    return sqlite3.connect(
-        path.as_uri() + ("?mode=rw" if write else "?mode=ro"),
-        uri=True,
-        timeout=30,
-        isolation_level=None,
-    )
+    uri = path.as_uri() + ("?mode=rw" if write else "?mode=ro")
+    with _sqlite_phase("sqlite-open-write" if write else "sqlite-open-read"):
+        return sqlite3.connect(uri, uri=True, timeout=30, isolation_level=None)
+
+
+def _close(connection: sqlite3.Connection) -> None:
+    with _sqlite_phase("sqlite-close"):
+        connection.close()
 
 
 @contextmanager
 def _handle(path: Path, *, write: bool, batch: bool) -> Iterator[sqlite3.Connection]:
-    identity = validate_database_path(path)
+    with _sqlite_phase("sqlite-check-path"):
+        identity = validate_database_path(path)
     session = _batch_session.get() if batch else None
     if (
         session is None
@@ -453,8 +489,11 @@ def _handle(path: Path, *, write: bool, batch: bool) -> Iterator[sqlite3.Connect
         # SQLite header. Do not retain its page cache on unreliable filesystems.
         or not can_reuse_stat(identity)
     ):
-        with closing(_connect(path, write=write)) as connection:
+        connection = _connect(path, write=write)
+        try:
             yield connection
+        finally:
+            _close(connection)
         return
     if session.connection is not None and not session.matches(identity):
         session.close()
@@ -480,22 +519,25 @@ def _connection(
         path = _path(path)
         try:
             with _handle(path, write=write, batch=batch) as connection:
-                connection.execute("PRAGMA trusted_schema=OFF")
-                if write:
-                    if batch:
-                        connection.execute("PRAGMA query_only=OFF")
-                    connection.execute("PRAGMA synchronous=FULL")
-                else:
-                    connection.execute("PRAGMA query_only=ON")
-                connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                with _sqlite_phase("sqlite-begin"):
+                    connection.execute("PRAGMA trusted_schema=OFF")
+                    if write:
+                        if batch:
+                            connection.execute("PRAGMA query_only=OFF")
+                        connection.execute("PRAGMA synchronous=FULL")
+                    else:
+                        connection.execute("PRAGMA query_only=ON")
+                    connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
                 try:
-                    _verify(connection)
+                    with _sqlite_phase("sqlite-verify"):
+                        _verify(connection)
                     if batch and not write:
                         session = _session_for(connection)
                         if session is not None:
                             session.begin_read(connection)
                     yield connection
-                    connection.commit()
+                    with _sqlite_phase("sqlite-commit"):
+                        connection.commit()
                 except BaseException:
                     connection.rollback()
                     raise

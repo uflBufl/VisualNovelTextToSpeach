@@ -15,8 +15,8 @@
 
 ## Stories generation performance
 
-- [ ] On Windows, profile repeated SQLite opens during selected generation. Only retain a connection if an in-place restore can be detected even when file size, mtime and the SQLite header are unchanged. Verify with a replaced cancellation record.
-- [ ] At the next shared queue library update, expose a byte or stream loader using its existing parser. Replace the temporary file in `load_generation_queue_snapshot` and verify equivalent queue identity and malformed-input errors.
+- [ ] Run `uv run --no-project python -m scripts.profile_stories --send` on Windows with unfinished Stories dialogue. Inspect `measurements.json` on the resulting `stories-measurements-*` branch. Compare SQLite opens and closes with database and render times. Only retain a connection if an in-place restore can be detected even when file size, mtime and the SQLite header are unchanged. Verify with a replaced cancellation record.
+- [ ] Finish migrating audio-event and reference reviews to the captured queue parser. Keep the pre-publication checks and test changed inputs.
 
 ## Live Reading OCR
 
