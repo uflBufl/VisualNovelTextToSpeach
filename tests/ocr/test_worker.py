@@ -1,6 +1,7 @@
 import json
 import os
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event, Thread
 from time import monotonic, sleep
@@ -88,10 +89,10 @@ class PersistentOCRTest(unittest.TestCase):
     def sparse_image(self):
         ImageDraw.Draw(self.image).rectangle((20, 52, 23, 75), fill="black")
 
-    def recognize_native(self, image=None, language="eng"):
+    def recognize_native(self, image=None, language="eng", **options):
         with patch.object(ocr_worker, "_shared_service", return_value=self.owner):
             return ocr_worker.recognize_native_dialogue(
-                self.image if image is None else image, language
+                self.image if image is None else image, language, **options
             )
 
     def test_native_dialogue_preserves_geometry_and_grayscale_levels(self):
@@ -147,6 +148,69 @@ class PersistentOCRTest(unittest.TestCase):
 
     def test_native_dialogue_cancellation_reaps_worker(self):
         self.assert_inference_cancelled(self.recognize_native, hanging_worker)
+
+    def test_native_dialogue_cancellation_leaves_queued_ocr_running(self):
+        started = Event()
+        queued = Event()
+        cancelled = Event()
+        wait = self.owner._wait
+
+        def wait_for_worker(token, check):
+            if token == b"done" and not started.is_set():
+                started.set()
+                self.assertTrue(queued.wait(3), "regular OCR did not enter the queue")
+                cancelled.set()
+            wait(token, check)
+
+        def regular_cancelled():
+            queued.set()
+            return False
+
+        with (
+            patch.object(ocr_worker, "_worker_main", successful_worker),
+            patch.object(self.owner, "_wait", side_effect=wait_for_worker),
+            ThreadPoolExecutor(max_workers=1) as executor,
+        ):
+            active = executor.submit(self.recognize_native, cancelled=cancelled.is_set)
+            try:
+                self.assertTrue(started.wait(3), "native dialogue OCR did not start")
+                regular = self.recognize(cancelled=regular_cancelled)
+            finally:
+                queued.set()
+            with self.assertRaises(ocr_worker.OCRPreviewCancelled):
+                active.result(timeout=3)
+        self.assertEqual(regular.text, "Hello world")
+
+    def test_precancelled_dialogue_band_skips_crop_preparation(self):
+        self.owner.configure_sparse_model("prepared-model")
+        cancelled = Event()
+        cancelled.set()
+        with (
+            patch.object(ocr_worker, "_shared_service", return_value=self.owner),
+            patch("vntts.ocr.sparse.isolate_dialogue_band") as isolate,
+            self.assertRaises(ocr_worker.OCRPreviewCancelled),
+        ):
+            ocr_worker.recognize_dialogue_band(self.image, cancelled=cancelled.is_set)
+        isolate.assert_not_called()
+        self.assertIsNone(self.owner.pid)
+
+    def test_shutdown_during_band_extraction_preserves_request_cancellation(self):
+        self.owner.configure_sparse_model("prepared-model")
+        cancelled = Event()
+
+        def shutdown(image):
+            cancelled.set()
+            self.owner.close()
+            return image
+
+        with (
+            patch.object(ocr_worker, "_shared_service", return_value=self.owner),
+            patch("vntts.ocr.sparse.isolate_dialogue_band", side_effect=shutdown),
+            self.assertRaises(ocr_worker.OCRPreviewCancelled),
+        ):
+            ocr_worker.recognize_dialogue_band(self.image, cancelled=cancelled.is_set)
+        self.assertTrue(cancelled.is_set())
+        self.assertIsNone(self.owner.pid)
 
     def test_native_warmup_and_recognition_share_the_child_process(self):
         with patch.object(ocr_worker, "_worker_main", successful_worker):
@@ -354,6 +418,10 @@ class PersistentOCRTest(unittest.TestCase):
             patch.object(ocr_worker, "_accepting", True),
         ):
             ocr_worker.close_ocr_worker()
+            with self.assertRaises(ocr_worker.OCRPreviewCancelled):
+                ocr_worker.recognize_native_dialogue(
+                    self.image, "eng", cancelled=lambda: True
+                )
             with self.assertRaisesRegex(RuntimeError, "shutting down"):
                 ocr_worker.recognize_dialog_image_result(self.image)
             self.assertIs(ocr_worker._service, self.owner)

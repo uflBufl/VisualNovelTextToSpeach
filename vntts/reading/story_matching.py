@@ -1,6 +1,6 @@
 """Match one OCR reading against a snapshot, without mutating the active story."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 
@@ -50,6 +50,7 @@ class Confirmation:
 @dataclass(frozen=True, kw_only=True)
 class StoryMatch:
     matcher: DialogueMatcher
+    cancelled: Callable[[], bool]
     settings: AppSettings
     reader: LiveDialogReader | None
     corrections: OCRCorrectionDictionary
@@ -320,7 +321,8 @@ class StoryMatch:
                 # A moving overlay can break OCR even after the line finished typing.
                 # The second reading can only confirm the same bounded candidates.
                 band = recognize_dialogue_band(
-                    frame.ocr_regions.dialogue.crop(frame.image)
+                    frame.ocr_regions.dialogue.crop(frame.image),
+                    cancelled=self.cancelled,
                 )
                 if band and band[1] >= self.settings.ocr_minimum_confidence:
                     prepared_line_match = confirm(band[0])
@@ -375,7 +377,9 @@ class StoryMatch:
         ):
             return None
         text, score = recognize_native_dialogue(
-            frame.ocr_regions.dialogue.crop(frame.image), settings.ocr_language
+            frame.ocr_regions.dialogue.crop(frame.image),
+            settings.ocr_language,
+            cancelled=self.cancelled,
         )
         if score < settings.ocr_minimum_confidence:
             return None

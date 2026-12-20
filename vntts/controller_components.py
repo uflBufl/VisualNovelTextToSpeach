@@ -1214,7 +1214,7 @@ class LiveSessionComponent:
                 controller.navigation.plan is None
                 or controller.settings.live_sequence_mode == "off"
             )
-            owner = controller.recognition.owner_locked()
+            owner = controller.recognition.observation_owner()
             lease.owner = owner
         try:
             observed_character = character
@@ -1238,7 +1238,7 @@ class LiveSessionComponent:
             return None, match_result, "cancelled"
         with controller.navigation.lock:
             refusal = request_refusal()
-            if refusal is None and controller.recognition.owner_locked() != owner:
+            if refusal is None and controller.recognition.observation_owner() != owner:
                 refusal = "cancelled"
             if refusal is not None:
                 return None, match_result, refusal

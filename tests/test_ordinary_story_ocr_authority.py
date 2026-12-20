@@ -14,7 +14,9 @@ from vntts.dialog_capture import (
     OCRUncertainError,
 )
 from vntts.generated_audio import PreparedGeneratedAudio
+from vntts.ocr import worker as ocr_worker
 from vntts.ocr.regions import DialogRegion, OCRRegions
+from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_routes import (
     AudioEventOmissionRoute,
@@ -1176,8 +1178,10 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         )
         matcher = controller.dialogue_matcher
 
-        def move_during_ocr(image, language):
+        def move_during_ocr(image, language, *, cancelled):
+            self.assertFalse(cancelled())
             matcher.select_line_id(successor.line_id)
+            self.assertTrue(cancelled())
             return line.text, 99
 
         with patch(
@@ -1187,6 +1191,62 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         self.assertEqual(result.match_result, "stale-observation")
         self.assertIsNone(result.line)
         self.assertEqual(matcher.current_match.sequence, successor.sequence)
+
+    def test_stop_during_band_extraction_prevents_a_late_worker_request(self):
+        controller, reader, line, _, _, frame = self.noisy_current_dialogue()
+        reader._fully_observed_dialog = RecognizedDialog(
+            line.speaker, line.text, line.line_id
+        )
+        frame = replace(frame, recognized_result=authority.observed("4 |", "y", 28))
+        service = ocr_worker.PersistentOCR("prepared-model")
+        self.addCleanup(service.close)
+        controller.audio_routing.request_original = Mock()
+
+        def stop_during_crop(image):
+            controller.navigation.stop_session()
+            service.cancel_pending()
+            return image
+
+        with (
+            patch.object(ocr_worker, "_shared_service", return_value=service),
+            patch(
+                "vntts.ocr.sparse.isolate_dialogue_band", side_effect=stop_during_crop
+            ) as crop,
+            patch.object(
+                service, "_run_sparse", return_value=(line.text, 99)
+            ) as inference,
+            self.assertRaises(OCRPreviewCancelled),
+        ):
+            controller.recognition.recognize_frame(frame)
+        crop.assert_called_once()
+        inference.assert_not_called()
+        controller.diagnostics.publish.assert_not_called()
+        controller.audio_routing.request_original.assert_not_called()
+
+    def test_replaced_frame_cancels_native_retry_before_inference(self):
+        controller, reader, line, _, raw, frame = self.noisy_current_dialogue()
+        reader._fully_observed_dialog = RecognizedDialog(
+            line.speaker, line.text, line.line_id
+        )
+        service = ocr_worker.PersistentOCR()
+        self.addCleanup(service.close)
+
+        def change_route(*, cancelled):
+            self.assertFalse(cancelled())
+            reader.frame_route_epoch += 1
+            return service
+
+        with (
+            patch.object(
+                ocr_worker, "_shared_service", side_effect=change_route
+            ) as shared,
+            patch.object(service, "_recognize_combined") as inference,
+        ):
+            resolution = controller.recognition.resolve_result(raw, frame=frame)
+        shared.assert_called_once()
+        inference.assert_not_called()
+        self.assertEqual(resolution.match_result, "stale-observation")
+        self.assertIsNone(resolution.line)
 
     def test_reliable_name_cannot_confirm_another_speakers_current_text(self):
         previous = authority.story_line("Yes.", "Hedone", "previous")

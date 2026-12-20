@@ -275,7 +275,7 @@ class SequenceTransitions:
             fully_observed_line_id = app.recognition.fully_observed_line_id()
             expected = transition.expected
             matcher = app.recognition.snapshot_locked()
-            owner = app.recognition.owner_locked()
+            owner = app.recognition.observation_owner()
             lease.owner = owner
         try:
             observation_match = None
@@ -292,7 +292,7 @@ class SequenceTransitions:
             else:
                 if expected is not None:
                     with self._nav.lock:
-                        if app.recognition.owner_locked() != owner:
+                        if app.recognition.observation_owner() != owner:
                             lease.stale = True
                             return None
                         eligible = (
@@ -303,7 +303,7 @@ class SequenceTransitions:
                     # Stop and frame changes must still be able to revoke the lease.
                     reserved = eligible and app.audio_routing.reserve_prefix(expected)
                     with self._nav.lock:
-                        if app.recognition.owner_locked() != owner or (
+                        if app.recognition.observation_owner() != owner or (
                             reserved and self.expected_prefix_line_locked() != expected
                         ):
                             lease.stale = True
@@ -366,7 +366,7 @@ class SequenceTransitions:
             lease.stale = True
             return None
         with self._nav.lock:
-            if app.recognition.owner_locked() != owner:
+            if app.recognition.observation_owner() != owner:
                 lease.stale = True
                 return None
             owner_matcher.current_match = matcher.current_match
@@ -408,7 +408,7 @@ class SequenceTransitions:
                 candidate_events,
                 match_result,
             )
-            lease.owner = app.recognition.owner_locked()
+            lease.owner = app.recognition.observation_owner()
             if candidate_miss or snapshot is None:
                 return None
             generation = (
@@ -438,7 +438,7 @@ class SequenceTransitions:
                 match_result=match_result,
             )
             self._nav.publish_status()
-            lease.owner = app.recognition.owner_locked()
+            lease.owner = app.recognition.observation_owner()
             return snapshot, line, match_result
 
     def _apply_observation_locked(

@@ -422,9 +422,11 @@ class PersistentOCR:
         request_pid: int | None = None
         try:
             with self._state_lock:
-                if self._closed:
-                    raise RuntimeError("OCR service is closed")
+                closed = self._closed
                 cancellation = self._cancel
+            if closed:
+                _check_cancelled(cancelled)
+                raise RuntimeError("OCR service is closed")
             check = ocr_budget(
                 _DEFAULT_TIMEOUT if timeout is None else timeout, is_cancelled
             )
@@ -497,46 +499,64 @@ def configure_sparse_ocr(model_path: str | Path | None) -> None:
         service.configure_sparse_model(model_path)
 
 
-def _shared_service() -> PersistentOCR:
+def _check_cancelled(cancelled: Callable[[], bool] | None) -> None:
+    if cancelled is not None and cancelled():
+        raise OCRPreviewCancelled("OCR request cancelled")
+
+
+def _shared_service(*, cancelled: Callable[[], bool] | None = None) -> PersistentOCR:
     global _service
     with _service_lock:
-        if not _accepting:
-            raise RuntimeError("OCR service is shutting down")
-        if _service is None:
-            _service = PersistentOCR(_sparse_model_path)
-        return _service
+        if _accepting:
+            if _service is None:
+                _service = PersistentOCR(_sparse_model_path)
+            return _service
+    # Shutdown can seal admission after the request owner signals cancellation.
+    # Never call application code under a service or state lock.
+    _check_cancelled(cancelled)
+    raise RuntimeError("OCR service is shutting down")
 
 
 def probe_native_ocr(*, language: str, cancelled: Callable[[], bool] | None) -> str:
-    return _shared_service().probe(language, cancelled)
+    return _shared_service(cancelled=cancelled).probe(language, cancelled)
 
 
 def recognize_dialog_image_result(
     image: Image.Image, voice_registry: VoiceRegistry | None = None, **options: Any
 ) -> OCRResult:
-    return _shared_service().recognize(image, voice_registry, **options)
+    service = _shared_service(cancelled=options.get("cancelled"))
+    return service.recognize(image, voice_registry, **options)
 
 
-def recognize_native_dialogue(image: Image.Image, language: str) -> tuple[str, float]:
+def recognize_native_dialogue(
+    image: Image.Image,
+    language: str,
+    *,
+    cancelled: Callable[[], bool] | None = None,
+) -> tuple[str, float]:
     """Recognize an extracted dialogue body at its original pixel resolution."""
-    service = _shared_service()
-    with service._request_scope(image, None, None) as (check, _):
+    service = _shared_service(cancelled=cancelled)
+    with service._request_scope(image, None, cancelled) as (check, _):
         grayscale = preprocess_dialog_image(image, enhance=False)
         text, data = service._recognize_combined(grayscale, language, check)
         return normalize_dialogue_ocr_text(text, data), calculate_ocr_confidence(data)
 
 
-def recognize_dialogue_band(image: Image.Image) -> tuple[str, float] | None:
+def recognize_dialogue_band(
+    image: Image.Image, *, cancelled: Callable[[], bool] | None = None
+) -> tuple[str, float] | None:
     """Recheck a noisy dialogue body with the already configured English worker."""
     from vntts.ocr.sparse import isolate_dialogue_band
 
-    service = _shared_service()
+    _check_cancelled(cancelled)
+    service = _shared_service(cancelled=cancelled)
     if not service._sparse_model_path:
         return None
     crop = isolate_dialogue_band(image)
     if crop is None:
+        _check_cancelled(cancelled)
         return None
-    with service._request_scope(crop, None, None) as (check, _):
+    with service._request_scope(crop, None, cancelled) as (check, _):
         return service._run_sparse(crop, check)
 
 

@@ -59,7 +59,7 @@ class StoryRecognition:
     def invalidate(self) -> None:
         self.serial += 1
 
-    def _session_locked(self) -> tuple[object, ...]:
+    def _session_identity(self) -> tuple[object, ...]:
         app = self._app
         cursor, reader = app.navigation.cursor, app.live_reader
         return (
@@ -82,22 +82,23 @@ class StoryRecognition:
             app.shutdown_requested.is_set(),
         )
 
-    def owner_locked(self) -> tuple[object, ...]:
-        return self._session_locked(), id(self._app.dialogue_matcher)
+    def observation_owner(self) -> tuple[object, ...]:
+        """Poll without blocking OCR. Only authorize publication under the navigation lock."""
+        return self._session_identity(), id(self._app.dialogue_matcher)
 
     def _refresh_lease(self) -> StoryObservationLease:
         app = self._app
         # Refresh may replace the index. It must never give an old frame
         # permission to match a later run, cursor occurrence or capture.
         with app.navigation.lock:
-            session = self._session_locked()
+            session = self._session_identity()
 
         def cancelled() -> bool:
-            return session != self._session_locked()
+            return session != self._session_identity()
 
         app.prepared_audio.refresh(cancelled=cancelled)
         with app.navigation.lock:
-            return StoryObservationLease(self.owner_locked(), stale=cancelled())
+            return StoryObservationLease(self.observation_owner(), stale=cancelled())
 
     def snapshot_locked(self) -> DialogueMatcher:
         app = self._app
@@ -117,7 +118,7 @@ class StoryRecognition:
     def lease_locked(
         self, lease: StoryObservationLease | None = None
     ) -> StoryObservationLease:
-        owner = self.owner_locked()
+        owner = self.observation_owner()
         if lease is None:
             return StoryObservationLease(owner)
         if lease.owner != owner:
@@ -321,8 +322,20 @@ class StoryRecognition:
             if confirmation is None:
                 return StoryOCRResolution(result, "ocr-uncertain")
             backend = app.speech_backend
+            owner = lease.owner
+
+            def recheck_cancelled() -> bool:
+                # The worker may hold its request lock. It must not wait for
+                # navigation to finish a stop, resync or settings change.
+                return (
+                    app.shutdown_requested.is_set()
+                    or lease.stale
+                    or self.observation_owner() != owner
+                )
+
             query = StoryMatch(
                 matcher=self.snapshot_locked(),
+                cancelled=recheck_cancelled,
                 settings=app.settings,
                 reader=app.live_reader,
                 corrections=app.correction_dictionary,
@@ -345,7 +358,7 @@ class StoryRecognition:
                 allow_prefix_speaker=allow_prefix_speaker,
                 frame=frame,
             )
-        except StoryMatchingCancelled:
+        except StoryMatchingCancelled, OCRPreviewCancelled:
             lease.stale = True
             return StoryOCRResolution(result, "stale-observation")
         with app.navigation.lock:
@@ -355,7 +368,7 @@ class StoryRecognition:
                 matcher.last_resolution_diagnostics = resolution.diagnostics
             if resolution.line is not None and query.automatic:
                 matcher.select_line_id(resolution.line.line_id)
-            lease.owner = self.owner_locked()
+            lease.owner = self.observation_owner()
         if resolution.line is not None:
             app.audio_routing.request_original(resolution.line)
         return resolution
@@ -529,7 +542,7 @@ class StoryRecognition:
                 frame, detection, minimum_confidence, silent_event_id=silent_id
             )
         with app.navigation.lock:
-            owner = self.owner_locked()
+            owner = self.observation_owner()
             matcher = self.snapshot_locked()
             corrections = app.correction_dictionary
         fully_observed_line_id = self.fully_observed_line_id()
@@ -571,7 +584,7 @@ class StoryRecognition:
             if (
                 cancellation.is_set()
                 or app.shutdown_requested.is_set()
-                or self.owner_locked() != owner
+                or self.observation_owner() != owner
             ):
                 raise OCRPreviewCancelled("Story caption selection cancelled")
         return selected
@@ -650,25 +663,25 @@ class StoryRecognition:
             if lease.stale:
                 return original
             if app.navigation.transitions.expected_prefix_line_locked() is not None:
-                lease.owner = self.owner_locked()
+                lease.owner = self.observation_owner()
                 return original
             owner_matcher = app.dialogue_matcher
             matcher = self.snapshot_locked()
-            owner = self.owner_locked()
+            owner = self.observation_owner()
         try:
             canonical = self.canonical_from_story(matcher, original, text)
         except StoryMatchingCancelled:
             lease.stale = True
             return original
         with app.navigation.lock:
-            if self.owner_locked() != owner:
+            if self.observation_owner() != owner:
                 lease.stale = True
                 return original
             owner_matcher.current_match = matcher.current_match
             owner_matcher.last_resolution_diagnostics = (
                 matcher.last_resolution_diagnostics
             )
-            lease.owner = self.owner_locked()
+            lease.owner = self.observation_owner()
         return canonical
 
     def canonical_from_story(
