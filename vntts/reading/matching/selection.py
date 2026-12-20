@@ -2,12 +2,11 @@
 
 from itertools import chain
 
-from vntts.chapter_voice_preload import (
+from vntts.reading import dialogue_keys
+from vntts.reading.dialogue import (
     ChapterDialogue,
     StoryObservationMatch,
-    _normalize,
-    _normalize_exact_text,
-    _story_position,
+    story_position,
 )
 from vntts.reading.matching.evidence import Comparison, Scores
 from vntts.reading.matching.query import Observation
@@ -23,10 +22,15 @@ def select_match(scores: Scores) -> StoryObservationMatch:
 
         # Even lines that failed coverage compete within the supported speaker scope.
         rows = scores.rows
-        named = bool(query.speaker and _normalize(best.line.speaker) == query.speaker)
+        named = bool(
+            query.speaker
+            and dialogue_keys.normalized(best.line.speaker) == query.speaker
+        )
         if named:
             rows = tuple(
-                row for row in rows if _normalize(row.speaker) == query.speaker
+                row
+                for row in rows
+                if dialogue_keys.normalized(row.speaker) == query.speaker
             )
         if best.evidence.distance and any(
             row != best.line
@@ -59,10 +63,14 @@ def _full_winner(scores: Scores) -> Comparison | None:
     best = min(rank for rank, _ in ranked)
     peers = {item.line for rank, item in ranked if rank == best}
     if query.speaker:
-        named = {row for row in peers if _normalize(row.speaker) == query.speaker}
+        named = {
+            row
+            for row in peers
+            if dialogue_keys.normalized(row.speaker) == query.speaker
+        }
         if named:
             peers = named
-    if len(peers) > 1 and len({_normalize_exact_text(row.text) for row in peers}) == 1:
+    if len(peers) > 1 and len({dialogue_keys.exact(row.text) for row in peers}) == 1:
         # Only an identical repeated line can be disambiguated by position.
         peers = {row for row in peers if query.expected(row)}
     if len(peers) != 1:
@@ -80,7 +88,7 @@ def _has_continuation(
     row = best.line
     expected_complete = (
         not best.noise
-        and _normalize_exact_text(query.text) == _normalize_exact_text(row.text)
+        and dialogue_keys.exact(query.text) == dialogue_keys.exact(row.text)
         and query.expected(row)
     )
     length = query.source.matching_shape(row).alphanumeric_length
@@ -91,7 +99,7 @@ def _has_continuation(
         query.source._check_matching_cancelled()
         if (
             other == row
-            or (named and _normalize(other.speaker) != query.speaker)
+            or (named and dialogue_keys.normalized(other.speaker) != query.speaker)
             or query.source.matching_shape(other).alphanumeric_length <= length
         ):
             continue
@@ -101,7 +109,7 @@ def _has_continuation(
             not query.expected(other)
             or (
                 query.already_seen(other)
-                and _story_position(row) > _story_position(other)
+                and story_position(row) > story_position(other)
             )
         ):
             continue
@@ -122,8 +130,8 @@ def _full_method(query: Observation, best: Comparison) -> str:
             if best.speaker_in_crop
             else "expected-bounded-ocr-suffix"
         )
-    named = _normalize(best.line.speaker) == query.speaker
-    if _normalize_exact_text(query.text) == _normalize_exact_text(best.line.text):
+    named = dialogue_keys.normalized(best.line.speaker) == query.speaker
+    if dialogue_keys.exact(query.text) == dialogue_keys.exact(best.line.text):
         return "expected-exact" if named else "expected-text-only"
     if query.normalized == query.source.normalized_shape(best.line):
         return "expected-normalized-exact" if named else "expected-normalized-text-only"
@@ -149,7 +157,11 @@ def _select_prefix(
     best = min(prefixes, key=priority)
     speaker = scores.query.speaker
     if speaker:
-        named = [item for item in prefixes if _normalize(item.line.speaker) == speaker]
+        named = [
+            item
+            for item in prefixes
+            if dialogue_keys.normalized(item.line.speaker) == speaker
+        ]
         if named:
             named_best = min(named, key=priority)
             if priority(named_best) == priority(best):

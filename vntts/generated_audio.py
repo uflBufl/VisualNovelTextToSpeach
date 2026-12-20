@@ -63,7 +63,7 @@ from vntts.audio.playback import (
     PlaybackStatus as PlaybackStatus,
 )
 from vntts.bounded_cache import BoundedCache
-from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.dialog import is_symbol_only_text
 from vntts.document_identity import canonical_document_sha256, is_lowercase_sha256
 from vntts.json_types import has_schema_version
@@ -95,6 +95,7 @@ from vntts.prepared_audio.projection import (
     runtime_progress_manifest_entries,
 )
 from vntts.reading.content.original_speech import SOURCE_AUDIO_COMPLETION_MARGIN_SECONDS
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.settings import (
     audio_source_policies,
     default_audio_source_policy,

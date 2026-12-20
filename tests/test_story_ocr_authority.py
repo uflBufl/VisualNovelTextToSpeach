@@ -11,11 +11,7 @@ from vntts_artifacts.generated_audio import text_sha256
 
 from tests.ocr.native_fixtures import requires_native_tesseract
 from tests.reading.test_live import AutoAdvanceFakeFrameHarness
-from vntts.chapter_voice_preload import (
-    ChapterDialogue,
-    ChapterMatch,
-    ChapterVoicePreloader,
-)
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.dialog_capture import (
     CapturedDialogFrame,
@@ -31,6 +27,7 @@ from vntts.generated_audio import (
 )
 from vntts.ocr.result import OCRResult
 from vntts.ocr.worker import PersistentOCR
+from vntts.reading.dialogue import ChapterDialogue, ChapterMatch
 from vntts.reading.live import RecognizedDialog
 from vntts.reading.sequence.cursor import StoryCursorState
 from vntts.reading.snapshot import read_live_snapshot

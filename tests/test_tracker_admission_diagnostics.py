@@ -1,6 +1,6 @@
 import unittest
 
-from vntts.chapter_voice_preload import ChapterDialogue
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 
 

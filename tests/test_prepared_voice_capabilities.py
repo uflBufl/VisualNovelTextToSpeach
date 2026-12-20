@@ -11,7 +11,7 @@ import numpy as np
 
 from tests.audio.output_fixtures import FakeAudioOutput
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
-from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.generated_audio import (
     AudioRouteTrace,
@@ -23,6 +23,7 @@ from vntts.generated_audio import (
     PreparedGeneratedAudio,
 )
 from vntts.reading.audio_routing import PreparedLiveChunkRoutes
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
 from vntts.speaker_announcements import MOSS_ANNOUNCEMENT_INSTRUCTION

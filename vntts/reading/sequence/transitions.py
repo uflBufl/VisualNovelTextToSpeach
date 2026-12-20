@@ -6,14 +6,14 @@ from collections.abc import Sequence
 from time import monotonic
 from typing import TYPE_CHECKING
 
-from vntts.chapter_voice_preload import (
+from vntts.dialog import is_symbol_only_text
+from vntts.generated_audio import GeneratedAudioFallbackBackend
+from vntts.reading import dialogue_keys
+from vntts.reading.dialogue import (
     ChapterDialogue,
     StoryMatchingCancelled,
     StoryObservationMatch,
 )
-from vntts.chapter_voice_preload import _normalize as _normalize_story_text
-from vntts.dialog import is_symbol_only_text
-from vntts.generated_audio import GeneratedAudioFallbackBackend
 from vntts.reading.live import SilentDialogRoute
 from vntts.reading.recognition import StoryObservationLease
 from vntts.reading.sequence.contracts import SequenceCursor, SequenceEventLease
@@ -317,7 +317,9 @@ class SequenceTransitions:
                             if not transition.speaker_matches
                             else "generated-reservation-failed",
                             line_id=expected.line_id,
-                            normalized_text_characters=len(_normalize_story_text(text)),
+                            normalized_text_characters=len(
+                                dialogue_keys.normalized(text)
+                            ),
                             prefix_matches=transition.text_matches,
                             speaker_matches=transition.speaker_matches,
                             reservation_ready=reserved,

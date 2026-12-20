@@ -14,18 +14,18 @@ from dataclasses import asdict
 from functools import lru_cache
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import TYPE_CHECKING, overload
+from typing import overload
 
 from vntts_artifacts.story_index import StoryIndexDocument
 
 from vntts.audio.store import _sync_directory, _sync_regular_file
-from vntts.dialogue_search import text_projection as _projection
+from vntts.dialog import is_symbol_only_text
 from vntts.document_identity import canonical_document_sha256, is_lowercase_sha256
 from vntts.json_types import decode_json, is_json_object
 from vntts.path_safety import open_regular_binary
-
-if TYPE_CHECKING:
-    from vntts.chapter_voice_preload import ChapterDialogue
+from vntts.reading import dialogue_keys
+from vntts.reading.content.dialogue_projection import dialogue_from_story_index
+from vntts.reading.dialogue import ChapterDialogue, StoryMatchingCancelled
 
 _APPLICATION_ID = 0x564E5343
 _VERSION = 4
@@ -689,12 +689,6 @@ class StoryCatalog:
         total = len(story.records)
         if progress is not None:
             progress(0, total)
-        from vntts.chapter_voice_preload import (
-            ChapterVoicePreloader,
-            _normalize,
-            _normalize_exact_text,
-        )
-        from vntts.dialog import is_symbol_only_text
         from vntts.reading.content.original_speech import (
             read_source_audio_evidence_bytes,
         )
@@ -708,7 +702,7 @@ class StoryCatalog:
             raise StoryCatalogError("Story catalog source evidence changed")
         game_id = document.get("game_id")
         dialogue = iter(
-            ChapterVoicePreloader.dialogue_from_story_index(
+            dialogue_from_story_index(
                 story.path, story, game_id=game_id if isinstance(game_id, str) else None
             )
         )
@@ -746,7 +740,7 @@ class StoryCatalog:
                         ),
                     )
                     line = next(dialogue)
-                    projection = _projection(record.text)
+                    projection = dialogue_keys.projection(record.text)
                     row_id = count + 1
                     connection.execute(
                         "INSERT INTO dialogue VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -755,10 +749,10 @@ class StoryCatalog:
                             record.line_id,
                             record.chapter,
                             record.speaker,
-                            _normalize(record.speaker),
+                            dialogue_keys.normalized(record.speaker),
                             int(is_symbol_only_text(record.text)),
-                            _normalize_exact_text(record.text),
-                            _normalize(record.text),
+                            dialogue_keys.exact(record.text),
+                            dialogue_keys.normalized(record.text),
                             projection,
                             len(projection),
                             int(line.has_original_speech),
@@ -1099,7 +1093,6 @@ class DialogueCatalog:
         if cancelled is None:
             yield
             return
-        from vntts.chapter_voice_preload import StoryMatchingCancelled
 
         if cancelled():
             raise StoryMatchingCancelled()
@@ -1156,8 +1149,6 @@ class DialogueCatalog:
         return rows
 
     def dialogues(self, line_ids: Sequence[str]) -> tuple[ChapterDialogue, ...]:
-        from vntts.chapter_voice_preload import ChapterDialogue
-
         rows = self._selected(line_ids)
         result = []
         try:

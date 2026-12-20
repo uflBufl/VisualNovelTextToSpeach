@@ -2,10 +2,10 @@ import unittest
 from hashlib import sha256
 from unittest.mock import patch
 
-from vntts.chapter_voice_preload import ChapterDialogue
 from vntts.dialogue_search import MemoryDialogueStore
 from vntts.ocr.detection import TextLine
 from vntts.ocr.regions import DialogRegion
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.map_text import MapTextIndex
 
 

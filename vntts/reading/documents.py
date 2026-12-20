@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
-    from vntts.chapter_voice_preload import ChapterDialogue
+    from vntts.reading.dialogue import ChapterDialogue
 
 
 @dataclass(frozen=True)

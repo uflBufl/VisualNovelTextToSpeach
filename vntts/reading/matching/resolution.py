@@ -3,12 +3,9 @@
 from dataclasses import dataclass
 from hashlib import sha256
 
-from vntts.chapter_voice_preload import (
-    ResolutionDiagnostics,
-    StoryObservationMatch,
-    _normalize,
-)
 from vntts.dialog import is_symbol_only_text
+from vntts.reading import dialogue_keys
+from vntts.reading.dialogue import ResolutionDiagnostics, StoryObservationMatch
 from vntts.reading.matching.candidates import Candidates, indexed_candidates
 from vntts.reading.matching.evidence import Scores
 from vntts.reading.matching.query import Observation
@@ -47,10 +44,17 @@ def resolve(query: Observation) -> Resolution:
 
     if not query.speaker or not (
         match.method == "expected-incomplete"
-        or (match.line is not None and _normalize(match.line.speaker) != query.speaker)
+        or (
+            match.line is not None
+            and dialogue_keys.normalized(match.line.speaker) != query.speaker
+        )
     ):
         return preferred
-    named = tuple(row for row in originals if _normalize(row.speaker) == query.speaker)
+    named = tuple(
+        row
+        for row in originals
+        if dialogue_keys.normalized(row.speaker) == query.speaker
+    )
     if not named:
         return preferred
     canonical = _resolve_group(
@@ -116,7 +120,8 @@ def _diagnostics(
         "normalized_text_sha256": sha256(normalized.encode()).hexdigest(),
         "normalized_speaker_sha256": sha256(query.speaker.encode()).hexdigest(),
         "speaker_candidate_count": sum(
-            _normalize(row.speaker) == query.speaker for row in candidates.rows
+            dialogue_keys.normalized(row.speaker) == query.speaker
+            for row in candidates.rows
         ),
         "missing_identity_candidate_count": candidates.missing,
     }

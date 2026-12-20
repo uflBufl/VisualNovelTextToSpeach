@@ -22,8 +22,8 @@ from vntts.story_text_matching import (
 )
 
 if TYPE_CHECKING:
-    from vntts.chapter_voice_preload import ChapterDialogue
     from vntts.dialogue_search import DialogueStore
+    from vntts.reading.dialogue import ChapterDialogue
 
 
 _NOTE_PREFIX = "map:note:"

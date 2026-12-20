@@ -21,7 +21,7 @@ from tests.story_fixtures import write_synthetic_game_pack
 from tests.symlink_support import symlink_or_skip
 from vntts import generation_database
 from vntts.authoring.bulk_generation import run_bulk_generation
-from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.content_revision import ContentRevision, source_signature
 from vntts.current_voice import CurrentVoiceSnapshot
 from vntts.document_identity import canonical_document_sha256, sha256_file
@@ -40,6 +40,7 @@ from vntts.reading.content.catalog import ReadingCatalog
 from vntts.reading.content.discovery import discover_prepared_audio
 from vntts.reading.content.snapshot import PreparedAudioSnapshot
 from vntts.reading.content.story_index import inspect_story_index, open_reading_catalog
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.sequence.cursor import load_live_sequence_snapshot
 from vntts.selected_story_snapshot import create_selected_story_snapshot
 from vntts.settings import AppSettings

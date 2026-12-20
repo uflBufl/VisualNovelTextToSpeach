@@ -5,19 +5,19 @@ from dataclasses import dataclass, replace
 from functools import partial
 
 from vntts.audio.events import plan_inline_audio_events
-from vntts.chapter_voice_preload import (
-    EXACT_STORY_MATCHES,
-    ChapterDialogue,
-    ChapterVoicePreloader,
-    ResolutionDiagnostics,
-    _story_position,
-)
-from vntts.chapter_voice_preload import _normalize as _normalize_story_text
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.generated_audio import GeneratedAudioFallbackBackend
 from vntts.ocr.corrections import OCRCorrectionDictionary
 from vntts.ocr.result import OCRResult
 from vntts.ocr.worker import recognize_dialogue_band, recognize_native_dialogue
+from vntts.reading import dialogue_keys
+from vntts.reading.dialogue import (
+    EXACT_STORY_MATCHES,
+    ChapterDialogue,
+    ResolutionDiagnostics,
+    story_position,
+)
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.transition import TransitionKind
 from vntts.settings import AppSettings
@@ -372,7 +372,8 @@ class StoryMatch:
                 return None
         if target is None or (
             speaker
-            and _normalize_story_text(speaker) != _normalize_story_text(target.speaker)
+            and dialogue_keys.normalized(speaker)
+            != dialogue_keys.normalized(target.speaker)
         ):
             return None
         text, score = recognize_native_dialogue(
@@ -428,13 +429,13 @@ def story_ocr_anchor(
 def _unique_successor(
     rows: Sequence[ChapterDialogue], current: ChapterDialogue
 ) -> ChapterDialogue | None:
-    position = _story_position(current)
-    following = (row for row in rows if _story_position(row) > position)
+    position = story_position(current)
+    following = (row for row in rows if story_position(row) > position)
     first = next(following, None)
     if first is None:
         return None
     second = next(following, None)
-    if second is not None and _story_position(second) == _story_position(first):
+    if second is not None and story_position(second) == story_position(first):
         return None
     return first
 
@@ -485,9 +486,9 @@ def confirm_prepared_line(
     successor = sequence_line
     if transition_dispatched and current is not None:
         successor = _unique_successor(rows, current)
-    speaker_key = _normalize_story_text(speaker)
+    speaker_key = dialogue_keys.normalized(speaker)
     if sequence_line is not None and (
-        speaker and _normalize_story_text(sequence_line.speaker) != speaker_key
+        speaker and dialogue_keys.normalized(sequence_line.speaker) != speaker_key
     ):
         return None
     if successor is not None:
@@ -510,7 +511,7 @@ def confirm_prepared_line(
         for row in expected
         if row.line_id
         and row.text_sha256
-        and (not speaker or _normalize_story_text(row.speaker) == speaker_key)
+        and (not speaker or dialogue_keys.normalized(row.speaker) == speaker_key)
         and (plan := plan_inline_audio_events(row.text)).requires_composition
     }
     # A dispatched next line can establish authority; fresh full observation
@@ -526,7 +527,7 @@ def confirm_prepared_line(
                 and row.line_id == fully_observed_line_id
             )
         )
-        and (not speaker or _normalize_story_text(row.speaker) == speaker_key)
+        and (not speaker or dialogue_keys.normalized(row.speaker) == speaker_key)
     )
     if not events and not speech:
         return None

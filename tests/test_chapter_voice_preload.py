@@ -18,12 +18,9 @@ import vntts.path_safety as path_safety
 from tests.authoring_fixtures import tree_hashes
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
 from tests.story_fixtures import write_verified_source_story
-from vntts.chapter_voice_preload import (
-    ChapterDialogue,
-    ChapterMatch,
-    ChapterVoicePreloader,
-    _normalize,
-)
+from vntts.chapter_voice_preload import ChapterVoicePreloader
+from vntts.reading import dialogue_keys
+from vntts.reading.dialogue import ChapterDialogue, ChapterMatch
 from vntts.reading.tracking import IncrementalDialogTracker
 
 
@@ -470,7 +467,7 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
         first = ChapterDialogue("first", "1", 1, "Ada", "It's time to go.", "a" * 64)
         second = ChapterDialogue("second", "1", 2, "Bea", "We should hurry.", "b" * 64)
         with patch(
-            "vntts.chapter_voice_preload._normalize", wraps=_normalize
+            "vntts.reading.dialogue_keys.normalized", wraps=dialogue_keys.normalized
         ) as normalize:
             preloader = ChapterVoicePreloader((first, second))
             line, result = preloader.resolve_exact_among(
@@ -1322,11 +1319,11 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
             )
             with (
                 patch(
-                    "vntts.chapter_voice_preload.load_story_index_document",
+                    "vntts.reading.content.dialogue_projection.load_story_index_document",
                     side_effect=ValueError("legacy contract"),
                 ),
                 patch(
-                    "vntts.chapter_voice_preload.load_story_index",
+                    "vntts.reading.content.dialogue_projection.load_story_index",
                     return_value=({}, (legacy_line,)),
                 ),
             ):
@@ -1354,10 +1351,12 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
             path.write_text("\n".join(json.dumps(row) for row in records) + "\n")
             with (
                 patch(
-                    "vntts.chapter_voice_preload.load_story_index_document",
+                    "vntts.reading.content.dialogue_projection.load_story_index_document",
                     wraps=load_story_index_document,
                 ) as load_document,
-                patch("vntts.chapter_voice_preload.load_story_index") as load_legacy,
+                patch(
+                    "vntts.reading.content.dialogue_projection.load_story_index"
+                ) as load_legacy,
                 patch(
                     "vntts.reading.content.original_speech.load_legacy_source_audio"
                 ) as reparse_extensions,

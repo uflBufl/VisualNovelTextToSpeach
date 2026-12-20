@@ -9,7 +9,7 @@ from pathlib import Path
 from threading import Event, Lock
 from typing import Protocol
 
-from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.content_revision import ContentRevision
 from vntts.game_audio_decoder import Cancellation, ProgressCallback
 from vntts.games import (
@@ -18,6 +18,7 @@ from vntts.games import (
     reading_importer,
 )
 from vntts.reading.content.catalog import ReadingCatalog
+from vntts.reading.dialogue import ChapterDialogue
 
 
 class ReadingAudioProvider(Protocol):

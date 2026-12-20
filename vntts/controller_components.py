@@ -31,11 +31,7 @@ from vntts.audio.system import system_output_available
 from vntts.capture.screenshot import ScreenCaptureError, get_screenshot_directory
 from vntts.capture.targets import WindowCaptureTarget
 from vntts.capture.window import WindowGeometry, WindowInfo
-from vntts.chapter_voice_preload import (
-    ChapterDialogue,
-    ChapterVoicePreloader,
-    StoryMatchingCancelled,
-)
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.cleanup import cleanup_on_exit
 from vntts.diagnostics import DiagnosticSnapshot
 from vntts.dialog import is_empty
@@ -69,6 +65,7 @@ from vntts.ocr.worker import (
     open_ocr_worker,
 )
 from vntts.reading.auto_advance_policy import auto_advance_control_state
+from vntts.reading.dialogue import ChapterDialogue, StoryMatchingCancelled
 from vntts.reading.snapshot import read_live_snapshot
 from vntts.reading.speech import play_typed_text, raise_playback_failure
 from vntts.reading.tracking import IncrementalDialogTracker

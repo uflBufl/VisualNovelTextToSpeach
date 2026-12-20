@@ -10,7 +10,7 @@ from vntts_artifacts.generated_audio import text_sha256
 from tests.audio.output_fixtures import FakeAudioOutput
 from tests.story_fixtures import write_synthetic_game_pack
 from vntts.audio.playback import PreparedPlayback
-from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.content_revision import ContentRevision
 from vntts.controller import AppController
 from vntts.current_voice import CurrentVoiceSnapshot
@@ -25,6 +25,7 @@ from vntts.ocr.result import OCRResult
 from vntts.reading.content.catalog import ReadingCatalog
 from vntts.reading.content.discovery import discover_prepared_audio
 from vntts.reading.content.snapshot import PreparedAudioSnapshot
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
 from vntts.speech.contracts import SpeechBackendCapabilities

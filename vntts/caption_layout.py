@@ -3,7 +3,6 @@
 from collections.abc import Callable
 from dataclasses import replace
 
-from vntts.chapter_voice_preload import StoryObservationMatch
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.ocr.detection import (
     ScreenTextDetection,
@@ -12,6 +11,7 @@ from vntts.ocr.detection import (
     group_text_lines,
 )
 from vntts.ocr.result import OCRResult
+from vntts.reading.dialogue import StoryObservationMatch
 
 
 def select_caption(

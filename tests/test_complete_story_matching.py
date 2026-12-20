@@ -5,13 +5,9 @@ from dataclasses import replace
 from threading import Event
 from unittest.mock import patch
 
-from vntts.chapter_voice_preload import (
-    ChapterDialogue,
-    ChapterMatch,
-    ChapterVoicePreloader,
-    StoryMatchingCancelled,
-)
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.dialog import bounded_levenshtein
+from vntts.reading.dialogue import ChapterDialogue, ChapterMatch, StoryMatchingCancelled
 from vntts.story_text_matching import compare_text
 
 

@@ -17,7 +17,7 @@ from vntts.anecdote_speech import (
     anecdote_parts_for_line,
 )
 from vntts.audio.events import plan_inline_audio_events
-from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.current_voice import CurrentVoiceSnapshot, RecordedReferenceSources
 from vntts.generated_audio import (
     AudioEventOmissionDecision,
@@ -30,6 +30,7 @@ from vntts.generated_audio import (
 from vntts.json_types import has_schema_version
 from vntts.reading.content.catalog import ReadingCatalog
 from vntts.reading.content.dialogue_store import canonical_identity
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.sequence.cursor import LiveSequencePlan
 from vntts.release_backends import speech_model_choice
 from vntts.voices import synthesis_character_for_line

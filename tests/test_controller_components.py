@@ -12,7 +12,7 @@ from vntts.audio.observer import observe_playback_start, playback_started_contex
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.capture.targets import WindowCaptureTarget
 from vntts.capture.window import WindowGeometry, WindowInfo, WindowNotFoundError
-from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.controller_components import (
     LiveSessionComponent,
@@ -23,6 +23,7 @@ from vntts.games.reverse1999.voices import LiveGameVoiceReferences
 from vntts.generated_audio import GeneratedAudioFallbackBackend, GeneratedAudioLibrary
 from vntts.ocr.corrections import OCRCorrectionStore
 from vntts.reading.audio_routing import ReadingAudioRouting
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.settings import AppSettings
 from vntts.speech.backends.coqui.backend import XTTSVoiceRouterBackend
 from vntts.speech.backends.moss.cpp_installation import MossCppInstallRequired

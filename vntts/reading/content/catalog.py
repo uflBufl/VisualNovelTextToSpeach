@@ -6,7 +6,6 @@ from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from vntts.chapter_voice_preload import ChapterDialogue
 from vntts.content_revision import ContentRevision
 from vntts.dialogue_search import (
     DialogueLineMapping,
@@ -14,6 +13,7 @@ from vntts.dialogue_search import (
     MemoryDialogueStore,
 )
 from vntts.games import reading_importer
+from vntts.reading.dialogue import ChapterDialogue
 
 if TYPE_CHECKING:
     from vntts.games.reverse1999.voices import LiveGameVoiceReferences

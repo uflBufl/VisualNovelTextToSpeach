@@ -10,7 +10,7 @@ from vntts_artifacts.generated_audio import text_sha256
 from tests.audio.output_fixtures import FakeAudioOutput
 from tests.test_plotvoc_source_audio import QUOTE, plotvoc_story
 from vntts.audio.playback import PreparedPlayback
-from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.generated_audio import (
     GeneratedAudioFallbackBackend,
@@ -21,6 +21,7 @@ from vntts.generated_audio import (
     SourceAudioRoute,
 )
 from vntts.ocr.result import OCRResult
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 from vntts.settings import AppSettings
 from vntts.speech.contracts import SpeechBackendCapabilities

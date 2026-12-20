@@ -10,15 +10,16 @@ from rapidfuzz.distance import Levenshtein
 
 from vntts.bounded_cache import BoundedCache
 from vntts.dialog import is_symbol_only_text
+from vntts.reading import dialogue_keys
+from vntts.reading.dialogue import (
+    ChapterDialogue,
+    StoryMatchingCancelled,
+    story_position,
+)
 from vntts.story_text_matching import prepare_text, retrieval_distance
 
 if TYPE_CHECKING:
-    from vntts.chapter_voice_preload import ChapterDialogue
     from vntts.story_catalog import DialogueCatalog
-
-
-def text_projection(text: object) -> str:
-    return prepare_text(text).key
 
 
 def projection_may_match(
@@ -52,8 +53,6 @@ class DialogueStore:
     @contextmanager
     def query(self, cancelled: Callable[[], bool] | None = None) -> Iterator[None]:
         if cancelled is not None and cancelled():
-            from vntts.chapter_voice_preload import StoryMatchingCancelled
-
             raise StoryMatchingCancelled
         yield
 
@@ -135,12 +134,6 @@ class MemoryDialogueStore(DialogueStore):
         *,
         voice_roles: Mapping[str, str] | None = None,
     ) -> None:
-        from vntts.chapter_voice_preload import (
-            _normalize,
-            _normalize_exact_text,
-            _story_position,
-        )
-
         self.rows = tuple(rows)
         self._voice_roles = voice_roles or {}
         self.by_id = {row.line_id: row for row in self.rows if row.line_id}
@@ -153,16 +146,18 @@ class MemoryDialogueStore(DialogueStore):
         chapters: dict[str, list[ChapterDialogue]] = {}
         for row in self.rows:
             chapters.setdefault(row.chapter, []).append(row)
-            self._speakers.setdefault(_normalize(row.speaker), row.speaker)
+            self._speakers.setdefault(
+                dialogue_keys.normalized(row.speaker), row.speaker
+            )
             self._exact.setdefault(
-                (is_symbol_only_text(row.text), _normalize_exact_text(row.text)), []
+                (is_symbol_only_text(row.text), dialogue_keys.exact(row.text)), []
             ).append(row)
-            normalized = _normalize(row.text)
+            normalized = dialogue_keys.normalized(row.text)
             self.normalized_values[row] = normalized
             self._normalized.setdefault(normalized, []).append(row)
-            self._projections[row] = text_projection(row.text)
+            self._projections[row] = dialogue_keys.projection(row.text)
         self._chapters = {
-            key: tuple(sorted(value, key=_story_position))
+            key: tuple(sorted(value, key=story_position))
             for key, value in chapters.items()
         }
         self._has_original = any(row.has_original_speech for row in self.rows)
@@ -189,19 +184,17 @@ class MemoryDialogueStore(DialogueStore):
     def exact_rows(
         self, text: object, *, speaker: str | None = None, normalized: bool = False
     ) -> tuple[ChapterDialogue, ...]:
-        from vntts.chapter_voice_preload import _normalize, _normalize_exact_text
-
-        rows = (
-            self._normalized.get(_normalize(text), ())
-            if normalized and _normalize(text)
-            else ()
-            if normalized
-            else self._exact.get(
-                (is_symbol_only_text(text), _normalize_exact_text(text)), ()
+        if normalized:
+            key = dialogue_keys.normalized(text)
+            rows = self._normalized.get(key, ()) if key else ()
+        else:
+            rows = self._exact.get(
+                (is_symbol_only_text(text), dialogue_keys.exact(text)), ()
             )
-        )
         return tuple(
-            row for row in rows if speaker is None or _normalize(row.speaker) == speaker
+            row
+            for row in rows
+            if speaker is None or dialogue_keys.normalized(row.speaker) == speaker
         )
 
     def candidates(
@@ -317,11 +310,9 @@ class IndexedDialogueStore(DialogueStore):
         self.catalog.ensure_open()
         rows = self._chapters.get(chapter)
         if rows is None:
-            from vntts.chapter_voice_preload import _story_position
-
             rows = tuple(
                 sorted(
-                    self._hydrate(self.catalog.line_ids(chapter)), key=_story_position
+                    self._hydrate(self.catalog.line_ids(chapter)), key=story_position
                 )
             )
             self._chapters.put(chapter, rows)
@@ -334,17 +325,15 @@ class IndexedDialogueStore(DialogueStore):
     def exact_rows(
         self, text: object, *, speaker: str | None = None, normalized: bool = False
     ) -> tuple[ChapterDialogue, ...]:
-        from vntts.chapter_voice_preload import _normalize, _normalize_exact_text
-
-        if normalized and not _normalize(text):
-            return ()
-        ids = (
-            self.catalog.normalized_ids(speaker, _normalize(text))
-            if normalized
-            else self.catalog.exact_ids(
-                speaker, is_symbol_only_text(text), _normalize_exact_text(text)
+        if normalized:
+            key = dialogue_keys.normalized(text)
+            if not key:
+                return ()
+            ids = self.catalog.normalized_ids(speaker, key)
+        else:
+            ids = self.catalog.exact_ids(
+                speaker, is_symbol_only_text(text), dialogue_keys.exact(text)
             )
-        )
         return self._hydrate(ids)
 
     def candidates(
@@ -422,7 +411,7 @@ class IndexedDialogueStore(DialogueStore):
         return self.catalog.voice_role_for_id(line_id)
 
 
-class DialogueLineMapping(Mapping[str, "ChapterDialogue"]):
+class DialogueLineMapping(Mapping[str, ChapterDialogue]):
     def __init__(self, store: DialogueStore) -> None:
         self.store = store
 
@@ -439,7 +428,7 @@ class DialogueLineMapping(Mapping[str, "ChapterDialogue"]):
         return len(self.store)
 
 
-class DialogueRows(Sequence["ChapterDialogue"]):
+class DialogueRows(Sequence[ChapterDialogue]):
     """Explicit iteration for exports; normal reading uses indexed operations."""
 
     def __init__(self, store: DialogueStore) -> None:

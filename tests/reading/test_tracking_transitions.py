@@ -3,7 +3,8 @@ from dataclasses import replace
 
 from vntts_artifacts.generated_audio import text_sha256
 
-from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
+from vntts.chapter_voice_preload import ChapterVoicePreloader
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 
 

@@ -8,7 +8,7 @@ from threading import Lock, RLock
 from time import monotonic
 from typing import TYPE_CHECKING, TypeGuard
 
-from vntts.chapter_voice_preload import ChapterDialogue
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.sequence.advance import SequenceAdvance
 from vntts.reading.sequence.contracts import (

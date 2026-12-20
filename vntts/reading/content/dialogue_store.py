@@ -7,8 +7,12 @@ from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from functools import cached_property, lru_cache
 
-from vntts.chapter_voice_preload import ChapterDialogue, StoryMatchingCancelled
 from vntts.dialogue_search import DialogueStore
+from vntts.reading.dialogue import (
+    ChapterDialogue,
+    StoryMatchingCancelled,
+    story_position,
+)
 
 
 def canonical_identity(line: ChapterDialogue) -> tuple[object, ...]:
@@ -163,9 +167,7 @@ class PreparedDialogueStore(DialogueStore):
         return tuple(
             sorted(
                 self._resolved(lambda store: store.chapter_rows(chapter)),
-                key=lambda line: (
-                    line.story_order if line.story_order is not None else line.sequence
-                ),
+                key=story_position,
             )
         )
 

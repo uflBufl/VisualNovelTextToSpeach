@@ -30,13 +30,14 @@ from vntts.authoring.bulk_generation import BulkGenerationError, load_generation
 from vntts.authoring.game_pack import _decision_records
 from vntts.authoring.workbench import AuthoringWorkbenchError
 from vntts.authoring.workspace_state import shared_workspace_state_reads
-from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.document_identity import sha256_file
 from vntts.generated_audio import (
     GeneratedAudioFallbackBackend,
     GeneratedAudioLibrary,
     LiveFallbackRoute,
 )
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.speech.contracts import SpeechBackendCapabilities
 
 

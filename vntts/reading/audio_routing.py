@@ -24,7 +24,7 @@ from vntts.audio.playback import (
     prepare_voice_sequence,
     spoken_text_for_backend,
 )
-from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.dialog import is_symbol_only_text
 from vntts.games import GameContentImportCancelled, GameContentImportError
 from vntts.generated_audio import (
@@ -35,6 +35,7 @@ from vntts.generated_audio import (
 )
 from vntts.reading.audio_diagnostics import diagnostic_route_metrics
 from vntts.reading.content.catalog import ReadingCatalog
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.sequence.cursor import (
     LiveSequenceEvent,

@@ -10,13 +10,7 @@ from time import monotonic
 from typing import TYPE_CHECKING
 
 from vntts.caption_layout import select_caption
-from vntts.chapter_voice_preload import (
-    EXACT_STORY_MATCHES,
-    ChapterDialogue,
-    ChapterVoicePreloader,
-    StoryMatchingCancelled,
-    StoryObservationMatch,
-)
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.dialog_capture import (
     CapturedDialogFrame,
     DialogFrameEquivalence,
@@ -27,6 +21,12 @@ from vntts.generated_audio import GeneratedAudioFallbackBackend
 from vntts.ocr.detection import ScreenTextDetection
 from vntts.ocr.result import OCRResult
 from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.reading.dialogue import (
+    EXACT_STORY_MATCHES,
+    ChapterDialogue,
+    StoryMatchingCancelled,
+    StoryObservationMatch,
+)
 from vntts.reading.live import LiveDialogReader, RecognizedDialog
 from vntts.reading.sequence.cursor import StoryCursorState
 from vntts.reading.story_matching import (

@@ -12,8 +12,8 @@ from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.dialogue_search import (
     IndexedDialogueStore,
     MemoryDialogueStore,
-    text_projection,
 )
+from vntts.reading import dialogue_keys
 from vntts.reading.content.dialogue_store import PreparedDialogueStore
 from vntts.reading.content.story_index import open_reading_catalog
 from vntts.reading.content.story_source import cached_story_index_document
@@ -456,7 +456,7 @@ class IndexedDialogueSearchTests(unittest.TestCase):
 
     def test_projection_preserves_shared_word_boundaries(self):
         self.assertEqual(
-            text_projection("Read the café-notice."), "read the cafe notice"
+            dialogue_keys.projection("Read the café-notice."), "read the cafe notice"
         )
 
     def test_full_coverage_outside_budget_keeps_the_valid_prefix(self):

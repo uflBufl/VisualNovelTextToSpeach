@@ -10,6 +10,7 @@ from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.content_revision import ContentRevision, source_signature
 from vntts.games import GameContentImportCancelled
 from vntts.reading.content.catalog import ReadingCatalog
+from vntts.reading.content.dialogue_projection import dialogue_from_story_index
 from vntts.reading.content.game import GameReadingContent
 
 
@@ -82,7 +83,7 @@ class GameReadingContentTest(unittest.TestCase):
             "reverse1999",
             "Reverse: 1999",
             revision,
-            ChapterVoicePreloader.dialogue_from_story_index(self.source, document),
+            dialogue_from_story_index(self.source, document),
         )
 
     def request(self, chapter="1", parent=None):

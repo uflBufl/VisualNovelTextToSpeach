@@ -8,7 +8,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Protocol
 
 from vntts.audio.playback import PreparedPlayback, SilentPlayback
-from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.generated_audio import (
     AudioEventOmissionRoute,
     AudioRouteTrace,
@@ -22,6 +22,7 @@ from vntts.generated_audio import (
     RouteDecision,
     SourceAudioRoute,
 )
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.tracking import SpeechChunk
 from vntts.speech.backends.streaming import PreparedStreamingSpeech
 from vntts.voices import normalize_character_name

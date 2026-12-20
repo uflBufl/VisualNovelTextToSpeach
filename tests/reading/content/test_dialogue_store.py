@@ -3,9 +3,9 @@ from contextlib import contextmanager
 from dataclasses import replace
 from unittest.mock import patch
 
-from vntts.chapter_voice_preload import ChapterDialogue, StoryMatchingCancelled
 from vntts.dialogue_search import MemoryDialogueStore
 from vntts.reading.content.dialogue_store import PreparedDialogueStore
+from vntts.reading.dialogue import ChapterDialogue, StoryMatchingCancelled
 from vntts.story_catalog import StoryCatalogError
 
 

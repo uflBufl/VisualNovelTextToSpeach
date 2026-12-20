@@ -11,12 +11,52 @@ from tempfile import TemporaryDirectory
 class ReadingImportTest(unittest.TestCase):
     def test_story_inputs_load_without_the_sqlite_catalog_or_chapter_matcher(self):
         self.run_probe("""
-from vntts.reading.content import original_speech, story_content, story_selections, story_source
+from vntts.reading import dialogue, dialogue_keys
+from vntts.reading.content import dialogue_projection, original_speech, story_content, story_selections, story_source
 
 for name in ("vntts.chapter_voice_preload", "vntts.story_catalog", "vntts.reading.content.story_cache",
              "vntts.reading.content.story_index"):
     if name in sys.modules:
         raise AssertionError(f"Story inputs loaded {name}")
+""")
+
+    def test_catalog_search_does_not_load_the_voice_preloader(self):
+        self.run_probe("""
+from pathlib import Path
+from unittest.mock import patch
+from vntts_artifacts.story_index import write_story_index_document
+from vntts.dialogue_search import IndexedDialogueStore, MemoryDialogueStore
+from vntts.reading.content.story_index import open_reading_catalog
+from vntts.reading.dialogue import StoryMatchingCancelled
+
+path = Path("story-index.jsonl")
+write_story_index_document(
+    path, {"game": "Visual novel", "language": "en"},
+    [
+        {"record_type": "line", "line_id": name, "chapter": "1", "sequence": sequence,
+         "speaker": "Ada", "voice_character": "Ada", "text": text, "kind": "dialogue",
+         "collection_kind": "main_story", "speakable": True}
+        for sequence, (name, text) in enumerate((("reply", "It's time."), ("sign", "?!")), 1)
+    ],
+)
+memory = open_reading_catalog(path).store
+assert isinstance(memory, MemoryDialogueStore)
+with patch("vntts.reading.content.story_cache.story_catalog_minimum_bytes", 0):
+    indexed = open_reading_catalog(path).store
+assert isinstance(indexed, IndexedDialogueStore)
+with indexed.catalog:
+    for store in (memory, indexed):
+        reply, sign = store.chapter_rows("1")
+        assert store.exact_rows("It’s time", speaker="ada", normalized=True) == (reply,)
+        assert store.exact_rows("? !") == (sign,)
+        assert not store.exact_rows("?!", normalized=True)
+        try:
+            with store.query(lambda: True):
+                raise AssertionError("Cancelled query was executed")
+        except StoryMatchingCancelled:
+            pass
+if "vntts.chapter_voice_preload" in sys.modules:
+    raise AssertionError("Reading the dialogue catalog loaded voice preloading")
 """)
 
     def test_reading_loads_without_qt_or_the_application_controller(self):

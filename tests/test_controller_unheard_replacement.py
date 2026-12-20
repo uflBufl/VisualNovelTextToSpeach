@@ -7,7 +7,7 @@ from vntts_artifacts.generated_audio import text_sha256
 
 from vntts.audio.control import AudioDeviceChangedError, PcmAdmissionRejected
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
-from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.generated_audio import (
@@ -20,6 +20,7 @@ from vntts.generated_audio import (
 )
 from vntts.ocr.result import OCRResult
 from vntts.reading.audio_routing import PreparedLiveChunkRoutes
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.live import RecognizedDialog
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings

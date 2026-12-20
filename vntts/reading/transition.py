@@ -3,11 +3,8 @@
 from dataclasses import dataclass
 from enum import Enum, auto
 
-from vntts.chapter_voice_preload import (
-    ChapterDialogue,
-    _normalize,
-    _normalize_exact_text,
-)
+from vntts.reading import dialogue_keys
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.story_text_matching import compare_text, prepare_text
 
 
@@ -39,7 +36,11 @@ class ReadingTransition:
 
 
 def _speaker_matches(character: str, line: ChapterDialogue) -> bool:
-    return _normalize(character) in {"", "narrator", _normalize(line.speaker)}
+    return dialogue_keys.normalized(character) in {
+        "",
+        "narrator",
+        dialogue_keys.normalized(line.speaker),
+    }
 
 
 def decide_transition(
@@ -58,8 +59,10 @@ def decide_transition(
     same_speaker = current is not None and _speaker_matches(character, current)
     if current is not None and same_speaker:
         # Before the key, punctuation still matters for full-text confirmation.
-        if _normalize_exact_text(text) == _normalize_exact_text(current.text):
-            if dispatched and _normalize(character) != _normalize(current.speaker):
+        if dialogue_keys.exact(text) == dialogue_keys.exact(current.text):
+            if dispatched and dialogue_keys.normalized(
+                character
+            ) != dialogue_keys.normalized(current.speaker):
                 # Filling a missing name from the plan would also authorize a retry.
                 return ReadingTransition(TransitionKind.AMBIGUOUS, current, expected)
             return ReadingTransition(TransitionKind.CURRENT, current, expected)
@@ -85,7 +88,7 @@ def decide_transition(
             # A shorter, fully displayed response can share the origin's start.
             if successor.prefix_distance == 0 or (
                 successor.complete
-                and _normalize_exact_text(text) != _normalize_exact_text(expected.text)
+                and dialogue_keys.exact(text) != dialogue_keys.exact(expected.text)
             ):
                 return ReadingTransition(TransitionKind.AMBIGUOUS, current, expected)
 

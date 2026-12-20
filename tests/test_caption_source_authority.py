@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
-from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame, recognize_live_frame
 from vntts.ocr.corrections import OCRCorrectionDictionary
@@ -14,6 +14,7 @@ from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
 from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.areas import CaptureCalibration
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.live import LiveDialogReader
 from vntts.settings import AppSettings
 

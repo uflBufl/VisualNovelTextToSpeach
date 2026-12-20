@@ -11,7 +11,6 @@ from time import perf_counter, process_time
 
 from vntts_artifacts.story_index import StoryIndexDocument, StoryIndexError
 
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.content_revision import ContentRevision, source_signature
 from vntts.dialogue_search import IndexedDialogueStore, MemoryDialogueStore
 from vntts.document_identity import sha256_file
@@ -23,6 +22,7 @@ from vntts.games.reverse1999.source_audio import (
 from vntts.prepared_audio import PregenerationSetupError
 from vntts.reading.content import story_cache, story_source
 from vntts.reading.content.catalog import ReadingCatalog
+from vntts.reading.content.dialogue_projection import dialogue_from_story_index
 from vntts.reading.content.original_speech import read_source_audio_evidence_bytes
 from vntts.reading.content.story_content import (
     GameContent,
@@ -164,9 +164,7 @@ def open_reading_catalog(
     payload = story_source.verified_payload(path, content.story_index_sha256)
     assert document is not None
     store = MemoryDialogueStore(
-        ChapterVoicePreloader.dialogue_from_story_index(
-            path, document, game_id=content.game_id
-        ),
+        dialogue_from_story_index(path, document, game_id=content.game_id),
         voice_roles={
             record.line_id: record.voice_character for record in document.records
         },

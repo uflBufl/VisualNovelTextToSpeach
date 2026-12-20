@@ -9,7 +9,7 @@ from PIL import Image, ImageDraw
 from vntts_artifacts.generated_audio import text_sha256
 
 from tests import test_controller_transition_observation
-from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.dialog_capture import (
     CapturedDialogFrame,
@@ -18,6 +18,7 @@ from vntts.dialog_capture import (
 )
 from vntts.ocr.corrections import OCRCorrectionDictionary
 from vntts.ocr.result import OCRResult
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.live import RecognizedDialog, SilentDialogRoute
 from vntts.reading.tracking import IncrementalDialogTracker
 from vntts.settings import AppSettings

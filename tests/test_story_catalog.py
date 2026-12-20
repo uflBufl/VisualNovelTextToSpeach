@@ -20,10 +20,13 @@ from vntts_artifacts.story_index import (
 from tests.story_fixtures import write_story_index
 from tests.symlink_support import symlink_or_skip
 from vntts import story_catalog
-from vntts.dialogue_search import projection_may_match, text_projection
+from vntts.dialog import is_symbol_only_text
+from vntts.dialogue_search import projection_may_match
 from vntts.path_safety import open_regular_binary
 from vntts.pregeneration.jobs.setup import PregenerationJobStore
 from vntts.prepared_audio import PregenerationSetupError
+from vntts.reading import dialogue_keys
+from vntts.reading.content.dialogue_projection import dialogue_from_story_index
 from vntts.reading.content.original_speech import read_source_audio_evidence_bytes
 from vntts.reading.content.story_cache import story_catalog_schema_version
 from vntts.reading.content.story_index import inspect_story_index
@@ -31,6 +34,7 @@ from vntts.reading.content.story_source import (
     StoryContentChanged,
     cached_story_index_document,
 )
+from vntts.reading.dialogue import StoryMatchingCancelled
 from vntts.story_catalog import LazyLineIds, StoryCatalog, StoryCatalogError
 from vntts.versioned_json import write_versioned_json
 
@@ -605,7 +609,7 @@ class StoryCatalogTest(unittest.TestCase):
 
     def dialogue_projections(self, owner):
         return {
-            row.line_id: text_projection(row.text)
+            row.line_id: dialogue_keys.projection(row.text)
             for row in owner.dialogues(owner.line_ids())
         }
 
@@ -621,14 +625,7 @@ class StoryCatalogTest(unittest.TestCase):
         return owner
 
     def test_dialogue_queries_reuse_owner_without_reopening_source_or_sql(self):
-        from vntts.chapter_voice_preload import (
-            ChapterVoicePreloader,
-            _normalize,
-            _normalize_exact_text,
-        )
-        from vntts.dialog import is_symbol_only_text
-
-        expected = ChapterVoicePreloader.dialogue_from_story_index(
+        expected = dialogue_from_story_index(
             self.path, load_story_index_document(self.path)
         )
         owner = self.dialogue_catalog()
@@ -653,15 +650,18 @@ class StoryCatalogTest(unittest.TestCase):
                 self.assertIn(
                     line.line_id,
                     owner.exact_ids(
-                        _normalize(line.speaker),
+                        dialogue_keys.normalized(line.speaker),
                         is_symbol_only_text(line.text),
-                        _normalize_exact_text(line.text),
+                        dialogue_keys.exact(line.text),
                     ),
                 )
                 self.assertIn(
-                    line.line_id, owner.normalized_ids(None, _normalize(line.text))
+                    line.line_id,
+                    owner.normalized_ids(None, dialogue_keys.normalized(line.text)),
                 )
-                self.assertIn(_normalize(line.speaker), owner.speakers(line.chapter))
+                self.assertIn(
+                    dialogue_keys.normalized(line.speaker), owner.speakers(line.chapter)
+                )
             self.assertEqual(
                 owner.has_original_speech(),
                 any(row.has_original_speech for row in expected),
@@ -732,7 +732,6 @@ class StoryCatalogTest(unittest.TestCase):
             self.assertEqual(owner.exact_ids(None, False, "generate me."), expected)
 
     def test_dialogue_query_cancellation_resets_sql_progress_handler(self):
-        from vntts.chapter_voice_preload import StoryMatchingCancelled
 
         owner = self.dialogue_catalog()
         calls = 0

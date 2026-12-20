@@ -23,11 +23,7 @@ from vntts.audio.playback import PreparedPlayback, SilentPlayback
 from vntts.capture.native import CaptureError
 from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
 from vntts.capture.window import WindowInfo
-from vntts.chapter_voice_preload import (
-    ChapterDialogue,
-    ChapterMatch,
-    ChapterVoicePreloader,
-)
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.diagnostics import DiagnosticSnapshot
 from vntts.generated_audio import (
     AudioRouteTrace,
@@ -74,6 +70,7 @@ from vntts.ocr.layout import detect_standalone_ellipsis_frame
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
 from vntts.reading.audio_routing import PreparedLiveChunkRoutes
+from vntts.reading.dialogue import ChapterDialogue, ChapterMatch
 from vntts.reading.live import (
     AdaptiveSpeechBackpressure,
     CanonicalDialogRoute,

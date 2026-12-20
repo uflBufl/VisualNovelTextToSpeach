@@ -17,8 +17,8 @@ from vntts.dialog import is_symbol_only_text, symbol_text_key
 from vntts.story_text_matching import prepare_text
 
 if TYPE_CHECKING:
-    from vntts.chapter_voice_preload import ChapterDialogue
     from vntts.generated_audio import GeneratedAudioReference
+    from vntts.reading.dialogue import ChapterDialogue
 
 
 def _punctuation_boundaries(text: str, punctuation: str) -> Iterator[int]:

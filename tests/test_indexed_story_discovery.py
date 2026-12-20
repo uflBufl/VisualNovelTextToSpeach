@@ -5,13 +5,9 @@ from threading import Event
 from unittest.mock import patch
 
 from tests import test_story_recognition_concurrency as concurrency
-from vntts.chapter_voice_preload import (
-    ChapterDialogue,
-    ChapterMatch,
-    ChapterVoicePreloader,
-    StoryMatchingCancelled,
-)
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.ocr.result import OCRResult
+from vntts.reading.dialogue import ChapterDialogue, ChapterMatch, StoryMatchingCancelled
 from vntts.story_text_matching import compare_text
 
 

@@ -3,11 +3,8 @@
 from dataclasses import dataclass
 from functools import cached_property
 
-from vntts.chapter_voice_preload import (
-    ChapterDialogue,
-    _normalize,
-    _normalize_exact_text,
-)
+from vntts.reading import dialogue_keys
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.matching.candidates import Candidates, observation_crops
 from vntts.reading.matching.query import Observation
 from vntts.story_text_matching import (
@@ -70,7 +67,7 @@ class Scores:
             and span == str(query.text)
             and query.already_seen(row)
             and query.speaker
-            and query.speaker == _normalize(row.speaker)
+            and query.speaker == dialogue_keys.normalized(row.speaker)
             and evidence.distance <= min(edit_budget(source), limit)
         ):
             # Completion belongs to this already-seen occurrence, not an OCR glyph.
@@ -109,10 +106,10 @@ class Scores:
             for span, named, trimmed in observation_crops(self.query, row)
         ]
         keys = {
-            span: _normalize_exact_text(span)
+            span: dialogue_keys.exact(span)
             for span in dict.fromkeys(crop[1] for crop in crops)
         }
-        sources = {row: _normalize_exact_text(row.text) for row in self.rows}
+        sources = {row: dialogue_keys.exact(row.text) for row in self.rows}
         exact = [crop for crop in crops if keys[crop[1]] == sources[crop[0]]]
         if exact:
             # Strict crops outrank fuzzy ones. Longer alternatives still compete.
@@ -128,11 +125,11 @@ class Scores:
         return tuple(item for item in self.comparisons if self.complete(item))
 
     def priority(self, item: Comparison) -> tuple[bool, int, int]:
-        if _normalize_exact_text(item.observed) == _normalize_exact_text(
-            item.line.text
-        ):
+        if dialogue_keys.exact(item.observed) == dialogue_keys.exact(item.line.text):
             level = 0
-        elif _normalize(item.observed) == self.query.source.normalized_shape(item.line):
+        elif dialogue_keys.normalized(
+            item.observed
+        ) == self.query.source.normalized_shape(item.line):
             level = 1
         elif item.evidence.distance == 0:
             level = 2
@@ -152,7 +149,8 @@ class Scores:
         if length >= 20:
             return True
         named = self.query.allow_speaker_evidence and (
-            item.speaker_in_crop or self.query.speaker == _normalize(item.line.speaker)
+            item.speaker_in_crop
+            or self.query.speaker == dialogue_keys.normalized(item.line.speaker)
         )
         if not named:
             return False

@@ -13,7 +13,7 @@ from typing import TypeAlias
 
 from PIL import Image
 
-from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.cli import cli_error, cli_messages
 from vntts.dialog import is_symbol_only_text, symbol_text_key
 from vntts.dialog_capture import (
@@ -43,6 +43,7 @@ from vntts.live_replay_sequence_seal import (
     _write_json,
 )
 from vntts.ocr.layout import detect_standalone_ellipsis_frame
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.sequence.cursor import (
     LiveSequenceEvent,
     LiveSequencePlan,

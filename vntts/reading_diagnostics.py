@@ -33,7 +33,7 @@ from vntts.support_timeline_acquisition import TimelineAcquisition
 if TYPE_CHECKING:
     from PIL.Image import Image
 
-    from vntts.chapter_voice_preload import ChapterDialogue
+    from vntts.reading.dialogue import ChapterDialogue
     from vntts.support import GenerationTimelineLog
 
 _active: "ReadingDiagnosticSession | None" = None

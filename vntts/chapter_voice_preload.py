@@ -1,29 +1,41 @@
-import re
-import unicodedata
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import ExitStack, nullcontext
 from copy import copy
-from dataclasses import dataclass
 from difflib import SequenceMatcher
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, TypeAlias
+from typing import TYPE_CHECKING
 from weakref import finalize
 
 from durable_file import atomic_output_path
-from vntts_artifacts.story_index import (
-    StoryIndexDocument,
-    StoryIndexError,
-    load_story_index,
-    load_story_index_document,
-)
 
 from vntts.bounded_cache import BoundedCache
 from vntts.cleanup import temporary_directory
-from vntts.dialog import is_symbol_only_text, symbol_text_key
+from vntts.dialog import is_symbol_only_text
+from vntts.dialogue_search import (
+    DialogueRows,
+    DialogueStore,
+    IndexedDialogueStore,
+    MemoryDialogueStore,
+)
 from vntts.path_safety import copy_regular_file
-from vntts.reading.content.original_speech import UNKNOWN_AUDIO, SourceAudioPolicy
+from vntts.reading import dialogue_keys
+from vntts.reading.content.dialogue_projection import (
+    dialogue_from_document,
+    load_optional_dialogue,
+)
+from vntts.reading.dialogue import (
+    EXACT_STORY_MATCHES,
+    ChapterDialogue,
+    ChapterMatch,
+    ResolutionDiagnostics,
+    StoryMatchingCancelled,
+    StoryObservationMatch,
+    story_position,
+)
+from vntts.reading.matching.query import Observation
+from vntts.reading.matching.resolution import resolve
 from vntts.story_text_matching import (
     MatchingText,
     compare_text,
@@ -31,103 +43,7 @@ from vntts.story_text_matching import (
 )
 
 if TYPE_CHECKING:
-    from vntts.dialogue_search import DialogueStore
     from vntts.reading.map_text import MapTextIndex
-
-EXACT_STORY_MATCHES = frozenset(
-    {
-        "expected-exact",
-        "expected-normalized-exact",
-        "expected-text-only",
-        "expected-normalized-text-only",
-    }
-)
-ResolutionDiagnostics: TypeAlias = dict[str, int | float | str]
-
-
-def _normalize(value: object) -> str:
-    if is_symbol_only_text(value):
-        return ""
-    # OCR engines disagree on whether an apostrophe is straight, curly, or a
-    # word boundary. Treat every form as a boundary so captured ``it's`` and
-    # ``it’s`` compare identically.
-    return " ".join(re.findall(r"\w+", str(value).casefold()))
-
-
-def _normalize_exact_text(value: object) -> str:
-    if is_symbol_only_text(value):
-        return symbol_text_key(str(value))
-    return " ".join(unicodedata.normalize("NFKC", str(value)).split()).casefold()
-
-
-@dataclass(frozen=True)
-class ChapterDialogue:
-    line_id: str | None
-    chapter: str
-    sequence: int
-    speaker: str
-    text: str
-    text_sha256: str | None
-    source_audio_status: str = "unknown"
-    source_audio_id: str | None = None
-    source_audio_duration_seconds: float | None = None
-    source_audio_completeness: str = "unknown"
-    story_title: str | None = None
-    source_audio_authoritative: bool = False
-    story_order: int | None = None
-    source_audio_main_story: bool = False
-    episode_start_chapter: str | None = None
-
-    @property
-    def has_original_speech(self) -> bool:
-        return self.source_audio_status == "available" and (
-            self.source_audio_main_story
-            or (
-                self.source_audio_authoritative
-                and self.source_audio_completeness == "full"
-            )
-        )
-
-    @property
-    def has_full_source_audio(self) -> bool:
-        return (
-            self.source_audio_status == "available"
-            and self.source_audio_authoritative
-            and self.source_audio_completeness == "full"
-            and self.source_audio_duration_seconds is not None
-        )
-
-
-@dataclass(frozen=True)
-class StoryObservationMatch:
-    line: ChapterDialogue | None
-    method: str
-    complete: bool = False
-    prefix: bool = False
-
-
-class StoryMatchingCancelled(Exception):
-    """The reading session stopped before its matching query completed."""
-
-
-@dataclass(frozen=True)
-class ChapterMatch:
-    chapter: str
-    sequence: int
-    confidence: float
-    story_order: int | None = None
-
-
-def _story_order(value: object) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
-
-
-def _episode_start_chapter(value: object) -> str | None:
-    return value.strip() or None if isinstance(value, str) else None
-
-
-def _story_position(row: ChapterDialogue | ChapterMatch) -> int:
-    return row.story_order if row.story_order is not None else row.sequence
 
 
 class ChapterVoicePreloader:
@@ -136,8 +52,6 @@ class ChapterVoicePreloader:
     def __init__(
         self, dialogue: Iterable[ChapterDialogue] = (), *, lookahead_rows: int = 80
     ) -> None:
-        from vntts.dialogue_search import MemoryDialogueStore
-
         source = MemoryDialogueStore(dialogue)
         self.store: DialogueStore = source
         self.dialogue: Sequence[ChapterDialogue] = source.rows
@@ -156,12 +70,6 @@ class ChapterVoicePreloader:
     def from_store(
         cls, store: DialogueStore, *, lookahead_rows: int = 80
     ) -> "ChapterVoicePreloader":
-        from vntts.dialogue_search import (
-            DialogueRows,
-            IndexedDialogueStore,
-            MemoryDialogueStore,
-        )
-
         preloader = cls(lookahead_rows=lookahead_rows)
         preloader.store = store
         preloader.dialogue = DialogueRows(store)
@@ -202,13 +110,11 @@ class ChapterVoicePreloader:
         return shape
 
     def normalized_shape(self, row: ChapterDialogue) -> str:
-        from vntts.dialogue_search import MemoryDialogueStore
-
         if isinstance(self.store, MemoryDialogueStore):
             return self.store.normalized_values[row]
         value = self._normalized_shapes.get(row)
         if value is None:
-            value = _normalize(row.text)
+            value = dialogue_keys.normalized(row.text)
             self._normalized_shapes.put(row, value)
         return value
 
@@ -227,64 +133,21 @@ class ChapterVoicePreloader:
 
     def has_exact_observation(self, character: object, text: object) -> bool:
         """Check the existing index before expanding an incomplete chapter query."""
-        return bool(self.store.exact_rows(text, speaker=_normalize(character)))
+        return bool(
+            self.store.exact_rows(text, speaker=dialogue_keys.normalized(character))
+        )
 
     @classmethod
     def from_document(
         cls, document: Mapping[str, object], *, lookahead_rows: int = 80
     ) -> ChapterVoicePreloader:
-        rows: list[ChapterDialogue] = []
-        policy = SourceAudioPolicy(document)
-        dialogue = document.get("dialogue", ())
-        for raw_entry in dialogue if isinstance(dialogue, Sequence) else ():
-            if not isinstance(raw_entry, Mapping):
-                continue
-            entry = _string_mapping(raw_entry)
-            chapter = str(entry.get("chapter", "")).strip()
-            speaker = str(entry.get("speaker_name") or "").strip()
-            text = str(entry.get("text") or "").strip()
-            if not chapter or not speaker or not text:
-                continue
-            sequence_value = entry.get("sequence", 0)
-            try:
-                sequence = (
-                    int(sequence_value)
-                    if isinstance(sequence_value, int | float | str | bytes | bytearray)
-                    else 0
-                )
-            except ValueError:
-                sequence = 0
-            line_id = str(entry.get("line_id") or "").strip() or None
-            text_hash = str(entry.get("text_sha256") or "").strip() or None
-            audio = policy.project(entry)
-            rows.append(
-                ChapterDialogue(
-                    line_id,
-                    chapter,
-                    sequence,
-                    speaker,
-                    text,
-                    text_hash,
-                    source_audio_status=audio.status,
-                    source_audio_id=audio.audio_id,
-                    source_audio_duration_seconds=audio.wait_seconds,
-                    source_audio_completeness=audio.completeness,
-                    source_audio_authoritative=audio.authoritative,
-                    story_order=_story_order(entry.get("story_order")),
-                    episode_start_chapter=_episode_start_chapter(
-                        entry.get("episode_start_chapter")
-                    ),
-                )
-            )
-        return cls(rows, lookahead_rows=lookahead_rows)
+        return cls(dialogue_from_document(document), lookahead_rows=lookahead_rows)
 
     @classmethod
     def load_snapshot(
         cls, path: str | Path, payload: bytes, *, lookahead_rows: int = 80
     ) -> ChapterVoicePreloader:
         """Load captured story bytes with their optional checksum-bound evidence."""
-        from vntts.dialogue_search import IndexedDialogueStore
-
         with ExitStack() as stack:
             directory = stack.enter_context(
                 temporary_directory(prefix="vntts-story-snapshot-")
@@ -324,88 +187,7 @@ class ChapterVoicePreloader:
             return cls.from_store(
                 open_reading_catalog(path).store, lookahead_rows=lookahead_rows
             )
-        document: StoryIndexDocument | None
-        try:
-            document = load_story_index_document(path)
-        except StoryIndexError, ValueError:
-            document = None
-            try:
-                metadata, indexed_lines = load_story_index(path)
-            except StoryIndexError:
-                return cls(lookahead_rows=lookahead_rows)
-        else:
-            metadata, indexed_lines = document.metadata, document.records
-        return cls(
-            cls._index_dialogue(path, metadata, indexed_lines, document),
-            lookahead_rows=lookahead_rows,
-        )
-
-    @classmethod
-    def dialogue_from_story_index(
-        cls,
-        path: str | Path,
-        document: StoryIndexDocument,
-        *,
-        game_id: str | None = None,
-    ) -> tuple[ChapterDialogue, ...]:
-        return cls._index_dialogue(
-            path, document.metadata, document.records, document, game_id=game_id
-        )
-
-    @classmethod
-    def _index_dialogue(
-        cls,
-        path: str | Path,
-        metadata: Mapping[str, object],
-        indexed_lines: Sequence[object],
-        document: StoryIndexDocument | None,
-        *,
-        game_id: str | None = None,
-    ) -> tuple[ChapterDialogue, ...]:
-        policy = SourceAudioPolicy(metadata, game_id=game_id)
-        audio_by_id = policy.index(path, indexed_lines, document)
-        collections = metadata.get("collections")
-        story_titles = {
-            str(collection.get("collection_id") or "").strip(): str(
-                collection.get("title") or ""
-            ).strip()
-            for raw_collection in (
-                collections if isinstance(collections, Sequence) else ()
-            )
-            if isinstance(raw_collection, Mapping)
-            for collection in (_string_mapping(raw_collection),)
-        }
-
-        def rows() -> Iterable[ChapterDialogue]:
-            for line in indexed_lines:
-                fields = _string_mapping(_line_value(line, "document"))
-                audio = audio_by_id.get(_line_text(line, "line_id"), UNKNOWN_AUDIO)
-                status, audio_id = audio.status, audio.audio_id
-                if document is None:
-                    status = _line_text(line, "source_audio_status", status)
-                    audio_id = _line_optional_text(line, "source_audio_id", audio_id)
-                yield ChapterDialogue(
-                    _line_optional_text(line, "line_id"),
-                    _line_text(line, "chapter"),
-                    _line_integer(line, "sequence"),
-                    _line_text(line, "speaker"),
-                    _line_text(line, "text"),
-                    _line_optional_text(line, "text_sha256"),
-                    source_audio_status=status,
-                    source_audio_id=audio_id,
-                    source_audio_duration_seconds=audio.wait_seconds,
-                    source_audio_completeness=audio.completeness,
-                    story_title=story_titles.get(_line_text(line, "collection_id")),
-                    source_audio_authoritative=audio.authoritative,
-                    story_order=_story_order(fields.get("story_order")),
-                    source_audio_main_story=document is not None
-                    and audio.main_story_original,
-                    episode_start_chapter=_episode_start_chapter(
-                        fields.get("episode_start_chapter")
-                    ),
-                )
-
-        return tuple(rows())
+        return cls(load_optional_dialogue(path), lookahead_rows=lookahead_rows)
 
     def resolve_exact(self, character: object, text: object) -> ChapterDialogue | None:
         """Resolve an OCR line without fuzzy text substitution."""
@@ -416,7 +198,7 @@ class ChapterVoicePreloader:
         self, character: object, text: object
     ) -> ChapterDialogue | None:
         """Suppress known game speech even when OCR has no speaker or stable ID."""
-        speaker = _normalize(character)
+        speaker = dialogue_keys.normalized(character)
         candidates = self.store.exact_rows(
             text, speaker=None if speaker in {"", "narrator"} else speaker
         )
@@ -450,13 +232,13 @@ class ChapterVoicePreloader:
         self, character: object, text: object, *, update_context: bool = True
     ) -> tuple[ChapterDialogue | None, str]:
         """Return an exact line plus an explicit match result for diagnostics."""
-        speaker_key = _normalize(character)
-        exact_text = _normalize_exact_text(text)
+        speaker_key = dialogue_keys.normalized(character)
+        exact_text = dialogue_keys.exact(text)
         if not exact_text:
             return None, "no-match"
         all_candidates = self.store.exact_rows(text, speaker=speaker_key)
         match_result = "exact"
-        normalized_text = _normalize(text)
+        normalized_text = dialogue_keys.normalized(text)
         if not all_candidates and normalized_text:
             all_candidates = self.store.exact_rows(
                 text, speaker=speaker_key, normalized=True
@@ -483,7 +265,7 @@ class ChapterVoicePreloader:
             if not nearby:
                 return None, "ambiguous"
             distances = [
-                (abs(_story_position(row) - _story_position(self.current_match)), row)
+                (abs(story_position(row) - story_position(self.current_match)), row)
                 for row in nearby
             ]
             closest_distance = min(distance for distance, _row in distances)
@@ -514,8 +296,8 @@ class ChapterVoicePreloader:
         line_id: str | None = None,
     ) -> tuple[ChapterDialogue, ...]:
         """Return exact speech equivalents without assigning canonical ownership."""
-        speaker = _normalize(character)
-        exact_text = _normalize_exact_text(text)
+        speaker = dialogue_keys.normalized(character)
+        exact_text = dialogue_keys.exact(text)
         if not speaker or not exact_text:
             return ()
         symbol_only = is_symbol_only_text(text)
@@ -547,13 +329,13 @@ class ChapterVoicePreloader:
                 row.line_id
                 and row.text_sha256
                 and not row.has_original_speech
-                and _normalize_exact_text(row.text).startswith(exact_text)
+                and dialogue_keys.exact(row.text).startswith(exact_text)
             ):
                 representatives.setdefault(
                     (
-                        _normalize(row.speaker),
+                        dialogue_keys.normalized(row.speaker),
                         is_symbol_only_text(row.text),
-                        _normalize_exact_text(row.text),
+                        dialogue_keys.exact(row.text),
                     ),
                     row,
                 )
@@ -589,9 +371,9 @@ class ChapterVoicePreloader:
         allowed = {str(line_id) for line_id in line_ids if line_id}
         if not allowed:
             return None, "no-expected-candidates"
-        exact_text = _normalize_exact_text(text)
-        normalized_text = _normalize(text)
-        speaker_key = _normalize(character)
+        exact_text = dialogue_keys.exact(text)
+        normalized_text = dialogue_keys.normalized(text)
+        speaker_key = dialogue_keys.normalized(character)
         valid = tuple(
             row
             for line_id in allowed
@@ -615,12 +397,15 @@ class ChapterVoicePreloader:
                 row
                 for row in valid
                 if (
-                    _normalize_exact_text(row.text)
+                    dialogue_keys.exact(row.text)
                     if exact
                     else self.normalized_shape(row)
                 )
                 == observed
-                and (not require_speaker or _normalize(row.speaker) == speaker_key)
+                and (
+                    not require_speaker
+                    or dialogue_keys.normalized(row.speaker) == speaker_key
+                )
                 and (
                     exact
                     or compare_text(shape, self.matching_shape(row), limit=0).complete
@@ -733,9 +518,6 @@ class ChapterVoicePreloader:
         fully_observed_line_id: str | None = None,
     ) -> StoryObservationMatch:
         """Assess the same source coverage for canonical text and cursor ownership."""
-        from vntts.reading.matching.query import Observation
-        from vntts.reading.matching.resolution import resolve
-
         self._check_matching_cancelled()
         query = Observation(
             source=self,
@@ -772,8 +554,8 @@ class ChapterVoicePreloader:
         if observed.alphanumeric_length < 10:
             return None
         rows = self.chapter_rows(current.chapter)
-        position = _story_position(current)
-        successor = next((row for row in rows if _story_position(row) > position), None)
+        position = story_position(current)
+        successor = next((row for row in rows if story_position(row) > position), None)
         if successor is None or not successor.line_id or not successor.text_sha256:
             return None
         shape = self.matching_shape(successor)
@@ -785,7 +567,7 @@ class ChapterVoicePreloader:
             self._check_matching_cancelled()
             if row is successor:
                 continue
-            if _story_position(row) == _story_position(successor):
+            if story_position(row) == story_position(successor):
                 return None
             evidence = compare_text(observed, self.matching_shape(row), limit=1)
             if evidence.complete or evidence.prefix_distance is not None:
@@ -805,10 +587,10 @@ class ChapterVoicePreloader:
         prefer_synthesis: bool = False,
     ) -> ChapterDialogue | None:
         """Find an unambiguous full line without committing a partial observation."""
-        speaker_key = _normalize(character or "")
+        speaker_key = dialogue_keys.normalized(character or "")
         if speaker_key == "narrator":
             speaker_key = ""
-        prefix = _normalize(text)
+        prefix = dialogue_keys.normalized(text)
         if not prefix or len(prefix) < minimum_characters:
             return None
         candidates = self._prefix_candidates(
@@ -822,7 +604,7 @@ class ChapterVoicePreloader:
         self, text: object, *, minimum_characters: int = 20
     ) -> ChapterDialogue | None:
         """Find one indexed line when OCR lost or corrupted its nameplate."""
-        prefix = _normalize(text)
+        prefix = dialogue_keys.normalized(text)
         if not prefix or len(prefix) < minimum_characters:
             return None
 
@@ -846,10 +628,10 @@ class ChapterVoicePreloader:
         minimum_characters: int | None = None,
     ) -> bool:
         """Return whether OCR has one known line prefix but not its full text."""
-        speaker_key = _normalize(character or "")
+        speaker_key = dialogue_keys.normalized(character or "")
         if speaker_key == "narrator":
             speaker_key = ""
-        prefix = _normalize(text)
+        prefix = dialogue_keys.normalized(text)
         if not prefix or (
             minimum_characters is not None and len(prefix) < minimum_characters
         ):
@@ -879,7 +661,10 @@ class ChapterVoicePreloader:
             return [
                 row
                 for row in rows
-                if (not speaker_key or _normalize(row.speaker) == speaker_key)
+                if (
+                    not speaker_key
+                    or dialogue_keys.normalized(row.speaker) == speaker_key
+                )
                 and (not prefer_synthesis or not row.has_original_speech)
                 and self._matches_prefix(row, observed)
             ]
@@ -908,7 +693,7 @@ class ChapterVoicePreloader:
     ) -> str:
         """Correct a unique, high-confidence OCR drift to a story speaker name."""
         original = str(character or "").strip()
-        normalized = _normalize(original)
+        normalized = dialogue_keys.normalized(original)
         if not normalized or normalized == "narrator":
             return original or "Narrator"
         exact = self.speaker_names.get(normalized)
@@ -943,17 +728,15 @@ class ChapterVoicePreloader:
         if match is None:
             return ()
 
-        current_speaker = _normalize(character)
+        current_speaker = dialogue_keys.normalized(character)
         chapter_rows = self.chapter_rows(match.chapter)
         nearby = [
-            row
-            for row in chapter_rows
-            if _story_position(row) >= _story_position(match)
+            row for row in chapter_rows if story_position(row) >= story_position(match)
         ][: self.lookahead_rows]
         ranked = []
         seen = {current_speaker, "narrator", ""}
         for row in nearby:
-            key = _normalize(row.speaker)
+            key = dialogue_keys.normalized(row.speaker)
             if key in seen:
                 continue
             seen.add(key)
@@ -962,7 +745,9 @@ class ChapterVoicePreloader:
                 return tuple(ranked)
 
         frequency = Counter(
-            row.speaker for row in chapter_rows if _normalize(row.speaker) not in seen
+            row.speaker
+            for row in chapter_rows
+            if dialogue_keys.normalized(row.speaker) not in seen
         )
         ranked.extend(speaker for speaker, _count in frequency.most_common())
         return tuple(ranked[:limit])
@@ -977,15 +762,15 @@ class ChapterVoicePreloader:
         return tuple(
             row
             for row in rows
-            if _story_position(row) >= _story_position(self.current_match)
+            if story_position(row) >= story_position(self.current_match)
         )[: self.lookahead_rows]
 
     def _match(self, character: object, text: object) -> ChapterMatch | None:
-        speaker = _normalize(character)
-        normalized_text = _normalize(text)
+        speaker = dialogue_keys.normalized(character)
+        normalized_text = dialogue_keys.normalized(text)
         indexed = self.store.candidates(text)
         candidates: Sequence[ChapterDialogue] = tuple(
-            row for row in indexed if _normalize(row.speaker) == speaker
+            row for row in indexed if dialogue_keys.normalized(row.speaker) == speaker
         )
         speaker_matched = bool(candidates)
         if not candidates:
@@ -1021,31 +806,3 @@ class ChapterVoicePreloader:
         return ChapterMatch(
             best_row.chapter, best_row.sequence, best_score, best_row.story_order
         )
-
-
-def _string_mapping(value: object) -> Mapping[str, object]:
-    if not isinstance(value, Mapping):
-        return {}
-    return {str(key): item for key, item in value.items()}
-
-
-def _line_value(line: object, name: str, default: object = None) -> object:
-    value: object = getattr(line, name, default)
-    return value
-
-
-def _line_text(line: object, name: str, default: str = "") -> str:
-    value = _line_value(line, name, default)
-    return value if isinstance(value, str) else default
-
-
-def _line_optional_text(
-    line: object, name: str, default: str | None = None
-) -> str | None:
-    value = _line_value(line, name, default)
-    return value if isinstance(value, str) and value else default
-
-
-def _line_integer(line: object, name: str) -> int:
-    value = _line_value(line, name, 0)
-    return int(value) if isinstance(value, int | float | str | bytes | bytearray) else 0

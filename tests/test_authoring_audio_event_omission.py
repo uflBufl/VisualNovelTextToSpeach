@@ -32,7 +32,7 @@ from vntts.authoring.game_pack import (
 )
 from vntts.authoring.generation_manifest import approved_manifest_entries
 from vntts.authoring.workbench import AuthoringWorkbenchError, inspect_workspace
-from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.document_identity import sha256_file
 from vntts.generated_audio import (
@@ -40,6 +40,7 @@ from vntts.generated_audio import (
     GeneratedAudioFallbackBackend,
     GeneratedAudioLibrary,
 )
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
 from vntts.speech.contracts import SpeechBackendCapabilities

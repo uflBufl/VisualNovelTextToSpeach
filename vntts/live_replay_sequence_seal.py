@@ -14,7 +14,7 @@ from typing import Protocol, TypeAlias
 
 from vntts_artifacts.generated_audio import GeneratedAudioDocument
 
-from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.cli import cli_error, cli_messages
 from vntts.dialog import is_symbol_only_text
 from vntts.directory_publication import (
@@ -40,6 +40,7 @@ from vntts.live_replay_evidence import (
 from vntts.live_replay_evidence import _decode_json as _decode_json
 from vntts.live_replay_evidence import _read_regular_file as _read_regular_file
 from vntts.path_safety import read_regular_bytes
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.sequence.cursor import LiveSequenceEvent, LiveSequencePlan
 from vntts.reading.sequence.cursor import _next_visible_events as _next_visible_events
 from vntts.reading.sequence.cursor import (

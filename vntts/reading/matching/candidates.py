@@ -4,13 +4,11 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from functools import cached_property
+from typing import TYPE_CHECKING
 
-from vntts.chapter_voice_preload import (
-    ChapterDialogue,
-    ChapterVoicePreloader,
-    _normalize,
-)
 from vntts.dialog import is_symbol_only_text
+from vntts.reading import dialogue_keys
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.matching.query import Observation
 from vntts.story_text_matching import (
     compare_text,
@@ -18,6 +16,9 @@ from vntts.story_text_matching import (
     prepare_text,
     retrieval_distance,
 )
+
+if TYPE_CHECKING:
+    from vntts.chapter_voice_preload import ChapterVoicePreloader
 
 
 @dataclass(frozen=True)
@@ -49,7 +50,7 @@ class Candidates:
         return (
             not self.named_original
             or not row.has_original_speech
-            or _normalize(row.speaker) == self.named_original
+            or dialogue_keys.normalized(row.speaker) == self.named_original
         )
 
     def continuations(
@@ -177,7 +178,7 @@ def observation_crops(
 ) -> Iterable[tuple[str, bool, bool]]:
     text = str(query.text)
     length = sum(character.isalnum() for character in row.text)
-    name = _normalize(row.speaker)
+    name = dialogue_keys.normalized(row.speaker)
     limit = max(16, round(len(row.text) * 0.5))
     for start, end, trimmed in _crop_bounds(text):
         leading = text[:start]
@@ -185,7 +186,7 @@ def observation_crops(
             query.allow_speaker_evidence
             and name
             and name != "narrator"
-            and f" {name} " in f" {_normalize(leading)} "
+            and f" {name} " in f" {dialogue_keys.normalized(leading)} "
         )
         if not name_in_crop and (length < 7 or len(leading.strip()) > limit):
             continue

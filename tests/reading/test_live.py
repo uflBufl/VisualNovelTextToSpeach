@@ -11,7 +11,6 @@ from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 from vntts.capture.screenshot import ScreenCaptureError
-from vntts.chapter_voice_preload import ChapterDialogue
 from vntts.dialog import ocr_texts_equivalent
 from vntts.dialog_capture import OCRError
 from vntts.generated_audio import (
@@ -21,6 +20,7 @@ from vntts.generated_audio import (
     PreparedGeneratedAudio,
 )
 from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.live import (
     AdaptiveCapturePolicy,
     AdaptiveSpeechBackpressure,

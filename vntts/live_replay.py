@@ -30,7 +30,7 @@ from vntts_artifacts.generated_audio import (
 
 from vntts.audio.playback import PlaybackOutcome, PreparedPlayback, outcome_for_prepared
 from vntts.capture.window import WindowGeometry
-from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.cleanup import cleanup_on_exit
 from vntts.cleanup import temporary_directory as owned_temporary_directory
 from vntts.cli import cli_error, cli_messages
@@ -57,6 +57,7 @@ from vntts.numeric_values import optional_finite_number
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
 from vntts.path_safety import ensure_separate_output, open_regular_candidate
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.sequence.cursor import (
     LiveSequenceEvent,

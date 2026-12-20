@@ -7,9 +7,9 @@ from time import monotonic
 from typing import TYPE_CHECKING
 
 from vntts.audio.control import AudioDeviceChangedError
-from vntts.chapter_voice_preload import ChapterDialogue
 from vntts.generated_audio import GeneratedAudioFallbackBackend, PlaybackOutcome
 from vntts.reading.audio_routing import live_materializer
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.sequence.contracts import SequenceEventLease
 from vntts.reading.sequence.cursor import StoryCursorError, StoryCursorState

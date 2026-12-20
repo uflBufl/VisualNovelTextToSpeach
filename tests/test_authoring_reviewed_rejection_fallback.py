@@ -40,12 +40,13 @@ from vntts.authoring.workspace_state import (
     load_stable_workspace_generation_state,
     shared_workspace_state_reads,
 )
-from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.generated_audio import (
     GeneratedAudioFallbackBackend,
     GeneratedAudioLibrary,
     LiveFallbackRoute,
 )
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.speech.contracts import SpeechBackendCapabilities
 
 

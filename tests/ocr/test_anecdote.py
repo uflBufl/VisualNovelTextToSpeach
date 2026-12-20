@@ -9,7 +9,7 @@ from unittest.mock import Mock
 from PIL import Image, ImageDraw
 
 from vntts.caption_layout import select_caption
-from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.dialog_capture import (
     CapturedDialogFrame,
     dialog_completion_cue_visible,
@@ -20,6 +20,7 @@ from vntts.live_replay import _load_frame, _recognize_replay_frame
 from vntts.ocr.anecdote import anecdote_paragraph
 from vntts.ocr.detection import ScreenTextDetector
 from vntts.ocr.regions import DialogRegion
+from vntts.reading.dialogue import ChapterDialogue
 
 
 def sheet():

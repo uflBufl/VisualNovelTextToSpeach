@@ -10,7 +10,7 @@ from tests.reading.test_live import QueuedExecutor
 from tests.test_dialog_capture import glyph_frame
 from vntts.audio.control import pcm_admission_context, playback_pause_context
 from vntts.capture.targets import WindowCaptureTarget
-from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame, DialogFrameEquivalence
 from vntts.games.reverse1999.anecdote_actions import (
@@ -23,6 +23,7 @@ from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
 from vntts.reading.advance_click import ClickContinueResult
 from vntts.reading.anecdote_documents import visible_document
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.documents import ReadingDocument
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.observation import ReadingLayout

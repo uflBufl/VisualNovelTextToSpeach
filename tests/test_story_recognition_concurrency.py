@@ -11,12 +11,13 @@ from PIL import Image
 from vntts_artifacts.generated_audio import text_sha256
 
 from tests.reading.test_live import AutoAdvanceFakeFrameHarness
-from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.ocr.corrections import OCRCorrectionDictionary
 from vntts.ocr.result import OCRResult
 from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.live import RecognizedDialog
 from vntts.reading.sequence.cursor import (
     LiveSequenceChapter,
