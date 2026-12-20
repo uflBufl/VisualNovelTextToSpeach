@@ -97,6 +97,30 @@ def frame(color):
 
 class LiveReplayCaptureTest(unittest.TestCase):
     def test_cli_caption_discovery_passes_current_covered_dialogue_region(self):
+        caption = ScreenTextDetection(
+            (TextLine(DialogRegion(0.1, 0.3, 0.8, 0.1), "A caption.", 95),)
+        )
+        selected = self.capture_cli_scene(caption, detect_anecdotes=False)
+        self.assertEqual(selected.layout_kind, "caption")
+        self.assertEqual(selected.recognized_result.text, "A caption.")
+        self.assertFalse(selected.navigation_allowed)
+
+    def test_cli_keeps_a_page_spanning_the_lower_dialogue_without_a_catalog(self):
+        page = ScreenTextDetection(
+            (
+                TextLine(DialogRegion(0.15, 0.55, 0.25, 0.05), "Ada", 95),
+                TextLine(DialogRegion(0.15, 0.63, 0.6, 0.05), "The last train", 91),
+                TextLine(DialogRegion(0.15, 0.72, 0.4, 0.05), "has left.", 93),
+            ),
+            anecdote="dialogue",
+        )
+        selected = self.capture_cli_scene(page, detect_anecdotes=True)
+        self.assertEqual(selected.layout_kind, "anecdote")
+        self.assertEqual(selected.recognized_result.character, "Ada")
+        self.assertEqual(selected.recognized_result.text, "The last train has left.")
+        self.assertEqual(selected.recognized_result.confidence, 91)
+
+    def capture_cli_scene(self, detection, *, detect_anecdotes):
         image = Image.new("RGB", (200, 100), "white")
         covered = DialogRegion(0, 0.7, 1, 0.3)
         allowed = DialogRegion(0, 0.1, 1, 0.9)
@@ -105,12 +129,8 @@ class LiveReplayCaptureTest(unittest.TestCase):
             covered.crop(image), 0, canonical_image=image, capture_region=covered
         )
         worker, target = Mock(), Mock()
-        worker.detect.side_effect = [
-            ScreenTextDetection(
-                (TextLine(DialogRegion(0.1, 0.3, 0.8, 0.1), "A caption.", 95),)
-            ),
-            ScreenTextDetection((), True),
-        ]
+        worker.detect.side_effect = [detection, ScreenTextDetection((), True)]
+        selected = None
         with TemporaryDirectory() as directory:
             output = Path(directory) / "capture"
             region_file = output.with_name("dialog-region.json")
@@ -127,10 +147,8 @@ class LiveReplayCaptureTest(unittest.TestCase):
             )
 
             def capture_session(_session, **kwargs):
+                nonlocal selected
                 selected = kwargs["capture_frame"]()
-                self.assertEqual(selected.layout_kind, "caption")
-                self.assertEqual(selected.recognized_result.text, "A caption.")
-                self.assertFalse(selected.navigation_allowed)
                 save_story_region(
                     next_allowed,
                     region_file,
@@ -147,7 +165,7 @@ class LiveReplayCaptureTest(unittest.TestCase):
                     live_replay_capture,
                     "load_app_settings",
                     return_value=AppSettings(
-                        discover_text_layouts=True, detect_anecdotes=False
+                        discover_text_layouts=True, detect_anecdotes=detect_anecdotes
                     ),
                 ),
                 patch.object(live_replay_capture.GameProfileStore, "load") as profiles,
@@ -189,13 +207,14 @@ class LiveReplayCaptureTest(unittest.TestCase):
                         allowed_region=scene,
                         covered_region=covered,
                         dialogue_region=covered,
-                        detect_anecdotes=False,
+                        detect_anecdotes=detect_anecdotes,
                     )
                     for scene in (allowed, next_allowed)
                 ],
             )
             worker.close.assert_called_once()
             target.close.assert_called_once()
+            return selected
 
     def test_cli_preserves_split_regions_and_ignores_ellipsis_outside_dialogue(self):
         region = DialogRegion(0, 0.5, 1, 0.5)

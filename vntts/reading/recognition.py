@@ -8,13 +8,14 @@ from difflib import SequenceMatcher
 from time import monotonic
 from typing import TYPE_CHECKING
 
-from vntts.caption_layout import select_caption
+from vntts.caption_layout import StoryMatcher, select_caption
 from vntts.dialog_capture import (
     CapturedDialogFrame,
     DialogFrameEquivalence,
     OCRUncertainError,
     recognize_live_frame,
 )
+from vntts.games.reverse1999.anecdote_caption import requires_script
 from vntts.ocr.result import OCRResult
 from vntts.ocr.screen_text import ScreenTextDetection
 from vntts.ocr.timeout import CancellationSignal, OCRPreviewCancelled
@@ -555,19 +556,46 @@ class StoryRecognition:
             raise OCRPreviewCancelled("Story caption selection cancelled")
         if detection.dialogue_text_present:
             return frame
-        silent_id = (
-            app.anecdotes.silent_reply(detection) if detection.anecdote else None
-        )
-        if silent_id is not None or detection.anecdote in ("confirmation", "ellipsis"):
-            return select_caption(
-                frame, detection, minimum_confidence, silent_event_id=silent_id
-            )
+        # Script lookup can consult the current catalog just like ordinary
+        # caption matching. Both results belong to the same observation.
         with app.navigation.lock:
-            owner = self.observation_owner()
+            lease = StoryObservationLease(
+                self.observation_owner(), request_cancelled=cancellation.is_set
+            )
+        try:
+            silent_id = (
+                app.anecdotes.silent_reply(detection) if detection.anecdote else None
+            )
+            match = None
+            if silent_id is None and not requires_script(detection):
+                match = self._caption_matcher(cancellation, corrections)
+            selected = select_caption(
+                frame,
+                detection,
+                minimum_confidence,
+                story_matcher=match,
+                silent_event_id=silent_id,
+            )
+        except StoryMatchingCancelled:
+            raise OCRPreviewCancelled("Story caption selection cancelled") from None
+        with app.navigation.lock:
+            if self.observation_cancelled(lease):
+                raise OCRPreviewCancelled("Story caption selection cancelled")
+        return selected
+
+    def _caption_matcher(
+        self,
+        cancellation: CancellationSignal,
+        corrections: OCRCorrectionDictionary | None,
+    ) -> StoryMatcher | None:
+        app = self._app
+        with app.navigation.lock:
             matcher = self.snapshot_locked(cancellation.is_set)
             dictionary = (
                 app.correction_dictionary if corrections is None else corrections
             )
+        if not matcher.has_dialogue:
+            return None
         fully_observed_line_id = self.fully_observed_line_id()
 
         def match(speaker: str, text: str) -> StoryObservationMatch:
@@ -594,23 +622,7 @@ class StoryRecognition:
                 )
             return matched
 
-        try:
-            selected = select_caption(
-                frame,
-                detection,
-                minimum_confidence,
-                story_matcher=match if matcher.has_dialogue else None,
-            )
-        except StoryMatchingCancelled:
-            raise OCRPreviewCancelled("Story caption selection cancelled") from None
-        with app.navigation.lock:
-            if (
-                cancellation.is_set()
-                or app.shutdown_requested.is_set()
-                or self.observation_owner() != owner
-            ):
-                raise OCRPreviewCancelled("Story caption selection cancelled")
-        return selected
+        return match
 
     def resolve_initial_line(
         self,

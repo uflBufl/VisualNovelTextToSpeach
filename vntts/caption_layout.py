@@ -1,9 +1,10 @@
-"""Select temporary text blocks from the same captured window as dialogue."""
+"""Select and crop scene text for reading, replay capture and offline checks."""
 
 from collections.abc import Callable
 from dataclasses import replace
 
 from vntts.dialog_capture import CapturedDialogFrame
+from vntts.games.reverse1999.anecdote_caption import select_anecdote
 from vntts.ocr.result import OCRResult
 from vntts.ocr.screen_text import (
     ScreenTextDetection,
@@ -30,8 +31,27 @@ def select_caption(
     if frame.canonical_image is None or detection.dialogue_text_present:
         return frame
     if detection.anecdote:
-        return _select_anecdote(
-            frame, detection, minimum_confidence, story_matcher, silent_event_id
+        entry = select_anecdote(
+            detection,
+            minimum_confidence,
+            has_story_source=story_matcher is not None,
+            silent_event_id=silent_event_id,
+        )
+        if entry is None:
+            return frame.as_pending("anecdote")
+        if story_matcher is not None:
+            speaker = entry.speaker.text if entry.speaker else ""
+            match = story_matcher(speaker, entry.body.text)
+            if match.method in _NO_MATCH or not match.complete:
+                return frame.as_pending("anecdote")
+        return _crop_block(
+            frame,
+            entry.body,
+            minimum_confidence,
+            layout="anecdote",
+            speaker=entry.speaker,
+            continue_point=entry.continue_point,
+            silent_event_id=silent_event_id,
         )
 
     dialogue = frame.dialogue_text_region
@@ -68,46 +88,6 @@ def select_caption(
         candidate,
         minimum_confidence,
         layout="caption",
-        silent_event_id=silent_event_id,
-    )
-
-
-def _select_anecdote(
-    frame: CapturedDialogFrame,
-    detection: ScreenTextDetection,
-    minimum: float,
-    story_matcher: StoryMatcher | None,
-    silent_event_id: str | None,
-) -> CapturedDialogFrame:
-    """Keep the newest entry together, including its speaker and safe click target."""
-    if detection.anecdote_covered and story_matcher is None:
-        return frame.as_pending("anecdote")
-    if detection.anecdote in ("confirmation", "ellipsis") and silent_event_id is None:
-        return frame.as_pending("anecdote")
-    speaker = None
-    body = detection.lines
-    if detection.anecdote == "dialogue" and body:
-        speaker, body = body[0], body[1:]
-    if not body or (speaker and speaker.confidence < minimum):
-        return frame.as_pending("anecdote")
-    block = TextBlock(body)
-    if story_matcher is not None:
-        match = story_matcher(speaker.text if speaker else "", block.text)
-        if match.method in _NO_MATCH or not match.complete:
-            return frame.as_pending("anecdote")
-    continue_point = None
-    if not detection.anecdote_covered:
-        # The last body row stays inside the active entry even when earlier
-        # rows scroll or the speaker label extends past a short reply.
-        row = body[-1].box
-        continue_point = (row.left + row.width / 2, row.top + row.height / 2)
-    return _crop_block(
-        frame,
-        block,
-        minimum,
-        layout="anecdote",
-        speaker=speaker,
-        continue_point=continue_point,
         silent_event_id=silent_event_id,
     )
 

@@ -507,6 +507,75 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
                 ):
                     self.select(self.line(self.caption.text))
 
+    def test_stale_silent_reply_cannot_publish_selected_page(self):
+        detection = ScreenTextDetection((self.line("..."),), anecdote="ellipsis")
+        for reason, invalidate in (
+            ("cancelled", self.cancel.set),
+            ("shutdown", self.controller.shutdown_requested.set),
+            (
+                "source replaced",
+                lambda: setattr(self.controller, "dialogue_matcher", DialogueMatcher()),
+            ),
+        ):
+            with self.subTest(reason=reason):
+                self.cancel.clear()
+                self.controller.shutdown_requested.clear()
+                self.controller.dialogue_matcher = self.matcher
+
+                def reply(_detection):
+                    invalidate()
+                    return "scripted-pause"
+
+                with (
+                    patch.object(
+                        self.controller.anecdotes, "silent_reply", side_effect=reply
+                    ),
+                    self.assertRaises(OCRPreviewCancelled),
+                ):
+                    self.controller.recognition.select_caption(
+                        self.frame, detection, 60, self.cancel
+                    )
+
+    def test_silent_page_selection_skips_story_lookup(self):
+        lock = self.controller.navigation.lock = Lock()
+        for kind, text in (
+            ("confirmation", "Choice Completed: New Seeds"),
+            ("ellipsis", "..."),
+        ):
+            detection = ScreenTextDetection((self.line(text),), anecdote=kind)
+            for event_id in ("scripted-event", None):
+                with self.subTest(kind=kind, event_id=event_id):
+
+                    def reply(observed):
+                        self.assertIs(observed, detection)
+                        self.assertFalse(lock.locked())
+                        return event_id
+
+                    with (
+                        patch.object(
+                            self.controller.anecdotes, "silent_reply", side_effect=reply
+                        ) as silent,
+                        patch.object(
+                            self.controller.recognition, "snapshot_locked"
+                        ) as snapshot,
+                    ):
+                        selected = self.controller.recognition.select_caption(
+                            self.frame, detection, 60, self.cancel
+                        )
+
+                    silent.assert_called_once_with(detection)
+                    snapshot.assert_not_called()
+                    self.assertEqual(selected.layout_id, "anecdote")
+                    self.assertEqual(selected.silent_event_id, event_id)
+                    if event_id is None:
+                        self.assertEqual(selected.layout_kind, "pending")
+                        self.assertFalse(selected.navigation_allowed)
+                        self.assertIsNone(selected.recognized_result)
+                    else:
+                        self.assertEqual(selected.layout_kind, "anecdote")
+                        self.assertTrue(selected.navigation_allowed)
+                        self.assertEqual(selected.recognized_result.text, text)
+
 
 if __name__ == "__main__":
     unittest.main()
