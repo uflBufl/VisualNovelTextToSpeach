@@ -1096,17 +1096,16 @@ class AppController:
             assert previous is not None
             snapshot = previous
             inventory = self.prepared_audio_inventory
-        same_dialogue = (
-            previous is not None
-            and tuple((source.scope, source.matcher) for source in previous.sources)
-            == tuple((source.scope, source.matcher) for source in snapshot.sources)
-            and previous.catalogs == snapshot.catalogs
+        same_profile = previous_voices is not None and (
+            previous_voices.settings.active_profile_id == settings.active_profile_id
         )
         if settings.live_sequence_plan:
             matcher = self.dialogue_matcher
             bound_store = snapshot.pack_story_store(settings)
-            if bound_store is not None and matcher.store is not bound_store:
-                matcher = DialogueMatcher.from_store(bound_store)
+            if bound_store is not None and (
+                matcher.store is not bound_store or not same_profile
+            ):
+                matcher = DialogueMatcher(bound_store)
             elif (
                 bound_store is None
                 and previous is not None
@@ -1114,10 +1113,15 @@ class AppController:
             ):
                 # The sequence no longer has a verified story for its events.
                 matcher = DialogueMatcher()
-        elif same_dialogue and self.discovered_story_matcher is not None:
+        elif (
+            same_profile
+            and self.discovered_story_matcher is not None
+            and previous is not None
+            and previous.same_dialogue_as(snapshot)
+        ):
             matcher = self.discovered_story_matcher
         else:
-            matcher = snapshot.matcher
+            matcher = DialogueMatcher(snapshot.store)
         same_routes = (
             previous is not None
             and previous.sources == snapshot.sources
@@ -1177,10 +1181,8 @@ class AppController:
                     previous is not None
                     and previous.dialogue_scope == snapshot.dialogue_scope
                 )
-                same_profile = previous_voices is not None and (
-                    previous_voices.settings.active_profile_id
-                    == settings.active_profile_id
-                )
+                if matcher is not self.dialogue_matcher:
+                    matcher.last_resolution_diagnostics = {}
                 if (
                     current is not None
                     and same_game

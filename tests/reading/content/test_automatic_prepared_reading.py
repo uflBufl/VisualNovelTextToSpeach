@@ -13,6 +13,7 @@ from vntts.audio.playback import PreparedPlayback
 from vntts.content_revision import ContentRevision
 from vntts.controller import AppController
 from vntts.current_voice import CurrentVoiceSnapshot
+from vntts.dialogue_search import MemoryDialogueStore
 from vntts.game_pack import apply_game_pack
 from vntts.games.reverse1999.voices import LiveGameVoiceReferences
 from vntts.generated_audio import (
@@ -233,7 +234,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
             (
                 replace(
                     source,
-                    matcher=DialogueMatcher((*source.matcher.dialogue, other)),
+                    store=MemoryDialogueStore((*source.store.iter_rows(), other)),
                 ),
             )
         )
@@ -262,7 +263,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         source = self.snapshot.sources[0]
         duplicate = "We should leave this place."
         rows = (
-            *source.matcher.dialogue,
+            *source.store.iter_rows(),
             ChapterDialogue(
                 "ambiguous-a", "chapter-1", 1, "Ada", duplicate, text_sha256(duplicate)
             ),
@@ -271,7 +272,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
             ),
         )
         self.snapshot = PreparedAudioSnapshot(
-            (replace(source, matcher=DialogueMatcher(rows)),)
+            (replace(source, store=MemoryDialogueStore(rows)),)
         )
         self.controller._refresh_prepared_audio(force=True)
         admitted, line = self.resolve(duplicate)
@@ -295,7 +296,9 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
 
     def ambiguous_ready_story(self):
         source = self.snapshot.sources[0]
-        recorded = replace(source.matcher.dialogue[0], chapter="other-chapter")
+        recorded = replace(
+            source.store.line_for_id(self.line_id), chapter="other-chapter"
+        )
         visible = replace(recorded, line_id="visible", chapter="correct-chapter")
         next_text = "The next unique line identifies the correct chapter."
         successor = replace(
@@ -309,7 +312,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
             (
                 replace(
                     source,
-                    matcher=DialogueMatcher((recorded, visible, successor)),
+                    store=MemoryDialogueStore((recorded, visible, successor)),
                 ),
             )
         )
@@ -494,6 +497,25 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
             GeneratedAudioRoute,
         )
 
+    def test_profile_change_isolates_recognition_on_the_same_story(self):
+        self.resolve(self.text)
+        previous = self.controller.dialogue_matcher
+        previous.last_resolution_diagnostics = {"match_result": "previous"}
+        self.controller.settings = self.controller.settings.updated(
+            active_profile_id="other"
+        )
+        self.controller.voice_assignments = Mock()
+        self.capture.return_value = Mock(
+            spec=CurrentVoiceSnapshot, settings=self.controller.settings, library=Mock()
+        )
+        self.controller._refresh_prepared_audio()
+        current = self.controller.dialogue_matcher
+        self.assertIs(current.store, previous.store)
+        self.assertIs(self.backend.line_resolver, current)
+        self.assertIsNone(current.current_match)
+        self.assertEqual(current.last_resolution_diagnostics, {})
+        self.assertIsNotNone(previous.current_match)
+
     def test_changed_current_voice_excludes_old_audio_without_archive_rescan(self):
         _, line = self.resolve(self.text)
         changed = Mock(spec=CurrentVoiceSnapshot)
@@ -634,7 +656,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         self.controller.dialogue_matcher = DialogueMatcher((old,))
         self.assertTrue(probe("Ada", short_text))
         self.snapshot = PreparedAudioSnapshot(
-            (replace(self.snapshot.sources[0], matcher=DialogueMatcher((new,))),)
+            (replace(self.snapshot.sources[0], store=MemoryDialogueStore((new,))),)
         )
         self.controller._refresh_prepared_audio(force=True)
         self.assertFalse(probe("Ada", short_text))

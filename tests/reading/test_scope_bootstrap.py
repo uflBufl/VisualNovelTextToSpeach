@@ -8,6 +8,7 @@ from vntts_artifacts.hashing import text_sha256
 from tests.capture.native_fixtures import native_frame
 from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
 from vntts.controller import AppController
+from vntts.dialogue_search import MemoryDialogueStore
 from vntts.ocr.result import OCRResult
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.matching.matcher import DialogueMatcher
@@ -153,7 +154,7 @@ class LiveScopeBootstrapTest(unittest.TestCase):
         controller.prepared_audio_snapshot = Mock(sources=(), catalogs=())
         controller.prepared_audio_snapshot.changed.return_value = True
         old, new = (
-            Mock(sources=(), catalogs=(), matcher=DialogueMatcher((self.line,)))
+            Mock(sources=(), catalogs=(), store=MemoryDialogueStore((self.line,)))
             for _ in range(2)
         )
         old.for_settings.return_value = old
@@ -171,7 +172,7 @@ class LiveScopeBootstrapTest(unittest.TestCase):
                 controller.prepare_live_scope(cancellation=self.cancellation)
             )
         self.assertIs(controller.prepared_audio_snapshot, new)
-        self.assertIs(controller.dialogue_matcher, new.matcher)
+        self.assertIs(controller.dialogue_matcher.store, new.store)
         self.assertTrue(restarted[0].accept())
         self.read.assert_called_once()
         self.assert_outcome("matched")

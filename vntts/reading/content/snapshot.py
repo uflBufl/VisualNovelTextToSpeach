@@ -16,7 +16,6 @@ from vntts.generated_audio import GeneratedAudioEntryLike
 from vntts.reading.content.catalog import ReadingCatalog
 from vntts.reading.content.dialogue_store import PreparedDialogueStore
 from vntts.reading.content.recordings import DiscoveredAudioLibrary, PreparedAudioSource
-from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.settings import AppSettings
 
 type PathSignature = tuple[int, int, int, int, int, int, frozenset[str] | None] | None
@@ -73,20 +72,30 @@ class PreparedAudioSnapshot:
     def scoped(
         self, *, game_id: str | None = None, content_sha256: str | None = None
     ) -> PreparedAudioSnapshot:
-        return PreparedAudioSnapshot(
-            tuple(
-                source
-                for source in self.sources
-                if (game_id is None or source.game_id == game_id)
-                and (content_sha256 is None or source.content_sha256 == content_sha256)
-            ),
-            self.watched_paths,
-            tuple(
-                catalog
-                for catalog in self.catalogs
-                if game_id is None or catalog.game_id == game_id
-            ),
-            self.metadata_signatures,
+        sources = tuple(
+            source
+            for source in self.sources
+            if (game_id is None or source.game_id == game_id)
+            and (content_sha256 is None or source.content_sha256 == content_sha256)
+        )
+        catalogs = tuple(
+            catalog
+            for catalog in self.catalogs
+            if game_id is None or catalog.game_id == game_id
+        )
+        if len(sources) == len(self.sources) and len(catalogs) == len(self.catalogs):
+            return self
+        return replace(self, sources=sources, catalogs=catalogs)
+
+    def same_dialogue_as(self, other: PreparedAudioSnapshot) -> bool:
+        """New recordings can reuse the reader's index when its inputs are unchanged."""
+        return self is other or (
+            self.catalogs == other.catalogs
+            and len(self.sources) == len(other.sources)
+            and all(
+                left.scope == right.scope and left.store is right.store
+                for left, right in zip(self.sources, other.sources, strict=True)
+            )
         )
 
     @property
@@ -135,17 +144,12 @@ class PreparedAudioSnapshot:
         return PreparedAudioSnapshot((), self.watched_paths)
 
     @cached_property
-    def matcher(self) -> DialogueMatcher:
-        return DialogueMatcher.from_store(
-            PreparedDialogueStore(
-                tuple(
-                    dict.fromkeys(
-                        (source.game_id, source.matcher.store)
-                        for source in self.sources
-                    )
-                ),
-                tuple(dict.fromkeys(catalog.store for catalog in self.catalogs)),
-            )
+    def store(self) -> PreparedDialogueStore:
+        return PreparedDialogueStore(
+            tuple(
+                dict.fromkeys((source.game_id, source.store) for source in self.sources)
+            ),
+            tuple(dict.fromkeys(catalog.store for catalog in self.catalogs)),
         )
 
     def pack_story_store(self, settings: AppSettings) -> DialogueStore | None:
@@ -160,11 +164,7 @@ class PreparedAudioSnapshot:
                 and entry.pack_manifest.resolve() == pack
                 and entry.story_index.resolve() == story
             ):
-                return (
-                    entry.store
-                    if isinstance(entry, ReadingCatalog)
-                    else entry.matcher.store
-                )
+                return entry.store
         return None
 
     def library_for(

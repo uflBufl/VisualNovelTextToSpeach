@@ -2855,7 +2855,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             )
             settings = AppSettings(game_window_title="Reverse: 1999")
             discovered = discover_prepared_audio(jobs).for_settings(settings)
-            line = discovered.matcher.line_for_id(failure.line_id)
+            line = discovered.store.line_for_id(failure.line_id)
             voices = CurrentVoiceSnapshot.capture(reopened.voice_library, settings)
             self.assertIsNotNone(
                 discovered.library_for(voices).find(line.line_id, line.text_sha256)
@@ -3089,7 +3089,7 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
 
             settings = AppSettings(game_window_title="Reverse: 1999")
             discovered = discover_prepared_audio(jobs).for_settings(settings)
-            line = discovered.matcher.line_for_id(failure.line_id)
+            line = discovered.store.line_for_id(failure.line_id)
             self.assertIsNotNone(line)
             voices = CurrentVoiceSnapshot.capture(dialog.voice_library, settings)
             self.assertIsNotNone(

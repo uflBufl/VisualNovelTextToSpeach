@@ -12,7 +12,11 @@ from time import perf_counter, process_time
 from vntts_artifacts.story_index import StoryIndexDocument, StoryIndexError
 
 from vntts.content_revision import ContentRevision, source_signature
-from vntts.dialogue_search import IndexedDialogueStore, MemoryDialogueStore
+from vntts.dialogue_search import (
+    DialogueStore,
+    IndexedDialogueStore,
+    MemoryDialogueStore,
+)
 from vntts.document_identity import sha256_file
 from vntts.games.reverse1999 import catalog as reverse_catalog
 from vntts.games.reverse1999.source_audio import (
@@ -22,7 +26,10 @@ from vntts.games.reverse1999.source_audio import (
 from vntts.prepared_audio import PregenerationSetupError
 from vntts.reading.content import story_cache, story_source
 from vntts.reading.content.catalog import ReadingCatalog
-from vntts.reading.content.dialogue_projection import dialogue_from_story_index
+from vntts.reading.content.dialogue_projection import (
+    dialogue_from_story_index,
+    load_optional_dialogue,
+)
 from vntts.reading.content.original_speech import read_source_audio_evidence_bytes
 from vntts.reading.content.story_content import (
     GameContent,
@@ -129,6 +136,17 @@ def _inspect_story_index(
         **details,
     )
     return content, document
+
+
+def load_optional_store(path: str | Path) -> DialogueStore:
+    """Keep small stories in memory and query large stories through the catalog."""
+    try:
+        indexed = Path(path).stat().st_size >= story_cache.story_catalog_minimum_bytes
+    except OSError:
+        indexed = False
+    if indexed:
+        return open_reading_catalog(path).store
+    return MemoryDialogueStore(load_optional_dialogue(path))
 
 
 def open_reading_catalog(

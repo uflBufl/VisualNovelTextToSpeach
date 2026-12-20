@@ -18,6 +18,7 @@ from vntts.anecdote_speech import (
 )
 from vntts.audio.events import plan_inline_audio_events
 from vntts.current_voice import CurrentVoiceSnapshot, RecordedReferenceSources
+from vntts.dialogue_search import DialogueStore
 from vntts.generated_audio import (
     AudioEventOmissionDecision,
     GeneratedAudioEntryLike,
@@ -30,7 +31,6 @@ from vntts.json_types import has_schema_version
 from vntts.reading.content.catalog import ReadingCatalog
 from vntts.reading.content.dialogue_store import canonical_identity
 from vntts.reading.dialogue import ChapterDialogue
-from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.sequence.cursor import LiveSequencePlan
 from vntts.release_backends import speech_model_choice
 from vntts.voices import synthesis_character_for_line
@@ -41,7 +41,7 @@ class PreparedAudioSource:
     game_id: str
     content_sha256: str
     story_index: Path
-    matcher: DialogueMatcher
+    store: DialogueStore
     library: GeneratedAudioLibrary
     game_name: str = ""
     pack_manifest: Path | None = None
@@ -134,7 +134,7 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
         candidates = []
         identity = None
         for source, entry in self.routes.get((line_id, text_sha256), ()):
-            line = source.matcher.line_for_id(line_id)
+            line = source.store.line_for_id(line_id)
             if line is None:
                 return []
             current = source.game_id, canonical_identity(line)
@@ -198,7 +198,7 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
             return True
         return any(
             source.game_id == game_id
-            and (row := source.matcher.line_for_id(line.line_id)) is not None
+            and (row := source.store.line_for_id(line.line_id or "")) is not None
             and canonical_identity(row) == identity
             and row.has_original_speech
             and (
@@ -217,7 +217,7 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
     ) -> bool:
         voice_role = source.voice_roles.get(entry.line_id)
         if voice_role is None:
-            voice_role = source.matcher.store.voice_role_for_id(entry.line_id)
+            voice_role = source.store.voice_role_for_id(entry.line_id)
         if voice_role and re.fullmatch(r".+__vntts_[0-9a-f]{12}", voice_role):
             voice_role = None
         role = synthesis_character_for_line(line.speaker, voice_role or line.speaker)
@@ -315,7 +315,7 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
                     and current.audio_sha256 == prepared.audio_sha256
                     and any(
                         source.library is library
-                        and (line := source.matcher.line_for_id(line_id)) is not None
+                        and (line := source.store.line_for_id(line_id)) is not None
                         and self._matches_voice(current, source, line)
                         for source in self.sources
                     )
@@ -339,7 +339,7 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
         rows = [
             (source.game_id, line)
             for source in self.sources
-            if (line := source.matcher.line_for_id(line_id)) is not None
+            if (line := source.store.line_for_id(line_id)) is not None
         ]
         rows.extend(
             (catalog.game_id, line)
@@ -352,7 +352,7 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
         ):
             return None
         for source, decision in candidates:
-            line = source.matcher.line_for_id(line_id)
+            line = source.store.line_for_id(line_id)
             if (
                 line is not None
                 and line.text_sha256 == text_sha256

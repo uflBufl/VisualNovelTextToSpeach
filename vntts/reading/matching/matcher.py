@@ -24,7 +24,6 @@ from vntts.path_safety import copy_regular_file
 from vntts.reading import dialogue_keys
 from vntts.reading.content.dialogue_projection import (
     dialogue_from_document,
-    load_optional_dialogue,
 )
 from vntts.reading.dialogue import (
     EXACT_STORY_MATCHES,
@@ -50,11 +49,24 @@ if TYPE_CHECKING:
 class DialogueMatcher:
     """Resolve dialogue against the current story position and indexed candidates."""
 
-    def __init__(self, dialogue: Iterable[ChapterDialogue] = ()) -> None:
-        source = MemoryDialogueStore(dialogue)
-        self.store: DialogueStore = source
-        self.dialogue: Sequence[ChapterDialogue] = source.rows
-        self._indexed_line_count: int | None = len(self.dialogue)
+    def __init__(
+        self, dialogue: Iterable[ChapterDialogue] | DialogueStore = ()
+    ) -> None:
+        self.store = (
+            dialogue
+            if isinstance(dialogue, DialogueStore)
+            else MemoryDialogueStore(dialogue)
+        )
+        self.dialogue: Sequence[ChapterDialogue] = (
+            self.store.rows
+            if isinstance(self.store, MemoryDialogueStore)
+            else DialogueRows(self.store)
+        )
+        self._indexed_line_count: int | None = (
+            len(self.store)
+            if isinstance(self.store, (IndexedDialogueStore, MemoryDialogueStore))
+            else None
+        )
         self.last_resolution_diagnostics: ResolutionDiagnostics = {}
         self._matching_shapes: BoundedCache[ChapterDialogue, MatchingText] = (
             BoundedCache(512)
@@ -62,19 +74,6 @@ class DialogueMatcher:
         self.speaker_names = self.store.speakers()
         self.current_match: ChapterMatch | None = None
         self._matching_cancelled: Callable[[], bool] | None = None
-
-    @classmethod
-    def from_store(cls, store: DialogueStore) -> "DialogueMatcher":
-        matcher = cls()
-        matcher.store = store
-        matcher.dialogue = DialogueRows(store)
-        matcher._indexed_line_count = (
-            len(store)
-            if isinstance(store, (IndexedDialogueStore, MemoryDialogueStore))
-            else None
-        )
-        matcher.speaker_names = store.speakers()
-        return matcher
 
     @cached_property
     def map_text(self) -> "MapTextIndex":
@@ -156,16 +155,9 @@ class DialogueMatcher:
     def load_optional(cls, path: str | Path | None = None) -> DialogueMatcher:
         if not path:
             return cls()
-        from vntts.reading.content.story_cache import story_catalog_minimum_bytes
-        from vntts.reading.content.story_index import open_reading_catalog
+        from vntts.reading.content.story_index import load_optional_store
 
-        try:
-            indexed = Path(path).stat().st_size >= story_catalog_minimum_bytes
-        except OSError:
-            indexed = False
-        if indexed:
-            return cls.from_store(open_reading_catalog(path).store)
-        return cls(load_optional_dialogue(path))
+        return cls(load_optional_store(path))
 
     def resolve_exact(self, character: object, text: object) -> ChapterDialogue | None:
         """Resolve an OCR line without fuzzy text substitution."""

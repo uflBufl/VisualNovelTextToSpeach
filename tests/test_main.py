@@ -1447,7 +1447,7 @@ class MainTest(unittest.TestCase):
         snapshot = Mock()
         snapshot.sources = (Mock(),) if library is not None else ()
         snapshot.catalogs = ()
-        snapshot.matcher = matcher or DialogueMatcher()
+        snapshot.store = (matcher or DialogueMatcher()).store
         snapshot.for_settings.return_value = snapshot
         snapshot.library_for.return_value = library
         return Mock(return_value=snapshot)

@@ -115,13 +115,23 @@ class FishReadingContextTests(unittest.TestCase):
             )
             controller.live_sequence_plan_factory = Mock(return_value=plan)
             line = matcher.line_for_id("synthetic:chapter-1:3")
-            for _ in range(2):
-                controller.audio_routing.prepare_live_dialogue(
-                    backend, line.speaker, line.text, line.line_id
-                )
+            controller.audio_routing.prepare_live_dialogue(
+                backend, line.speaker, line.text, line.line_id
+            )
+            controller.dialogue_matcher = DialogueMatcher(matcher.store)
+            controller.audio_routing.prepare_live_dialogue(
+                backend, line.speaker, line.text, line.line_id
+            )
             self.assertTrue(backend.prepare_playback.call_args.kwargs["instruction"])
             controller.live_sequence_plan_factory.assert_called_once()
             self.assertIsNone(controller.navigation.plan)
+
+            controller.audio_routing.invalidate_context()
+            controller.live_sequence_plan_factory.reset_mock()
+            controller.audio_routing.prepare_live_dialogue(
+                backend, line.speaker, line.text, line.line_id
+            )
+            controller.live_sequence_plan_factory.assert_called_once()
 
     def test_pending_and_explicit_fallback_use_the_same_context_callback(self):
         with TemporaryDirectory() as temporary:
@@ -191,7 +201,7 @@ class FishReadingContextTests(unittest.TestCase):
             line = matcher.line_for_id("synthetic:chapter-1:3")
             source = SimpleNamespace(
                 context_plan=plan,
-                matcher=matcher,
+                store=matcher.store,
                 scope=("synthetic", "revision"),
                 content_sha256="revision",
             )

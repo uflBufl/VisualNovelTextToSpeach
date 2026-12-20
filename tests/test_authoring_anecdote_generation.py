@@ -29,11 +29,11 @@ from vntts.authoring.bulk_generation import (
 )
 from vntts.authoring.generation_manifest import approved_manifest_entries
 from vntts.current_voice import CurrentVoiceSnapshot
+from vntts.dialogue_search import MemoryDialogueStore
 from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.reading.content.recordings import PreparedAudioSource
 from vntts.reading.content.snapshot import PreparedAudioSnapshot
 from vntts.reading.dialogue import ChapterDialogue
-from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.settings import AppSettings
 from vntts.speech.synthesis import SynthesisCompletion
 from vntts.voice_library import VoiceLibrary
@@ -179,7 +179,7 @@ class AnecdoteGenerationTest(unittest.TestCase):
                 "reverse1999",
                 "a" * 64,
                 root / "story-index.jsonl",
-                DialogueMatcher((line,)),
+                MemoryDialogueStore((line,)),
                 GeneratedAudioLibrary(result.state),
             )
             library = PreparedAudioSnapshot((source,)).library_for(

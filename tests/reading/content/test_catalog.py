@@ -98,7 +98,7 @@ class ReadingCatalogTests(unittest.TestCase):
         scoped = self.snapshot.for_settings(
             AppSettings(game_window_title="Reverse: 1999")
         )
-        self.assertEqual(set(scoped.matcher.store.chapter_ids()), {"100630"})
+        self.assertEqual(set(scoped.store.chapter_ids()), {"100630"})
         self.assertFalse(
             self.snapshot.for_settings(
                 AppSettings(game_window_title="Other game")
@@ -106,7 +106,7 @@ class ReadingCatalogTests(unittest.TestCase):
         )
         explicit = self.snapshot.for_settings(AppSettings(story_index=str(self.source)))
         self.assertEqual(
-            tuple(explicit.matcher.dialogue), tuple(scoped.matcher.dialogue)
+            tuple(explicit.store.iter_rows()), tuple(scoped.store.iter_rows())
         )
 
     def test_admitted_catalog_is_reused_until_explicit_reload(self):
@@ -125,22 +125,41 @@ class ReadingCatalogTests(unittest.TestCase):
         )
         self.assertIs(reused.catalogs[0], self.snapshot.catalogs[0])
         self.assertEqual(
-            reused.matcher.line_for_id("reverse1999:100630:7").text, self.original
+            reused.store.line_for_id("reverse1999:100630:7").text, self.original
         )
         updated = discover_prepared_audio(catalog_root=self.catalog_root, previous=None)
         self.assertEqual(
-            updated.matcher.line_for_id("reverse1999:100630:7").text,
+            updated.store.line_for_id("reverse1999:100630:7").text,
             "An updated primary original.",
         )
+
+    def test_readers_sharing_a_scoped_snapshot_have_independent_positions(self):
+        first, first_backend, _ = self.controller()
+        matcher = first.dialogue_matcher
+        matcher.select_line_id("reverse1999:100630:6")
+        position = matcher.current_match
+        self.assertIsNotNone(position)
+        matcher.last_resolution_diagnostics = {"match_result": "first"}
+        second, second_backend, _ = self.controller()
+
+        other = second.dialogue_matcher
+        self.assertIs(first.prepared_audio_snapshot, second.prepared_audio_snapshot)
+        self.assertIs(matcher.store, other.store)
+        self.assertIs(first_backend.line_resolver, matcher)
+        self.assertIs(second_backend.line_resolver, other)
+        self.assertIsNone(other.current_match)
+        self.assertEqual(other.last_resolution_diagnostics, {})
+        other.select_line_id("reverse1999:100630:7")
+        self.assertEqual(matcher.current_match, position)
+        self.assertEqual(matcher.last_resolution_diagnostics, {"match_result": "first"})
 
     def test_repeated_refresh_preserves_loaded_recognition_and_chapter(self):
         controller, _backend, _live = self.controller()
         matcher = controller.dialogue_matcher
         matcher.select_line_id("reverse1999:100630:6")
         for _ in range(3):
-            with patch.object(
-                DialogueMatcher,
-                "from_store",
+            with patch(
+                "vntts.controller.DialogueMatcher",
                 side_effect=AssertionError("recognition rebuilt"),
             ):
                 controller._refresh_prepared_audio(force=True)
@@ -162,9 +181,8 @@ class ReadingCatalogTests(unittest.TestCase):
         self.snapshot = replace(
             self.snapshot, sources=(replace(source, library=copy(source.library)),)
         )
-        with patch.object(
-            DialogueMatcher,
-            "from_store",
+        with patch(
+            "vntts.controller.DialogueMatcher",
             side_effect=AssertionError("audio progress rebuilt recognition"),
         ):
             controller._refresh_prepared_audio(force=True)
@@ -174,19 +192,20 @@ class ReadingCatalogTests(unittest.TestCase):
         controller, _backend, _live = self.controller()
         matcher = controller.dialogue_matcher
         matcher.select_line_id("reverse1999:100630:6")
+        matcher.last_resolution_diagnostics = {"match_result": "before reload"}
         controller.dialogue_matcher = DialogueMatcher.load_optional(None)
-        with patch.object(
-            DialogueMatcher,
-            "from_store",
+        with patch(
+            "vntts.controller.DialogueMatcher",
             side_effect=AssertionError("recognition rebuilt"),
         ):
             controller._refresh_prepared_audio(force=True)
         self.assertIs(controller.dialogue_matcher, matcher)
         self.assertIsNone(matcher.current_match)
+        self.assertEqual(matcher.last_resolution_diagnostics, {})
         self.assertTrue(matcher.line_for_id("reverse1999:100630:7").has_original_speech)
 
     def test_main_story_original_is_ineligible_for_synthesis_before_timing(self):
-        line = self.snapshot.matcher.line_for_id("reverse1999:100630:7")
+        line = self.snapshot.store.line_for_id("reverse1999:100630:7")
         self.assertTrue(line.has_original_speech)
         self.assertFalse(line.has_full_source_audio)
         duplicate = replace(

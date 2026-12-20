@@ -36,7 +36,6 @@ from vntts.reading.audio_diagnostics import diagnostic_route_metrics
 from vntts.reading.content.catalog import ReadingCatalog
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.live import LiveDialogReader
-from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.sequence.cursor import (
     LiveSequenceEvent,
     LiveSequencePlan,
@@ -57,6 +56,8 @@ from vntts.voices import (
 
 if TYPE_CHECKING:
     from vntts.controller import AppController
+    from vntts.dialogue_search import DialogueStore
+    from vntts.settings import AppSettings
 
 
 @dataclass(frozen=True)
@@ -125,7 +126,7 @@ class ReadingAudioRouting:
         self._app = app
         self._fish_context_cache: dict[tuple[int, int], dict[str, str]] = {}
         self._fish_settings_context: (
-            tuple[object, object, LiveSequencePlan | None] | None
+            tuple[AppSettings, DialogueStore, LiveSequencePlan | None] | None
         ) = None
 
     def invalidate_context(self) -> None:
@@ -366,8 +367,8 @@ class ReadingAudioRouting:
         if line_id is None:
             return None
         with app.navigation.lock:
-            matcher = app.dialogue_matcher
-            line = matcher.line_for_id(line_id)
+            store = app.dialogue_matcher.store
+            line = store.line_for_id(line_id)
             if line is None or text not in {
                 line.text,
                 spoken_text_for_tts(line.text),
@@ -381,7 +382,11 @@ class ReadingAudioRouting:
                 and app.settings.story_index
             ):
                 cached = self._fish_settings_context
-                if cached is None or cached[:2] != (app.settings, matcher):
+                if (
+                    cached is None
+                    or cached[0] != app.settings
+                    or cached[1] is not store
+                ):
                     try:
                         loaded = app.live_sequence_plan_factory(
                             app.settings.live_sequence_plan, app.settings.story_index
@@ -389,11 +394,11 @@ class ReadingAudioRouting:
                         plan = loaded if isinstance(loaded, LiveSequencePlan) else None
                     except OSError, ValueError, LiveSequencePlanError:
                         plan = None
-                    self._fish_settings_context = app.settings, matcher, plan
+                    self._fish_settings_context = app.settings, store, plan
                 else:
                     plan = cached[2]
             if isinstance(plan, LiveSequencePlan):
-                return self._fish_context_for_line(plan, matcher, line)
+                return self._fish_context_for_line(plan, store, line)
             snapshot = app.prepared_audio_snapshot
             if snapshot is None:
                 return None
@@ -401,7 +406,7 @@ class ReadingAudioRouting:
                 source
                 for source in snapshot.sources
                 if source.context_plan is not None
-                and (candidate := source.matcher.line_for_id(line_id)) is not None
+                and (candidate := source.store.line_for_id(line_id)) is not None
                 and (candidate.speaker, candidate.text, candidate.text_sha256)
                 == (line.speaker, line.text, line.text_sha256)
             ]
@@ -415,7 +420,7 @@ class ReadingAudioRouting:
             if len({source.scope for source in sources}) != 1:
                 return None
             contexts = {
-                self._fish_context_for_line(source.context_plan, source.matcher, line)
+                self._fish_context_for_line(source.context_plan, source.store, line)
                 for source in sources
                 if source.context_plan is not None
             }
@@ -424,17 +429,17 @@ class ReadingAudioRouting:
     def _fish_context_for_line(
         self,
         plan: LiveSequencePlan,
-        matcher: DialogueMatcher,
+        store: DialogueStore,
         line: ChapterDialogue,
     ) -> str | None:
-        key = id(plan), id(matcher)
+        key = id(plan), id(store)
         contexts = self._fish_context_cache.get(key)
         if contexts is None:
             rows = []
             for event in plan.events.values():
                 if not event.line_id or plan.event_for_line(event.line_id) != event:
                     continue
-                candidate = matcher.line_for_id(event.line_id)
+                candidate = store.line_for_id(event.line_id)
                 if (
                     candidate is not None
                     and candidate.chapter == event.chapter

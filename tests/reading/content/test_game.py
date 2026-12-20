@@ -11,7 +11,7 @@ from vntts.games import GameContentImportCancelled
 from vntts.reading.content.catalog import ReadingCatalog
 from vntts.reading.content.dialogue_projection import dialogue_from_story_index
 from vntts.reading.content.game import GameReadingContent
-from vntts.reading.matching.matcher import DialogueMatcher
+from vntts.reading.content.story_index import load_optional_store
 
 
 class GameReadingContentTest(unittest.TestCase):
@@ -118,7 +118,7 @@ class GameReadingContentTest(unittest.TestCase):
         statuses = []
         loading, release = Event(), Event()
         self.addCleanup(release.set)
-        prepared = DialogueMatcher.load_optional(self.timed["1"])
+        prepared = load_optional_store(self.timed["1"])
 
         def prepare(revision, chapter, cancellation, *, progress):
             progress("Measuring selected game speech...")
@@ -130,7 +130,7 @@ class GameReadingContentTest(unittest.TestCase):
             return prepared
 
         self.provider.prepare_reading_source_audio.side_effect = prepare
-        with patch.object(DialogueMatcher, "load_optional", side_effect=load):
+        with patch("vntts.reading.content.game.load_optional_store", side_effect=load):
             future = self.content.request_originals(
                 self.catalog, "1", Event(), statuses.append
             )
@@ -155,7 +155,9 @@ class GameReadingContentTest(unittest.TestCase):
                     return self.timed[chapter]
 
                 self.provider.prepare_reading_source_audio.side_effect = prepare
-                with patch.object(DialogueMatcher, "load_optional", side_effect=error):
+                with patch(
+                    "vntts.reading.content.game.load_optional_store", side_effect=error
+                ):
                     future = self.content.request_originals(
                         self.catalog, chapter, Event(), statuses.append
                     )
@@ -238,7 +240,7 @@ class GameReadingContentTest(unittest.TestCase):
     def test_cancellation_while_loading_does_not_report_timing_ready(self):
         statuses = []
         parent = Event()
-        prepared = DialogueMatcher.load_optional(self.timed["1"])
+        prepared = load_optional_store(self.timed["1"])
 
         def prepare(revision, chapter, cancellation, *, progress):
             progress("Measuring selected game speech...")
@@ -249,7 +251,7 @@ class GameReadingContentTest(unittest.TestCase):
             return prepared
 
         self.provider.prepare_reading_source_audio.side_effect = prepare
-        with patch.object(DialogueMatcher, "load_optional", side_effect=load):
+        with patch("vntts.reading.content.game.load_optional_store", side_effect=load):
             future = self.content.request_originals(
                 self.catalog, "1", parent, statuses.append
             )
@@ -290,7 +292,9 @@ class GameReadingContentTest(unittest.TestCase):
         release.set()
         with self.assertRaises(GameContentImportCancelled):
             first.result(timeout=2)
-        self.assertTrue(second.result(timeout=2).dialogue[0].has_full_source_audio)
+        self.assertTrue(
+            second.result(timeout=2).line_for_id("original:1").has_full_source_audio
+        )
 
     def test_replaced_catalog_drops_completed_revision_and_pending_old_work(self):
         first = self.request()

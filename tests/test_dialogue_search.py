@@ -77,7 +77,7 @@ class IndexedDialogueSearchTests(unittest.TestCase):
             catalog = open_reading_catalog(path)
         self.assertIsInstance(catalog.store, IndexedDialogueStore)
         self.addCleanup(catalog.store.catalog.close)
-        return DialogueMatcher.from_store(catalog.store)
+        return DialogueMatcher(catalog.store)
 
     def assert_same_resolution(self, matcher, speaker, text, **options):
         indexed = matcher.matching_snapshot()

@@ -23,6 +23,7 @@ from vntts import generation_database
 from vntts.authoring.bulk_generation import run_bulk_generation
 from vntts.content_revision import ContentRevision, source_signature
 from vntts.current_voice import CurrentVoiceSnapshot
+from vntts.dialogue_search import MemoryDialogueStore
 from vntts.document_identity import canonical_document_sha256, sha256_file
 from vntts.game_pack import apply_game_pack
 from vntts.generated_audio import (
@@ -108,11 +109,8 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 sum(call.args[0] in source_paths for call in opened.call_args_list), 1
             )
             plans.assert_called_once()
-            self.assertIs(first.matcher.store, second.matcher.store)
-            self.assertIsNot(first.matcher, second.matcher)
-            first.matcher.select_line_id(line_id)
-            self.assertIsNone(second.matcher.current_match)
-            self.assertEqual(len(snapshot.matcher.store.sources), 1)
+            self.assertIs(first.store, second.store)
+            self.assertEqual(len(snapshot.store.sources), 1)
             for source in snapshot.sources:
                 self.assertEqual(
                     source.context_plan.path,
@@ -146,7 +144,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                     ).write_text("{}")
                 snapshot = discover_prepared_audio(store)
                 first, second = snapshot.sources
-                self.assertIsNot(first.matcher.store, second.matcher.store)
+                self.assertIsNot(first.store, second.store)
                 if different == "game":
                     self.assertFalse(
                         snapshot.for_settings(
@@ -199,7 +197,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             second.write_text(json.dumps(binding))
             snapshot = discover_prepared_audio(store)
             first, second = snapshot.sources
-            self.assertIs(first.matcher.store, second.matcher.store)
+            self.assertIs(first.store, second.store)
             self.assertNotEqual(
                 first.context_plan.producer_version,
                 second.context_plan.producer_version,
@@ -252,10 +250,10 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             store, _copies = self.store_with_pack_copies(root, pack)
             snapshot = discover_prepared_audio(store)
             first, second = snapshot.sources
-            self.assertIsNot(first.matcher.store, second.matcher.store)
+            self.assertIsNot(first.store, second.store)
             self.assertEqual(
-                first.matcher.line_for_id(line_id),
-                second.matcher.line_for_id(line_id),
+                first.store.line_for_id(line_id),
+                second.store.line_for_id(line_id),
             )
 
     def test_cold_discovery_does_not_buffer_large_indexed_stories_without_a_plan(self):
@@ -285,13 +283,11 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 ),
                 2,
             )
-            self.assertIsNot(first.matcher.store, second.matcher.store)
-            self.assertEqual(first.matcher.store.catalog.source_path, first.story_index)
-            self.assertEqual(
-                second.matcher.store.catalog.source_path, second.story_index
-            )
+            self.assertIsNot(first.store, second.store)
+            self.assertEqual(first.store.catalog.source_path, first.story_index)
+            self.assertEqual(second.store.catalog.source_path, second.story_index)
             for source in snapshot.sources:
-                source.matcher.store.catalog.close()
+                source.store.catalog.close()
             for catalog in snapshot.catalogs:
                 catalog.store.catalog.close()
 
@@ -374,11 +370,11 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 Path(temporary)
             )
             snapshot = discover_prepared_audio(game_pack=pack)
-            store = snapshot.sources[0].matcher.store
+            store = snapshot.sources[0].store
             with patch.object(
                 store, "iter_rows", side_effect=AssertionError("enumerated dialogue")
             ):
-                matcher = snapshot.matcher
+                matcher = DialogueMatcher(snapshot.store)
                 self.assertTrue(matcher.has_dialogue)
                 line = matcher.line_for_id(line_id)
                 self.assertEqual(matcher.resolve_exact(line.speaker, text), line)
@@ -395,7 +391,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
     def test_discovered_pack_omission_skips_live_synthesis_without_file_checks(self):
         with TemporaryDirectory() as temporary:
             source = self.omission_source(Path(temporary))
-            line = source.matcher.dialogue[0]
+            line = next(source.store.iter_rows())
             snapshot = PreparedAudioSnapshot((source,))
             expected = source.library.find_audio_event_omission(
                 line.line_id, line.text_sha256
@@ -404,9 +400,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             live.name = "unused-live"
             output = FakeAudioOutput()
             with (
-                patch.object(
-                    source.matcher.store, "iter_rows", side_effect=AssertionError
-                ),
+                patch.object(source.store, "iter_rows", side_effect=AssertionError),
                 patch(
                     "vntts.generated_audio._manifest_signature",
                     side_effect=AssertionError,
@@ -421,7 +415,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                     library.find_audio_event_omission(line.line_id, "f" * 64)
                 )
                 backend = GeneratedAudioFallbackBackend(
-                    live, library, snapshot.matcher, audio_output=output
+                    live, library, DialogueMatcher(snapshot.store), audio_output=output
                 )
                 route = backend.prepare_route(line.speaker, line.text)
                 self.assertIsInstance(route, AudioEventOmissionRoute)
@@ -435,16 +429,16 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
     ):
         with TemporaryDirectory() as temporary:
             source = self.omission_source(Path(temporary))
-            line = source.matcher.dialogue[0]
+            line = next(source.store.iter_rows())
             for other in (
                 replace(source, game_id="different-game"),
                 replace(
                     source,
-                    matcher=type(source.matcher)((replace(line, speaker="Bea"),)),
+                    store=MemoryDialogueStore((replace(line, speaker="Bea"),)),
                 ),
                 replace(
                     source,
-                    matcher=type(source.matcher)((replace(line, chapter="other"),)),
+                    store=MemoryDialogueStore((replace(line, chapter="other"),)),
                 ),
             ):
                 with self.subTest(other=other.game_id):
@@ -493,7 +487,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             source = self.omission_source(root / "omitted")
-            line = source.matcher.dialogue[0]
+            line = next(source.store.iter_rows())
             invalid = self.omission_source(root / "invalid", speaker="Bea")
             self.assertIsNone(
                 PreparedAudioSnapshot((invalid,))
@@ -518,7 +512,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                     [replace(entry, text_sha256=line.text_sha256)],
                 )
             )
-            generated = replace(generated, matcher=source.matcher)
+            generated = replace(generated, store=source.store)
             library = PreparedAudioSnapshot((source, generated)).library_for(
                 lambda _: False
             )
@@ -602,8 +596,8 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             )
             self.assertIsNot(refreshed.sources[0], snapshot.sources[0])
             self.assertIsNot(refreshed.catalogs[0], snapshot.catalogs[0])
-            self.assertEqual(refreshed.matcher.line_for_id(line_id).speaker, "Bea")
-            self.assertEqual(snapshot.matcher.line_for_id(line_id).speaker, "Ada")
+            self.assertEqual(refreshed.store.line_for_id(line_id).speaker, "Bea")
+            self.assertEqual(snapshot.store.line_for_id(line_id).speaker, "Ada")
 
     @staticmethod
     def duration_only_source(root):
@@ -635,7 +629,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             source, line_id = self.duration_only_source(root)
-            partial = source.matcher.line_for_id(line_id)
+            partial = source.store.line_for_id(line_id)
             self.assertEqual(partial.source_audio_completeness, "partial")
             self.assertTrue(partial.source_audio_authoritative)
             self.assertFalse(partial.has_original_speech)
@@ -657,7 +651,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
     def test_catalog_merge_preserves_qualified_partial_original_evidence(self):
         with TemporaryDirectory() as temporary:
             source, line_id = self.duration_only_source(Path(temporary))
-            partial = source.matcher.line_for_id(line_id)
+            partial = source.store.line_for_id(line_id)
             raw = replace(
                 partial,
                 source_audio_completeness="unknown",
@@ -671,7 +665,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 (raw,),
             )
             snapshot = PreparedAudioSnapshot((source,), catalogs=(catalog,))
-            self.assertIs(snapshot.matcher.line_for_id(line_id), partial)
+            self.assertIs(snapshot.store.line_for_id(line_id), partial)
             for library, override, admission, route_type in (
                 (source.library, False, line_id, GeneratedAudioRoute),
                 (None, False, line_id, LiveTTSRoute),
@@ -685,7 +679,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                     reader = GeneratedAudioFallbackBackend(
                         Mock(),
                         library,
-                        snapshot.matcher,
+                        DialogueMatcher(snapshot.store),
                         audio_output=FakeAudioOutput(),
                     )
                     if override:
@@ -711,13 +705,13 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             )
             source = discover_prepared_audio(game_pack=pack).sources[0]
             original = replace(
-                source.matcher.line_for_id(line_id),
+                source.store.line_for_id(line_id),
                 source_audio_status="available",
                 source_audio_completeness="full",
                 source_audio_authoritative=True,
                 source_audio_duration_seconds=1.0,
             )
-            source = replace(source, matcher=type(source.matcher)((original,)))
+            source = replace(source, store=MemoryDialogueStore((original,)))
             current = replace(
                 original,
                 source_audio_status="absent",
@@ -734,12 +728,12 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             )
             with (
                 patch.object(
-                    source.matcher.store,
+                    source.store,
                     "iter_rows",
                     side_effect=AssertionError("enumerated dialogue"),
                 ),
                 patch.object(
-                    source.matcher.store,
+                    source.store,
                     "iter_original_rows",
                     side_effect=lambda: iter((original,)),
                 ),
@@ -753,18 +747,14 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 ),
             ):
                 self.assertEqual(
-                    tuple(
-                        PreparedAudioSnapshot(
-                            (source,)
-                        ).matcher.store.iter_original_rows()
-                    ),
+                    tuple(PreparedAudioSnapshot((source,)).store.iter_original_rows()),
                     (original,),
                 )
                 self.assertEqual(
                     tuple(
                         PreparedAudioSnapshot(
                             (source,), catalogs=(catalog,)
-                        ).matcher.store.iter_original_rows()
+                        ).store.iter_original_rows()
                     ),
                     (),
                 )
@@ -775,7 +765,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 Path(temporary)
             )
             source = discover_prepared_audio(game_pack=pack).sources[0]
-            old = source.matcher.line_for_id(line_id)
+            old = source.store.line_for_id(line_id)
             current = replace(old, text="The current canonical text.")
             catalog = ReadingCatalog(
                 source.game_id,
@@ -783,7 +773,9 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 self.revision(source.story_index),
                 (current,),
             )
-            matcher = PreparedAudioSnapshot((source,), catalogs=(catalog,)).matcher
+            matcher = DialogueMatcher(
+                PreparedAudioSnapshot((source,), catalogs=(catalog,)).store
+            )
             self.assertIsNone(matcher.resolve_exact(old.speaker, text))
             self.assertIs(matcher.resolve_exact(current.speaker, current.text), current)
 
@@ -793,7 +785,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 Path(temporary)
             )
             source = discover_prepared_audio(game_pack=pack).sources[0]
-            absent = source.matcher.line_for_id(line_id)
+            absent = source.store.line_for_id(line_id)
             full = replace(
                 absent,
                 source_audio_status="available",
@@ -816,7 +808,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             ):
                 with self.subTest(archived=archived, current=current):
                     archived_source = replace(
-                        source, matcher=type(source.matcher)((archived,))
+                        source, store=MemoryDialogueStore((archived,))
                     )
                     catalog = ReadingCatalog(
                         source.game_id,
@@ -826,7 +818,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                     )
                     store = PreparedAudioSnapshot(
                         (archived_source,), catalogs=(catalog,)
-                    ).matcher.store
+                    ).store
                     rows = store.candidates(text, prefix=False)
                     original = store.candidates(text, prefix=False, original=True)
                     synthesis = store.candidates(text, prefix=False, original=False)
@@ -849,14 +841,14 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             )
             source = discover_prepared_audio(game_pack=pack).sources[0]
             original = replace(
-                source.matcher.dialogue[0],
+                next(source.store.iter_rows()),
                 source_audio_status="available",
                 source_audio_id="old-voice",
                 source_audio_completeness="full",
                 source_audio_authoritative=True,
                 source_audio_duration_seconds=1.0,
             )
-            source = replace(source, matcher=type(source.matcher)((original,)))
+            source = replace(source, store=MemoryDialogueStore((original,)))
             current = replace(
                 original,
                 source_audio_status="absent",
@@ -872,7 +864,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 (current,),
             )
             snapshot = PreparedAudioSnapshot((source,), catalogs=(catalog,))
-            self.assertIs(snapshot.matcher.line_for_id(line_id), current)
+            self.assertIs(snapshot.store.line_for_id(line_id), current)
             self.assertTrue(
                 snapshot.library_for(lambda _entry: True).has_entry(line_id, text_hash)
             )
@@ -922,7 +914,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             ):
                 with self.subTest(completeness=completeness, speaker=speaker):
                     line = replace(
-                        source.matcher.dialogue[0],
+                        next(source.store.iter_rows()),
                         speaker=speaker,
                         source_audio_status=status,
                         source_audio_completeness=completeness,
@@ -930,7 +922,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                         source_audio_duration_seconds=1.0,
                     )
                     snapshot = PreparedAudioSnapshot(
-                        (replace(source, matcher=type(source.matcher)((line,))),)
+                        (replace(source, store=MemoryDialogueStore((line,))),)
                     )
                     with patch.object(
                         source.library,
@@ -949,7 +941,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                             library.find(line_id, text_hash) is not None, eligible
                         )
                     self.assertEqual(preflight.called, eligible)
-                    self.assertIs(snapshot.matcher.line_for_id(line_id), line)
+                    self.assertIs(snapshot.store.line_for_id(line_id), line)
 
     def test_full_original_authority_survives_older_archive_metadata(self):
         with TemporaryDirectory() as temporary:
@@ -958,7 +950,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             )
             old = discover_prepared_audio(game_pack=pack).sources[0]
             line = replace(
-                old.matcher.dialogue[0],
+                next(old.store.iter_rows()),
                 source_audio_status="available",
                 source_audio_completeness="full",
                 source_audio_authoritative=True,
@@ -967,7 +959,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             current = replace(
                 old,
                 content_sha256="f" * 64,
-                matcher=type(old.matcher)((line,)),
+                store=MemoryDialogueStore((line,)),
                 library=GeneratedAudioLibrary(
                     GeneratedAudioIndex(old.library.manifest_path, {}, [])
                 ),
@@ -975,7 +967,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             for sources in ((old, current), (current, old)):
                 with self.subTest(old_first=sources[0] is old):
                     snapshot = PreparedAudioSnapshot(sources)
-                    self.assertIs(snapshot.matcher.line_for_id(line_id), line)
+                    self.assertIs(snapshot.store.line_for_id(line_id), line)
                     library = snapshot.library_for(lambda entry: True)
                     self.assertFalse(library.has_entry(line_id, text_hash))
                     self.assertIsNone(library.find(line_id, text_hash))
@@ -1078,7 +1070,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                     (
                         replace(
                             source,
-                            matcher=DialogueMatcher((line,)),
+                            store=MemoryDialogueStore((line,)),
                             library=GeneratedAudioLibrary(manifest),
                         ),
                     )
@@ -1185,7 +1177,10 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 self.assertIs(library.index.entries[0], entry)
                 self.assertIs(library.reserve(line_id, digest).entry, entry)
                 reader = GeneratedAudioFallbackBackend(
-                    None, library, snapshot.matcher, audio_output=FakeAudioOutput()
+                    None,
+                    library,
+                    DialogueMatcher(snapshot.store),
+                    audio_output=FakeAudioOutput(),
                 )
                 route = reader.prepare_route("Ada", text, line_id=line_id)
                 self.assertIsInstance(route, GeneratedAudioRoute)
@@ -1259,7 +1254,8 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             )
             snapshot = discover_prepared_audio(game_pack=pack).for_settings(settings)
             self.assertEqual(
-                snapshot.matcher.resolve_exact("Ada", text).line_id, line_id
+                DialogueMatcher(snapshot.store).resolve_exact("Ada", text).line_id,
+                line_id,
             )
             for changes in (
                 {"offline_tts_model": "another-model"},
@@ -1275,7 +1271,10 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                     self.assertIsNotNone(library.reserve(line_id, text_hash))
                     output = FakeAudioOutput()
                     reader = GeneratedAudioFallbackBackend(
-                        None, library, snapshot.matcher, audio_output=output
+                        None,
+                        library,
+                        DialogueMatcher(snapshot.store),
+                        audio_output=output,
                     )
                     route = reader.prepare_route("Ada", text)
                     self.assertIsInstance(route, GeneratedAudioRoute)
@@ -1411,7 +1410,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 source for source in incremental.sources if source.pack_manifest is None
             )
             self.assertIs(new_published, old_published)
-            self.assertIs(new_progress.matcher, old_progress.matcher)
+            self.assertIs(new_progress.store, old_progress.store)
             self.assertIs(
                 new_progress.reference_sources, old_progress.reference_sources
             )
@@ -1491,7 +1490,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             selected = snapshot.for_settings(
                 AppSettings(game_window_title="Synthetic Game - Player")
             )
-            self.assertIsNotNone(selected.matcher.line_for_id(line_id))
+            self.assertIsNotNone(selected.store.line_for_id(line_id))
             self.assertFalse(
                 snapshot.for_settings(
                     AppSettings(
@@ -1517,7 +1516,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             (second_source,) = discover_prepared_audio(game_pack=second).sources
             snapshot = PreparedAudioSnapshot((first_source, second_source))
 
-            self.assertIsNone(snapshot.matcher.line_for_id(line_id))
+            self.assertIsNone(snapshot.store.line_for_id(line_id))
             self.assertIsNone(
                 snapshot.library_for(lambda _: True).find(line_id, text_hash)
             )
@@ -1537,7 +1536,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             ):
                 with self.subTest(expected=expected_wav):
                     selected = snapshot.for_settings(settings)
-                    self.assertIsNotNone(selected.matcher.line_for_id(line_id))
+                    self.assertIsNotNone(selected.store.line_for_id(line_id))
                     audio = selected.library_for(lambda _: True).find(
                         line_id, text_hash
                     )
@@ -1565,7 +1564,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             )
             snapshot = discover_prepared_audio(store, game_pack=pack)
             selected = snapshot.for_settings(AppSettings(game_pack=str(pack)))
-            self.assertIsNotNone(selected.matcher.line_for_id(line_id))
+            self.assertIsNotNone(selected.store.line_for_id(line_id))
             self.assertIsNone(
                 selected.library_for(lambda _: True).find(line_id, text_hash)
             )
@@ -1575,7 +1574,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             refreshed = discover_prepared_audio(
                 store, game_pack=pack, previous=snapshot, revalidate_previous=True
             ).for_settings(AppSettings(game_pack=str(pack)))
-            self.assertIsNone(refreshed.matcher.line_for_id(line_id))
+            self.assertIsNone(refreshed.store.line_for_id(line_id))
             self.assertIsNone(
                 refreshed.library_for(lambda _: True).find(line_id, text_hash)
             )
@@ -1591,14 +1590,14 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             store, _ = self.store_with_pack_copies(root, other, games=("other-game",))
             snapshot = discover_prepared_audio(store, story_index=story)
             selected = snapshot.for_settings(AppSettings(story_index=str(story)))
-            self.assertIsNotNone(selected.matcher.line_for_id(line_id))
+            self.assertIsNotNone(selected.store.line_for_id(line_id))
             self.assertIsNone(
                 selected.library_for(lambda _: True).find(line_id, text_hash)
             )
             self.assertIsNone(
                 discover_prepared_audio(story_index=story)
                 .for_settings(AppSettings(game_window_title="Synthetic Game"))
-                .matcher.line_for_id(line_id)
+                .store.line_for_id(line_id)
             )
 
     def test_pack_without_recordings_retains_original_speech_on_refresh(self):
@@ -1633,7 +1632,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 )
             selected = refreshed.for_settings(settings)
             self.assertIs(selected.catalogs[0], snapshot.catalogs[0])
-            self.assertTrue(selected.matcher.line_for_id(line_id).has_original_speech)
+            self.assertTrue(selected.store.line_for_id(line_id).has_original_speech)
             pack.with_name("voice-manifest.json").write_text("{}")
             invalidated = discover_prepared_audio(
                 game_pack=pack,
@@ -1642,7 +1641,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 revalidate_previous=True,
             )
             self.assertIsNone(
-                invalidated.for_settings(settings).matcher.line_for_id(line_id)
+                invalidated.for_settings(settings).store.line_for_id(line_id)
             )
 
     def test_refresh_removes_recordings_when_pack_keeps_only_dialogue(self):
@@ -1660,7 +1659,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             selected = discover_prepared_audio(
                 game_pack=pack, previous=previous, revalidate_previous=True
             ).for_settings(AppSettings(game_pack=str(pack)))
-            self.assertIsNotNone(selected.matcher.line_for_id(line_id))
+            self.assertIsNotNone(selected.store.line_for_id(line_id))
             self.assertIsNone(
                 selected.library_for(lambda _: True).find(line_id, text_hash)
             )
@@ -1687,7 +1686,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 )
                 selected = inventory.for_settings(settings)
                 self.assertEqual(
-                    selected.matcher.line_for_id(line_id).has_original_speech,
+                    selected.store.line_for_id(line_id).has_original_speech,
                     bool(binding),
                 )
 
@@ -1706,7 +1705,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 )
                 selected = previous.for_settings(settings)
                 self.assertEqual(selected.catalogs[0].game_id, game_id)
-                self.assertIsNotNone(selected.matcher.line_for_id(line_id))
+                self.assertIsNotNone(selected.store.line_for_id(line_id))
 
     def test_explicit_binding_accepts_both_paths_to_the_same_directory(self):
         with TemporaryDirectory() as temporary:
@@ -1726,7 +1725,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                         )
                         for settings in (by_pack, by_story):
                             self.assertIsNotNone(
-                                snapshot.for_settings(settings).matcher.line_for_id(
+                                snapshot.for_settings(settings).store.line_for_id(
                                     line_id
                                 )
                             )
@@ -1752,7 +1751,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             story.write_text("".join(json.dumps(row) + "\n" for row in rows))
             self.assertTrue(snapshot.changed())
             refreshed = discover_prepared_audio(catalog_root=root, previous=snapshot)
-            self.assertIsNotNone(refreshed.matcher.line_for_id(line_id))
+            self.assertIsNotNone(refreshed.store.line_for_id(line_id))
             story_index = refreshed.catalogs[0].story_index
             self.assertNotIn(story_index, dict(refreshed.watched_paths))
 
@@ -1784,7 +1783,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                     game_pack=pack, previous=previous, revalidate_previous=True
                 )
                 self.assertEqual(previous.sources[0].game_id, game)
-                line = previous.matcher.line_for_id(line_id)
+                line = previous.store.line_for_id(line_id)
                 self.assertEqual(line.has_original_speech, game == "reverse1999")
 
     def test_changed_pack_components_cannot_reuse_admitted_source(self):
@@ -1827,13 +1826,13 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 ),
             ):
                 previous = discover_prepared_audio(game_pack=pack)
-                previous.sources[0].matcher.store.catalog.close()
+                previous.sources[0].store.catalog.close()
                 refreshed = discover_prepared_audio(game_pack=pack, previous=previous)
-                with refreshed.sources[0].matcher.store.catalog:
+                with refreshed.sources[0].store.catalog:
                     self.assertIsNot(
-                        refreshed.sources[0].matcher, previous.sources[0].matcher
+                        refreshed.sources[0].store, previous.sources[0].store
                     )
-                    self.assertTrue(refreshed.matcher.has_dialogue)
+                    self.assertTrue(refreshed.store.has_dialogue)
 
     def test_hot_refresh_does_not_readmit_changed_metadata_by_restamping_it(self):
         with TemporaryDirectory() as temporary:
@@ -1927,7 +1926,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 snapshot = discover_prepared_audio(game_pack=moved / pack.name)
             self.assertEqual(len(snapshot.sources), 1)
             self.assertEqual(snapshot.sources[0].game_id, "synthetic-game")
-            self.assertIsNotNone(snapshot.matcher.line_for_id(line_id))
+            self.assertIsNotNone(snapshot.store.line_for_id(line_id))
             library = snapshot.library_for(lambda entry: True)
             self.assertIsNotNone(library.find(line_id, text_hash))
 
@@ -1967,9 +1966,9 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             newer = replace(source, content_sha256="f" * 64)
             snapshot = PreparedAudioSnapshot((source, newer))
             self.assertEqual(
-                [row.line_id for row in snapshot.matcher.dialogue], [line_id]
+                [row.line_id for row in snapshot.store.iter_rows()], [line_id]
             )
-            self.assertIsNotNone(snapshot.matcher.line_for_id(line_id))
+            self.assertIsNotNone(snapshot.store.line_for_id(line_id))
             self.assertIsNotNone(
                 snapshot.library_for(lambda entry: True).find(line_id, text_hash)
             )
@@ -1983,10 +1982,12 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 Path(temporary)
             )
             source = discover_prepared_audio(game_pack=pack).sources[0]
-            dialogue = replace(source.matcher.dialogue[0], speaker="Different speaker")
-            other = replace(source, matcher=type(source.matcher)((dialogue,)))
+            dialogue = replace(
+                next(source.store.iter_rows()), speaker="Different speaker"
+            )
+            other = replace(source, store=MemoryDialogueStore((dialogue,)))
             snapshot = PreparedAudioSnapshot((source, other))
-            self.assertIsNone(snapshot.matcher.line_for_id(line_id))
+            self.assertIsNone(snapshot.store.line_for_id(line_id))
             self.assertFalse(
                 snapshot.library_for(lambda entry: True).has_entry(line_id, text_hash)
             )
