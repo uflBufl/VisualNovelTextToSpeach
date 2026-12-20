@@ -333,6 +333,41 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
         self.assertEqual(selected.layout_kind, "caption")
         self.assertEqual(selected.recognized_result.text, "unrecognized artwork")
 
+    def test_inspection_uses_one_dictionary_for_caption_selection_and_text(self):
+        controller = self.controller
+        controller.correction_dictionary = OCRCorrectionDictionary(
+            {"unrecognized artwork": self.caption.text}
+        )
+        self.worker.detect.return_value = ScreenTextDetection(
+            (self.line("unrecognized artwork"),)
+        )
+        calibration = CaptureCalibration(
+            ("screen", None), self.region, None, self.story
+        )
+
+        def capture(*args, canonical_handler, **kwargs):
+            controller.correction_dictionary = OCRCorrectionDictionary({})
+            canonical_handler(self.image)
+            return self.frame.image, None
+
+        with (
+            patch.object(controller, "_capture_calibration", return_value=calibration),
+            patch("vntts.dialog_capture.capture_dialog", side_effect=capture),
+            patch(
+                "vntts.dialog_capture.recognize_dialog_image_result",
+                return_value=OCRResult("Narrator", "", 0, "dialogue", 1),
+            ) as dialogue,
+            patch.object(controller.diagnostics, "publish") as publish,
+        ):
+            first = controller.inspect_current_dialog(publish=False)
+            dialogue.assert_not_called()
+            self.assertEqual(first.text, self.caption.text)
+            self.assertTrue(first.corrections)
+            second = controller.inspect_current_dialog(publish=False)
+            self.assertFalse(second.text)
+            dialogue.assert_called_once()
+            publish.assert_not_called()
+
     def test_preview_and_live_use_source_authority_without_mutating_matching_state(
         self,
     ):

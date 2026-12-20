@@ -187,8 +187,12 @@ class ReadingSetupTest(ReadingTrayTestCase):
             worker.submit(pool.run_next).result(timeout=3)
         self.assertTrue(page.running)
         self.assertTrue(controller.is_ready)
+        cancelled = controller.test_current_dialog.call_args.kwargs["cancel"]
+        self.assertIs(cancelled, tray.reading_setup.cancel_event)
+        self.assertFalse(cancelled.is_set())
 
         page.button.click()
+        self.assertTrue(cancelled.is_set())
         self.application.processEvents()
         while pool.tasks:
             pool.run_next()

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.ocr.result import OCRResult
-from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.ocr.timeout import CancellationSignal, OCRPreviewCancelled
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.scene_documents import SceneDocuments, hold_document
 
@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from threading import Event
 
     from vntts.controller import AppController
+    from vntts.ocr.corrections import OCRCorrectionDictionary
     from vntts.ocr.detection import ScreenTextDetection
     from vntts.ocr.regions import DialogRegion
     from vntts.reading.areas import CaptureCalibration
@@ -62,7 +63,8 @@ class ReadingScene:
         calibration: CaptureCalibration | None = None,
         *,
         settings: AppSettings | None = None,
-        cancel_event: Event | None = None,
+        cancel_event: CancellationSignal | None = None,
+        corrections: OCRCorrectionDictionary | None = None,
         story_region: DialogRegion | None = None,
         require_model: bool = False,
         documents: tuple[ReadingDocument, ...] = (),
@@ -95,6 +97,7 @@ class ReadingScene:
             read_map_content=settings.read_map_content,
             documents=documents,
             require_model=require_model,
+            corrections=corrections,
         )
         if detection is None:
             return frame
@@ -141,11 +144,12 @@ class ReadingScene:
         frame: CapturedDialogFrame,
         story_region: DialogRegion,
         minimum: float,
-        cancellation: Event,
+        cancellation: CancellationSignal,
         *,
         detect_anecdotes: bool,
         read_map_content: bool,
         documents: tuple[ReadingDocument, ...] = (),
+        corrections: OCRCorrectionDictionary | None = None,
         preview: bool = False,
         require_model: bool = False,
     ) -> tuple[CapturedDialogFrame, ScreenTextDetection | None]:
@@ -184,5 +188,5 @@ class ReadingScene:
                     raise OCRPreviewCancelled("Scene document selection cancelled")
                 return opened, detection
         return app.recognition.select_caption(
-            frame, detection, minimum, cancellation
+            frame, detection, minimum, cancellation, corrections=corrections
         ), detection

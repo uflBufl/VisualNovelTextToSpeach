@@ -4152,7 +4152,7 @@ class TrayApplicationTest(unittest.TestCase):
                             controller, "unresolved_live_speakers", return_value=None
                         ),
                         patch(
-                            "vntts.reading.snapshot.analyze_dialog_snapshot",
+                            "vntts.dialog_capture.analyze_dialog_snapshot",
                             return_value=(image, None, uncertain),
                         ),
                     ):
@@ -11506,7 +11506,7 @@ class TrayApplicationTest(unittest.TestCase):
             dialog.request_refresh()
             dialog.close()
             with patch(
-                "vntts.controller_components.analyze_dialog_snapshot",
+                "vntts.dialog_capture.analyze_dialog_snapshot",
                 side_effect=lambda *_args, diagnostic_handler, **_kwargs: (
                     diagnostic_handler(DiagnosticSnapshot(None, text="Closed capture"))
                 ),
@@ -16164,7 +16164,7 @@ class TrayApplicationTest(unittest.TestCase):
                 raise RuntimeError("Preview apply failed after publishing settings")
             return True
 
-        def cancel_during_test():
+        def cancel_during_test(**_kwargs):
             wizard.reject()
             self.assertIs(tray.reading_setup.wizard, wizard)
             self.assertTrue(wizard.test_page.running)
@@ -16208,7 +16208,10 @@ class TrayApplicationTest(unittest.TestCase):
         self.application.processEvents()
         controller.test_current_dialog.assert_called_once()
         controller.replay_test_dialog.assert_called_once_with(
-            "Narrator", "Test dialogue.", prepare_live=None
+            "Narrator",
+            "Test dialogue.",
+            prepare_live=None,
+            cancel=tray.reading_setup.cancel_event,
         )
         self.assertEqual(page.sample_text.text(), "Narrator: Test dialogue.")
         wizard.previous_page()
@@ -16232,7 +16235,7 @@ class TrayApplicationTest(unittest.TestCase):
         path = Path(os.environ["VNTTS_DIALOG_REGION_FILE"])
         save_dialog_region(saved_dialogue, path)
         saved_bytes = path.read_bytes()
-        _saved, controller, _tray, pool, wizard = self._onboarding_preview_case(
+        _saved, controller, tray, pool, wizard = self._onboarding_preview_case(
             "success"
         )
         draft_window = WindowInfo(20, "Preview", 101)
@@ -16259,6 +16262,7 @@ class TrayApplicationTest(unittest.TestCase):
             region=draft_dialogue,
             story_region=draft_story,
             window=draft_window,
+            cancel=tray.reading_setup.cancel_event,
         )
         self.assertTrue(wizard.test_page.successful)
         self.assertEqual(path.read_bytes(), saved_bytes)
@@ -16515,13 +16519,15 @@ class TrayApplicationTest(unittest.TestCase):
                     ("prepare", visible.isVisible())
                 )
 
-                def capture(*, capture_context, prepare_live, region, story_region):
+                def capture(
+                    *, capture_context, prepare_live, region, story_region, cancel
+                ):
                     with capture_context():
                         observed.append(("capture", visible.isVisible()))
                         if outcome == "capture-error":
                             raise RuntimeError("capture failed")
                         if outcome == "cancel":
-                            tray.reading_setup.cancel_event.set()
+                            cancel.set()
                     observed.append(("ocr-and-playback", visible.isVisible()))
                     return "Ada", full_text
 
@@ -16923,6 +16929,7 @@ class TrayApplicationTest(unittest.TestCase):
                     prepare_live=ANY,
                     region=None,
                     story_region=None,
+                    cancel=tray.reading_setup.cancel_event,
                 )
                 controller.start.assert_not_called()
                 controller.model_assets.download.assert_not_called()
@@ -16982,7 +16989,11 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertEqual(runtime.audio_source_policy, "prefer-generated")
             self.assertEqual(runtime.game_window_title, "Game")
             controller.test_current_dialog.assert_called_once_with(
-                capture_context=ANY, prepare_live=ANY, region=None, story_region=None
+                capture_context=ANY,
+                prepare_live=ANY,
+                region=None,
+                story_region=None,
+                cancel=tray.reading_setup.cancel_event,
             )
             controller.start.assert_not_called()
             controller.model_assets.download.assert_not_called()

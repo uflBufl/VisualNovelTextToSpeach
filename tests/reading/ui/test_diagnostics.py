@@ -8,6 +8,7 @@ from PIL import Image
 from tests.qt_task_fixtures import ManualThreadPool
 from tests.reading.ui.test_preparation_lifecycle import ReadingTrayTestCase
 from vntts.app import TrayApplication
+from vntts.capture.native import capture_cancelled
 from vntts.capture.window import WindowInfo
 from vntts.controller import AppController
 from vntts.diagnostics import DiagnosticSnapshot
@@ -258,7 +259,11 @@ class LiveDiagnosticsTest(ReadingTrayTestCase):
         cancelled = Event()
 
         def recognize(*args, **kwargs):
+            signal = capture.call_args.kwargs["cancel"]
+            self.assertFalse(capture_cancelled(signal))
+            self.assertFalse(kwargs["cancelled"]())
             cancelled.set()
+            self.assertTrue(capture_cancelled(signal))
             self.assertTrue(kwargs["cancelled"]())
             return OCRResult("Ada", "Obsolete line", 98, "dialogue", 1)
 
@@ -275,6 +280,5 @@ class LiveDiagnosticsTest(ReadingTrayTestCase):
         ):
             with self.assertRaises(OCRPreviewCancelled):
                 controller.inspect_current_dialog(cancel=cancelled)
-        self.assertIs(capture.call_args.kwargs["cancel"], cancelled)
         resolve.assert_not_called()
         self.assertIsNone(controller.get_latest_diagnostic())

@@ -19,7 +19,6 @@ if TYPE_CHECKING:
         AppController,
         _Executor,
         _ExecutorFuture,
-        _VoiceRouter,
     )
     from vntts.reading.recognition import StoryObservationLease
 
@@ -35,18 +34,16 @@ from vntts.diagnostics import DiagnosticSnapshot
 from vntts.dialog import is_empty
 from vntts.dialog_capture import (
     DialogFrameEquivalence,
+    DialogRead,
     OCRError,
-    OCRUncertainError,
     TTSInitializationError,
-    analyze_dialog_snapshot,
     dialog_completion_cue_visible,
     dialog_glyphs_visible,
     fingerprint_dialog_frame,
 )
-from vntts.games.reverse1999.layout import prefer_scene_text
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
-from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.ocr.timeout import CancellationSignal, OCRPreviewCancelled, check_cancelled
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_routes import (
     AudioEventOmissionRoute,
@@ -57,7 +54,7 @@ from vntts.reading.audio_routes import (
 from vntts.reading.auto_advance_policy import auto_advance_control_state
 from vntts.reading.dialogue import ChapterDialogue, StoryMatchingCancelled
 from vntts.reading.matching.matcher import DialogueMatcher
-from vntts.reading.snapshot import read_live_snapshot
+from vntts.reading.snapshot import SnapshotSource, read_scope_snapshot
 from vntts.reading.speech import play_typed_text, raise_playback_failure
 from vntts.reading.tracking import IncrementalDialogTracker
 from vntts.reading_diagnostics import record_diagnostic_event
@@ -283,6 +280,7 @@ class RuntimeLifecycleComponent:
     )
     _shutdown_lock: Lock = field(default_factory=Lock, compare=False, repr=False)
     _shutdown_started: Event = field(default_factory=Event, compare=False, repr=False)
+    _applying_settings: Event = field(default_factory=Event, compare=False, repr=False)
 
     def prepare_startup(self) -> None:
         with self._shutdown_lock:
@@ -656,7 +654,7 @@ class RuntimeLifecycleComponent:
             **controller._get_live_configuration(),
         )
         controller.live_reader = live_reader
-        self._configure_dialog_read(screenshot_directory)
+        self._configure_dialog_read()
         return screenshot_directory
 
     def apply_settings(
@@ -667,6 +665,7 @@ class RuntimeLifecycleComponent:
         for_reading_start: bool = False,
     ) -> bool | None:
         self.settings_apply_guard.begin(cancellation)
+        self._applying_settings.set()
         try:
             if cancellation is not None and cancellation.is_set():
                 return False
@@ -677,6 +676,7 @@ class RuntimeLifecycleComponent:
             )
         finally:
             self.settings_apply_guard.finish(cancellation)
+            self._applying_settings.clear()
 
     def _apply_settings(
         self,
@@ -786,7 +786,6 @@ class RuntimeLifecycleComponent:
         reader = controller.live_reader
         if reader is None:
             return None
-        screenshot_directory = get_screenshot_directory(controller.settings)
         live_configuration = controller._get_live_configuration()
         interval_seconds = live_configuration["interval_seconds"]
         tracker_options = live_configuration["tracker_options"]
@@ -800,36 +799,29 @@ class RuntimeLifecycleComponent:
         reader.auto_advance_delay_seconds = get_auto_advance_delay_seconds(
             controller.settings
         )
-        return self._configure_dialog_read(screenshot_directory)
+        # The reader and executor survive settings changes. Each accepted
+        # shortcut samples the current window, settings and corrections together.
+        if controller.schedule_dialog_read is None:
+            return self._configure_dialog_read()
+        return True
 
-    def _configure_dialog_read(self, screenshot_directory: Path) -> bool | None:
+    def _prepare_dialog_read(self, stop: CancellationSignal) -> DialogRead:
+        if self._applying_settings.is_set():
+            raise OCRPreviewCancelled("Reading settings are changing")
+        return SnapshotSource.current(self.controller).prepare("one-shot", stop=stop)
+
+    def _configure_dialog_read(self) -> bool | None:
         controller = self.controller
         capture_executor = controller.capture_executor
-        voice_router = controller.voice_router
-        if capture_executor is None or voice_router is None:
+        if capture_executor is None or controller.voice_router is None:
             return None
-        settings, target = controller.settings, controller.capture_target
         controller.schedule_dialog_read = controller.dialog_read_scheduler_factory(
             capture_executor,
-            voice_router,
-            screenshot_directory,
+            self._prepare_dialog_read,
             live_reader=controller.live_reader,
             error_handler=controller.error_handler,
-            capture_target=target,
             observation_handler=controller._enqueue_dialog,
             shutdown_requested=controller.shutdown_requested,
-            minimum_confidence=settings.ocr_minimum_confidence,
-            uncertain_frame_recorder=controller.uncertain_frame_recorder,
-            diagnostic_handler=controller.diagnostics.publish,
-            voice_resolver=controller._resolve_voice_label,
-            ocr_language=settings.ocr_language,
-            correction_dictionary_provider=lambda: controller.correction_dictionary,
-            calibration_provider=partial(
-                controller._capture_calibration, settings=settings, target=target
-            ),
-            frame_selector=partial(controller.scene.select, settings=settings),
-            prefer_dialogue=not prefer_scene_text(settings),
-            result_resolver=controller.recognition.resolve_text,
         )
         return True
 
@@ -1118,17 +1110,15 @@ class LiveSessionComponent:
             controller.live_scope_identification_failure = None
             controller.live_scope_identification_match_result = None
             controller.live_scope_identification_diagnostics = {}
-            voice_router = controller.voice_router
+            source = SnapshotSource.current(controller)
             if (
                 controller.shutdown_requested.is_set()
                 or not controller.is_ready
                 or controller.is_live_running
-                or voice_router is None
+                or source.voice_router is None
             ):
                 finish("cancelled")
                 return None
-            target = controller.capture_target
-            settings = controller.settings
             observation_serial = controller.observation_serial
 
         def cancelled() -> bool:
@@ -1138,6 +1128,14 @@ class LiveSessionComponent:
                 or controller.observation_serial != observation_serial
             )
 
+        def capture_cancelled() -> bool:
+            # The native window can be rebound without replacing its target.
+            # Poll the cached identity only. Focus probes stay out of OCR locks.
+            return cancelled() or (
+                window is not None
+                and getattr(source.target, "last_window", None) != window
+            )
+
         def request_refusal() -> str | None:
             if (
                 cancelled()
@@ -1145,12 +1143,7 @@ class LiveSessionComponent:
                 or controller.is_live_running
             ):
                 return "cancelled"
-            refusal = self._scope_capture_refusal(
-                target,
-                settings,
-                matcher,
-                window,
-            )
+            refusal = self._scope_capture_refusal(source, matcher, window)
             if refusal is not None:
                 return refusal
             with controller.navigation.lock:
@@ -1166,16 +1159,16 @@ class LiveSessionComponent:
             with controller.navigation.lock:
                 matcher = controller.dialogue_matcher
                 lease = controller.recognition.lease_locked()
-                lease.request_cancelled = cancelled
+                lease.request_cancelled = capture_cancelled
             refusal = request_refusal()
             if refusal is not None:
                 finish("focus-wait" if refusal == "focus-lost" else refusal)
                 return None
-            window = getattr(target, "last_window", None)
+            window = getattr(source.target, "last_window", None)
 
             try:
                 character, text, uncertain = self._read_scope_snapshot(
-                    settings, voice_router, target, request_refusal, lease
+                    source, request_refusal, lease
                 )
             except (OCRPreviewCancelled, ScreenCaptureError) as error:
                 if isinstance(error, ScreenCaptureError) and not error.cancelled:
@@ -1263,60 +1256,38 @@ class LiveSessionComponent:
 
     def _read_scope_snapshot(
         self,
-        settings: AppSettings,
-        voice_router: _VoiceRouter,
-        target: object,
+        source: SnapshotSource,
         request_refusal: Callable[[], str | None],
         lease: StoryObservationLease,
     ) -> tuple[str | None, str, tuple[OCRResult, float] | None]:
         controller = self.controller
         uncertain: tuple[OCRResult, float] | None = None
 
-        def while_current(callback: Callable[..., object]) -> Callable[..., object]:
-            def guarded(*arguments: object) -> object:
-                if request_refusal() is None:
-                    return callback(*arguments)
-                return None
-
-            return guarded
+        def publish(snapshot: DiagnosticSnapshot) -> None:
+            if request_refusal() is None:
+                controller.diagnostics.publish(snapshot)
 
         def defer_uncertainty(result: OCRResult, minimum: float) -> None:
             nonlocal uncertain
             # Publishing uncertainty invalidates this request's observation serial.
             uncertain = result, minimum
 
-        calibration = controller._capture_calibration(settings=settings, target=target)
-        character, text = read_live_snapshot(
-            get_screenshot_directory(settings),
-            voice_router.registry,
-            target,
-            settings.ocr_minimum_confidence,
-            defer_uncertainty,
-            controller.uncertain_frame_recorder,
-            while_current(controller.diagnostics.publish),
-            controller._resolve_voice_label,
-            settings.ocr_language,
-            controller.correction_dictionary,
-            calibration.dialogue,
-            calibration.ocr_regions,
-            partial(controller.recognition.resolve_text, lease=lease),
-            partial(
-                controller.scene.select,
-                calibration=calibration,
-                settings=settings,
-            ),
-            partial(controller.recognition.observation_cancelled, lease),
+        read = source.prepare(
+            "scope",
+            diagnostic_handler=publish,
+            lease=lease,
         )
+        character, text = read_scope_snapshot(read, defer_uncertainty)
         return character, text, uncertain
 
     def _scope_capture_refusal(
         self,
-        target: object,
-        settings: AppSettings,
+        source: SnapshotSource,
         matcher: DialogueMatcher,
         window: object,
     ) -> str | None:
         controller = self.controller
+        settings, target = source.settings, source.target
 
         if (
             controller.capture_target is not target
@@ -1965,34 +1936,12 @@ class DiagnosticTools:
         self, *, notify: bool = True, publish: bool = True, cancel: Event | None = None
     ) -> DiagnosticSnapshot:
         controller = self.controller
-        settings, target = controller.settings, controller.capture_target
-        calibration = controller._capture_calibration(settings=settings, target=target)
-        registry = (
-            controller.voice_router.registry
-            if controller.voice_router is not None
-            else None
-        )
         snapshots: list[DiagnosticSnapshot] = []
-        analyze_dialog_snapshot(
-            get_screenshot_directory(settings),
-            registry,
-            capture_target=target,
-            minimum_confidence=settings.ocr_minimum_confidence,
-            diagnostic_handler=snapshots.append,
-            voice_resolver=controller._resolve_voice_label,
-            ocr_language=settings.ocr_language,
-            correction_dictionary=controller.correction_dictionary,
-            region=calibration.dialogue,
-            ocr_regions=calibration.ocr_regions,
-            result_resolver=controller.recognition.resolve_text,
-            frame_selector=partial(
-                controller.scene.select,
-                calibration=calibration,
-                settings=settings,
-                cancel_event=cancel,
-            ),
-            cancel=cancel,
+        read = SnapshotSource.current(controller).prepare(
+            "inspect", diagnostic_handler=snapshots.append, stop=cancel
         )
+        read.analyze()
+        check_cancelled(read.cancelled)
         snapshot = snapshots[-1]
         return (
             controller.diagnostics.publish(snapshot, notify=notify)
@@ -2008,85 +1957,57 @@ class DiagnosticTools:
         region: DialogRegion | None = None,
         story_region: DialogRegion | None = None,
         window: WindowInfo | None = None,
+        cancel: Event | None = None,
     ) -> tuple[str, str]:
         controller = self.controller
         if prepare_live is None and not controller.is_ready:
             raise RuntimeError("The speech engine is not ready")
-        settings, target = controller.settings, controller.capture_target
-        frame_selector = None
-        if region is not None and story_region is not None:
-            frame_selector = partial(
-                controller.scene.select,
-                story_region=story_region,
-                require_model=True,
-            )
-        voice_router = controller.voice_router
+        source = SnapshotSource.current(controller)
         with ExitStack() as scope:
+            selected = None
             if window is not None:
                 selected = WindowCaptureTarget(window.title)
-                selected.bind_window(window)
                 scope.callback(selected.close)
-                target = selected
-            split = None
-            if region is None:
-                calibration = controller._capture_calibration(
-                    settings=settings, target=target
-                )
-                region, split = calibration.dialogue, calibration.ocr_regions
-                frame_selector = partial(
-                    controller.scene.select,
-                    calibration=calibration,
-                    settings=settings,
-                    require_model=True,
-                )
-            image, _output, result = analyze_dialog_snapshot(
-                get_screenshot_directory(settings),
-                None if voice_router is None else voice_router.registry,
-                capture_target=target,
-                minimum_confidence=settings.ocr_minimum_confidence,
-                diagnostic_handler=controller.diagnostics.publish,
-                voice_resolver=controller._resolve_voice_label,
-                ocr_language=settings.ocr_language,
-                correction_dictionary=controller.correction_dictionary,
+                selected.bind_window(window)
+            read = source.prepare(
+                "preview",
                 region=region,
-                ocr_regions=split,
-                result_resolver=controller.recognition.resolve_text,
-                capture_context=capture_context,
-                frame_selector=frame_selector,
-                prefer_dialogue=not prefer_scene_text(settings),
+                story_region=story_region,
+                stop=cancel,
+                draft_target=selected,
             )
-        if result.text and not result.is_readable(settings.ocr_minimum_confidence):
-            error = OCRUncertainError(
-                result,
-                settings.ocr_minimum_confidence,
-            )
-            if controller.uncertain_frame_recorder is not None:
-                controller.uncertain_frame_recorder.record(
-                    image,
-                    error.result,
-                    settings.ocr_minimum_confidence,
-                )
-            raise error
+            result = read.recognize(capture_context=capture_context)
+        check_cancelled(read.cancelled)
         character, text = result.character, result.text
-        if controller.uncertain_frame_recorder is not None:
-            controller.uncertain_frame_recorder.reset()
         if is_empty(text):
             raise OCRError("No dialogue text was detected in the dialogue box")
-        self.test_dialog_audio(character, text, prepare_live)
+        self.test_dialog_audio(character, text, prepare_live, cancel=cancel)
         return character, text
 
     def test_dialog_audio(
-        self, character: str, text: str, prepare_live: Callable[[], None] | None
+        self,
+        character: str,
+        text: str,
+        prepare_live: Callable[[], None] | None,
+        *,
+        cancel: Event | None = None,
     ) -> None:
         controller = self.controller
+        if cancel is not None:
+            check_cancelled(cancel.is_set)
         controller.status_handler(f"Testing OCR and speech with {character}")
         try:
-            self._test_audio_route(character, text, prepare_live)
+            self._test_audio_route(character, text, prepare_live, cancel=cancel)
         finally:
             controller.diagnostics.refresh()
 
     def _test_audio_route(
-        self, character: str, text: str, prepare_live: Callable[[], None] | None
+        self,
+        character: str,
+        text: str,
+        prepare_live: Callable[[], None] | None,
+        *,
+        cancel: Event | None = None,
     ) -> None:
         controller = self.controller
         backend = (
@@ -2096,7 +2017,10 @@ class DiagnosticTools:
         )
 
         def guard() -> bool:
-            return not controller.shutdown_requested.is_set()
+            return not (
+                controller.shutdown_requested.is_set()
+                or (cancel is not None and cancel.is_set())
+            )
 
         previous_match = controller.dialogue_matcher.current_match
         try:
@@ -2109,9 +2033,17 @@ class DiagnosticTools:
                 except LiveSpeechRequired as error:
                     if prepare_live is None:
                         raise
+                    if not guard():
+                        raise OCRPreviewCancelled(
+                            "OCR-to-speech test cancelled."
+                        ) from error
                     controller.status_handler(str(error))
                     controller.dialogue_matcher.current_match = previous_match
                     prepare_live()
+                    if not guard():
+                        raise OCRPreviewCancelled(
+                            "OCR-to-speech test cancelled."
+                        ) from error
                     backend = controller.speech_backend
                     if not isinstance(backend, GeneratedAudioFallbackBackend):
                         raise RuntimeError(
@@ -2139,7 +2071,7 @@ class DiagnosticTools:
         if prepare_live is not None:
             prepare_live()
         with self._interruptible_test_output(
-            controller.speech_backend or controller.voice_router
+            controller.speech_backend or controller.voice_router, guard
         ):
             if not guard() or not controller._speak_with_live_backend(
                 character, text, guard
@@ -2173,7 +2105,7 @@ class DiagnosticTools:
         controller.diagnostics.record_route(
             controller.audio_diagnostics.describe_source(route), route.trace
         )
-        with self._interruptible_test_output(backend):
+        with self._interruptible_test_output(backend, guard):
             outcome = backend.play_route(route, playback_guard=guard)
         if not isinstance(outcome, PlaybackOutcome):
             raise TypeError("Speech backend returned an untyped playback outcome")
@@ -2182,18 +2114,19 @@ class DiagnosticTools:
             raise RuntimeError("Audio playback did not complete. Read the line again.")
 
     @contextmanager
-    def _interruptible_test_output(self, backend: object) -> Iterator[None]:
+    def _interruptible_test_output(
+        self, backend: object, guard: Callable[[], bool]
+    ) -> Iterator[None]:
         # A buffered stream can wait inside its native drain after the last guard.
         stop = getattr(backend, "stop", None)
         if not callable(stop):
             yield
             return
         finished = Event()
-        shutdown = self.controller.shutdown_requested
 
         def watch() -> None:
             while not finished.wait(0.025):
-                if shutdown.is_set():
+                if not guard():
                     try:
                         stop()
                     except Exception:

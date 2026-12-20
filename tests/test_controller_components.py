@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
-from unittest.mock import ANY, Mock, patch
+from unittest.mock import Mock, patch
 
 from tests.audio.output_fixtures import FakeAudioOutput
 from tests.reading.test_live import AutoAdvanceFakeFrameHarness
@@ -803,7 +803,7 @@ class RuntimeLifecycleTest(unittest.TestCase):
             detect_anecdotes=True,
             read_map_content=False,
         )
-        controller = Mock()
+        controller = Mock(shutdown_requested=Event())
         lifecycle = RuntimeLifecycleComponent(controller)
         for overrides, prefer_dialogue in (
             ({}, False),
@@ -815,13 +815,10 @@ class RuntimeLifecycleTest(unittest.TestCase):
         ):
             with self.subTest(overrides=overrides):
                 controller.settings = settings.updated(**overrides)
-                self.assertTrue(lifecycle._configure_dialog_read(Path("screenshots")))
-                self.assertEqual(
-                    controller.dialog_read_scheduler_factory.call_args.kwargs[
-                        "prefer_dialogue"
-                    ],
-                    prefer_dialogue,
-                )
+                self.assertTrue(lifecycle._configure_dialog_read())
+                prepare = controller.dialog_read_scheduler_factory.call_args.args[1]
+                read = prepare(Event())
+                self.assertEqual(read.prefer_dialogue, prefer_dialogue)
 
     def test_only_installed_english_sparse_model_is_enabled(self):
         controller = SimpleNamespace(
@@ -886,7 +883,7 @@ class RuntimeLifecycleTest(unittest.TestCase):
             ),
             patch("vntts.controller.ThreadPoolExecutor", return_value=Mock()),
             patch("vntts.controller.LiveDialogReader", return_value=reader),
-            patch("vntts.controller.create_dialog_read_scheduler", scheduler_factory),
+            patch("vntts.controller.DialogReadScheduler", scheduler_factory),
         ):
             controller = AppController(
                 AppSettings(speech_backend="pocket-tts", warm_up_voices=False),
@@ -896,7 +893,9 @@ class RuntimeLifecycleTest(unittest.TestCase):
             self.addCleanup(controller.shutdown)
             self.assertTrue(controller.start())
             initial_capture_target = controller.capture_target
+            initial_settings = controller.settings
             self.assertEqual(scheduler_factory.call_count, 1)
+            initial_read = scheduler_factory.call_args.args[1](Event())
             self.assertTrue(
                 controller.apply_settings(
                     controller.settings.updated(
@@ -907,51 +906,110 @@ class RuntimeLifecycleTest(unittest.TestCase):
                 )
             )
 
-        self.assertEqual(scheduler_factory.call_count, 2)
+        scheduler_factory.assert_called_once()
         self.assertIsNot(initial_capture_target, controller.capture_target)
-        initial, refreshed = scheduler_factory.call_args_list
-        for call in (initial, refreshed):
-            self.assertIs(
-                call.kwargs["correction_dictionary_provider"](),
-                controller.correction_dictionary,
-            )
-        self.assertEqual(initial.args[:2], refreshed.args[:2])
-        self.assertEqual(refreshed.args[2], Path("new-screenshots"))
-        expected = {
-            "live_reader": reader,
-            "error_handler": controller.error_handler,
-            "capture_target": controller.capture_target,
-            "observation_handler": controller._enqueue_dialog,
-            "shutdown_requested": controller.shutdown_requested,
-            "minimum_confidence": 80,
-            "uncertain_frame_recorder": controller.uncertain_frame_recorder,
-            "diagnostic_handler": controller.diagnostics.publish,
-            "voice_resolver": controller._resolve_voice_label,
-            "ocr_language": "rus",
-            "correction_dictionary_provider": ANY,
-            "calibration_provider": ANY,
-            "frame_selector": ANY,
-            "prefer_dialogue": True,
-            "result_resolver": controller.recognition.resolve_text,
-        }
+        binding = scheduler_factory.call_args
+        refreshed_read = binding.args[1](Event())
+        self.assertIs(binding.args[0], controller.capture_executor)
+        self.assertIs(initial_read.voice_router, refreshed_read.voice_router)
+        self.assertIs(initial_read.capture_target, initial_capture_target)
         self.assertIs(
-            refreshed.kwargs["calibration_provider"].keywords["target"],
-            controller.capture_target,
+            initial_read.frame_selector.keywords["settings"], initial_settings
+        )
+        self.assertEqual(initial_read.minimum_confidence, 60)
+        self.assertEqual(initial_read.ocr_language, "eng")
+        self.assertEqual(refreshed_read.screenshot_directory, Path("new-screenshots"))
+        self.assertIs(refreshed_read.capture_target, controller.capture_target)
+        self.assertIs(
+            refreshed_read.frame_selector.keywords["settings"], controller.settings
+        )
+        self.assertEqual(refreshed_read.minimum_confidence, 80)
+        self.assertEqual(refreshed_read.ocr_language, "rus")
+        self.assertIs(
+            refreshed_read.correction_dictionary, controller.correction_dictionary
         )
         self.assertIs(
-            refreshed.kwargs["frame_selector"].keywords["settings"],
-            controller.settings,
+            refreshed_read.uncertain_frame_recorder, controller.uncertain_frame_recorder
         )
-        self.assertEqual(refreshed.kwargs, expected)
         self.assertEqual(
-            initial.kwargs,
+            refreshed_read.diagnostic_handler, controller.diagnostics.publish
+        )
+        self.assertEqual(refreshed_read.voice_resolver, controller._resolve_voice_label)
+        self.assertTrue(refreshed_read.prefer_dialogue)
+        self.assertEqual(
+            binding.kwargs,
             {
-                **expected,
-                "capture_target": initial_capture_target,
-                "minimum_confidence": 60,
-                "ocr_language": "eng",
+                "live_reader": reader,
+                "error_handler": controller.error_handler,
+                "observation_handler": controller._enqueue_dialog,
+                "shutdown_requested": controller.shutdown_requested,
             },
         )
+
+    def test_one_shot_uses_the_rebound_window_and_rejects_late_delivery_from_it(self):
+        controller = AppController(
+            AppSettings(
+                capture_mode="window",
+                game_window_title="Game",
+                live_sequence_mode="off",
+            ),
+        )
+        controller.voice_router = Mock()
+        controller.live_reader = Mock(is_running=False)
+        controller.capture_executor = Mock()
+        controller._enqueue_dialog = Mock()
+        initial = WindowCaptureTarget("Game")
+        initial.bind_window(WindowInfo(11, "Game", 42))
+        controller.capture_target = initial
+        controller.runtime_lifecycle._configure_dialog_read()
+        schedule = controller.schedule_dialog_read
+
+        selected = WindowInfo(12, "Game", 42)
+        controller.select_game_window(selected)
+        with patch.object(WindowCaptureTarget, "get_geometry"):
+            controller.check_reading_window("Game")
+        self.assertIsNot(controller.capture_target, initial)
+        self.assertTrue(schedule())
+        read = controller.capture_executor.submit.call_args.args[1]
+        self.assertIs(read.capture_target, controller.capture_target)
+        self.assertEqual(read.capture_target.selected_window, selected)
+
+        self.assertTrue(controller.set_auto_advance_enabled(True))
+        self.assertFalse(read.cancelled())
+        controller.select_game_window(WindowInfo(13, "Game", 42), bind_current=True)
+        self.assertTrue(read.cancelled())
+        read.deliver("Name", "Late result")
+        controller._enqueue_dialog.assert_not_called()
+
+    def test_one_shot_cannot_enter_while_the_capture_source_is_being_reconfigured(self):
+        controller = AppController(AppSettings(capture_mode="screen"))
+        controller.voice_router = Mock()
+        controller.live_reader = Mock(is_running=False)
+        controller.capture_executor = Mock()
+        controller.runtime_lifecycle._configure_dialog_read()
+        schedule = controller.schedule_dialog_read
+
+        def rebind():
+            self.assertFalse(schedule())
+            controller.capture_executor.submit.assert_not_called()
+            return WindowCaptureTarget("Game")
+
+        with patch.object(
+            controller, "_create_capture_target", side_effect=rebind
+        ) as bind:
+            self.assertTrue(
+                controller.apply_settings(
+                    controller.settings.updated(
+                        capture_mode="window", game_window_title="Game"
+                    )
+                )
+            )
+        bind.assert_called_once_with()
+        self.assertIs(controller.schedule_dialog_read, schedule)
+        self.assertTrue(schedule())
+        read = controller.capture_executor.submit.call_args.args[1]
+        self.assertIs(read.capture_target, controller.capture_target)
+        self.assertFalse(read.cancelled())
 
     def test_correction_refresh_updates_next_read_without_replacing_pending_read(self):
         with TemporaryDirectory() as directory:
@@ -967,7 +1025,7 @@ class RuntimeLifecycleTest(unittest.TestCase):
             controller.capture_executor = executor = Mock()
             first_read, second_read = Future(), Future()
             executor.submit.side_effect = [first_read, second_read]
-            controller.runtime_lifecycle._configure_dialog_read(Path("captures"))
+            controller.runtime_lifecycle._configure_dialog_read()
             schedule = controller.schedule_dialog_read
             self.assertTrue(schedule())
             pending = executor.submit.call_args.args[1]

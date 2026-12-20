@@ -102,6 +102,7 @@ def recognize_dialog_image_result(
     timeout: float | None = None,
     cancelled: Callable[[], bool] | None = None,
     ocr_regions: OCRRegions | None = None,
+    layout_resolved: bool = False,
     recognize_combined: OcrCombinedRecognizer | None = None,
     recognize_sparse: OcrSparseRecognizer | None = None,
     diagnose_missing_sparse_model: bool = False,
@@ -124,10 +125,13 @@ def recognize_dialog_image_result(
             timeout=remaining_timeout(),
             cancelled=cancelled,
             ocr_regions=ocr_regions,
+            layout_resolved=layout_resolved,
             diagnose_missing_sparse_model=diagnose_missing_sparse_model,
         )
 
-    ocr_regions = resolve_ocr_regions(image, ocr_regions)
+    # A captured frame may already have established that no divider exists.
+    if not layout_resolved:
+        ocr_regions = resolve_ocr_regions(image, ocr_regions)
     if ocr_regions is not None:
         speaker_image = ocr_regions.speaker.crop(image)
         speaker = _recognize_isolated_region(

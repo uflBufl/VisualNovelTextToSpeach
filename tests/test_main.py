@@ -64,6 +64,7 @@ from vntts.main import (
 from vntts.ocr.layout import detect_standalone_ellipsis_frame
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
+from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_routes import (
     AudioRouteTrace,
@@ -425,7 +426,7 @@ class MainTest(unittest.TestCase):
 
     def test_one_time_read_routes_text_by_detected_character(self):
         voice_router = Mock()
-        image = object()
+        image = Image.new("RGB", (300, 100))
         with (
             patch(
                 "vntts.dialog_capture.capture_dialog",
@@ -494,7 +495,7 @@ class MainTest(unittest.TestCase):
     def test_one_time_read_can_enqueue_speech_in_shared_queue(self):
         voice_router = Mock()
         speech_handler = Mock()
-        image = object()
+        image = Image.new("RGB", (300, 100))
         with (
             patch(
                 "vntts.dialog_capture.capture_dialog",
@@ -628,7 +629,10 @@ class MainTest(unittest.TestCase):
         uncertain_handler = Mock()
         uncertain_frame_recorder = Mock()
         with (
-            patch("vntts.dialog_capture.capture_dialog", return_value=(object(), None)),
+            patch(
+                "vntts.dialog_capture.capture_dialog",
+                return_value=(Image.new("RGB", (300, 100)), None),
+            ),
             patch(
                 "vntts.dialog_capture.recognize_screenshot_result", return_value=result
             ),
@@ -652,7 +656,10 @@ class MainTest(unittest.TestCase):
         result = OCRResult("Marcus", "Reliable text", 92.0, "balanced", 1)
         recorder = Mock()
         with (
-            patch("vntts.dialog_capture.capture_dialog", return_value=(object(), None)),
+            patch(
+                "vntts.dialog_capture.capture_dialog",
+                return_value=(Image.new("RGB", (300, 100)), None),
+            ),
             patch(
                 "vntts.dialog_capture.recognize_screenshot_result", return_value=result
             ),
@@ -1342,7 +1349,7 @@ class MainTest(unittest.TestCase):
             ),
             patch("vntts.controller.ThreadPoolExecutor", return_value=Mock()),
             patch("vntts.controller.LiveDialogReader", return_value=Mock()),
-            patch("vntts.controller.create_dialog_read_scheduler", return_value=Mock()),
+            patch("vntts.controller.DialogReadScheduler", return_value=Mock()),
         ):
             controller = AppController(
                 AppSettings(
@@ -1418,7 +1425,7 @@ class MainTest(unittest.TestCase):
             patch(
                 "vntts.controller.LiveDialogReader", return_value=Mock()
             ) as live_reader_factory,
-            patch("vntts.controller.create_dialog_read_scheduler", return_value=Mock()),
+            patch("vntts.controller.DialogReadScheduler", return_value=Mock()),
         ):
             controller = AppController(
                 AppSettings(speech_backend="chatterbox-nano"),
@@ -1542,7 +1549,7 @@ class MainTest(unittest.TestCase):
                         side_effect=AssertionError("Live initialization requested")
                     )
                     with patch(
-                        "vntts.controller_components.analyze_dialog_snapshot",
+                        "vntts.dialog_capture.analyze_dialog_snapshot",
                         return_value=(
                             None,
                             None,
@@ -1611,7 +1618,7 @@ class MainTest(unittest.TestCase):
 
                 prepare = Mock(side_effect=prepare_live)
                 with patch(
-                    "vntts.controller_components.analyze_dialog_snapshot",
+                    "vntts.dialog_capture.analyze_dialog_snapshot",
                     return_value=(
                         None,
                         None,
@@ -1676,7 +1683,7 @@ class MainTest(unittest.TestCase):
                         return_value=backend,
                     ),
                     patch(
-                        "vntts.controller_components.analyze_dialog_snapshot",
+                        "vntts.dialog_capture.analyze_dialog_snapshot",
                         return_value=(
                             None,
                             None,
@@ -1713,7 +1720,7 @@ class MainTest(unittest.TestCase):
                 )
             )
             with patch(
-                "vntts.controller_components.analyze_dialog_snapshot",
+                "vntts.dialog_capture.analyze_dialog_snapshot",
                 return_value=(
                     None,
                     None,
@@ -1772,7 +1779,7 @@ class MainTest(unittest.TestCase):
                         return_value=backend,
                     ),
                     patch(
-                        "vntts.controller_components.analyze_dialog_snapshot",
+                        "vntts.dialog_capture.analyze_dialog_snapshot",
                         return_value=(
                             None,
                             None,
@@ -1902,7 +1909,7 @@ class MainTest(unittest.TestCase):
                 with (
                     patch("vntts.controller.ThreadPoolExecutor", return_value=Mock()),
                     patch(
-                        "vntts.controller.create_dialog_read_scheduler",
+                        "vntts.controller.DialogReadScheduler",
                         return_value=Mock(),
                     ),
                 ):
@@ -1976,7 +1983,7 @@ class MainTest(unittest.TestCase):
             patch("vntts.controller.initialize_voice_registry", return_value=registry),
             patch("vntts.controller.ThreadPoolExecutor", return_value=Mock()),
             patch("vntts.controller.LiveDialogReader", return_value=Mock()),
-            patch("vntts.controller.create_dialog_read_scheduler", return_value=Mock()),
+            patch("vntts.controller.DialogReadScheduler", return_value=Mock()),
         ):
             controller = AppController(
                 AppSettings(speech_backend="pocket-tts"),
@@ -2020,7 +2027,7 @@ class MainTest(unittest.TestCase):
             patch("vntts.controller.initialize_voice_registry", return_value=registry),
             patch("vntts.controller.ThreadPoolExecutor", return_value=Mock()),
             patch("vntts.controller.LiveDialogReader", return_value=Mock()),
-            patch("vntts.controller.create_dialog_read_scheduler", return_value=Mock()),
+            patch("vntts.controller.DialogReadScheduler", return_value=Mock()),
         ):
             controller = AppController(
                 AppSettings(speech_backend="pocket-tts"),
@@ -2169,7 +2176,7 @@ class MainTest(unittest.TestCase):
             patch("vntts.controller.initialize_voice_registry", return_value=registry),
             patch("vntts.controller.ThreadPoolExecutor", return_value=Mock()),
             patch("vntts.controller.LiveDialogReader", return_value=Mock()),
-            patch("vntts.controller.create_dialog_read_scheduler", return_value=Mock()),
+            patch("vntts.controller.DialogReadScheduler", return_value=Mock()),
         ):
             controller = AppController(
                 AppSettings(
@@ -2199,7 +2206,7 @@ class MainTest(unittest.TestCase):
             patch("vntts.controller.initialize_voice_registry", return_value=registry),
             patch("vntts.controller.ThreadPoolExecutor", return_value=Mock()),
             patch("vntts.controller.LiveDialogReader", return_value=Mock()),
-            patch("vntts.controller.create_dialog_read_scheduler", return_value=Mock()),
+            patch("vntts.controller.DialogReadScheduler", return_value=Mock()),
         ):
             controller = AppController(
                 AppSettings(
@@ -2234,9 +2241,7 @@ class MainTest(unittest.TestCase):
                 ),
                 patch("vntts.controller.ThreadPoolExecutor", return_value=Mock()),
                 patch("vntts.controller.LiveDialogReader", return_value=Mock()),
-                patch(
-                    "vntts.controller.create_dialog_read_scheduler", return_value=Mock()
-                ),
+                patch("vntts.controller.DialogReadScheduler", return_value=Mock()),
             ):
                 controller = AppController(
                     AppSettings(
@@ -2271,7 +2276,7 @@ class MainTest(unittest.TestCase):
             patch("vntts.controller.initialize_voice_registry", return_value=registry),
             patch("vntts.controller.ThreadPoolExecutor", return_value=Mock()),
             patch("vntts.controller.LiveDialogReader", return_value=Mock()),
-            patch("vntts.controller.create_dialog_read_scheduler", return_value=Mock()),
+            patch("vntts.controller.DialogReadScheduler", return_value=Mock()),
         ):
             controller = AppController(
                 AppSettings(
@@ -2301,7 +2306,7 @@ class MainTest(unittest.TestCase):
             patch("vntts.controller.initialize_voice_registry", return_value=registry),
             patch("vntts.controller.ThreadPoolExecutor", return_value=Mock()),
             patch("vntts.controller.LiveDialogReader", return_value=Mock()),
-            patch("vntts.controller.create_dialog_read_scheduler", return_value=Mock()),
+            patch("vntts.controller.DialogReadScheduler", return_value=Mock()),
         ):
             controller = AppController(
                 AppSettings(
@@ -2344,7 +2349,7 @@ class MainTest(unittest.TestCase):
             ),
             patch("vntts.controller.ThreadPoolExecutor", return_value=Mock()),
             patch("vntts.controller.LiveDialogReader", return_value=Mock()),
-            patch("vntts.controller.create_dialog_read_scheduler", return_value=Mock()),
+            patch("vntts.controller.DialogReadScheduler", return_value=Mock()),
         ):
             controller = AppController(
                 AppSettings(
@@ -2713,7 +2718,13 @@ class MainTest(unittest.TestCase):
         controller.voice_router.speak.assert_not_called()
 
     def test_reading_test_cancellation_interrupts_queued_audio_during_drain(self):
+        for shutdown in (False, True):
+            with self.subTest(shutdown=shutdown):
+                self._interrupt_playback_drain(shutdown)
+
+    def _interrupt_playback_drain(self, shutdown):
         controller = AppController(AppSettings(), tts_factory=Mock())
+        cancel = Event()
         backend = controller.voice_router = Mock()
         backend.prepare_playback.return_value = PreparedPlayback(
             object(), None, None, None, "test"
@@ -2730,19 +2741,76 @@ class MainTest(unittest.TestCase):
         backend.play_prepared.side_effect = drain
         with ThreadPoolExecutor(max_workers=1) as pool:
             playback = pool.submit(
-                controller.diagnostic_tools._test_audio_route,
+                controller.replay_test_dialog,
                 "Narrator",
                 "Hello.",
-                None,
+                prepare_live=None,
+                cancel=cancel,
             )
             try:
                 self.assertTrue(draining.wait(2))
-                controller.request_shutdown()
+                if shutdown:
+                    controller.request_shutdown()
+                else:
+                    cancel.set()
                 with self.assertRaisesRegex(RuntimeError, "playback did not complete"):
                     playback.result(timeout=1)
             finally:
                 released.set()
         backend.stop.assert_called_once_with()
+
+    def test_preview_discards_cancelled_or_replaced_capture_before_matching_and_audio(
+        self,
+    ):
+        controller = AppController(AppSettings(), tts_factory=Mock())
+        image = Image.new("RGB", (100, 100))
+        draft = WindowInfo(11, "Game", 42)
+        cancel = Event()
+        for change in (
+            cancel.set,
+            lambda: setattr(controller, "capture_target", DisplayCaptureTarget()),
+            lambda: setattr(
+                controller, "settings", controller.settings.updated(ocr_language="rus")
+            ),
+        ):
+            cancel.clear()
+
+            def recognize(*args, cancelled, **kwargs):
+                self.assertFalse(cancelled())
+                change()
+                self.assertTrue(cancelled())
+                return OCRResult("Marcus", "Draft dialogue.", 95, "balanced", 1)
+
+            with (
+                self.subTest(change=change),
+                patch(
+                    "vntts.dialog_capture.capture_dialog", return_value=(image, None)
+                ) as capture,
+                patch(
+                    "vntts.dialog_capture.recognize_dialog_image_result",
+                    side_effect=recognize,
+                ) as ocr,
+                patch.object(WindowCaptureTarget, "close", autospec=True) as close,
+                patch.object(controller.recognition, "resolve_text") as resolve,
+                patch.object(controller.diagnostics, "publish") as publish,
+                patch.object(
+                    type(controller.diagnostic_tools), "test_dialog_audio"
+                ) as speak,
+            ):
+                with self.assertRaises(OCRPreviewCancelled):
+                    controller.test_current_dialog(
+                        prepare_live=Mock(),
+                        region=DialogRegion(0, 0.6, 1, 0.4),
+                        window=draft,
+                        cancel=cancel,
+                    )
+                ocr.assert_called_once()
+                close.assert_called_once_with(
+                    capture.call_args.kwargs["capture_target"]
+                )
+                resolve.assert_not_called()
+                publish.assert_not_called()
+                speak.assert_not_called()
 
     def test_controller_preview_uses_draft_dialogue_and_story_regions(self):
         dialogue = DialogRegion(0.2, 0.6, 0.6, 0.3)
@@ -2758,7 +2826,7 @@ class MainTest(unittest.TestCase):
             with (
                 self.subTest(story_region=story_region),
                 patch(
-                    "vntts.controller_components.analyze_dialog_snapshot",
+                    "vntts.dialog_capture.analyze_dialog_snapshot",
                     return_value=(image, None, result),
                 ) as analyze,
                 patch.object(type(controller.diagnostic_tools), "_test_audio_route"),
@@ -2784,9 +2852,17 @@ class MainTest(unittest.TestCase):
                 if story_region is None:
                     self.assertIsNone(options["frame_selector"])
                 else:
+                    settings = controller.settings
+                    controller.settings = settings.updated(ocr_language="rus")
                     options["frame_selector"](image)
                     select.assert_called_once_with(
-                        image, story_region=story, require_model=True
+                        image,
+                        story_region=story,
+                        require_model=True,
+                        settings=settings,
+                        calibration=None,
+                        cancel_event=ANY,
+                        corrections=controller.correction_dictionary,
                     )
 
         controller.settings = controller.settings.updated(discover_text_layouts=True)
@@ -6371,7 +6447,7 @@ class MainTest(unittest.TestCase):
         )
 
         with patch(
-            "vntts.controller_components.read_live_snapshot",
+            "vntts.controller_components.read_scope_snapshot",
             return_value=("Rhiannon", "A line visible in the game."),
         ) as read_snapshot:
             identified = controller.identify_live_scope()
@@ -6427,7 +6503,7 @@ class MainTest(unittest.TestCase):
         observed = canonical.replace("Dŵr", "DWr")
 
         with patch(
-            "vntts.controller_components.read_live_snapshot",
+            "vntts.controller_components.read_scope_snapshot",
             return_value=("Hotelier", observed),
         ):
             identified = controller.identify_live_scope()
@@ -6474,7 +6550,7 @@ class MainTest(unittest.TestCase):
         controller.capture_target = Mock()
 
         with patch(
-            "vntts.controller_components.read_live_snapshot",
+            "vntts.controller_components.read_scope_snapshot",
             return_value=("Mrs. Owen", "garbled Mrs. Owen Pardon?"),
         ):
             identified = controller.identify_live_scope()
@@ -6511,7 +6587,7 @@ class MainTest(unittest.TestCase):
         controller.capture_target = Mock()
 
         with patch(
-            "vntts.controller_components.read_live_snapshot",
+            "vntts.controller_components.read_scope_snapshot",
             return_value=(
                 "Hotelier",
                 "The water horse nearly floodad the whole room.",
@@ -6561,7 +6637,7 @@ class MainTest(unittest.TestCase):
         controller.capture_target = Mock()
 
         with patch(
-            "vntts.controller_components.read_live_snapshot",
+            "vntts.controller_components.read_scope_snapshot",
             return_value=(
                 "Hotelier",
                 "Take the lantern into the hall before midnight.",
@@ -6728,7 +6804,7 @@ class MainTest(unittest.TestCase):
         controller.capture_target = Mock()
 
         with patch(
-            "vntts.controller_components.read_live_snapshot",
+            "vntts.controller_components.read_scope_snapshot",
             return_value=("Someone", "An unrelated line."),
         ):
             identified = controller.identify_live_scope()
@@ -9463,7 +9539,7 @@ class MainTest(unittest.TestCase):
                 side_effect=[Mock(), Mock(), Mock(), Mock()],
             ),
             patch("vntts.controller.LiveDialogReader", return_value=Mock()),
-            patch("vntts.controller.create_dialog_read_scheduler", return_value=Mock()),
+            patch("vntts.controller.DialogReadScheduler", return_value=Mock()),
         ):
             controller = AppController(
                 settings,

@@ -271,6 +271,7 @@ class LiveReplayCaptureTest(unittest.TestCase):
                 self.assertEqual(capture.call_args.kwargs["region"], region)
                 self.assertEqual(capture.call_args.kwargs["ocr_regions"], regions)
                 self.assertEqual(recognize.call_args.kwargs["ocr_regions"], regions)
+                self.assertTrue(recognize.call_args.kwargs["layout_resolved"])
 
     def test_capture_story_loader_uses_one_snapshot_and_keeps_optional_evidence(self):
         with TemporaryDirectory() as directory:

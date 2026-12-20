@@ -357,6 +357,7 @@ class PersistentOCR:
         minimum_confidence: float = default_minimum_ocr_confidence,
         language: str = "eng",
         ocr_regions: OCRRegions | None = None,
+        layout_resolved: bool = False,
         timeout: float | None = None,
         cancelled: Callable[[], bool] | None = None,
         recognize_text: OcrTextRecognizer | None = None,
@@ -391,6 +392,7 @@ class PersistentOCR:
                 minimum_confidence=minimum_confidence,
                 language=language,
                 ocr_regions=ocr_regions,
+                layout_resolved=layout_resolved,
                 timeout=check(),
                 cancelled=is_cancelled,
                 recognize_sparse=recognize_sparse

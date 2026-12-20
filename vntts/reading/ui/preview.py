@@ -133,11 +133,12 @@ class ReadingPreview:
                     prepare_live=live_fallback,
                     region=region,
                     story_region=story_region,
+                    cancel=cancel_event,
                 )
             else:
                 character, text = preview_line
                 self.tray.controller.replay_test_dialog(
-                    character, text, prepare_live=live_fallback
+                    character, text, prepare_live=live_fallback, cancel=cancel_event
                 )
             if cancel_event.is_set():
                 return False, CANCELLED

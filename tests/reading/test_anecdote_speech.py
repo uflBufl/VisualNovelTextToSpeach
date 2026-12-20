@@ -1,5 +1,4 @@
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -54,7 +53,7 @@ class AnecdoteSpeechTest(unittest.TestCase):
             canonical_handler(image)
             return image.crop((0, 420, 800, 600)), None
 
-        controller.runtime_lifecycle._configure_dialog_read(Path("captures"))
+        controller.runtime_lifecycle._configure_dialog_read()
         self.assertTrue(controller.schedule_dialog_read())
         job = controller.capture_executor.submit.call_args
         read, *args = job.args

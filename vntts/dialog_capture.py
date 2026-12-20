@@ -3,7 +3,7 @@
 import sys
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import KW_ONLY, dataclass, replace
+from dataclasses import KW_ONLY, dataclass, field, replace
 from functools import partial
 from hashlib import blake2b
 from pathlib import Path
@@ -87,6 +87,15 @@ class TTSInitializationError(RuntimeError):
     pass
 
 
+@dataclass(frozen=True, slots=True)
+class _FrameLayout:
+    """Keep calibration separate from what was detected on these pixels."""
+
+    image: Image.Image
+    configured: OCRRegions | None
+    effective: OCRRegions | None
+
+
 @dataclass(frozen=True)
 class CapturedDialogFrame(ReadingObservation):
     image: Image.Image
@@ -98,14 +107,30 @@ class CapturedDialogFrame(ReadingObservation):
     recognized_result: OCRResult | None = None
     layout_detection_ms: float = 0.0
 
+    _layout: _FrameLayout | None = field(
+        default=None, kw_only=True, repr=False, compare=False
+    )
+
     def __post_init__(self) -> None:
+        if not self.uses_dialogue_region:
+            object.__setattr__(self, "ocr_regions", None)
+            object.__setattr__(self, "_layout", None)
+            return
+        configured = self.ocr_regions
+        previous = self._layout
+        # dataclasses.replace copies both fields. Keep even a negative detection
+        # across metadata changes, but start a new image from its calibration.
+        if previous is not None and configured is previous.effective:
+            if self.image is previous.image:
+                return
+            configured = previous.configured
+        effective = resolve_ocr_regions(self.image, configured)
+        if configured is not None and configured._resolved:
+            configured = None
         object.__setattr__(
-            self,
-            "ocr_regions",
-            resolve_ocr_regions(self.image, self.ocr_regions)
-            if self.uses_dialogue_region
-            else None,
+            self, "_layout", _FrameLayout(self.image, configured, effective)
         )
+        object.__setattr__(self, "ocr_regions", effective)
 
     def as_pending(
         self, layout_id: str | None = None, *, document: ReadingDocument | None = None
@@ -189,6 +214,7 @@ def recognize_screenshot_result(
     raw_result_observer: Callable[[OCRResult], None] | None = None,
     *,
     diagnose_missing_sparse_model: bool = False,
+    layout_resolved: bool = False,
     cancel: Event | Callable[[], bool] | None = None,
 ) -> OCRResult:
     cancelled = cancel.is_set if isinstance(cancel, Event) else cancel
@@ -198,6 +224,8 @@ def recognize_screenshot_result(
             recognize = ocr_backend.recognize
         else:
             recognize = recognize_dialog_image_result
+            if layout_resolved:
+                recognize = partial(recognize, layout_resolved=True)
             if diagnose_missing_sparse_model:
                 recognize = partial(recognize, diagnose_missing_sparse_model=True)
             if cancelled is not None:
@@ -307,6 +335,27 @@ def _frame_image(frame: object) -> Image.Image:
     if not isinstance(image, Image.Image):
         raise TypeError("Dialog frame has no image")
     return image
+
+
+def frame_ocr_regions(frame: object) -> OCRRegions | None:
+    """Adapt image callbacks that did not construct a dialogue frame."""
+    if isinstance(frame, CapturedDialogFrame) and (
+        frame.uses_dialogue_region or frame.recognized_result is not None
+    ):
+        return frame.ocr_regions
+    return resolve_ocr_regions(_frame_image(frame), getattr(frame, "ocr_regions", None))
+
+
+def dialog_ellipsis_visible(frame: object, regions: OCRRegions | None) -> bool:
+    """Check the same dialogue body that OCR read, including unsplit frames."""
+    if not observation_for(frame).uses_dialogue_region:
+        return False
+    image = _frame_image(frame)
+    if regions is not None:
+        return detect_standalone_ellipsis_frame(
+            regions.dialogue.crop(image), dialogue_only=True
+        )
+    return detect_standalone_ellipsis_frame(image, layout_resolved=True)
 
 
 def fingerprint_dialog_frame(frame: object) -> bytes:
@@ -578,9 +627,10 @@ def recognize_live_frame(
     if not isinstance(capture_ms, (int, float)) or isinstance(capture_ms, bool):
         raise TypeError("Dialog frame has no capture timing")
     ocr_started = clock()
+    check_cancelled(cancelled)
+    regions = frame_ocr_regions(frame)
     precomputed = getattr(frame, "recognized_result", None)
     if isinstance(precomputed, OCRResult):
-        check_cancelled(cancelled)
         result = _resolve_ocr_result(
             precomputed, correction_dictionary, result_resolver, raw_result_observer
         )
@@ -591,21 +641,14 @@ def recognize_live_frame(
             minimum_confidence,
             ocr_language,
             correction_dictionary,
-            ocr_regions=getattr(frame, "ocr_regions", None),
+            ocr_regions=regions,
+            layout_resolved=True,
             result_resolver=result_resolver,
             raw_result_observer=raw_result_observer,
             cancel=cancelled,
         )
     check_cancelled(cancelled)
-    regions = getattr(frame, "ocr_regions", None)
-    dialogue_image = (
-        regions.dialogue.crop(image) if isinstance(regions, OCRRegions) else image
-    )
-    visual_ellipsis = observation_for(
-        frame
-    ).uses_dialogue_region and detect_standalone_ellipsis_frame(
-        dialogue_image, dialogue_only=isinstance(regions, OCRRegions)
-    )
+    visual_ellipsis = dialog_ellipsis_visible(frame, regions)
     recognized_text = (
         "..."
         if visual_ellipsis and not is_symbol_only_text(result.text)
@@ -738,7 +781,17 @@ def analyze_dialog_snapshot(
     ocr_started = clock()
     precomputed = None
     dialogue_error = None
-    selected = None
+    # Resolve the divider before either route. A readable first pass can skip
+    # scene detection, but diagnostics and history still need the same split.
+    selected = CapturedDialogFrame(
+        image,
+        capture_ms,
+        ocr_regions,
+        provenance=provenance[-1] if provenance else None,
+        canonical_image=canonical.pop() if canonical else None,
+        capture_region=region,
+    )
+    ocr_regions = selected.ocr_regions
     if prefer_dialogue:
         try:
             precomputed = recognize_screenshot_result(
@@ -747,6 +800,7 @@ def analyze_dialog_snapshot(
                 minimum_confidence,
                 ocr_language,
                 ocr_regions=ocr_regions,
+                layout_resolved=True,
                 diagnose_missing_sparse_model=True,
                 cancel=cancel,
             )
@@ -760,16 +814,7 @@ def analyze_dialog_snapshot(
             and not precomputed.is_readable(minimum_confidence)
         )
     ):
-        selected = frame_selector(
-            CapturedDialogFrame(
-                image,
-                capture_ms,
-                ocr_regions,
-                provenance=provenance[-1] if provenance else None,
-                canonical_image=canonical.pop() if canonical else None,
-                capture_region=region,
-            )
-        )
+        selected = frame_selector(selected)
         if selected.image is not image or selected.ocr_regions != ocr_regions:
             precomputed = dialogue_error = None
         image, ocr_regions = selected.image, selected.ocr_regions
@@ -779,10 +824,10 @@ def analyze_dialog_snapshot(
             precomputed = selected.recognized_result
         elif selected.layout_kind == "pending":
             precomputed = OCRResult("Narrator", "", 0, "layout-pending", 0)
-    if frame_observer is not None:
-        canonical.clear()
-        if selected is not None:
-            selected = replace(selected, canonical_image=None)
+        elif precomputed is None:
+            ocr_regions = frame_ocr_regions(selected)
+    if frame_observer is not None and selected.canonical_image is not None:
+        selected = replace(selected, canonical_image=None)
     check_cancelled(cancelled)
     if precomputed is None and dialogue_error is not None:
         raise dialogue_error
@@ -796,6 +841,7 @@ def analyze_dialog_snapshot(
             ocr_language,
             correction_dictionary,
             ocr_regions=ocr_regions,
+            layout_resolved=True,
             result_resolver=result_resolver,
             cancel=cancel,
         )
@@ -833,17 +879,7 @@ def analyze_dialog_snapshot(
             f"Short dialogue recognition files are missing or damaged. {recognition_repair_hint()}"
         )
     if frame_observer is not None:
-        frame_observer(
-            selected
-            if selected is not None
-            else CapturedDialogFrame(
-                image,
-                capture_ms,
-                ocr_regions,
-                provenance=provenance[-1] if provenance else None,
-                capture_region=region,
-            )
-        )
+        frame_observer(selected)
     return image, output, result
 
 
@@ -874,7 +910,7 @@ class _DirectReadOptions(DialogReadOptions, total=False):
 class DialogRead:
     """One capture and its recognition, diagnostics and delivery callbacks."""
 
-    voice_router: DialogVoiceRouter
+    voice_router: DialogVoiceRouter | None
     screenshot_directory: PathInput
     capture_target: object | None = None
     speech_handler: Callable[[str, str], object] | None = None
@@ -893,10 +929,14 @@ class DialogRead:
     frame_observer: Callable[[CapturedDialogFrame], None] | None = None
     cancelled: Callable[[], bool] | None = None
 
-    def __call__(self) -> None:
-        image, _, result = analyze_dialog_snapshot(
+    def analyze(
+        self,
+        *,
+        capture_context: Callable[[], AbstractContextManager[None]] | None = None,
+    ) -> tuple[Image.Image, Path | None, OCRResult]:
+        return analyze_dialog_snapshot(
             self.screenshot_directory,
-            self.voice_router.registry,
+            self.voice_router.registry if self.voice_router is not None else None,
             capture_target=self.capture_target,
             region=self.region,
             minimum_confidence=self.minimum_confidence,
@@ -908,9 +948,17 @@ class DialogRead:
             result_resolver=self.result_resolver,
             frame_selector=self.frame_selector,
             prefer_dialogue=self.prefer_dialogue,
+            capture_context=capture_context,
             frame_observer=self.frame_observer,
             cancel=self.cancelled,
         )
+
+    def recognize(
+        self,
+        *,
+        capture_context: Callable[[], AbstractContextManager[None]] | None = None,
+    ) -> OCRResult:
+        image, _, result = self.analyze(capture_context=capture_context)
         check_cancelled(self.cancelled)
         recorder = self.uncertain_frame_recorder
         if result.text and not result.is_readable(self.minimum_confidence):
@@ -921,7 +969,10 @@ class DialogRead:
         if recorder is not None:
             recorder.reset()
             check_cancelled(self.cancelled)
+        return result
 
+    def __call__(self) -> None:
+        result = self.recognize()
         if is_empty(result.text):
             print("Captured dialog has no text")
             return

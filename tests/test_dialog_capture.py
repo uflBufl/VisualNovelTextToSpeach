@@ -6,6 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from PIL import Image, ImageDraw
@@ -37,6 +38,7 @@ from vntts.dialog_capture import (
 from vntts.ocr.regions import DialogRegion, OCRRegions
 from vntts.ocr.result import OCRResult
 from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.ocr.worker import PersistentOCR
 
 
 class ScreenshotRecognitionTest(unittest.TestCase):
@@ -540,6 +542,143 @@ def ridge_frame(text="A complete dialogue line.", speaker="Cornerstone"):
 
 
 class DialogFrameRegionsTest(unittest.TestCase):
+    def test_snapshot_uses_the_effective_split_for_ocr_diagnostics_and_history(self):
+        image = ridge_frame().image
+        configured = OCRRegions(
+            DialogRegion(0.01, 0.1, 0.85, 0.3),
+            DialogRegion(0.02, 0.6, 0.93, 0.36),
+        )
+        result = OCRResult("Cornerstone", "A complete dialogue line.", 98, "test", 1)
+
+        def capture(*args, canonical_handler, **kwargs):
+            canonical_handler(image)
+            return image, None
+
+        for split in (None, configured):
+            for prefer_dialogue in (True, False):
+                snapshots, observed = [], []
+                scene = Mock(side_effect=lambda frame: frame)
+                with (
+                    self.subTest(split=split, prefer_dialogue=prefer_dialogue),
+                    patch("vntts.dialog_capture.capture_dialog", side_effect=capture),
+                    patch(
+                        "vntts.dialog_capture.recognize_dialog_image_result",
+                        return_value=result,
+                    ) as recognize,
+                ):
+                    analyze_dialog_snapshot(
+                        "unused",
+                        region=DialogRegion(0, 0, 1, 1),
+                        ocr_regions=split,
+                        prefer_dialogue=prefer_dialogue,
+                        frame_selector=scene,
+                        diagnostic_handler=snapshots.append,
+                        frame_observer=observed.append,
+                    )
+                effective = recognize.call_args.kwargs["ocr_regions"]
+                self.assertNotEqual(effective, split)
+                self.assertEqual(effective.dialogue._pixel_box(*image.size)[1], 167)
+                self.assertIs(snapshots[0].ocr_regions, effective)
+                self.assertIs(observed[0].ocr_regions, effective)
+                self.assertIsNone(observed[0].canonical_image)
+                recognize.assert_called_once()
+                if prefer_dialogue:
+                    scene.assert_not_called()
+                else:
+                    self.assertIs(scene.call_args.args[0].ocr_regions, effective)
+
+    def test_missing_divider_is_checked_once_per_frame_including_ocr_and_history(self):
+        image = Image.new("RGB", (480, 120), "black")
+        configured = OCRRegions(
+            DialogRegion(0, 0, 1, 0.3), DialogRegion(0, 0.4, 1, 0.6)
+        )
+        result = OCRResult("Marcus", "Hello.", 98, "test", 1)
+        worker = PersistentOCR()
+        self.addCleanup(worker.close)
+
+        def capture(*args, canonical_handler, **kwargs):
+            canonical_handler(image)
+            return image, None
+
+        for split in (None, configured):
+            observed = []
+            with (
+                self.subTest(split=split),
+                patch("vntts.dialog_capture.capture_dialog", side_effect=capture),
+                patch(
+                    "vntts.ocr.layout._dialogue_divider", return_value=None
+                ) as detect,
+                patch("vntts.ocr.worker._shared_service", return_value=worker),
+                patch(
+                    "vntts.ocr.pipeline._recognize_preprocessed_dialog",
+                    return_value=result,
+                ),
+                patch(
+                    "vntts.ocr.pipeline._recognize_isolated_region", return_value=result
+                ),
+            ):
+                analyze_dialog_snapshot(
+                    "unused",
+                    region=DialogRegion(0, 0, 1, 1),
+                    ocr_regions=split,
+                    prefer_dialogue=True,
+                    frame_selector=lambda frame: frame,
+                    frame_observer=observed.append,
+                )
+                self.assertIs(observed[0].ocr_regions, split)
+                self.assertIsNone(observed[0].canonical_image)
+                detect.assert_called_once()
+                detect.reset_mock()
+                recognize_live_frame(CapturedDialogFrame(image, 0, split))
+                detect.assert_called_once()
+                detect.reset_mock()
+                recognize_live_frame(
+                    SimpleNamespace(image=image, capture_ms=0, ocr_regions=split)
+                )
+                detect.assert_called_once()
+
+    def test_copying_frame_metadata_preserves_layout_only_for_the_same_image(self):
+        image = ridge_frame().image
+        blank = Image.new("RGB", image.size, "black")
+        configured = OCRRegions(
+            DialogRegion(0.01, 0.1, 0.85, 0.3),
+            DialogRegion(0.02, 0.6, 0.93, 0.36),
+        )
+        for split in (None, configured):
+            with self.subTest(split=split):
+                frame = CapturedDialogFrame(blank, 0, split)
+                with patch("vntts.ocr.layout._dialogue_divider") as detect:
+                    copy = replace(frame, layout_detection_ms=1)
+                    detect.assert_not_called()
+                detected = replace(copy, image=image)
+                self.assertNotEqual(detected.ocr_regions, split)
+                self.assertIs(replace(detected, image=blank).ocr_regions, split)
+                self.assertIs(
+                    replace(copy, ocr_regions=configured).ocr_regions, configured
+                )
+
+    def test_image_callbacks_and_uncropped_caption_fallback_share_effective_regions(
+        self,
+    ):
+        original = ridge_frame()
+        for frame in (
+            SimpleNamespace(image=original.image, capture_ms=0),
+            CapturedDialogFrame(original.image, 0, layout_kind="caption"),
+        ):
+            snapshots = []
+            with (
+                self.subTest(frame=type(frame).__name__),
+                patch(
+                    "vntts.dialog_capture.recognize_dialog_image_result",
+                    return_value=OCRResult(
+                        "Cornerstone", "A complete dialogue line.", 98, "test", 1
+                    ),
+                ) as ocr,
+            ):
+                recognize_live_frame(frame, diagnostic_handler=snapshots.append)
+            self.assertEqual(ocr.call_args.kwargs["ocr_regions"], original.ocr_regions)
+            self.assertEqual(snapshots[0].ocr_regions, original.ocr_regions)
+
     def test_five_row_divider_preserves_complete_speaker_and_dialogue(self):
         frame = ridge_frame()
         self.assertIsNotNone(frame.ocr_regions)

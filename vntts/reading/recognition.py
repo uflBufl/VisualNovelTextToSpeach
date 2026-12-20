@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
-from threading import Event
 from time import monotonic
 from typing import TYPE_CHECKING
 
@@ -18,7 +17,7 @@ from vntts.dialog_capture import (
 )
 from vntts.ocr.detection import ScreenTextDetection
 from vntts.ocr.result import OCRResult
-from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.ocr.timeout import CancellationSignal, OCRPreviewCancelled
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.dialogue import (
     EXACT_STORY_MATCHES,
@@ -41,6 +40,7 @@ from vntts.voices import is_narrator, is_unattributed_speaker, normalize_charact
 
 if TYPE_CHECKING:
     from vntts.controller import AppController
+    from vntts.ocr.corrections import OCRCorrectionDictionary
 
 
 @dataclass
@@ -546,7 +546,9 @@ class StoryRecognition:
         frame: CapturedDialogFrame,
         detection: ScreenTextDetection,
         minimum_confidence: float,
-        cancellation: Event,
+        cancellation: CancellationSignal,
+        *,
+        corrections: OCRCorrectionDictionary | None = None,
     ) -> CapturedDialogFrame:
         app = self._app
         if cancellation.is_set() or app.shutdown_requested.is_set():
@@ -563,14 +565,16 @@ class StoryRecognition:
         with app.navigation.lock:
             owner = self.observation_owner()
             matcher = self.snapshot_locked(cancellation.is_set)
-            corrections = app.correction_dictionary
+            dictionary = (
+                app.correction_dictionary if corrections is None else corrections
+            )
         fully_observed_line_id = self.fully_observed_line_id()
 
         def match(speaker: str, text: str) -> StoryObservationMatch:
             if cancellation.is_set() or app.shutdown_requested.is_set():
                 raise StoryMatchingCancelled
-            speaker, _ = corrections.correct_text(speaker)
-            corrected, _ = corrections.correct_text(text)
+            speaker, _ = dictionary.correct_text(speaker)
+            corrected, _ = dictionary.correct_text(text)
             matched = matcher.resolve_observation_among(
                 speaker,
                 corrected,

@@ -3,6 +3,13 @@
 import math
 from collections.abc import Callable
 from time import monotonic
+from typing import Protocol
+
+
+class CancellationSignal(Protocol):
+    """Read-only cancellation shared by the scene detector and story matching."""
+
+    def is_set(self) -> bool: ...
 
 
 class OCRPreviewCancelled(RuntimeError):

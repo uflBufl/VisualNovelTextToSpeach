@@ -140,9 +140,7 @@ class ProfileCaptureRegionTest(unittest.TestCase):
             controller.settings = first.apply(AppSettings())
             with patch.dict(os.environ, {"VNTTS_DIALOG_REGION": "0,0.5,1,0.5"}):
                 self.assertIsNone(controller._capture_calibration().ocr_regions)
-            with patch(
-                "vntts.controller_components.analyze_dialog_snapshot"
-            ) as analyze:
+            with patch("vntts.dialog_capture.analyze_dialog_snapshot") as analyze:
                 from vntts.diagnostics import DiagnosticSnapshot
 
                 analyze.side_effect = lambda *args, **kwargs: kwargs[
@@ -207,7 +205,7 @@ class ProfileCaptureRegionTest(unittest.TestCase):
             worker.detect.return_value = ScreenTextDetection((), True)
             controller.capture_executor = Mock()
             controller.voice_router = Mock()
-            controller.runtime_lifecycle._configure_dialog_read(root)
+            controller.runtime_lifecycle._configure_dialog_read()
 
             def replace_after_read(source, **options):
                 result = read_regular_text(source, **options)

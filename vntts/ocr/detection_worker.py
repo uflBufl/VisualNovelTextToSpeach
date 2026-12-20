@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 from PIL import Image
 
 from vntts.ocr.regions import DialogRegion
-from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.ocr.timeout import CancellationSignal, OCRPreviewCancelled
 
 if TYPE_CHECKING:
     from vntts.ocr.detection import ScreenTextDetection
@@ -298,7 +298,7 @@ class TextDetectionWorker:
         self,
         image: Image.Image,
         *,
-        cancel_event: Event | None = None,
+        cancel_event: CancellationSignal | None = None,
         allowed_region: DialogRegion | None = None,
         covered_region: DialogRegion | None = None,
         dialogue_region: DialogRegion | None = None,
@@ -323,7 +323,7 @@ class TextDetectionWorker:
 
     @contextmanager
     def _ready_worker(
-        self, cancel_event: Event | None
+        self, cancel_event: CancellationSignal | None
     ) -> Iterator[Callable[[], float]]:
         with self._state_lock:
             if self._closed:

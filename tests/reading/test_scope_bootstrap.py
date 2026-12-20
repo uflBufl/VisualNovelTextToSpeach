@@ -11,10 +11,12 @@ from vntts.capture.screenshot import ScreenCaptureError
 from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
 from vntts.controller import AppController
 from vntts.dialogue_search import MemoryDialogueStore
+from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
+from vntts.reading.areas import CaptureCalibration
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.matching.matcher import DialogueMatcher
-from vntts.reading.snapshot import read_live_snapshot
+from vntts.reading.snapshot import read_scope_snapshot
 from vntts.settings import AppSettings
 
 
@@ -47,7 +49,7 @@ class LiveScopeBootstrapTest(unittest.TestCase):
         self.cancellation = Event()
         self.read = self.enterContext(
             patch(
-                "vntts.controller_components.read_live_snapshot",
+                "vntts.controller_components.read_scope_snapshot",
                 return_value=(self.line.speaker, self.line.text),
             )
         )
@@ -208,7 +210,7 @@ class LiveScopeBootstrapTest(unittest.TestCase):
             side_effect=AssertionError("Window focus"),
         ):
             self.assertTrue(self.identify())
-        self.assertIs(self.read.call_args.args[2], target)
+        self.assertIs(self.read.call_args.args[0].capture_target, target)
         self.assert_outcome("matched")
 
     def test_screen_scope_rejects_a_real_window_target(self):
@@ -223,7 +225,7 @@ class LiveScopeBootstrapTest(unittest.TestCase):
         self.controller.settings = self.controller.settings.updated(
             discover_text_layouts=False
         )
-        self.read.side_effect = read_live_snapshot
+        self.read.side_effect = read_scope_snapshot
         frame = native_frame(window_id=None, pid=None)
         result = OCRResult(self.line.speaker, self.line.text, 100, "test", 1)
         with (
@@ -243,7 +245,7 @@ class LiveScopeBootstrapTest(unittest.TestCase):
         self.assertIsNone(provenance["requested_window_title"])
 
     def test_screen_scope_rejects_cancellation_and_source_change_during_ocr(self):
-        self.read.side_effect = read_live_snapshot
+        self.read.side_effect = read_scope_snapshot
         self.controller.settings = self.controller.settings.updated(
             discover_text_layouts=False
         )
@@ -286,9 +288,44 @@ class LiveScopeBootstrapTest(unittest.TestCase):
                 self.assertFalse(self.controller.uncertain_frame_recorder.mock_calls)
                 self.assert_outcome(outcome)
 
+    def test_cancel_during_scene_detection_stops_scope_before_dialogue_ocr(self):
+        target = self.use_screen_capture()
+        controller = self.controller
+        controller.settings = controller.settings.updated(discover_text_layouts=True)
+        self.read.side_effect = read_scope_snapshot
+        dialogue = DialogRegion(0, 0.6, 1, 0.4)
+        scene = DialogRegion(0, 0, 1, 1)
+        calibration = CaptureCalibration(("screen", None), dialogue, None, scene)
+
+        def detect(image, *, cancel_event, allowed_region, **kwargs):
+            self.assertEqual(allowed_region, scene)
+            self.assertFalse(cancel_event.is_set())
+            self.cancellation.set()
+            self.assertTrue(cancel_event.is_set())
+            return Mock(dialogue_text_present=True)
+
+        worker = Mock()
+        worker.detect.side_effect = detect
+        with (
+            patch.object(
+                controller, "_capture_calibration", return_value=calibration
+            ) as regions,
+            patch.object(target, "capture_native", return_value=native_frame()),
+            patch("vntts.capture.screenshot.ensure_screen_capture_supported"),
+            patch.object(controller.ocr, "_worker", return_value=worker),
+            patch("vntts.dialog_capture.recognize_screenshot_result") as ocr,
+            patch.object(controller.diagnostics, "publish") as publish,
+        ):
+            self.assertFalse(self.identify())
+        regions.assert_called_once_with(settings=controller.settings, target=target)
+        worker.detect.assert_called_once()
+        ocr.assert_not_called()
+        publish.assert_not_called()
+        self.assert_outcome("cancelled")
+
     def test_scope_cancellation_during_capture_is_distinct_from_capture_failure(self):
         target = self.use_screen_capture()
-        self.read.side_effect = read_live_snapshot
+        self.read.side_effect = read_scope_snapshot
 
         def capture(*, cancel, **kwargs):
             self.assertFalse(cancel())
@@ -354,9 +391,9 @@ class LiveScopeBootstrapTest(unittest.TestCase):
         self.assert_outcome("cancelled")
 
     def test_cancel_during_ocr_suppresses_diagnostic_callback_and_matching(self):
-        def read(*args):
+        def read(request, uncertain):
             self.cancellation.set()
-            args[6](Mock())
+            request.diagnostic_handler(Mock())
             return self.line.speaker, self.line.text
 
         self.read.side_effect = read
@@ -384,8 +421,10 @@ class LiveScopeBootstrapTest(unittest.TestCase):
         self.assert_outcome("target-changed")
 
     def test_native_window_replacement_during_ocr_rejects_late_result(self):
-        def read(*_args):
+        def read(request, uncertain):
+            self.assertFalse(request.cancelled())
             self.target.last_window = SimpleNamespace(handle=43, process_id=8)
+            self.assertTrue(request.cancelled())
             return self.line.speaker, self.line.text
 
         self.read.side_effect = read
@@ -401,10 +440,10 @@ class LiveScopeBootstrapTest(unittest.TestCase):
         result = OCRResult(self.line.speaker, self.line.text, 25, "test", 1)
         serial = self.controller.observation_serial
         self.controller.navigation.indexed_current_recovery = object()
-        self.read.side_effect = read_live_snapshot
+        self.read.side_effect = read_scope_snapshot
         with (
             patch(
-                "vntts.reading.snapshot.analyze_dialog_snapshot",
+                "vntts.dialog_capture.analyze_dialog_snapshot",
                 return_value=(Mock(), None, result),
             ),
             patch.object(self.controller.recognition, "resolve_initial_line") as probe,
@@ -497,8 +536,8 @@ class LiveScopeBootstrapTest(unittest.TestCase):
                 self.target.last_window = window
                 self.target.is_focused.return_value = True
 
-                def read(*args):
-                    args[4](result, settings.ocr_minimum_confidence)
+                def read(request, uncertain):
+                    uncertain(result, settings.ocr_minimum_confidence)
                     controller.dialog_handler.assert_not_called()
                     change()
                     return None, ""

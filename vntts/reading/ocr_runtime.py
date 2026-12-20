@@ -13,7 +13,7 @@ from vntts.ocr.assets import RecognitionFilesUnavailable
 from vntts.ocr.detection import ScreenTextDetection, cached_text_detection_models
 from vntts.ocr.detection_worker import TextDetectionWorker
 from vntts.ocr.sparse import cached_sparse_ocr_model
-from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.ocr.timeout import CancellationSignal, OCRPreviewCancelled
 from vntts.ocr.worker import (
     cancel_pending_ocr,
     close_ocr_worker,
@@ -47,7 +47,7 @@ class ReadingOCR:
     def open(self) -> None:
         open_ocr_worker()
 
-    def _cancelled(self, stop: Event) -> bool:
+    def _cancelled(self, stop: CancellationSignal) -> bool:
         return stop.is_set() or self._app.shutdown_requested.is_set()
 
     def prepare(self, settings: AppSettings, cancellation: Event) -> None:
@@ -157,11 +157,11 @@ class ReadingOCR:
         except Exception:
             logging.getLogger(__name__).debug("Layout warm-up failed", exc_info=True)
 
-    def _check_scene(self, stop: Event) -> None:
+    def _check_scene(self, stop: CancellationSignal) -> None:
         if self._cancelled(stop):
             raise OCRPreviewCancelled("Screen text detection cancelled")
 
-    def _worker(self, stop: Event) -> TextDetectionWorker:
+    def _worker(self, stop: CancellationSignal) -> TextDetectionWorker:
         """Construct once under the scene lock. Never hold it during inference."""
         self._check_scene(stop)
         if self._scene_worker is None:
@@ -183,7 +183,7 @@ class ReadingOCR:
             self.scene_unavailable = False
 
     def _scene_for_reading(
-        self, stop: Event, *, require_model: bool
+        self, stop: CancellationSignal, *, require_model: bool
     ) -> TextDetectionWorker | None:
         if self.scene_unavailable and not require_model:
             return None
@@ -210,7 +210,7 @@ class ReadingOCR:
         self,
         frame: CapturedDialogFrame,
         region: DialogRegion,
-        stop: Event,
+        stop: CancellationSignal,
         *,
         include_dialogue: bool,
         detect_anecdotes: bool,

@@ -26,7 +26,7 @@ from vntts.reading.sequence.cursor import (
     LiveSequencePlan,
     StoryCursor,
 )
-from vntts.reading.snapshot import read_live_snapshot
+from vntts.reading.snapshot import read_scope_snapshot
 from vntts.settings import AppSettings
 from vntts.voices import CharacterVoiceRegistry
 
@@ -514,6 +514,39 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
         deliver.assert_not_called()
         self.assertFalse(recorder.mock_calls)
 
+    def test_cancelled_preview_cannot_commit_a_match_or_start_speech(self):
+        controller = self.controller()
+        cancel = Event()
+        before = controller.dialogue_matcher.current_match
+
+        def preview():
+            with self.assertRaises(OCRPreviewCancelled):
+                controller.test_current_dialog(prepare_live=Mock(), cancel=cancel)
+
+        with (
+            patch(
+                "vntts.dialog_capture.capture_dialog",
+                return_value=(Image.new("RGB", (300, 100)), None),
+            ),
+            patch(
+                "vntts.dialog_capture.recognize_dialog_image_result",
+                return_value=self.raw(),
+            ),
+            patch.object(controller.diagnostics, "publish") as publish,
+            patch.object(
+                type(controller.diagnostic_tools), "test_dialog_audio"
+            ) as speak,
+            self.held_matching("resolve_complete_among", preview),
+        ):
+            self.promptly(cancel.set)
+            self.assertTrue(
+                controller.prepared_audio.refresh.call_args.kwargs["cancelled"]()
+            )
+        self.assertEqual(controller.dialogue_matcher.current_match, before)
+        controller.audio_routing.request_original.assert_not_called()
+        publish.assert_not_called()
+        speak.assert_not_called()
+
     def test_queued_primary_ocr_stops_before_the_busy_worker_is_available(self):
         controller = self.controller(sequence=True)
         controller.voice_router = SimpleNamespace(registry=CharacterVoiceRegistry())
@@ -618,7 +651,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
         )
         controller.capture_target.is_focused.return_value = True
         with patch(
-            "vntts.controller_components.read_live_snapshot",
+            "vntts.controller_components.read_scope_snapshot",
             return_value=(self.target.speaker, self.target.text),
         ):
             with self.held_matching(
@@ -639,7 +672,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
         )
         controller.capture_target.is_focused.return_value = True
         with patch(
-            "vntts.controller_components.read_live_snapshot",
+            "vntts.controller_components.read_scope_snapshot",
             return_value=(self.target.speaker, self.target.text),
         ):
             self.assertTrue(controller.identify_live_scope())
@@ -667,11 +700,11 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
 
                 with (
                     patch(
-                        "vntts.controller_components.read_live_snapshot",
-                        side_effect=read_live_snapshot,
+                        "vntts.controller_components.read_scope_snapshot",
+                        side_effect=read_scope_snapshot,
                     ),
                     patch(
-                        "vntts.reading.snapshot.analyze_dialog_snapshot",
+                        "vntts.dialog_capture.analyze_dialog_snapshot",
                         side_effect=analyze,
                     ),
                 ):

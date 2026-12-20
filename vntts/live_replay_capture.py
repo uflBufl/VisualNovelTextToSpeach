@@ -27,8 +27,10 @@ from vntts.dialog_capture import (
     CapturedDialogFrame,
     DialogLayoutSession,
     capture_live_frame,
+    dialog_ellipsis_visible,
     ellipsis_speaker_hint,
     fingerprint_dialog_frame,
+    frame_ocr_regions,
     recognize_screenshot_result,
 )
 from vntts.document_identity import sha256_file
@@ -37,7 +39,6 @@ from vntts.ocr.corrections import OCRCorrectionStore
 from vntts.ocr.detection import cached_text_detection_models
 from vntts.ocr.detection_worker import TextDetectionWorker
 from vntts.ocr.layout import detect_standalone_ellipsis_frame
-from vntts.ocr.regions import OCRRegions
 from vntts.path_safety import read_regular_bytes
 from vntts.profiles import GameProfileStore, resolve_capture_calibration
 from vntts.reading.matching.matcher import DialogueMatcher
@@ -839,28 +840,22 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if frame.recognized_result is not None:
                     result = corrections.correct_result(frame.recognized_result)
                     return result.character or "Narrator", result.text
-            frame_regions = getattr(frame, "ocr_regions", None)
+            regions = frame_ocr_regions(frame)
             result = recognize_screenshot_result(
                 frame.image,
                 minimum_confidence=settings.ocr_minimum_confidence,
                 ocr_language=settings.ocr_language,
                 correction_dictionary=corrections,
-                ocr_regions=frame_regions,
+                ocr_regions=regions,
+                layout_resolved=True,
             )
             # Capture evidence is intentionally broader than live playback.
             # Keep low-confidence OCR in the immutable observation ledger so a
             # later exact story/sequence recovery can accept or reject it. The
             # capture session only promotes exact canonical text or standalone
             # punctuation to dialogue groups.
-            ellipsis_image = (
-                frame_regions.dialogue.crop(frame.image)
-                if isinstance(frame_regions, OCRRegions)
-                else frame.image
-            )
-            if not is_symbol_only_text(
-                result.text
-            ) and detect_standalone_ellipsis_frame(
-                ellipsis_image, dialogue_only=isinstance(frame_regions, OCRRegions)
+            if not is_symbol_only_text(result.text) and dialog_ellipsis_visible(
+                frame, regions
             ):
                 return (
                     ellipsis_speaker_hint(result.character, result.text, resolver),

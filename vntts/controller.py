@@ -302,7 +302,7 @@ class AppController:
         self.fish_backend_factory = fish_backend_factory
         self.pocket_backend_factory = pocket_backend_factory
         self.speech_backpressure_factory = speech_backpressure_factory
-        self.dialog_read_scheduler_factory = create_dialog_read_scheduler
+        self.dialog_read_scheduler_factory = DialogReadScheduler
         self.thread_pool_executor_factory = ThreadPoolExecutor
         self.live_reader_factory: Callable[..., LiveDialogReader] = LiveDialogReader
         self.voice_registry_initializer = partial(
@@ -669,9 +669,16 @@ class AppController:
         return self.diagnostics.publish(snapshot, notify=False)
 
     def replay_test_dialog(
-        self, character: str, text: str, *, prepare_live: Callable[[], None] | None
+        self,
+        character: str,
+        text: str,
+        *,
+        prepare_live: Callable[[], None] | None,
+        cancel: Event | None = None,
     ) -> None:
-        self.diagnostic_tools.test_dialog_audio(character, text, prepare_live)
+        self.diagnostic_tools.test_dialog_audio(
+            character, text, prepare_live, cancel=cancel
+        )
 
     def test_current_dialog(
         self,
@@ -681,6 +688,7 @@ class AppController:
         region: DialogRegion | None = None,
         story_region: DialogRegion | None = None,
         window: WindowInfo | None = None,
+        cancel: Event | None = None,
     ) -> tuple[str, str]:
         return self.diagnostic_tools.test_current_dialog(
             window=window,
@@ -688,6 +696,7 @@ class AppController:
             prepare_live=prepare_live,
             region=region,
             story_region=story_region,
+            cancel=cancel,
         )
 
     def _load_live_speaker_corpus(self) -> None:

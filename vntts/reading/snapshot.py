@@ -1,15 +1,174 @@
-"""Capture one live dialog snapshot without routing speech."""
+"""Prepare a single dialogue capture for Reading, scope discovery or diagnostics."""
+
+from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
+from functools import partial
+from typing import TYPE_CHECKING, Literal
 
-from vntts.capture.screenshot import PathInput
+from vntts.capture.screenshot import PathInput, get_screenshot_directory
+from vntts.capture.targets import WindowCaptureTarget
 from vntts.diagnostics import DiagnosticSnapshot
-from vntts.dialog_capture import CapturedDialogFrame, analyze_dialog_snapshot
+from vntts.dialog_capture import (
+    CapturedDialogFrame,
+    DialogRead,
+    DialogVoiceRouter,
+    OCRUncertainError,
+)
+from vntts.games.reverse1999.layout import prefer_scene_text
 from vntts.ocr.corrections import OCRCorrectionDictionary
 from vntts.ocr.parsing import VoiceRegistry
 from vntts.ocr.regions import DialogRegion, OCRRegions
 from vntts.ocr.result import OCRResult, default_minimum_ocr_confidence
 from vntts.ocr.review import UncertainFrameRecorder
+from vntts.ocr.timeout import CancellationSignal, check_cancelled
+
+if TYPE_CHECKING:
+    from vntts.controller import AppController
+    from vntts.reading.recognition import StoryObservationLease
+    from vntts.settings import AppSettings
+
+
+def _recognition_settings(settings: AppSettings) -> tuple[object, ...]:
+    # Playback-only preferences can be changed without replacing the reader.
+    return (
+        settings.active_profile_id,
+        settings.capture_mode,
+        settings.game_window_title,
+        settings.ocr_language,
+        settings.ocr_minimum_confidence,
+        settings.discover_text_layouts,
+        settings.detect_anecdotes,
+        settings.read_map_content,
+        settings.story_index,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _CaptureCancellation:
+    cancelled: Callable[[], bool]
+
+    def is_set(self) -> bool:
+        return self.cancelled()
+
+
+@dataclass(frozen=True, slots=True)
+class SnapshotSource:
+    """Pin the runtime binding now and sample the editable areas at capture time."""
+
+    app: AppController
+    settings: AppSettings
+    target: object | None
+    voice_router: DialogVoiceRouter | None
+
+    @classmethod
+    def current(cls, app: AppController) -> SnapshotSource:
+        return cls(app, app.settings, app.capture_target, app.voice_router)
+
+    def _cancelled(self, stop: CancellationSignal | None) -> Callable[[], bool]:
+        app, target = self.app, self.target
+        window = (
+            target.selected_window if isinstance(target, WindowCaptureTarget) else None
+        )
+
+        def cancelled() -> bool:
+            return (
+                (stop is not None and stop.is_set())
+                or app.shutdown_requested.is_set()
+                or app.capture_target is not target
+                or (
+                    window is not None
+                    and isinstance(target, WindowCaptureTarget)
+                    and target.selected_window != window
+                )
+                or (
+                    app.settings is not self.settings
+                    and _recognition_settings(app.settings)
+                    != _recognition_settings(self.settings)
+                )
+            )
+
+        return cancelled
+
+    def prepare(
+        self,
+        mode: Literal["one-shot", "scope", "inspect", "preview"],
+        *,
+        diagnostic_handler: Callable[[DiagnosticSnapshot], object] | None = None,
+        region: DialogRegion | None = None,
+        story_region: DialogRegion | None = None,
+        stop: CancellationSignal | None = None,
+        draft_target: WindowCaptureTarget | None = None,
+        lease: StoryObservationLease | None = None,
+    ) -> DialogRead:
+        app, settings = self.app, self.settings
+        target = self.target if draft_target is None else draft_target
+        cancelled = (
+            partial(app.recognition.observation_cancelled, lease)
+            if lease is not None
+            else self._cancelled(stop)
+        )
+        check_cancelled(cancelled)
+        corrections = app.correction_dictionary
+        calibration = None
+        if region is None:
+            calibration = app._capture_calibration(settings=settings, target=target)
+            region = calibration.dialogue
+        # A draft dialogue box without an explicit scene is dialogue-only.
+        select = None
+        if calibration is not None or story_region is not None:
+            select = partial(
+                app.scene.select,
+                calibration=calibration,
+                settings=settings,
+                story_region=story_region,
+                cancel_event=_CaptureCancellation(cancelled),
+                require_model=mode == "preview",
+                corrections=corrections,
+            )
+        return DialogRead(
+            self.voice_router,
+            get_screenshot_directory(settings),
+            capture_target=target,
+            minimum_confidence=settings.ocr_minimum_confidence,
+            uncertain_frame_recorder=app.uncertain_frame_recorder,
+            diagnostic_handler=diagnostic_handler
+            if diagnostic_handler is not None
+            else app.diagnostics.publish,
+            voice_resolver=app._resolve_voice_label,
+            ocr_language=settings.ocr_language,
+            correction_dictionary=corrections,
+            region=region,
+            ocr_regions=calibration.ocr_regions if calibration is not None else None,
+            result_resolver=partial(
+                app.recognition.resolve_text,
+                cancelled=cancelled,
+                lease=lease,
+            ),
+            frame_selector=select,
+            prefer_dialogue=mode in ("one-shot", "preview")
+            and not prefer_scene_text(settings),
+            cancelled=cancelled,
+        )
+
+
+def read_scope_snapshot(
+    read: DialogRead,
+    uncertain_handler: Callable[[OCRResult, float], object] | None = None,
+) -> tuple[str | None, str]:
+    try:
+        result = read.recognize()
+    except OCRUncertainError as error:
+        if uncertain_handler is not None:
+            uncertain_handler(error.result, error.minimum_confidence)
+        return None, ""
+    return result.character, result.text
+
+
+@dataclass(frozen=True, slots=True)
+class _SnapshotVoices:
+    registry: VoiceRegistry
 
 
 def read_live_snapshot(
@@ -29,27 +188,24 @@ def read_live_snapshot(
     frame_selector: Callable[[CapturedDialogFrame], CapturedDialogFrame] | None = None,
     cancelled: Callable[[], bool] | None = None,
 ) -> tuple[str | None, str]:
-    image, _, result = analyze_dialog_snapshot(
-        screenshot_directory,
-        voice_registry,
-        capture_target=capture_target,
-        minimum_confidence=minimum_confidence,
-        diagnostic_handler=diagnostic_handler,
-        voice_resolver=voice_resolver,
-        ocr_language=ocr_language,
-        correction_dictionary=correction_dictionary,
-        region=region,
-        ocr_regions=ocr_regions,
-        result_resolver=result_resolver,
-        frame_selector=frame_selector,
-        cancel=cancelled,
+    """Read from a standalone voice registry through the same snapshot pipeline."""
+    return read_scope_snapshot(
+        DialogRead(
+            _SnapshotVoices(voice_registry) if voice_registry is not None else None,
+            screenshot_directory,
+            capture_target=capture_target,
+            minimum_confidence=minimum_confidence,
+            uncertain_frame_recorder=uncertain_frame_recorder,
+            diagnostic_handler=diagnostic_handler,
+            voice_resolver=voice_resolver,
+            ocr_language=ocr_language,
+            correction_dictionary=correction_dictionary,
+            region=region,
+            ocr_regions=ocr_regions,
+            result_resolver=result_resolver,
+            frame_selector=frame_selector,
+            prefer_dialogue=False,
+            cancelled=cancelled,
+        ),
+        uncertain_handler,
     )
-    if result.text and not result.is_readable(minimum_confidence):
-        if uncertain_frame_recorder is not None:
-            uncertain_frame_recorder.record(image, result, minimum_confidence)
-        if uncertain_handler is not None:
-            uncertain_handler(result, minimum_confidence)
-        return None, ""
-    if uncertain_frame_recorder is not None:
-        uncertain_frame_recorder.reset()
-    return result.character, result.text

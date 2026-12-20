@@ -290,13 +290,17 @@ def _isolated_speaker_strokes(pixels: np.ndarray) -> Iterator[_SpeakerStroke]:
 
 
 def detect_standalone_ellipsis_frame(
-    image: object, *, dialogue_only: bool = False
+    image: object, *, dialogue_only: bool = False, layout_resolved: bool = False
 ) -> bool:
     """Detect three isolated dialogue-band dots without relying on OCR text."""
     if not isinstance(image, Image.Image):
         return False
     rgb = image.convert("RGB")
-    if not dialogue_only and (regions := resolve_ocr_regions(rgb)) is not None:
+    if (
+        not dialogue_only
+        and not layout_resolved
+        and (regions := resolve_ocr_regions(rgb)) is not None
+    ):
         rgb = regions.dialogue.crop(rgb)
         dialogue_only = True
     width, height = rgb.size
