@@ -23,7 +23,6 @@ if TYPE_CHECKING:
     )
     from vntts.reading.recognition import StoryObservationLease
 
-from vntts.asset_integrity import ModelIntegrityError
 from vntts.audio.observer import playback_started_context
 from vntts.audio.playback import PlaybackOutcome, PreparedPlayback
 from vntts.audio.playback import TypedPlaybackBackend as _TypedPlaybackBackend
@@ -47,13 +46,6 @@ from vntts.dialog_capture import (
 from vntts.games.reverse1999.layout import prefer_scene_text
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
-from vntts.ocr.sparse import cached_sparse_ocr_model
-from vntts.ocr.worker import (
-    cancel_pending_ocr,
-    close_ocr_worker,
-    configure_sparse_ocr,
-    open_ocr_worker,
-)
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_routes import (
     AudioEventOmissionRoute,
@@ -299,16 +291,15 @@ class RuntimeLifecycleComponent:
                 self._shutdown_started.clear()
                 self.controller.shutdown_complete.clear()
                 self.controller.reading_content.reopen()
-                self.controller.prepared_ocr_language = None
             self.controller.shutdown_requested.clear()
-            open_ocr_worker()
+            self.controller.ocr.open()
 
     def start(self) -> bool:
         controller = self.controller
         with self._shutdown_lock:
             if controller.shutdown_requested.is_set():
                 return False
-            open_ocr_worker()
+            self.controller.ocr.open()
         if controller.is_ready:
             return True
         use_xtts = controller.settings.speech_backend == "coqui-xtts"
@@ -349,39 +340,8 @@ class RuntimeLifecycleComponent:
         self, settings: AppSettings, *, cancellation: Event
     ) -> None:
         """Overlap recognition startup with this reading request's content loading."""
-        controller = self.controller
         with self._shutdown_lock:
-            if cancellation.is_set() or controller.shutdown_requested.is_set():
-                return
-            if controller.recognition_prepare_executor is None:
-                controller.recognition_prepare_executor = (
-                    controller.thread_pool_executor_factory(
-                        max_workers=2, thread_name_prefix="reading-recognition"
-                    )
-                )
-            executor = controller.recognition_prepare_executor
-            controller.recognition_prepare_futures = tuple(
-                future
-                for future in controller.recognition_prepare_futures
-                if not future.done()
-            ) + (
-                executor.submit(
-                    controller._prepare_live_layout, cancellation, settings=settings
-                ),
-                executor.submit(
-                    self._prepare_reading_ocr,
-                    settings,
-                    cancellation,
-                ),
-            )
-
-    def _prepare_reading_ocr(self, settings: AppSettings, cancellation: Event) -> None:
-        if cancellation.is_set() or self.controller.shutdown_requested.is_set():
-            return
-        # Sparse-model configuration is part of the native worker identity.
-        # Set it before probing so runtime construction can reuse this worker.
-        self._configure_sparse_ocr(settings)
-        self.controller._prepare_live_ocr(cancellation, language=settings.ocr_language)
+            self.controller.ocr.prepare(settings, cancellation)
 
     def _initialize_backend(self, use_xtts: bool) -> bool:
         controller = self.controller
@@ -613,19 +573,9 @@ class RuntimeLifecycleComponent:
             load()
         return False
 
-    def _configure_sparse_ocr(self, settings: AppSettings | None = None) -> None:
-        settings = settings if settings is not None else self.controller.settings
-        model = None
-        if settings.ocr_language.casefold() in {"eng", "en"}:
-            try:
-                model = cached_sparse_ocr_model()
-            except OSError, ModelIntegrityError:
-                pass  # Optional rescue for short lines. Standard OCR works without it.
-        configure_sparse_ocr(model)
-
     def _construct_live_runtime(self) -> Path:
         controller = self.controller
-        self._configure_sparse_ocr()
+        controller.ocr.configure_native(controller.settings)
         executor_specs = (
             ("capture_executor", "dialog-capture"),
             ("ocr_executor", "dialog-ocr"),
@@ -683,8 +633,8 @@ class RuntimeLifecycleComponent:
             interrupt_speech=controller._interrupt_speech,
             dialog_observed=controller._dialog_observed,
             focus_probe=controller._is_live_capture_available,
-            prepare_layout=controller._prepare_live_layout,
-            prepare_ocr=controller._prepare_live_ocr,
+            prepare_layout=controller.ocr.prepare_scene,
+            prepare_ocr=controller.ocr.prepare_native,
             capture_state_changed=controller._capture_state_changed,
             playback_state_changed=controller.playback_state_handler,
             tracker_factory=IncrementalDialogTracker,
@@ -776,7 +726,7 @@ class RuntimeLifecycleComponent:
             controller._set_backend_live_mode(False)
         reader.stop()
         controller._close_capture_source()
-        cancel_pending_ocr()
+        controller.ocr.cancel_pending()
         controller.wait_for_reading()
         return was_live
 
@@ -786,7 +736,7 @@ class RuntimeLifecycleComponent:
         previous_language = controller.settings.ocr_language
         controller.settings = settings
         if previous_language.casefold() != settings.ocr_language.casefold():
-            self._configure_sparse_ocr()
+            controller.ocr.configure_native(controller.settings)
         controller.speaker_announcements.reset_speaker()
         controller.dialogue_matcher = DialogueMatcher.load_optional(
             settings.story_index
@@ -830,7 +780,8 @@ class RuntimeLifecycleComponent:
         controller = self.controller
         # Detection models do not depend on the selected story or capture region.
         # Preserve the worker, including a reading request's in-flight warm-up.
-        controller.retry_story_detection()
+        controller.ocr.retry_scene()
+        controller.anecdotes.script = None
         reader = controller.live_reader
         if reader is None:
             return None
@@ -929,8 +880,7 @@ class RuntimeLifecycleComponent:
         controller = self.controller
         with ExitStack() as cleanup:
             for release, description in (
-                (controller._close_text_layouts, "Screen text worker shutdown"),
-                (close_ocr_worker, "OCR worker shutdown"),
+                (controller.ocr.begin_shutdown, "OCR worker shutdown"),
                 (controller._close_capture_source, "Native capture shutdown"),
                 (stop_reader, "Reader shutdown"),
                 (
@@ -961,9 +911,7 @@ class RuntimeLifecycleComponent:
             defer
             or not reader_stop_confirmed
             or not controller.reading_content.is_stopped
-            or any(
-                not future.done() for future in controller.recognition_prepare_futures
-            )
+            or controller.ocr.preparing
         )
 
         def finish() -> None:
@@ -1008,6 +956,7 @@ class RuntimeLifecycleComponent:
     def _finish_shutdown(self, *, reader_stop_confirmed: bool) -> None:
         controller = self.controller
         self._shutdown_executors(wait=True)
+        controller.anecdotes.script = None
         if reader_stop_confirmed and self._stop_backend():
             controller.live_reader = None
             controller.shutdown_complete.set()
@@ -1050,7 +999,6 @@ class RuntimeLifecycleComponent:
                 )
             for attribute in reversed(
                 (
-                    "recognition_prepare_executor",
                     "capture_executor",
                     "ocr_executor",
                     "speech_executor",
@@ -1063,6 +1011,12 @@ class RuntimeLifecycleComponent:
                         description=f"{attribute} shutdown",
                     )
                 )
+            cleanup.enter_context(
+                cleanup_on_exit(
+                    partial(self.controller.ocr.drain, wait=wait),
+                    description="OCR shutdown drain",
+                )
+            )
         self.controller.schedule_dialog_read = None
 
     def _shutdown_executor(self, attribute: str, *, wait: bool) -> None:
@@ -1447,7 +1401,7 @@ class LiveSessionComponent:
             controller.next_live_narrator_fallback_names.clear()
             reader.max_speech_jobs = controller.live_speech_backpressure.reset()
         if not running:
-            cancel_pending_ocr()
+            controller.ocr.cancel_pending()
         controller._set_backend_live_mode(running)
         controller.status_handler(
             "Live reading started" if running else "Live reading stopping"
@@ -1463,7 +1417,7 @@ class LiveSessionComponent:
             return False
         stopped = reader.stop()
         controller._close_capture_source()
-        cancel_pending_ocr()
+        controller.ocr.cancel_pending()
         controller.narrator_fallback_speakers.clear()
         controller.narrator_fallback_names.clear()
         controller.allow_unscoped_live_reading = False
@@ -1556,7 +1510,7 @@ class LiveSessionComponent:
         schedule = controller.schedule_dialog_read
         cancel_read = getattr(schedule, "cancel", None)
         cancelled_read = cancel_read() is True if callable(cancel_read) else False
-        cancel_pending_ocr()
+        controller.ocr.cancel_pending()
         reader = controller.live_reader
         if reader is None:
             return cancelled_read

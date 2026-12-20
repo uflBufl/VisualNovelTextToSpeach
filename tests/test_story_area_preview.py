@@ -12,6 +12,7 @@ from vntts.capture.window import WindowInfo
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.model_assets import ModelDownloadCancelled
+from vntts.ocr.assets import RecognitionFilesUnavailable
 from vntts.ocr.detection import ScreenTextDetection, ScreenTextDetector, TextLine
 from vntts.ocr.regions import CaptureRegionNeedsCalibration, DialogRegion, OCRRegions
 from vntts.ocr.timeout import OCRPreviewCancelled
@@ -27,7 +28,7 @@ class StoryAreaPreviewTest(unittest.TestCase):
         self.dialogue = DialogRegion(0, 0.7, 1, 0.3)
         self.cancel = Event()
         self.worker = Mock()
-        self.controller.caption_discovery = self.worker
+        self.controller.ocr._scene_worker = self.worker
 
     def line(self, text="Frozen story caption", top=0.3, confidence=95):
         return TextLine(DialogRegion(0.1, top, 0.8, 0.04), text, confidence)
@@ -226,22 +227,22 @@ class StoryAreaPreviewTest(unittest.TestCase):
         self.worker.detect.return_value = ScreenTextDetection(
             (self.line(confidence=70),)
         )
-        self.controller.caption_discovery_unavailable = True
+        self.controller.ocr.scene_unavailable = True
         self.assertEqual(self.preview(minimum_confidence=80).profile, "layout-pending")
         self.assertEqual(self.preview().profile, "caption-ppocr")
         self.assertEqual(self.controller.settings.ocr_minimum_confidence, 60)
-        self.assertFalse(self.controller.caption_discovery_unavailable)
+        self.assertFalse(self.controller.ocr.scene_unavailable)
 
     def test_successful_preview_recovers_live_worker_but_does_not_grant_permission(
         self,
     ):
-        self.controller.caption_discovery_unavailable = True
+        self.controller.ocr.scene_unavailable = True
         self.controller.settings = replace(
             self.controller.settings, discover_text_layouts=True
         )
         self.worker.detect.return_value = ScreenTextDetection((self.line(),))
         self.assertEqual(self.preview().profile, "caption-ppocr")
-        self.assertFalse(self.controller.caption_discovery_unavailable)
+        self.assertFalse(self.controller.ocr.scene_unavailable)
         frame = CapturedDialogFrame(
             self.dialogue.crop(self.image),
             0,
@@ -254,25 +255,25 @@ class StoryAreaPreviewTest(unittest.TestCase):
         with patch.object(self.controller, "_story_region", return_value=self.story):
             selected = self.controller.scene.select(frame)
         self.assertEqual(selected.layout_kind, "caption")
-        self.assertIs(self.controller.caption_discovery, self.worker)
+        self.assertIs(self.controller.ocr._scene_worker, self.worker)
 
     def test_old_preview_cannot_clear_failure_of_replacement_worker(self):
         replacement = Mock()
-        self.controller.caption_discovery_unavailable = True
+        self.controller.ocr.scene_unavailable = True
 
         def detect(*_args, **_kwargs):
-            with self.controller.caption_discovery_lock:
-                self.controller.caption_discovery = replacement
+            with self.controller.ocr._scene_lock:
+                self.controller.ocr._scene_worker = replacement
             return ScreenTextDetection((self.line(),))
 
         self.worker.detect.side_effect = detect
         self.assertEqual(self.preview().profile, "caption-ppocr")
-        self.assertTrue(self.controller.caption_discovery_unavailable)
-        self.assertIs(self.controller.caption_discovery, replacement)
+        self.assertTrue(self.controller.ocr.scene_unavailable)
+        self.assertIs(self.controller.ocr._scene_worker, replacement)
 
     def test_invalid_scope_and_threshold_fail_before_model_preparation(self):
-        self.controller.caption_discovery = None
-        with patch("vntts.controller.cached_text_detection_models") as prepare:
+        self.controller.ocr._scene_worker = None
+        with patch("vntts.reading.ocr_runtime.cached_text_detection_models") as prepare:
             for minimum in (-1, 101, True, float("nan")):
                 with self.subTest(minimum=minimum), self.assertRaises(ValueError):
                     self.preview(minimum_confidence=minimum)
@@ -286,7 +287,7 @@ class StoryAreaPreviewTest(unittest.TestCase):
             prepare.assert_not_called()
 
     def test_cancellation_before_and_during_detection_cannot_publish_text(self):
-        self.controller.caption_discovery_unavailable = True
+        self.controller.ocr.scene_unavailable = True
         self.cancel.set()
         with self.assertRaises(OCRPreviewCancelled):
             self.preview()
@@ -300,10 +301,97 @@ class StoryAreaPreviewTest(unittest.TestCase):
         self.worker.detect.side_effect = detect
         with self.assertRaises(OCRPreviewCancelled):
             self.preview()
-        self.assertTrue(self.controller.caption_discovery_unavailable)
+        self.assertTrue(self.controller.ocr.scene_unavailable)
+
+    def test_worker_closing_before_detection_is_cancellation(self):
+        def detect(*args, **kwargs):
+            self.controller.request_shutdown()
+            self.controller.ocr._close_scene()
+            raise RuntimeError("Screen text worker is closed")
+
+        self.worker.detect.side_effect = detect
+        with self.assertRaises(OCRPreviewCancelled):
+            self.preview()
+        self.worker.close.assert_called_once()
+        self.assertFalse(self.controller.ocr.scene_unavailable)
+
+    def test_cancelled_scene_setup_does_not_disable_the_next_live_read(self):
+        self.controller.ocr._scene_worker = None
+        self.controller.error_handler = Mock()
+        self.controller.settings = replace(
+            self.controller.settings, discover_text_layouts=True
+        )
+        frame = CapturedDialogFrame(
+            self.dialogue.crop(self.image),
+            0,
+            canonical_image=self.image,
+            capture_region=self.dialogue,
+        )
+
+        def lookup():
+            self.cancel.set()
+            raise RecognitionFilesUnavailable("unavailable")
+
+        with (
+            patch(
+                "vntts.reading.ocr_runtime.cached_text_detection_models",
+                side_effect=lookup,
+            ),
+            self.assertRaises(OCRPreviewCancelled),
+        ):
+            self.controller.scene.select(
+                frame, story_region=self.story, cancel_event=self.cancel
+            )
+        self.controller.error_handler.assert_not_called()
+        self.assertFalse(self.controller.ocr.scene_unavailable)
+        self.worker.detect.return_value = ScreenTextDetection((self.line(),))
+        with (
+            patch(
+                "vntts.reading.ocr_runtime.cached_text_detection_models",
+                return_value=("det", "rec"),
+            ),
+            patch(
+                "vntts.reading.ocr_runtime.TextDetectionWorker",
+                return_value=self.worker,
+            ),
+        ):
+            selected = self.controller.scene.select(frame, story_region=self.story)
+        self.assertEqual(selected.layout_kind, "caption")
+
+    def test_missing_scene_files_fall_back_once_but_diagnostics_still_check(self):
+        self.controller.ocr._scene_worker = None
+        self.controller.error_handler = Mock()
+        self.controller.settings = replace(
+            self.controller.settings, discover_text_layouts=True
+        )
+        frame = CapturedDialogFrame(
+            self.dialogue.crop(self.image),
+            0,
+            canonical_image=self.image,
+            capture_region=self.dialogue,
+        )
+        error = RecognitionFilesUnavailable("missing")
+        with patch(
+            "vntts.reading.ocr_runtime.cached_text_detection_models", side_effect=error
+        ) as lookup:
+            for _ in range(2):
+                self.assertIs(
+                    self.controller.scene.select(frame, story_region=self.story), frame
+                )
+            lookup.assert_called_once()
+            with self.assertRaises(RecognitionFilesUnavailable):
+                self.controller.scene.select(
+                    frame, story_region=self.story, require_model=True
+                )
+            self.controller.ocr.retry_scene()
+            self.assertIs(
+                self.controller.scene.select(frame, story_region=self.story), frame
+            )
+            self.assertEqual(lookup.call_count, 3)
+        self.assertEqual(self.controller.error_handler.call_count, 2)
 
     def test_preparation_and_detection_errors_propagate_without_disabling_live(self):
-        self.controller.caption_discovery = None
+        self.controller.ocr._scene_worker = None
         for error in (
             RuntimeError("Run `uv sync` to install screen text models"),
             ModelDownloadCancelled("Preparation cancelled"),
@@ -311,41 +399,42 @@ class StoryAreaPreviewTest(unittest.TestCase):
             with (
                 self.subTest(error=error),
                 patch(
-                    "vntts.controller.cached_text_detection_models", side_effect=error
+                    "vntts.reading.ocr_runtime.cached_text_detection_models",
+                    side_effect=error,
                 ),
                 self.assertRaises(type(error)) as caught,
             ):
                 self.preview()
             self.assertIs(caught.exception, error)
-            self.assertFalse(self.controller.caption_discovery_unavailable)
-        self.controller.caption_discovery = self.worker
+            self.assertFalse(self.controller.ocr.scene_unavailable)
+        self.controller.ocr._scene_worker = self.worker
         error = TimeoutError("Screen text detection timed out")
         self.worker.detect.side_effect = error
         with self.assertRaises(TimeoutError) as caught:
             self.preview()
         self.assertIs(caught.exception, error)
-        self.assertFalse(self.controller.caption_discovery_unavailable)
+        self.assertFalse(self.controller.ocr.scene_unavailable)
 
     def test_failed_preview_preserves_earlier_model_unavailability(self):
-        self.controller.caption_discovery_unavailable = True
-        self.controller.caption_discovery = None
+        self.controller.ocr.scene_unavailable = True
+        self.controller.ocr._scene_worker = None
         with (
             patch(
-                "vntts.controller.cached_text_detection_models",
+                "vntts.reading.ocr_runtime.cached_text_detection_models",
                 side_effect=RuntimeError("Model unavailable"),
             ),
             self.assertRaises(RuntimeError),
         ):
             self.preview()
-        self.assertTrue(self.controller.caption_discovery_unavailable)
-        self.controller.caption_discovery = self.worker
+        self.assertTrue(self.controller.ocr.scene_unavailable)
+        self.controller.ocr._scene_worker = self.worker
         self.worker.detect.side_effect = TimeoutError("Screen text detection timed out")
         with self.assertRaises(TimeoutError):
             self.preview()
-        self.assertTrue(self.controller.caption_discovery_unavailable)
+        self.assertTrue(self.controller.ocr.scene_unavailable)
 
     def test_preview_and_live_reuse_one_worker_but_live_still_requires_permission(self):
-        self.controller.caption_discovery = None
+        self.controller.ocr._scene_worker = None
         entered, release = Event(), Event()
         errors, results = [], []
 
@@ -363,10 +452,12 @@ class StoryAreaPreviewTest(unittest.TestCase):
         self.worker.detect.return_value = ScreenTextDetection((self.line(),))
         with (
             patch(
-                "vntts.controller.cached_text_detection_models", side_effect=prepare
+                "vntts.reading.ocr_runtime.cached_text_detection_models",
+                side_effect=prepare,
             ) as preparation,
             patch(
-                "vntts.controller.TextDetectionWorker", return_value=self.worker
+                "vntts.reading.ocr_runtime.TextDetectionWorker",
+                return_value=self.worker,
             ) as factory,
         ):
             first, second = Thread(target=preview), Thread(target=preview)

@@ -88,7 +88,6 @@ from vntts.controller import AppController  # noqa: E402
 from vntts.controller_components import (  # noqa: E402
     READING_STOPPED_STATUS,
     LiveSessionComponent,
-    RuntimeLifecycleComponent,
 )
 from vntts.diagnostics import DiagnosticSnapshot  # noqa: E402
 from vntts.dialog_capture import CapturedDialogFrame  # noqa: E402
@@ -4142,7 +4141,7 @@ class TrayApplicationTest(unittest.TestCase):
                 controller.capture_target = Mock(is_focused=Mock(return_value=True))
                 controller.voice_router = Mock()
                 controller.thread_pool_executor_factory = lambda **_options: Mock()
-                with patch.object(RuntimeLifecycleComponent, "_configure_sparse_ocr"):
+                with patch.object(controller.ocr, "configure_native"):
                     controller.runtime_lifecycle._construct_live_runtime()
                 reader = controller.live_reader
                 tray.set_ready(True)

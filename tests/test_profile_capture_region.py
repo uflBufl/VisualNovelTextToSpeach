@@ -203,7 +203,7 @@ class ProfileCaptureRegionTest(unittest.TestCase):
                 AppSettings(capture_mode="screen", discover_text_layouts=True),
                 profile_store=GameProfileStore(root / "profiles.json"),
             )
-            worker = controller.caption_discovery = Mock()
+            worker = controller.ocr._scene_worker = Mock()
             worker.detect.return_value = ScreenTextDetection((), True)
             controller.capture_executor = Mock()
             controller.voice_router = Mock()

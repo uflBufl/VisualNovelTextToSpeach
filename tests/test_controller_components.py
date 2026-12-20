@@ -26,6 +26,7 @@ from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_routing import ReadingAudioRouting
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.matching.matcher import DialogueMatcher
+from vntts.reading.ocr_runtime import ReadingOCR
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
 from vntts.speech.backends.coqui.backend import XTTSVoiceRouterBackend
@@ -45,6 +46,7 @@ class ControllerComponentsTest(unittest.TestCase):
                     is_ready=False,
                     status_handler=statuses.append,
                 )
+                controller.ocr = ReadingOCR(controller)
                 lifecycle = RuntimeLifecycleComponent(controller)
 
                 def ready(_use_xtts):
@@ -53,7 +55,7 @@ class ControllerComponentsTest(unittest.TestCase):
                     return True
 
                 with (
-                    patch("vntts.controller_components.open_ocr_worker"),
+                    patch("vntts.reading.ocr_runtime.open_ocr_worker"),
                     patch.object(
                         RuntimeLifecycleComponent,
                         "_initialize_backend",
@@ -99,7 +101,7 @@ class ControllerComponentsTest(unittest.TestCase):
         controller.voice_registry_initializer = Mock(
             return_value=CharacterVoiceRegistry()
         )
-        with patch("vntts.controller_components.open_ocr_worker"):
+        with patch("vntts.reading.ocr_runtime.open_ocr_worker"):
             self.assertFalse(controller.start())
         self.assertEqual(errors, [error])
 
@@ -193,7 +195,7 @@ class ControllerComponentsTest(unittest.TestCase):
         controller.thread_pool_executor_factory = Mock()
         lifecycle = RuntimeLifecycleComponent(controller)
         with (
-            patch.object(RuntimeLifecycleComponent, "_configure_sparse_ocr"),
+            patch.object(controller.ocr, "configure_native"),
             patch.object(RuntimeLifecycleComponent, "_configure_dialog_read"),
             patch.object(
                 controller,
@@ -829,22 +831,22 @@ class RuntimeLifecycleTest(unittest.TestCase):
             error_handler=Mock(),
             shutdown_requested=Event(),
         )
-        lifecycle = RuntimeLifecycleComponent(controller)
+        ocr = ReadingOCR(controller)
         model = Path("models/short-text.onnx")
         with (
             patch(
-                "vntts.controller_components.cached_sparse_ocr_model",
+                "vntts.reading.ocr_runtime.cached_sparse_ocr_model",
                 return_value=model,
             ) as prepare,
-            patch("vntts.controller_components.configure_sparse_ocr") as configure,
+            patch("vntts.reading.ocr_runtime.configure_sparse_ocr") as configure,
         ):
-            lifecycle._configure_sparse_ocr()
+            ocr.configure_native(controller.settings)
             prepare.assert_called_once_with()
             self.assertEqual(configure.call_args.args, (model,))
             prepare.reset_mock()
             configure.reset_mock()
             controller.settings = controller.settings.updated(ocr_language="rus")
-            lifecycle._configure_sparse_ocr()
+            ocr.configure_native(controller.settings)
             prepare.assert_not_called()
             configure.assert_called_once_with(None)
 
@@ -856,15 +858,15 @@ class RuntimeLifecycleTest(unittest.TestCase):
             error_handler=Mock(),
             shutdown_requested=Event(),
         )
-        lifecycle = RuntimeLifecycleComponent(controller)
+        ocr = ReadingOCR(controller)
         with (
             patch(
-                "vntts.controller_components.cached_sparse_ocr_model",
+                "vntts.reading.ocr_runtime.cached_sparse_ocr_model",
                 side_effect=OSError("offline"),
             ),
-            patch("vntts.controller_components.configure_sparse_ocr") as configure,
+            patch("vntts.reading.ocr_runtime.configure_sparse_ocr") as configure,
         ):
-            lifecycle._configure_sparse_ocr()
+            ocr.configure_native(controller.settings)
             configure.assert_called_with(None)
             controller.error_handler.assert_not_called()
             controller.status_handler.assert_not_called()
@@ -875,7 +877,7 @@ class RuntimeLifecycleTest(unittest.TestCase):
         scheduler_factory = Mock()
         with (
             patch(
-                "vntts.controller_components.cached_sparse_ocr_model",
+                "vntts.reading.ocr_runtime.cached_sparse_ocr_model",
                 return_value=Path("models/short-text.onnx"),
             ),
             patch(

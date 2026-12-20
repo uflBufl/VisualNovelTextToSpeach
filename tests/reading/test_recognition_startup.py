@@ -1,10 +1,12 @@
 """Reading requests overlap model startup with their content preparation."""
 
 import unittest
-from threading import Event
+from pathlib import Path
+from threading import Event, Thread
 from unittest.mock import Mock, patch
 
 from vntts.controller import AppController
+from vntts.ocr.regions import DialogRegion
 from vntts.player_session import PlayerSessionOwner
 from vntts.settings import AppSettings
 
@@ -29,8 +31,8 @@ class ReadingRecognitionStartupTest(unittest.TestCase):
                     entered_layout.set()
                     self.assertTrue(release.wait(2))
 
-                def ocr(stop, *, language):
-                    self.assertEqual(language, "rus")
+                def ocr(stop, *, settings):
+                    self.assertIs(settings, requested)
                     entered_ocr.set()
                     self.assertTrue(release.wait(2))
 
@@ -42,10 +44,8 @@ class ReadingRecognitionStartupTest(unittest.TestCase):
                     return True
 
                 with (
-                    patch.object(
-                        controller, "_prepare_live_layout", side_effect=layout
-                    ),
-                    patch.object(controller, "_prepare_live_ocr", side_effect=ocr),
+                    patch.object(controller.ocr, "prepare_scene", side_effect=layout),
+                    patch.object(controller.ocr, "prepare_native", side_effect=ocr),
                     patch.object(controller, "apply_settings", side_effect=apply),
                     patch.object(controller, "start", return_value=True),
                 ):
@@ -54,7 +54,7 @@ class ReadingRecognitionStartupTest(unittest.TestCase):
                     self.assertTrue(owner.start(generation, settings=requested))
                     self.assertFalse(release.is_set())
                     release.set()
-                    for future in controller.recognition_prepare_futures:
+                    for future in controller.ocr._futures:
                         future.result(timeout=2)
                 controller.shutdown()
 
@@ -69,8 +69,8 @@ class ReadingRecognitionStartupTest(unittest.TestCase):
             cancelled.set()
 
         with (
-            patch.object(controller, "_prepare_live_layout", side_effect=prepare),
-            patch.object(controller, "_prepare_live_ocr"),
+            patch.object(controller.ocr, "prepare_scene", side_effect=prepare),
+            patch.object(controller.ocr, "prepare_native"),
             patch.object(controller, "start", return_value=True),
         ):
             owner = PlayerSessionOwner(controller)
@@ -79,7 +79,7 @@ class ReadingRecognitionStartupTest(unittest.TestCase):
             self.assertTrue(entered.wait(2))
             owner.cancel()
             self.assertTrue(cancelled.wait(2))
-            for future in controller.recognition_prepare_futures:
+            for future in controller.ocr._futures:
                 future.result(timeout=2)
 
     def test_failed_start_cancels_pending_recognition(self):
@@ -112,8 +112,8 @@ class ReadingRecognitionStartupTest(unittest.TestCase):
             self.assertTrue(release.wait(2))
 
         with (
-            patch.object(controller, "_prepare_live_layout", side_effect=prepare),
-            patch.object(controller, "_prepare_live_ocr"),
+            patch.object(controller.ocr, "prepare_scene", side_effect=prepare),
+            patch.object(controller.ocr, "prepare_native"),
         ):
             controller.prepare_reading_recognition(
                 controller.settings, cancellation=Event()
@@ -125,32 +125,74 @@ class ReadingRecognitionStartupTest(unittest.TestCase):
             self.assertTrue(controller.shutdown_requested.is_set())
             release.set()
             self.assertTrue(controller.shutdown_complete.wait(2))
-            self.assertIsNone(controller.recognition_prepare_executor)
+            self.assertIsNone(controller.ocr._executor)
             controller.prepare_startup()
             self.assertFalse(controller.shutdown_requested.is_set())
+
+    def test_shutdown_returns_while_scene_files_are_being_verified(self):
+        controller = AppController(AppSettings(discover_text_layouts=True))
+        entered, release, returned = Event(), Event(), Event()
+
+        def lookup():
+            entered.set()
+            release.wait(5)
+            return "detector", "recognizer"
+
+        def close():
+            controller.shutdown()
+            returned.set()
+
+        with (
+            patch(
+                "vntts.reading.ocr_runtime.resolve_story_region",
+                return_value=DialogRegion(0, 0, 1, 1),
+            ),
+            patch(
+                "vntts.reading.ocr_runtime.cached_text_detection_models",
+                side_effect=lookup,
+            ),
+            patch.object(controller.ocr, "prepare_native"),
+            patch("vntts.reading.ocr_runtime.TextDetectionWorker") as worker,
+        ):
+            controller.prepare_reading_recognition(
+                controller.settings, cancellation=Event()
+            )
+            self.assertTrue(entered.wait(2))
+            closing = Thread(target=close)
+            closing.start()
+            try:
+                self.assertTrue(returned.wait(2))
+                self.assertFalse(controller.shutdown_complete.is_set())
+                controller.prepare_startup()
+                self.assertTrue(controller.shutdown_requested.is_set())
+            finally:
+                release.set()
+                closing.join(2)
+            self.assertTrue(controller.shutdown_complete.wait(2))
+            worker.assert_not_called()
 
     def test_settings_refresh_preserves_warmed_detection_worker(self):
         controller = AppController(AppSettings())
         self.addCleanup(controller.shutdown)
-        worker = controller.caption_discovery = Mock()
-        controller.caption_discovery_unavailable = True
+        worker = controller.ocr._scene_worker = Mock()
+        controller.ocr.scene_unavailable = True
 
         controller.runtime_lifecycle._refresh_live_reader_settings()
 
-        self.assertIs(controller.caption_discovery, worker)
-        self.assertFalse(controller.caption_discovery_unavailable)
+        self.assertIs(controller.ocr._scene_worker, worker)
+        self.assertFalse(controller.ocr.scene_unavailable)
         worker.close.assert_not_called()
 
     def test_live_reader_reuses_early_ocr_preparation_until_worker_shutdown(self):
         controller = AppController(AppSettings())
         self.addCleanup(controller.shutdown)
-        with patch("vntts.controller.probe_native_ocr") as probe:
-            controller._prepare_live_ocr(Event())
-            controller._prepare_live_ocr(Event())
+        with patch("vntts.reading.ocr_runtime.probe_native_ocr") as probe:
+            controller.ocr.prepare_native(Event())
+            controller.ocr.prepare_native(Event())
             probe.assert_called_once()
             controller.shutdown()
             controller.prepare_startup()
-            controller._prepare_live_ocr(Event())
+            controller.ocr.prepare_native(Event())
             self.assertEqual(probe.call_count, 2)
 
     def test_native_worker_configuration_precedes_probe_for_requested_language(self):
@@ -160,31 +202,75 @@ class ReadingRecognitionStartupTest(unittest.TestCase):
         calls = []
         with (
             patch(
-                "vntts.controller_components.configure_sparse_ocr",
+                "vntts.reading.ocr_runtime.configure_sparse_ocr",
                 side_effect=lambda model: calls.append(("configure", model)),
             ),
             patch(
-                "vntts.controller.probe_native_ocr",
+                "vntts.reading.ocr_runtime.probe_native_ocr",
                 side_effect=lambda **kwargs: calls.append(
                     ("probe", kwargs["language"])
                 ),
             ),
         ):
-            controller.runtime_lifecycle._prepare_reading_ocr(requested, Event())
+            controller.ocr.prepare_native(Event(), settings=requested)
         self.assertEqual(calls, [("configure", None), ("probe", "rus")])
+
+    def test_cancelled_model_lookup_cannot_replace_the_active_sparse_model(self):
+        controller = AppController(AppSettings(ocr_language="rus"))
+        stop = Event()
+
+        def find_model():
+            stop.set()
+            return Path("models/short-text.onnx")
+
+        with (
+            patch(
+                "vntts.reading.ocr_runtime.cached_sparse_ocr_model",
+                side_effect=find_model,
+            ),
+            patch("vntts.reading.ocr_runtime.configure_sparse_ocr") as configure,
+            patch("vntts.reading.ocr_runtime.probe_native_ocr") as probe,
+        ):
+            controller.ocr.prepare_native(
+                stop, settings=controller.settings.updated(ocr_language="eng")
+            )
+        configure.assert_not_called()
+        probe.assert_not_called()
+
+    def test_cancelled_probe_and_changed_model_both_require_a_fresh_warmup(self):
+        controller = AppController(AppSettings(ocr_language="eng"))
+        stop = Event()
+        with (
+            patch("vntts.reading.ocr_runtime.probe_native_ocr") as probe,
+            patch("vntts.reading.ocr_runtime.configure_sparse_ocr"),
+            patch(
+                "vntts.reading.ocr_runtime.cached_sparse_ocr_model",
+                return_value=Path("models/short-text.onnx"),
+            ),
+        ):
+            probe.side_effect = lambda **kwargs: stop.set()
+            controller.ocr.prepare_native(stop)
+            probe.side_effect = None
+            controller.ocr.prepare_native(Event())
+            self.assertEqual(probe.call_count, 2)
+            controller.ocr.configure_native(controller.settings)
+            controller.ocr.prepare_native(Event())
+            controller.ocr.configure_native(controller.settings)
+            controller.ocr.prepare_native(Event())
+            self.assertEqual(probe.call_count, 3)
 
     def test_early_layout_uses_requested_discovery_setting(self):
         controller = AppController(AppSettings(discover_text_layouts=True))
         self.addCleanup(controller.shutdown)
         requested = controller.settings.updated(discover_text_layouts=False)
-        with patch.object(controller, "_prepare_caption_discovery") as prepare:
-            controller._prepare_live_layout(Event(), settings=requested)
+        with patch.object(controller.ocr, "_worker") as prepare:
+            controller.ocr.prepare_scene(Event(), settings=requested)
         prepare.assert_not_called()
 
     def test_initialization_and_settings_attach_do_not_start_recognition(self):
         controller = AppController(AppSettings())
         self.addCleanup(controller.shutdown)
-        with patch.object(controller, "_prepare_live_layout") as layout:
+        with patch.object(controller.ocr, "prepare_scene") as layout:
             controller.prepare_startup()
             owner = PlayerSessionOwner(controller)
             controller.live_reader = Mock(is_running=False)
@@ -195,7 +281,7 @@ class ReadingRecognitionStartupTest(unittest.TestCase):
                         generation, settings=controller.settings, reuse_runtime=True
                     )
                 )
-            self.assertIsNone(controller.recognition_prepare_executor)
+            self.assertIsNone(controller.ocr._executor)
             layout.assert_not_called()
 
     def test_cold_controller_cannot_reuse_a_matching_configuration(self):

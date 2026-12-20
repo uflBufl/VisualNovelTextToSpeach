@@ -545,9 +545,7 @@ class AnecdoteActionsTest(unittest.TestCase):
                 ),
             )
         )
-        with patch.object(
-            self.controller, "_prepare_caption_discovery", return_value=detector
-        ):
+        with patch.object(self.controller.ocr, "_worker", return_value=detector):
             frame = self.controller.scene.select(
                 replace(self.frame, canonical_image=self.frame.image),
                 story_region=DialogRegion(0, 0, 1, 1),
@@ -612,9 +610,7 @@ class AnecdoteActionsTest(unittest.TestCase):
             return True
 
         self.announce.side_effect = read
-        with patch.object(
-            self.controller, "_prepare_caption_discovery", return_value=detector
-        ):
+        with patch.object(self.controller.ocr, "_worker", return_value=detector):
             self.assertIs(observe(title, line).document, document)
             self.playback.run_next().result()
             self.assertIs(self.reader.open_document, document)

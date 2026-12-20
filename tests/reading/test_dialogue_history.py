@@ -22,11 +22,11 @@ class LiveDialogueHistoryTest(unittest.TestCase):
         self.enterContext(pocket_model_readiness(False))
         self.enterContext(
             patch(
-                "vntts.controller_components.cached_sparse_ocr_model",
+                "vntts.reading.ocr_runtime.cached_sparse_ocr_model",
                 return_value=Path("models/short-text.onnx"),
             )
         )
-        self.enterContext(patch("vntts.controller_components.configure_sparse_ocr"))
+        self.enterContext(patch("vntts.reading.ocr_runtime.configure_sparse_ocr"))
         self.controller = AppController(
             AppSettings(audio_source_policy="live-tts-only"),
             tts_factory=Mock(),

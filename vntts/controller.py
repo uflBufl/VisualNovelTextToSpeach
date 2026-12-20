@@ -7,7 +7,7 @@ from contextlib import AbstractContextManager, ExitStack, nullcontext
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
-from threading import Event, Lock, RLock
+from threading import Event, RLock
 from time import monotonic
 from typing import Literal, Protocol, TypeGuard
 from uuid import uuid4
@@ -55,10 +55,6 @@ from vntts.history_playback import HistoryAudioPlayer
 from vntts.model_assets import ModelAssetManager
 from vntts.numeric_values import optional_finite_number
 from vntts.ocr.corrections import OCRCorrectionDictionary, OCRCorrectionStore
-from vntts.ocr.detection import (
-    cached_text_detection_models,
-)
-from vntts.ocr.detection_worker import TextDetectionWorker
 from vntts.ocr.regions import (
     CaptureRegionNeedsCalibration,
     DialogRegion,
@@ -69,10 +65,6 @@ from vntts.ocr.result import (
     format_ocr_confidence,
 )
 from vntts.ocr.review import UncertainFrameRecorder
-from vntts.ocr.timeout import OCRPreviewCancelled
-from vntts.ocr.worker import (
-    probe_native_ocr,
-)
 from vntts.prepared_audio.store import PreparedAudioStore
 from vntts.profiles import (
     GameProfileStore,
@@ -107,6 +99,7 @@ from vntts.reading.live import (
 from vntts.reading.matching.matcher import (
     DialogueMatcher,
 )
+from vntts.reading.ocr_runtime import ReadingOCR
 from vntts.reading.prepared_audio import PreparedAudioSession
 from vntts.reading.recognition import StoryRecognition
 from vntts.reading.scene import ReadingScene
@@ -557,11 +550,9 @@ class AppController:
         self.navigation.load_plan()
         self.capture_target = self._create_capture_target()
         self.live_dialog_layout = DialogLayoutSession()
-        self.caption_discovery_lock = RLock()
-        self.caption_discovery: TextDetectionWorker | None = None
         self.anecdotes = AnecdoteReading(self)
         self.scene = ReadingScene(self)
-        self.caption_discovery_unavailable = False
+        self.ocr = ReadingOCR(self)
         self.uncertain_frame_recorder = self._create_uncertain_frame_recorder()
         self._initialize_runtime_state()
         self.runtime_lifecycle = RuntimeLifecycleComponent(self)
@@ -593,10 +584,6 @@ class AppController:
         self.ocr_executor = None
         self.speech_executor = None
         self.playback_executor = None
-        self.recognition_prepare_executor: _Executor | None = None
-        self.recognition_prepare_futures: tuple[_ExecutorFuture, ...] = ()
-        self.ocr_prepare_lock = Lock()
-        self.prepared_ocr_language: str | None = None
         self.live_reader = None
         self.live_speech_backpressure = self.speech_backpressure_factory()
         self.schedule_dialog_read = None
@@ -1067,31 +1054,6 @@ class AppController:
         if isinstance(self.capture_target, DisplayCaptureTarget):
             self.capture_target.close()
 
-    def _close_text_layouts(self) -> None:
-        with self.caption_discovery_lock:
-            if self.caption_discovery is not None:
-                self.caption_discovery.close()
-                self.caption_discovery = None
-            self.caption_discovery_unavailable = False
-            self.anecdotes.script = None
-
-    def retry_story_detection(self) -> None:
-        with self.caption_discovery_lock:
-            self.caption_discovery_unavailable = False
-            self.anecdotes.script = None
-
-    def _prepare_caption_discovery(self, cancellation: Event) -> TextDetectionWorker:
-        with self.caption_discovery_lock:
-            if cancellation.is_set() or self.shutdown_requested.is_set():
-                raise OCRPreviewCancelled("Screen text preparation cancelled")
-            if self.caption_discovery is None:
-                self.status_handler("Preparing screen text recognition…")
-                detector, recognizer = cached_text_detection_models()
-                if cancellation.is_set() or self.shutdown_requested.is_set():
-                    raise OCRPreviewCancelled("Screen text preparation cancelled")
-                self.caption_discovery = TextDetectionWorker(detector, recognizer)
-            return self.caption_discovery
-
     def preview_story_area(
         self,
         image: Image.Image,
@@ -1147,43 +1109,6 @@ class AppController:
             if read_map_content is None
             else read_map_content,
         )
-
-    def _prepare_live_ocr(self, stop: Event, *, language: str | None = None) -> None:
-        """Start the persistent recognizer in parallel with frame acquisition."""
-        language = language if language is not None else self.settings.ocr_language
-        try:
-            with self.ocr_prepare_lock:
-                if (
-                    stop.is_set()
-                    or self.shutdown_requested.is_set()
-                    or self.prepared_ocr_language == language
-                ):
-                    return
-                probe_native_ocr(
-                    language=language,
-                    cancelled=lambda: stop.is_set() or self.shutdown_requested.is_set(),
-                )
-                self.prepared_ocr_language = language
-        except OCRPreviewCancelled:
-            return
-        except Exception:
-            # The first real request owns error reporting and recovery.
-            logging.getLogger(__name__).debug("OCR warm-up failed", exc_info=True)
-
-    def _prepare_live_layout(
-        self, stop: Event, *, settings: AppSettings | None = None
-    ) -> None:
-        settings = settings if settings is not None else self.settings
-        if not settings.discover_text_layouts or self.caption_discovery_unavailable:
-            return
-        try:
-            if resolve_story_region(settings, self.profile_store) is not None:
-                self._prepare_caption_discovery(stop).prepare(cancel_event=stop)
-        except OCRPreviewCancelled:
-            return
-        except Exception:
-            # Keep the normal calibrated-area fallback in ReadingScene.select.
-            logging.getLogger(__name__).debug("Layout warm-up failed", exc_info=True)
 
     def _capture_live_frame(self) -> object:
         settings, target = self.settings, self.capture_target

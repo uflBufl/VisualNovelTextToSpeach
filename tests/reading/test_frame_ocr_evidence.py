@@ -28,9 +28,7 @@ from vntts.voices import CharacterVoiceRegistry
 class LiveFrameOCREvidenceTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(
-            patch(
-                "vntts.controller_components.RuntimeLifecycleComponent._configure_sparse_ocr"
-            )
+            patch("vntts.reading.ocr_runtime.ReadingOCR.configure_native")
         )
         self.controller = AppController(AppSettings(ocr_minimum_confidence=80))
         self.controller.voice_router = SimpleNamespace(

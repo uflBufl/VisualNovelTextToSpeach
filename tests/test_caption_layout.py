@@ -154,7 +154,7 @@ class CaptionLayoutTest(unittest.TestCase):
         controller = AppController(AppSettings(discover_text_layouts=True))
         with (
             patch.object(controller, "_story_region", return_value=None),
-            patch("vntts.controller.cached_text_detection_models") as prepare,
+            patch("vntts.reading.ocr_runtime.cached_text_detection_models") as prepare,
         ):
             original = self.frame()
             self.assertIs(controller.scene.select(original), original)
@@ -288,10 +288,11 @@ class CaptionLayoutTest(unittest.TestCase):
                 controller, "_story_region", return_value=DialogRegion(0, 0.1, 1, 0.9)
             ),
             patch(
-                "vntts.controller.cached_text_detection_models", side_effect=prepare
+                "vntts.reading.ocr_runtime.cached_text_detection_models",
+                side_effect=prepare,
             ) as preparation,
             patch(
-                "vntts.controller.TextDetectionWorker", return_value=worker
+                "vntts.reading.ocr_runtime.TextDetectionWorker", return_value=worker
             ) as factory,
         ):
             first, second = Thread(target=select), Thread(target=select)
@@ -308,7 +309,7 @@ class CaptionLayoutTest(unittest.TestCase):
             )
             preparation.assert_called_once()
             factory.assert_called_once()
-            controller._close_text_layouts()
+            controller.ocr._close_scene()
             worker.close.assert_called_once()
             self.assertTrue(
                 all(

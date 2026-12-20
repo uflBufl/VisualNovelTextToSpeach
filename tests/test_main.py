@@ -241,12 +241,12 @@ class MainTest(unittest.TestCase):
         )
         self.enterContext(pocket_model_readiness(False))
         prepare = patch(
-            "vntts.controller_components.cached_sparse_ocr_model",
+            "vntts.reading.ocr_runtime.cached_sparse_ocr_model",
             return_value=Path("models/short-text.onnx"),
         )
         prepare.start()
         self.addCleanup(prepare.stop)
-        self.enterContext(patch("vntts.controller_components.configure_sparse_ocr"))
+        self.enterContext(patch("vntts.reading.ocr_runtime.configure_sparse_ocr"))
 
     def test_observation_displays_full_long_text_without_recording_history(self):
         dialogs = []
@@ -2797,9 +2797,7 @@ class MainTest(unittest.TestCase):
             image, 0, canonical_image=image, capture_region=dialogue
         )
         with (
-            patch.object(
-                controller, "_prepare_caption_discovery", return_value=discovery
-            ),
+            patch.object(controller.ocr, "_worker", return_value=discovery),
             patch.object(controller, "_story_region") as persisted_story,
         ):
             controller.scene.select(frame, story_region=story)

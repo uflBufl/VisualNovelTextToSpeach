@@ -40,7 +40,7 @@ class AnecdoteSpeechTest(unittest.TestCase):
             )
         )
         text = '"All clear." He looks around. "Wait!"'
-        detector = controller.caption_discovery = Mock()
+        detector = controller.ocr._scene_worker = Mock()
         detector.detect.return_value = ScreenTextDetection(
             (
                 TextLine(DialogRegion(0.1, 0.3, 0.1, 0.1), "X", 99),

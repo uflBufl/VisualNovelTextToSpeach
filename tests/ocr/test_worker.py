@@ -34,7 +34,7 @@ def successful_worker(connection, directory, *configuration):
             text=[text],
         )
         (root / "result.json").write_text(
-            json.dumps({"ok": True, "text": text, "data": data})
+            json.dumps({"ok": True, "text": text, "data": data, "version": "test"})
         )
         connection.send_bytes(b"done")
 
@@ -147,6 +147,18 @@ class PersistentOCRTest(unittest.TestCase):
 
     def test_native_dialogue_cancellation_reaps_worker(self):
         self.assert_inference_cancelled(self.recognize_native, hanging_worker)
+
+    def test_native_warmup_and_recognition_share_the_child_process(self):
+        with patch.object(ocr_worker, "_worker_main", successful_worker):
+            self.assertEqual(self.owner.probe("eng", None), "test")
+            pid = self.owner.pid
+            self.assertEqual(self.recognize().text, "Hello world")
+            self.assertEqual(self.owner.pid, pid)
+
+    def test_cancelled_native_warmup_releases_the_child_process(self):
+        self.assert_inference_cancelled(
+            lambda: self.owner.probe("eng", None), hanging_worker
+        )
 
     def test_sparse_rgb_route_reuses_worker_and_retains_uncertain_result(self):
         self.sparse_image()
@@ -373,8 +385,10 @@ class PersistentOCRTest(unittest.TestCase):
         from types import SimpleNamespace
 
         from vntts.controller_components import RuntimeLifecycleComponent
+        from vntts.reading.ocr_runtime import ReadingOCR
 
         controller = SimpleNamespace(shutdown_requested=Event(), is_ready=True)
+        controller.ocr = ReadingOCR(controller)
         lifecycle = RuntimeLifecycleComponent(controller)
 
         def opened():
@@ -384,7 +398,7 @@ class PersistentOCRTest(unittest.TestCase):
             self.assertFalse(acquired, "OCR admission must share the shutdown lock")
 
         with patch(
-            "vntts.controller_components.open_ocr_worker", side_effect=opened
+            "vntts.reading.ocr_runtime.open_ocr_worker", side_effect=opened
         ) as open_owner:
             self.assertTrue(lifecycle.start())
             open_owner.assert_called_once()

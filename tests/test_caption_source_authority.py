@@ -47,7 +47,7 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
             capture_region=self.region,
         )
         self.worker = Mock()
-        self.controller.caption_discovery = self.worker
+        self.controller.ocr._scene_worker = self.worker
         self.cancel = Event()
 
     def line(self, text, *, top=0.3, confidence=95):

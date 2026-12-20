@@ -7,8 +7,6 @@ from time import monotonic
 from typing import TYPE_CHECKING
 
 from vntts.dialog_capture import CapturedDialogFrame
-from vntts.model_assets import ModelDownloadCancelled
-from vntts.ocr.assets import RecognitionFilesUnavailable
 from vntts.ocr.result import OCRResult
 from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.live import LiveDialogReader
@@ -19,7 +17,6 @@ if TYPE_CHECKING:
 
     from vntts.controller import AppController
     from vntts.ocr.detection import ScreenTextDetection
-    from vntts.ocr.detection_worker import TextDetectionWorker
     from vntts.ocr.regions import DialogRegion
     from vntts.reading.areas import CaptureCalibration
     from vntts.reading.documents import ReadingDocument
@@ -79,7 +76,7 @@ class ReadingScene:
             not settings.discover_text_layouts
             or not isinstance(frame, CapturedDialogFrame)
             or frame.canonical_image is None
-            or (app.caption_discovery_unavailable and not require_model)
+            or (app.ocr.scene_unavailable and not require_model)
         ):
             return frame
         if calibration is not None:
@@ -88,41 +85,19 @@ class ReadingScene:
             story_region = app._story_region()
         if story_region is None:
             return frame
-        with app.caption_discovery_lock:
-            if cancellation.is_set() or app.shutdown_requested.is_set():
-                raise OCRPreviewCancelled("Screen text preparation cancelled")
-            if app.caption_discovery_unavailable and not require_model:
-                return frame
-            try:
-                discovery = app._prepare_caption_discovery(cancellation)
-            except ModelDownloadCancelled, OCRPreviewCancelled:
-                raise
-            except RecognitionFilesUnavailable as error:
-                if require_model:
-                    raise
-                app.caption_discovery_unavailable = True
-                app.error_handler(error)
-                return frame
-            except Exception as error:
-                app.caption_discovery_unavailable = True
-                app.error_handler(
-                    RuntimeError(
-                        f"Scene text is unavailable: {error}. "
-                        "Reading can continue in the dialogue box."
-                    )
-                )
-                return frame
         started = monotonic()
-        selected, _ = self._recognize(
+        selected, detection = self._recognize(
             frame,
-            discovery,
             story_region,
             settings.ocr_minimum_confidence,
             cancellation,
             detect_anecdotes=settings.detect_anecdotes,
             read_map_content=settings.read_map_content,
             documents=documents,
+            require_model=require_model,
         )
+        if detection is None:
+            return frame
         return replace(selected, layout_detection_ms=(monotonic() - started) * 1000)
 
     def preview(
@@ -135,10 +110,8 @@ class ReadingScene:
         detect_anecdotes: bool,
         read_map_content: bool,
     ) -> OCRResult:
-        discovery = self._app._prepare_caption_discovery(cancellation)
         selected, detection = self._recognize(
             frame,
-            discovery,
             story_region,
             minimum,
             cancellation,
@@ -146,6 +119,7 @@ class ReadingScene:
             read_map_content=read_map_content,
             preview=True,
         )
+        assert detection is not None
         if selected.recognized_result is not None:
             if selected.layout_kind == "anecdote":
                 return replace(selected.recognized_result, profile="anecdote-ppocr")
@@ -165,7 +139,6 @@ class ReadingScene:
     def _recognize(
         self,
         frame: CapturedDialogFrame,
-        discovery: TextDetectionWorker,
         story_region: DialogRegion,
         minimum: float,
         cancellation: Event,
@@ -174,7 +147,8 @@ class ReadingScene:
         read_map_content: bool,
         documents: tuple[ReadingDocument, ...] = (),
         preview: bool = False,
-    ) -> tuple[CapturedDialogFrame, ScreenTextDetection]:
+        require_model: bool = False,
+    ) -> tuple[CapturedDialogFrame, ScreenTextDetection | None]:
         app = self._app
         matcher = app.dialogue_matcher
         sources = SceneDocuments(
@@ -183,25 +157,18 @@ class ReadingScene:
             if read_map_content and not app.navigation.audio_active()
             else None,
         )
-        full_scene = sources.covers_dialogue
-        assert frame.canonical_image is not None
-        detection = discovery.detect(
-            frame.canonical_image,
-            allowed_region=story_region,
-            covered_region=None if full_scene else frame.capture_region,
-            dialogue_region=None if full_scene else frame.dialogue_text_region,
+        detection = app.ocr.detect_scene(
+            frame,
+            story_region,
+            cancellation,
+            include_dialogue=sources.covers_dialogue,
             detect_anecdotes=detect_anecdotes,
-            cancel_event=cancellation,
+            preview=preview,
+            require_model=require_model,
         )
-        if preview:
-            with app.caption_discovery_lock:
-                if cancellation.is_set() or app.shutdown_requested.is_set():
-                    raise OCRPreviewCancelled("Screen text detection cancelled")
-                if app.caption_discovery is discovery:
-                    app.caption_discovery_unavailable = False
-        elif cancellation.is_set() or app.shutdown_requested.is_set():
-            raise OCRPreviewCancelled("Story caption selection cancelled")
-        if full_scene:
+        if detection is None:
+            return frame, None
+        if sources.covers_dialogue:
             reader = app.live_reader
             current = (
                 reader.open_document if isinstance(reader, LiveDialogReader) else None

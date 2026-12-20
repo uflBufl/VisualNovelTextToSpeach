@@ -87,8 +87,8 @@ class MapPlaybackTest(unittest.TestCase):
         self.detector = Mock()
         self.enterContext(
             patch.object(
-                self.controller,
-                "_prepare_caption_discovery",
+                self.controller.ocr,
+                "_worker",
                 return_value=self.detector,
             )
         )
