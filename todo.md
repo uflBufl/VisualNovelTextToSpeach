@@ -2,7 +2,7 @@
 
 ## Reading controls and story discovery
 
-- [ ] Keep dialogue available when a configured pack has no generated audio or an explicit story has no game ID. Verify pack and path scope, refresh and invalidation, original dialogue and isolation from other games.
+- [ ] Align import, Reading and Stories when only the game pack identifies Reverse: 1999. Define when original speech can replace synthesis and verify the same index standalone and packaged in both cache load orders.
 
 ## Map notes and conversations
 

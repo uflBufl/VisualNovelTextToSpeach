@@ -419,6 +419,32 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
                 self.assertIsNone(self.controller.chapter_voice_preloader.current_match)
                 self.live.prepare_playback.assert_called_once_with(character, text)
 
+    def test_anonymous_story_position_belongs_to_one_file_and_revision(self):
+        first = self.root / "story-index.jsonl"
+        other_pack, *_ = write_synthetic_game_pack(
+            self.root / "other", include_generated=False
+        )
+        other = other_pack.with_name(first.name)
+
+        def refresh(path):
+            self.controller.settings = self.controller.settings.updated(
+                story_index=str(path)
+            )
+            self.snapshot = discover_prepared_audio(story_index=path)
+            self.controller._refresh_prepared_audio(force=True)
+            return self.controller.chapter_voice_preloader
+
+        first_reader = refresh(first)
+        self.assertIsNotNone(first_reader.select_line_id(self.line_id))
+        self.assertIsNotNone(refresh(first).current_match)
+        second_reader = refresh(other)
+        self.assertIsNone(second_reader.current_match)
+        self.assertIsNotNone(second_reader.select_line_id(self.line_id))
+        other.write_bytes(other.read_bytes().replace(b'"Ada"', b'"Bea"'))
+        revised = refresh(other)
+        self.assertIsNotNone(revised.line_for_id(self.line_id))
+        self.assertIsNone(revised.current_match)
+
     def test_metadata_refresh_keeps_capture_backend_and_accepted_identity(self):
         _, line = self.resolve(self.text)
         reader = self.controller.live_reader

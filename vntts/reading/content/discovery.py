@@ -8,7 +8,7 @@ import os
 import re
 import stat
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import cache, cached_property, partial
@@ -114,6 +114,14 @@ class PreparedAudioSnapshot:
             _signature(path) != signature for path, signature in self.watched_paths
         )
 
+    @cached_property
+    def dialogue_scope(self) -> frozenset[str | tuple[Path, str]]:
+        """Only carry a reading position across the same game or local revision."""
+        return frozenset(source.game_id for source in self.sources) | frozenset(
+            catalog.game_id or (catalog.story_index, catalog.revision.source_sha256)
+            for catalog in self.catalogs
+        )
+
     def scoped(
         self, *, game_id: str | None = None, content_sha256: str | None = None
     ) -> PreparedAudioSnapshot:
@@ -135,52 +143,47 @@ class PreparedAudioSnapshot:
 
     def for_settings(self, settings: AppSettings) -> PreparedAudioSnapshot:
         """Bind the current capture to one known game without guessing from OCR."""
-        for value, attribute in (
-            (settings.game_pack, "pack_manifest"),
-            (settings.story_index, "story_index"),
-        ):
-            if not value:
-                continue
-            path = Path(value).expanduser().resolve()
-            matching = tuple(
-                source
-                for source in self.sources
-                if (
-                    (
-                        getattr(source, attribute) is not None
-                        and getattr(source, attribute).resolve() == path
-                    )
-                    or (
-                        attribute == "story_index"
-                        and source.catalog_story_index is not None
-                        and source.catalog_story_index.resolve() == path
-                    )
-                )
-            )
-            games = {source.game_id for source in matching}
-            if attribute == "story_index":
-                games.update(
-                    catalog.game_id
-                    for catalog in self.catalogs
-                    if catalog.story_index.resolve() == path
-                )
-            if len(games) == 1:
-                return self.scoped(game_id=next(iter(games)))
-            return PreparedAudioSnapshot((), self.watched_paths)
-        title = _name_key(settings.game_window_title or "")
-        games = {
-            source.game_id
-            for source in self.sources
-            if source.game_name
-            and _name_key(source.game_name)
-            and f" {_name_key(source.game_name)} " in f" {title} "
-        }
-        games.update(
-            catalog.game_id
-            for catalog in self.catalogs
-            if _name_key(catalog.game_name)
-            and f" {_name_key(catalog.game_name)} " in f" {title} "
+        entries: tuple[PreparedAudioSource | ReadingCatalog, ...] = (
+            *self.sources,
+            *self.catalogs,
         )
+        if settings.game_pack:
+            path = Path(settings.game_pack).expanduser().resolve()
+            games = {
+                entry.game_id
+                for entry in entries
+                if entry.pack_manifest is not None
+                and entry.pack_manifest.resolve() == path
+            }
+        elif settings.story_index:
+            path = Path(settings.story_index).expanduser().resolve()
+            matching = tuple(
+                catalog
+                for catalog in self.catalogs
+                if catalog.story_index.resolve() == path
+            )
+            games = {
+                source.game_id
+                for source in self.sources
+                if source.story_index.resolve() == path
+                or (
+                    source.catalog_story_index is not None
+                    and source.catalog_story_index.resolve() == path
+                )
+            }
+            if not games and len(matching) == 1 and not matching[0].game_id:
+                # A local story without an identity owns just this file.
+                return replace(self, sources=(), catalogs=matching)
+            games.update(catalog.game_id for catalog in matching)
+        else:
+            title = _name_key(settings.game_window_title or "")
+            games = {
+                entry.game_id
+                for entry in entries
+                if entry.game_id
+                and (name := _name_key(entry.game_name))
+                and f" {name} " in f" {title} "
+            }
         if len(games) == 1:
             return self.scoped(game_id=next(iter(games)))
         return PreparedAudioSnapshot((), self.watched_paths)
@@ -583,6 +586,35 @@ def _bound_component(root: Path, binding: object) -> tuple[Path, str]:
     return path, checksum
 
 
+def _catalog_games(sources: Collection[PreparedAudioSource]) -> dict[Path, str]:
+    """Prefer a direct binding over a reference to the source catalog."""
+    games: dict[Path, str] = {}
+    for source in sources:
+        games.setdefault(source.story_index, source.game_id)
+    for source in sources:
+        if source.catalog_story_index is not None:
+            games.setdefault(source.catalog_story_index, source.game_id)
+    return games
+
+
+def _metadata_paths(
+    story: Path, pack_manifest: Path | None, *components: Path | None
+) -> tuple[Path, ...]:
+    paths = {story, story.with_name("source-audio-semantic-evidence.json")}
+    paths.update(path for path in (pack_manifest, *components) if path is not None)
+    # A replaced parent may turn an admitted component into a link while
+    # preserving the target file's metadata.
+    paths.update(path.parent for path in tuple(paths))
+    if pack_manifest is not None:
+        root = pack_manifest.parent.resolve()
+        for path in tuple(paths):
+            if path.is_relative_to(root):
+                paths.update(
+                    parent for parent in path.parents if parent.is_relative_to(root)
+                )
+    return tuple(sorted(paths))
+
+
 def discover_prepared_audio(
     store: PreparedAudioStore | None = None,
     *,
@@ -597,6 +629,15 @@ def discover_prepared_audio(
 ) -> PreparedAudioSnapshot:
     """Capture known pack/progress metadata once; never recurse or read WAVs."""
     warn = warn or (lambda _message: None)
+    root = catalog_root or (
+        store.root.parent.parent / "game-content" if store else None
+    )
+    catalogs: list[ReadingCatalog] = []
+    prior_pack_catalogs = {
+        catalog.pack_manifest: catalog
+        for catalog in (previous.catalogs if previous else ())
+        if catalog.pack_manifest is not None
+    }
     sources: dict[Path, PreparedAudioSource] = {}
     watched: set[Path] = set()
     admitted: dict[Path, _PathSignature] = {}
@@ -648,14 +689,14 @@ def discover_prepared_audio(
         except StoryCatalogError:
             return False
 
-    def source_unchanged(source: PreparedAudioSource) -> bool:
+    def reusable(metadata_paths: tuple[Path, ...], dialogue: DialogueStore) -> bool:
         return (
             not revalidate_previous
             or (
-                bool(source.metadata_paths)
-                and all(manifest_unchanged(path) for path in source.metadata_paths)
+                bool(metadata_paths)
+                and all(manifest_unchanged(path) for path in metadata_paths)
             )
-        ) and store_open(source.preloader.store)
+        ) and store_open(dialogue)
 
     def admit_story(path: Path, game: str, expected_hash: str | None) -> ReadingCatalog:
         if expected_hash is None:
@@ -703,26 +744,9 @@ def discover_prepared_audio(
         live_sequence_sha256: str | None = None,
     ) -> None:
         manifest = manifest.absolute()
-        metadata_paths = {
-            manifest,
-            story,
-            story.with_name("source-audio-semantic-evidence.json"),
-        }
-        metadata_paths.update(
-            path
-            for path in (pack_manifest, voice_manifest, live_sequence_plan)
-            if path is not None
+        metadata_paths = _metadata_paths(
+            story, pack_manifest, manifest, voice_manifest, live_sequence_plan
         )
-        # A replaced parent may turn an admitted component into a link while
-        # preserving the target file's metadata.
-        metadata_paths.update(path.parent for path in tuple(metadata_paths))
-        if pack_manifest is not None:
-            root = pack_manifest.parent.resolve()
-            for path in tuple(metadata_paths):
-                if path.is_relative_to(root):
-                    metadata_paths.update(
-                        parent for parent in path.parents if parent.is_relative_to(root)
-                    )
         if pack_manifest is None:
             watched.add(manifest)
             if live_sequence_plan is not None:
@@ -736,7 +760,7 @@ def discover_prepared_audio(
         old = prior_sources.get(manifest.resolve())
         if (
             old is not None
-            and source_unchanged(old)
+            and reusable(old.metadata_paths, old.preloader.store)
             and old.pack_manifest == pack_manifest
             and old.catalog_story_index == catalog_story_index
             and old.story_index == story
@@ -868,7 +892,7 @@ def discover_prepared_audio(
             actual_hash,
             reference_sources,
             context_plan,
-            tuple(sorted(metadata_paths)),
+            metadata_paths,
         )
 
     def add_pack(
@@ -876,12 +900,23 @@ def discover_prepared_audio(
         game: str = "",
         content_hash: str = "",
         catalog_story_index: Path | None = None,
+        *,
+        explicit: bool = False,
     ) -> None:
         admit(path)
+        # Only an explicit selection admits a pack without recordings.
+        old_catalog = prior_pack_catalogs.get(path) if explicit else None
+        if old_catalog is not None and reusable(
+            old_catalog.metadata_paths, old_catalog.store
+        ):
+            catalogs.append(old_catalog)
+            for component in old_catalog.metadata_paths:
+                admit(component)
+            return
         old = prior_packs.get(path)
         if (
             old is not None
-            and source_unchanged(old)
+            and reusable(old.metadata_paths, old.preloader.store)
             and old.catalog_story_index == catalog_story_index
             and (not game or game == old.game_id)
             and (not content_hash or content_hash == old.content_sha256)
@@ -904,16 +939,33 @@ def discover_prepared_audio(
         if game and game != pack_game:
             raise ValueError("Prepared pack game identity changed")
         components = document.get("components")
-        if not isinstance(components, dict) or not components.get("generated_audio"):
+        if not isinstance(components, dict):
+            raise ValueError("Prepared game pack components are invalid")
+        if not explicit and "generated_audio" not in components:
             return
         story, story_hash = _bound_component(path.parent, components.get("story_index"))
+        voices, voice_hash = _bound_component(
+            path.parent, components.get("voice_manifest")
+        )
+        if "generated_audio" not in components:
+            # The pack still owns the dialogue and any original game speech.
+            # Keep its catalog path-bound, without inventing a recording library.
+            paths = _metadata_paths(story, path, voices)
+            for component in paths:
+                admit(component)
+            catalog = open_reading_catalog(
+                story,
+                game_id=pack_game,
+                audio_root=root / pack_game if root is not None else None,
+            )
+            if catalog.revision.source_sha256 != story_hash:
+                raise ValueError("Prepared story checksum changed")
+            catalogs.append(replace(catalog, pack_manifest=path, metadata_paths=paths))
+            return
         generated = components["generated_audio"]
         if not isinstance(generated, dict) or set(generated) != {"manifest", "wavs"}:
             raise ValueError("Prepared generated-audio component is invalid")
         manifest, _checksum = _bound_component(path.parent, generated["manifest"])
-        voices, voice_hash = _bound_component(
-            path.parent, components.get("voice_manifest")
-        )
         sequence_path = None
         sequence_hash = None
         if components.get("live_sequence_plan") is not None:
@@ -1045,15 +1097,14 @@ def discover_prepared_audio(
 
         attempt(from_store)
     if game_pack:
-        attempt(lambda: add_pack(Path(game_pack).expanduser().absolute()))
+        attempt(
+            lambda: add_pack(Path(game_pack).expanduser().absolute(), explicit=True)
+        )
     if story_index and generated_audio_manifest:
         story = Path(story_index).expanduser().absolute()
         manifest = Path(generated_audio_manifest).expanduser().absolute()
         if manifest not in sources:
             attempt(lambda: add_source(story, manifest, "", ""))
-    root = catalog_root or (
-        store.root.parent.parent / "game-content" if store else None
-    )
     paths: set[Path] = set()
     if root is not None:
         stamps[root] = _signature(root)
@@ -1069,35 +1120,46 @@ def discover_prepared_audio(
         for source in sources.values()
         if source.catalog_story_index
     )
-    if story_index:
-        paths.add(Path(story_index).expanduser().absolute())
-    prior_catalogs = (
-        {catalog.story_index: catalog for catalog in previous.catalogs}
-        if previous
-        else {}
+    configured_story = (
+        Path(story_index).expanduser().absolute() if story_index else None
     )
-    catalogs = []
+    if configured_story is not None:
+        paths.add(configured_story)
+    prior_catalogs = {
+        catalog.story_index: catalog
+        for catalog in (previous.catalogs if previous else ())
+        if catalog.pack_manifest is None
+    }
+    bound_paths = {catalog.story_index.resolve() for catalog in catalogs}
+    games = _catalog_games(sources.values())
+    prior_games = _catalog_games(previous.sources) if previous else {}
+    direct_stories = {source.story_index for source in sources.values()}
     for path in sorted(paths):
         path = path.absolute()
 
         def add_catalog() -> None:
+            # Pack components are canonical even when settings use a directory alias.
+            canonical = (
+                path.resolve() if path == configured_story or bound_paths else path
+            )
+            if canonical in bound_paths:
+                return
             old = prior_catalogs.get(path)
             evidence = path.with_name("source-audio-semantic-evidence.json")
             for component in (path, evidence, path.parent):
                 admit(component)
-            known = next(
-                (source for source in sources.values() if source.story_index == path),
-                None,
-            )
+            game = games.get(canonical) or games.get(path)
             match_title = (
                 f" {_name_key(game_window_title)} "
-                if known is None
+                if path not in direct_stories
                 and game_window_title
                 and not (game_pack or story_index)
                 else None
             )
             if (
                 old is not None
+                and game == (prior_games.get(canonical) or prior_games.get(path))
+                and (old.game_id or path == configured_story)
                 and (
                     not revalidate_previous
                     or (component_unchanged(path) and manifest_unchanged(evidence))
@@ -1118,33 +1180,18 @@ def discover_prepared_audio(
                 name = _name_key(header.get("game", ""))
                 if not name or f" {name} " not in match_title:
                     return
-            game = (
-                known.game_id
-                if known is not None
-                else next(
-                    (
-                        source.game_id
-                        for source in sources.values()
-                        if source.catalog_story_index == path
-                    ),
-                    None,
-                )
-            )
             catalog = open_reading_catalog(
                 path,
                 provider_id=path.parent.parent.name,
                 game_id=game,
             )
-            if catalog.game_id:
-                catalogs.append(
-                    ReadingCatalog(
-                        catalog.game_id,
-                        catalog.game_name,
-                        catalog.revision,
-                        catalog.store,
-                        root / catalog.game_id if root is not None else None,
-                    )
+            if catalog.game_id or path == configured_story:
+                audio_root = (
+                    root / catalog.game_id
+                    if root is not None and catalog.game_id
+                    else None
                 )
+                catalogs.append(replace(catalog, audio_root=audio_root))
 
         attempt(add_catalog)
     stamps.update((path, observed(path)) for path in watched)

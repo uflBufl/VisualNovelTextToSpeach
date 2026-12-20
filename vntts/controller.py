@@ -1169,12 +1169,9 @@ class AppController:
                 )
             if not settings.live_sequence_plan:
                 current = self.chapter_voice_preloader.current_match
-                same_game = previous is not None and (
-                    {source.game_id for source in previous.sources}
-                    | {catalog.game_id for catalog in previous.catalogs}
-                ) == (
-                    {source.game_id for source in snapshot.sources}
-                    | {catalog.game_id for catalog in snapshot.catalogs}
+                same_game = (
+                    previous is not None
+                    and previous.dialogue_scope == snapshot.dialogue_scope
                 )
                 same_profile = previous_voices is not None and (
                     previous_voices.settings.active_profile_id

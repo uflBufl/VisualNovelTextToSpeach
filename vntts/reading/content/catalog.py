@@ -26,6 +26,8 @@ class ReadingCatalog:
     revision: ContentRevision
     dialogue: tuple[ChapterDialogue, ...] | DialogueStore
     audio_root: Path | None = None
+    pack_manifest: Path | None = None
+    metadata_paths: tuple[Path, ...] = ()
 
     @property
     def story_index(self) -> Path:

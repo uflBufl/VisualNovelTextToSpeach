@@ -25,6 +25,7 @@ from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.content_revision import ContentRevision, source_signature
 from vntts.current_voice import CurrentVoiceSnapshot
 from vntts.document_identity import canonical_document_sha256, sha256_file
+from vntts.game_pack import apply_game_pack
 from vntts.generated_audio import (
     AudioEventOmissionRoute,
     GeneratedAudioFallbackBackend,
@@ -1529,6 +1530,139 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             )
             self.assertEqual(scoped.find(line_id, text_hash).audio_path, second_wav)
 
+    def test_explicit_pack_without_generated_audio_keeps_its_story_scoped(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            pack, line_id, _text, text_hash, _ = write_synthetic_game_pack(
+                root / "selected", include_generated=False
+            )
+            archive, _ = self.store_with_pack_copies(
+                root, pack, games=("synthetic-game",)
+            )
+            self.assertFalse(discover_prepared_audio(archive).catalogs)
+            other, *_ = write_synthetic_game_pack(root / "other")
+            store, _ = self.store_with_pack_copies(
+                root / "other-store", other, games=("other-game",)
+            )
+            snapshot = discover_prepared_audio(store, game_pack=pack)
+            selected = snapshot.for_settings(AppSettings(game_pack=str(pack)))
+            self.assertIsNotNone(selected.preloader.line_for_id(line_id))
+            self.assertIsNone(
+                selected.library_for(lambda _: True).find(line_id, text_hash)
+            )
+
+            story = pack.with_name("story-index.jsonl")
+            story.write_bytes(story.read_bytes() + b"\n")
+            refreshed = discover_prepared_audio(
+                store, game_pack=pack, previous=snapshot, revalidate_previous=True
+            ).for_settings(AppSettings(game_pack=str(pack)))
+            self.assertIsNone(refreshed.preloader.line_for_id(line_id))
+            self.assertIsNone(
+                refreshed.library_for(lambda _: True).find(line_id, text_hash)
+            )
+
+    def test_explicit_unbound_story_is_selected_without_guessing_from_title(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            pack, line_id, _text, text_hash, _ = write_synthetic_game_pack(
+                root / "selected", include_generated=False
+            )
+            story = pack.with_name("story-index.jsonl")
+            other, *_ = write_synthetic_game_pack(root / "other")
+            store, _ = self.store_with_pack_copies(root, other, games=("other-game",))
+            snapshot = discover_prepared_audio(store, story_index=story)
+            selected = snapshot.for_settings(AppSettings(story_index=str(story)))
+            self.assertIsNotNone(selected.preloader.line_for_id(line_id))
+            self.assertIsNone(
+                selected.library_for(lambda _: True).find(line_id, text_hash)
+            )
+            self.assertIsNone(
+                discover_prepared_audio(story_index=story)
+                .for_settings(AppSettings(game_window_title="Synthetic Game"))
+                .preloader.line_for_id(line_id)
+            )
+
+    def test_pack_without_recordings_retains_original_speech_on_refresh(self):
+        with TemporaryDirectory() as temporary:
+            pack, line_id, *_ = write_synthetic_game_pack(
+                Path(temporary), include_generated=False
+            )
+            story = pack.with_name("story-index.jsonl")
+            rows = [json.loads(row) for row in story.read_text().splitlines()]
+            rows[0].update(game="Reverse: 1999", game_id="reverse1999")
+            rows[1].update(
+                collection_kind="main_story", source_audio_status="available"
+            )
+            story.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            document = json.loads(pack.read_bytes())
+            document["game"]["id"] = "reverse1999"
+            document["components"]["story_index"]["sha256"] = sha256_file(story)
+            pack.write_text(json.dumps(document))
+            settings = apply_game_pack(AppSettings(), pack)
+            snapshot = discover_prepared_audio(game_pack=pack, story_index=story)
+            self.assertEqual(len(snapshot.catalogs), 1)
+            self.assertFalse(snapshot.sources)
+            with patch(
+                "vntts.reading.content.discovery._bound_component",
+                side_effect=AssertionError("Unchanged pack should be reused"),
+            ):
+                refreshed = discover_prepared_audio(
+                    game_pack=pack,
+                    story_index=story,
+                    previous=snapshot,
+                    revalidate_previous=True,
+                )
+            selected = refreshed.for_settings(settings)
+            self.assertIs(selected.catalogs[0], snapshot.catalogs[0])
+            self.assertTrue(selected.preloader.line_for_id(line_id).has_original_speech)
+            pack.with_name("voice-manifest.json").write_text("{}")
+            invalidated = discover_prepared_audio(
+                game_pack=pack,
+                story_index=story,
+                previous=refreshed,
+                revalidate_previous=True,
+            )
+            self.assertIsNone(
+                invalidated.for_settings(settings).preloader.line_for_id(line_id)
+            )
+
+    def test_refresh_removes_recordings_when_pack_keeps_only_dialogue(self):
+        with TemporaryDirectory() as temporary:
+            pack, line_id, _text, text_hash, _ = write_synthetic_game_pack(
+                Path(temporary)
+            )
+            previous = discover_prepared_audio(game_pack=pack)
+            self.assertIsNotNone(
+                previous.library_for(lambda _: True).find(line_id, text_hash)
+            )
+            document = json.loads(pack.read_bytes())
+            del document["components"]["generated_audio"]
+            pack.write_text(json.dumps(document))
+            selected = discover_prepared_audio(
+                game_pack=pack, previous=previous, revalidate_previous=True
+            ).for_settings(AppSettings(game_pack=str(pack)))
+            self.assertIsNotNone(selected.preloader.line_for_id(line_id))
+            self.assertIsNone(
+                selected.library_for(lambda _: True).find(line_id, text_hash)
+            )
+
+    def test_explicit_story_gains_and_loses_the_selected_pack_identity(self):
+        with TemporaryDirectory() as temporary:
+            pack, line_id, *_ = write_synthetic_game_pack(Path(temporary))
+            story = pack.with_name("story-index.jsonl")
+            settings = AppSettings(story_index=str(story))
+            previous = None
+            for binding, game_id in ((None, ""), (pack, "synthetic-game"), (None, "")):
+                previous = discover_prepared_audio(
+                    game_pack=binding,
+                    story_index=story,
+                    previous=previous,
+                    revalidate_previous=True,
+                )
+                selected = previous.for_settings(settings)
+                self.assertEqual(selected.catalogs[0].game_id, game_id)
+                self.assertIsNotNone(selected.preloader.line_for_id(line_id))
+
     def test_explicit_binding_accepts_both_paths_to_the_same_directory(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
@@ -1538,16 +1672,19 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             alias_pack = alias / pack.name
             for found, selected in ((pack, alias_pack), (alias_pack, pack)):
                 with self.subTest(found=found, selected=selected):
-                    snapshot = discover_prepared_audio(game_pack=found)
                     story = selected.with_name("story-index.jsonl")
                     by_pack = AppSettings(game_pack=str(selected))
                     by_story = AppSettings(story_index=str(story))
-                    for settings in (by_pack, by_story):
-                        self.assertIsNotNone(
-                            snapshot.for_settings(settings).preloader.line_for_id(
-                                line_id
-                            )
+                    for index in (None, story):
+                        snapshot = discover_prepared_audio(
+                            game_pack=found, story_index=index
                         )
+                        for settings in (by_pack, by_story):
+                            self.assertIsNotNone(
+                                snapshot.for_settings(settings).preloader.line_for_id(
+                                    line_id
+                                )
+                            )
 
                     catalog = open_reading_catalog(found.with_name("story-index.jsonl"))
                     catalog_only = PreparedAudioSnapshot(catalogs=(catalog,))
