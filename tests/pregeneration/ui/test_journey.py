@@ -2271,9 +2271,9 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
         jobs.save_selection(content, ())
         # Reopen through the lazy story catalogue used for large games.
         with (
-            patch("vntts.reading.content.story_index.story_catalog_minimum_bytes", 0),
+            patch("vntts.reading.content.story_cache.story_catalog_minimum_bytes", 0),
             patch(
-                "vntts.reading.content.story_index._story_catalog_path",
+                "vntts.reading.content.story_cache.story_catalog_path",
                 return_value=root / "catalog.sqlite3",
             ),
         ):

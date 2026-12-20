@@ -59,11 +59,9 @@ from vntts.path_safety import (
     read_regular_text,
 )
 from vntts.prepared_audio import PregenerationSetupError
-from vntts.reading.content.story_index import (
-    GameContent,
-    inspect_story_index,
-    load_verified_story_index_document,
-)
+from vntts.reading.content.story_content import GameContent
+from vntts.reading.content.story_index import inspect_story_index
+from vntts.reading.content.story_source import load_verified_story_index_document
 from vntts.source_audio_process import SourceAudioProcess
 from vntts.source_audio_progress import (
     SOURCE_AUDIO_STAGES,

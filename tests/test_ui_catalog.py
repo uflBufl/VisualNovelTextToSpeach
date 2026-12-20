@@ -264,7 +264,9 @@ class UiCatalogTest(unittest.TestCase):
             _catalog_offline_content,
         )
         from vntts.pregeneration.jobs.setup import PregenerationJobStore
-        from vntts.reading.content.story_index import load_verified_story_index_document
+        from vntts.reading.content.story_source import (
+            load_verified_story_index_document,
+        )
 
         with TemporaryDirectory() as directory:
             root = Path(directory)

@@ -25,7 +25,7 @@ from vntts.pregeneration.jobs.setup import PregenerationJobStore
 from vntts.pregeneration.jobs.voices import VoicePlanStore
 from vntts.pregeneration.state import PreparationStage, PreparationState
 from vntts.pregeneration.ui.progress import GenerationProgressPanel
-from vntts.reading.content.story_index import GameContent
+from vntts.reading.content.story_content import GameContent
 
 
 class GenerationResultsController(QObject):

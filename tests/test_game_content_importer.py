@@ -1862,10 +1862,10 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                     side_effect=lambda *_args, **_kwargs: replacement.replace(story),
                 ),
                 patch(
-                    "vntts.reading.content.story_index.story_catalog_minimum_bytes", 0
+                    "vntts.reading.content.story_cache.story_catalog_minimum_bytes", 0
                 ),
                 patch(
-                    "vntts.reading.content.story_index._story_catalog_path",
+                    "vntts.reading.content.story_cache.story_catalog_path",
                     return_value=output / "catalog.sqlite3",
                 ),
                 self.assertRaises(GameContentImportCancelled),

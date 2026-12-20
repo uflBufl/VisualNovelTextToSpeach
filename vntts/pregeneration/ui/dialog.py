@@ -109,7 +109,7 @@ from vntts.pregeneration.ui.voice_preview import StoryVoicePreview
 from vntts.pregeneration.ui.voice_review import VoiceReview
 from vntts.prepared_audio import PregenerationSetupError
 from vntts.preview_content_advisor import PreviewContentAdvisor
-from vntts.reading.content.story_index import GameContent
+from vntts.reading.content.story_content import GameContent
 from vntts.reading.sequence.status import SequenceUnavailableReason
 from vntts.release_backends import speech_model_profile, speech_model_selection
 from vntts.settings import AppSettings, restart_required_setting_changes

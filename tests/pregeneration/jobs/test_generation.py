@@ -61,7 +61,7 @@ from vntts.pregeneration.playback.audition import (
     VoiceAuditionPreviewService,
 )
 from vntts.pregeneration.playback.coordinator import VoiceAuditionCoordinator
-from vntts.reading.content.story_index import load_verified_story_index_document
+from vntts.reading.content.story_source import load_verified_story_index_document
 from vntts.settings import AppSettings
 from vntts.speech.synthesis import SynthesisCompletion
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry

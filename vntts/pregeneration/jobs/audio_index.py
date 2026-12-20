@@ -32,10 +32,8 @@ from vntts.prepared_audio.catalog import (
     StoryAudioRow,
     StoryJob,
 )
-from vntts.reading.content.story_index import (
-    GameContent,
-    load_verified_story_index_document,
-)
+from vntts.reading.content.story_content import GameContent
+from vntts.reading.content.story_source import load_verified_story_index_document
 from vntts.story_catalog import LazyLineIds
 
 type StoryAudioState = tuple[

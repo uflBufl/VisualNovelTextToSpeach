@@ -24,7 +24,8 @@ from vntts.pregeneration.jobs.setup import (
     PregenerationJobStore,
 )
 from vntts.prepared_audio import PregenerationSetupError
-from vntts.reading.content.story_index import GameContent, StoryContentChanged
+from vntts.reading.content.story_content import GameContent
+from vntts.reading.content.story_source import StoryContentChanged
 
 
 @dataclass

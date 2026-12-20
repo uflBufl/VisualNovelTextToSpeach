@@ -57,10 +57,8 @@ from vntts.pregeneration.ui.audition import (  # noqa: E402
     VoiceAuditionUIError,
 )
 from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog  # noqa: E402
-from vntts.reading.content.story_index import (  # noqa: E402
-    StoryContentChanged,
-    inspect_story_index,
-)
+from vntts.reading.content.story_index import inspect_story_index  # noqa: E402
+from vntts.reading.content.story_source import StoryContentChanged  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402
 from vntts.speech.voice_candidate import VoiceCandidate  # noqa: E402
 from vntts.voice_library import VoiceLibrary  # noqa: E402

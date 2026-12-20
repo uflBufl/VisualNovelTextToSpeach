@@ -25,10 +25,10 @@ from vntts.story_index_snapshot import load_story_index_snapshot
 
 class SelectedStorySnapshotTest(unittest.TestCase):
     def setUp(self):
-        from vntts.reading.content.story_index import _cached_story_index_document
+        from vntts.reading.content.story_source import cached_story_index_document
 
-        _cached_story_index_document.cache_clear()
-        self.addCleanup(_cached_story_index_document.cache_clear)
+        cached_story_index_document.cache_clear()
+        self.addCleanup(cached_story_index_document.cache_clear)
         _source_receipts.clear()
         self.addCleanup(_source_receipts.clear)
         temporary = TemporaryDirectory()
@@ -229,7 +229,7 @@ class SelectedStorySnapshotTest(unittest.TestCase):
             self.create()
 
     def test_stale_unselected_original_is_rejected_on_every_reload(self):
-        from vntts.reading.content.story_index import StoryContentChanged
+        from vntts.reading.content.story_source import StoryContentChanged
 
         selected = self.create()
         rows = [json.loads(row) for row in self.source.read_text().splitlines()]
@@ -313,9 +313,9 @@ class SelectedStorySnapshotTest(unittest.TestCase):
         selected = self.create()
         catalog = self.root / "story-catalog.sqlite3"
         with (
-            patch("vntts.reading.content.story_index.story_catalog_minimum_bytes", 0),
+            patch("vntts.reading.content.story_cache.story_catalog_minimum_bytes", 0),
             patch(
-                "vntts.reading.content.story_index._story_catalog_path",
+                "vntts.reading.content.story_cache.story_catalog_path",
                 return_value=catalog,
             ),
         ):
@@ -341,9 +341,9 @@ class SelectedStorySnapshotTest(unittest.TestCase):
         )
         catalog = self.root / "story-catalog.sqlite3"
         with (
-            patch("vntts.reading.content.story_index.story_catalog_minimum_bytes", 0),
+            patch("vntts.reading.content.story_cache.story_catalog_minimum_bytes", 0),
             patch(
-                "vntts.reading.content.story_index._story_catalog_path",
+                "vntts.reading.content.story_cache.story_catalog_path",
                 return_value=catalog,
             ),
         ):
@@ -369,8 +369,8 @@ class SelectedStorySnapshotTest(unittest.TestCase):
     def test_inspection_seals_source_before_reusing_parse_for_selection(self):
         from vntts_artifacts.story_index import load_story_index_document
 
-        from vntts.reading.content.story_index import (
-            inspect_story_index,
+        from vntts.reading.content.story_index import inspect_story_index
+        from vntts.reading.content.story_source import (
             load_verified_story_index_document,
         )
 
@@ -420,10 +420,10 @@ class SelectedStorySnapshotTest(unittest.TestCase):
 
     def test_inspection_receipt_rejects_late_source_or_evidence_mutation(self):
         from vntts.prepared_audio import PregenerationSetupError
-        from vntts.reading.content.story_index import (
+        from vntts.reading.content.story_index import inspect_story_index
+        from vntts.reading.content.story_source import (
             StoryContentChanged,
-            _cached_story_index_document,
-            inspect_story_index,
+            cached_story_index_document,
         )
         from vntts.selected_story_snapshot import _build_receipt
 
@@ -454,7 +454,7 @@ class SelectedStorySnapshotTest(unittest.TestCase):
                     caught.exception.__cause__.__cause__, StoryContentChanged
                 )
                 self.assertFalse(_source_receipts)
-                self.assertEqual(_cached_story_index_document.cache_info().currsize, 0)
+                self.assertEqual(cached_story_index_document.cache_info().currsize, 0)
 
     def test_warm_validation_and_factory_reuse_do_not_capture_whole_catalog(self):
         selected = self.create()

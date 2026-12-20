@@ -9,10 +9,8 @@ from tests.story_fixtures import write_story_index, write_verified_source_story
 from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.dialogue_search import IndexedDialogueStore
 from vntts.document_identity import sha256_file
-from vntts.reading.content.story_index import (
-    _cached_story_index_document,
-    open_reading_catalog,
-)
+from vntts.reading.content.story_index import open_reading_catalog
+from vntts.reading.content.story_source import cached_story_index_document
 from vntts.selected_story_snapshot import (
     _source_receipts,
     create_selected_story_snapshot,
@@ -25,16 +23,16 @@ class IndexedDialogueSnapshotTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.enterContext(
-            patch("vntts.reading.content.story_index.story_catalog_minimum_bytes", 0)
+            patch("vntts.reading.content.story_cache.story_catalog_minimum_bytes", 0)
         )
         self.enterContext(
             patch(
-                "vntts.reading.content.story_index.get_local_data_directory",
+                "vntts.reading.content.story_cache.get_local_data_directory",
                 return_value=self.root / "cache",
             )
         )
-        _cached_story_index_document.cache_clear()
-        self.addCleanup(_cached_story_index_document.cache_clear)
+        cached_story_index_document.cache_clear()
+        self.addCleanup(cached_story_index_document.cache_clear)
         _source_receipts.clear()
         self.addCleanup(_source_receipts.clear)
 

@@ -15,10 +15,8 @@ from vntts.dialogue_search import (
     text_projection,
 )
 from vntts.reading.content.dialogue_store import PreparedDialogueStore
-from vntts.reading.content.story_index import (
-    _cached_story_index_document,
-    open_reading_catalog,
-)
+from vntts.reading.content.story_index import open_reading_catalog
+from vntts.reading.content.story_source import cached_story_index_document
 from vntts.story_catalog import StoryCatalogError
 from vntts.story_text_matching import compare_text, edit_budget, prepare_text
 
@@ -45,7 +43,7 @@ class IndexedDialogueSearchTests(unittest.TestCase):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        self.addCleanup(_cached_story_index_document.cache_clear)
+        self.addCleanup(cached_story_index_document.cache_clear)
 
     def preloader(self, rows):
         path = self.root / "story-index.jsonl"
@@ -68,9 +66,9 @@ class IndexedDialogueSearchTests(unittest.TestCase):
             [{**row, "sequence": index} for index, row in enumerate(rows, 1)],
         )
         with (
-            patch("vntts.reading.content.story_index.story_catalog_minimum_bytes", 0),
+            patch("vntts.reading.content.story_cache.story_catalog_minimum_bytes", 0),
             patch(
-                "vntts.reading.content.story_index.get_local_data_directory",
+                "vntts.reading.content.story_cache.get_local_data_directory",
                 return_value=self.root / "cache",
             ),
         ):

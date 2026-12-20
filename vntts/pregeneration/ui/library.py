@@ -32,7 +32,8 @@ from vntts.pregeneration.ui.selection import (
     story_count_label,
     story_title,
 )
-from vntts.reading.content.story_index import GameContent, StorySelection
+from vntts.reading.content.story_content import GameContent
+from vntts.reading.content.story_selections import StorySelection
 from vntts.speech.ui.model_picker import InstalledModelPicker, ModelPickerRow
 from vntts.speech.ui.pocket_setup import PocketSetupControl
 from vntts.theme import set_style_flag

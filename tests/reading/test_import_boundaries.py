@@ -9,6 +9,16 @@ from tempfile import TemporaryDirectory
 
 
 class ReadingImportTest(unittest.TestCase):
+    def test_story_selection_and_source_reads_load_without_the_sqlite_catalog(self):
+        self.run_probe("""
+from vntts.reading.content import story_content, story_selections, story_source
+
+for name in ("vntts.story_catalog", "vntts.reading.content.story_cache",
+             "vntts.reading.content.story_index"):
+    if name in sys.modules:
+        raise AssertionError(f"Story inputs loaded {name}")
+""")
+
     def test_reading_loads_without_qt_or_the_application_controller(self):
         self.run_probe("""
 import importlib

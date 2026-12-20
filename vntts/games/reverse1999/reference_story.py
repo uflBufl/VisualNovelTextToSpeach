@@ -14,7 +14,7 @@ from vntts.chapter_voice_preload import _source_audio_evidence_payload
 from vntts.content_revision import SourceSignature, source_signature
 from vntts.games.reverse1999 import extractor_available
 from vntts.path_safety import open_regular_binary
-from vntts.reading.content.story_index import _story_catalog_path
+from vntts.reading.content.story_cache import story_catalog_path
 from vntts.story_catalog import StoryCatalog
 from vntts.voices import is_narrator, synthesis_character_for_line
 
@@ -77,7 +77,7 @@ def _catalog(path: Path, signature: SourceSignature) -> tuple[StoryCatalog, str,
 
     checksum = verified_index_sha256(path, signature)
     evidence = hashlib.sha256(_source_audio_evidence_payload(path)).hexdigest()
-    return StoryCatalog(_story_catalog_path(checksum, evidence)), checksum, evidence
+    return StoryCatalog(story_catalog_path(checksum, evidence)), checksum, evidence
 
 
 def is_voiced_story_reference(

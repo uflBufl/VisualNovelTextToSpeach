@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from vntts.action_icons import action_icon
-from vntts.reading.content.story_index import StorySelection
+from vntts.reading.content.story_selections import StorySelection
 
 
 class _StorySelectionCheckbox(QCheckBox):

@@ -28,7 +28,8 @@ from vntts.pregeneration.ui.selection import (
     story_count_label,
     story_title,
 )
-from vntts.reading.content.story_index import GameContent, StorySelection
+from vntts.reading.content.story_content import GameContent
+from vntts.reading.content.story_selections import StorySelection
 from vntts.section_button import SectionButton
 from vntts.settings import AppSettings
 from vntts.source_audio_progress import SourceAudioProgress

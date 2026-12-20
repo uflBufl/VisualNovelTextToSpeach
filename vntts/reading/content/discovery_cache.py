@@ -13,6 +13,7 @@ from vntts.dialogue_search import DialogueStore, MemoryDialogueStore
 from vntts.document_identity import sha256_file
 from vntts.reading.content import snapshot, story_index
 from vntts.reading.content.catalog import ReadingCatalog
+from vntts.reading.content.story_source import has_selection_origin
 from vntts.reading.sequence.cursor import LiveSequencePlan, load_live_sequence_snapshot
 from vntts.story_catalog import StoryCatalogError
 
@@ -127,7 +128,7 @@ class DiscoveryCache:
             # Indexed owners and selected snapshots need path-specific admission.
             if not isinstance(
                 catalog.store, MemoryDialogueStore
-            ) or story_index._has_selection_origin(path):
+            ) or has_selection_origin(path):
                 return catalog
             actual_hash = catalog.revision.source_sha256
         else:

@@ -174,7 +174,7 @@ def _digest(payload: bytes | None) -> str | None:
 
 
 def _changed(message: str) -> None:
-    from vntts.reading.content.story_index import StoryContentChanged
+    from vntts.reading.content.story_source import StoryContentChanged
 
     raise StoryIndexError(message) from StoryContentChanged(message)
 
@@ -296,14 +296,14 @@ def _remember_receipt(
 def _catalog_source_receipt(
     source_sha256: str, evidence_sha256: str | None
 ) -> _SourceReceipt | None:
-    from vntts.reading.content.story_index import (
-        _story_catalog_path,
+    from vntts.reading.content.story_cache import (
+        story_catalog_path,
         story_catalog_schema_version,
     )
     from vntts.story_catalog import StoryCatalog
 
     evidence_key = evidence_sha256 or hashlib.sha256(b"").hexdigest()
-    catalog = StoryCatalog(_story_catalog_path(source_sha256, evidence_key))
+    catalog = StoryCatalog(story_catalog_path(source_sha256, evidence_key))
     try:
         membership = catalog.load_source_membership(
             source_sha256, evidence_key, story_catalog_schema_version
@@ -347,11 +347,11 @@ def _validate_source_semantics(
 
 def _build_receipt(document: StoryIndexDocument, payload: bytes) -> _SourceReceipt:
     # Picker grouping proves completeness, including split stages and legacy chapters.
-    from vntts.reading.content.story_index import _story_selections
+    from vntts.reading.content.story_selections import story_selections
 
     selections = tuple(
         (selection.selection_id, tuple(selection.line_ids))
-        for selection in _story_selections(document)
+        for selection in story_selections(document)
     )
     raw_rows = payload.splitlines(keepends=True)
     if len(raw_rows) != len(document.records) + 1:

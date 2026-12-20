@@ -26,7 +26,7 @@ from vntts.pregeneration.jobs.recovery import (
 from vntts.pregeneration.jobs.setup import PregenerationJob, PregenerationJobStore
 from vntts.pregeneration.jobs.voices import VoicePlan
 from vntts.prepared_audio import PregenerationSetupError
-from vntts.reading.content.story_index import GameContent
+from vntts.reading.content.story_content import GameContent
 from vntts.reading.sequence.status import PreparedSequenceResult
 from vntts.support import record_background_operation
 

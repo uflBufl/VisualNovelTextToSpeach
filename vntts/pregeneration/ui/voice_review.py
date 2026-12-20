@@ -8,7 +8,7 @@ from vntts.pregeneration.jobs.voices import (
     VoicePlan,
     pregeneration_narrator_source_id,
 )
-from vntts.reading.content.story_index import GameContent
+from vntts.reading.content.story_content import GameContent
 from vntts.settings import AppSettings
 from vntts.speech.backends.pocket import model as pocket_model
 from vntts.speech.offline_settings import resolve_pregeneration_settings

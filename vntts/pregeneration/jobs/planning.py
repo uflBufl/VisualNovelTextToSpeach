@@ -20,7 +20,7 @@ from vntts.pregeneration.jobs.voices import (
     VoicePlanStore,
     player_voice_catalog_is_current,
 )
-from vntts.reading.content.story_index import GameContent
+from vntts.reading.content.story_content import GameContent
 from vntts.settings import AppSettings
 from vntts.source_audio_progress import SourceAudioProgress
 from vntts.source_audio_semantics import source_audio_semantics_need_migration

@@ -11,11 +11,8 @@ from tests.story_fixtures import write_story_index
 from vntts.controller import AppController
 from vntts.pregeneration.jobs.setup import PregenerationJobStore, discover_game_content
 from vntts.prepared_audio import PregenerationSetupError
-from vntts.reading.content.story_index import (
-    _load_story_catalog,
-    _save_story_catalog,
-    inspect_story_index,
-)
+from vntts.reading.content.story_cache import load_story_catalog, save_story_catalog
+from vntts.reading.content.story_index import inspect_story_index
 from vntts.settings import AppSettings
 
 
@@ -103,28 +100,28 @@ class ErrorBoundaryLoggingTest(unittest.TestCase):
                 "a" * 64,
             )
             with patch(
-                "vntts.reading.content.story_index._story_catalog_path",
+                "vntts.reading.content.story_cache.story_catalog_path",
                 return_value=catalog,
             ):
-                with self.assertNoLogs("vntts.reading.content.story_index"):
-                    self.assertIsNone(_load_story_catalog(*arguments))
+                with self.assertNoLogs("vntts.reading.content.story_cache"):
+                    self.assertIsNone(load_story_catalog(*arguments))
                 catalog.write_bytes(b"damaged sqlite database")
                 with self.assertLogs(
-                    "vntts.reading.content.story_index", level="WARNING"
+                    "vntts.reading.content.story_cache", level="WARNING"
                 ) as logged:
-                    self.assertIsNone(_load_story_catalog(*arguments))
+                    self.assertIsNone(load_story_catalog(*arguments))
                 self.assertIn(str(catalog), logged.output[0])
                 self.assertIsNotNone(logged.records[0].exc_info)
                 with (
                     patch(
-                        "vntts.reading.content.story_index.StoryCatalog.save",
+                        "vntts.reading.content.story_cache.StoryCatalog.save",
                         side_effect=PermissionError("read only"),
                     ),
                     self.assertLogs(
-                        "vntts.reading.content.story_index", level="WARNING"
+                        "vntts.reading.content.story_cache", level="WARNING"
                     ) as logged,
                 ):
-                    _save_story_catalog(content, "a" * 64)
+                    save_story_catalog(content, "a" * 64)
                 self.assertIn(str(content.story_index), logged.output[0])
                 self.assertIsInstance(logged.records[0].exc_info[1], PermissionError)
             self.assertEqual(catalog.read_bytes(), b"damaged sqlite database")

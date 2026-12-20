@@ -28,12 +28,11 @@ from vntts.pregeneration.jobs.setup import (
     estimate_preparation,
 )
 from vntts.prepared_audio import PregenerationSetupError
-from vntts.reading.content.story_index import (
-    _cached_story_index_document,
-    _story_selections,
-    inspect_story_index,
+from vntts.reading.content.story_index import inspect_story_index, open_reading_catalog
+from vntts.reading.content.story_selections import story_selections
+from vntts.reading.content.story_source import (
+    cached_story_index_document,
     load_verified_story_index_document,
-    open_reading_catalog,
 )
 from vntts.settings import AppSettings
 from vntts.versioned_json import write_versioned_json
@@ -46,10 +45,10 @@ class PregenerationSetupTest(unittest.TestCase):
             source = write_story_index(root / "content")
             with (
                 patch(
-                    "vntts.reading.content.story_index.story_catalog_minimum_bytes", 0
+                    "vntts.reading.content.story_cache.story_catalog_minimum_bytes", 0
                 ),
                 patch(
-                    "vntts.reading.content.story_index.get_local_data_directory",
+                    "vntts.reading.content.story_cache.get_local_data_directory",
                     return_value=root,
                 ),
             ):
@@ -121,17 +120,17 @@ class PregenerationSetupTest(unittest.TestCase):
             source = write_story_index(root / "content")
             with (
                 patch(
-                    "vntts.reading.content.story_index.story_catalog_minimum_bytes", 0
+                    "vntts.reading.content.story_cache.story_catalog_minimum_bytes", 0
                 ),
                 patch(
-                    "vntts.reading.content.story_index._story_catalog_path",
+                    "vntts.reading.content.story_cache.story_catalog_path",
                     return_value=root / "catalog.sqlite3",
                 ),
             ):
                 adapter = inspect_story_index(source, provider_id="reverse1999")
-                _cached_story_index_document.cache_clear()
+                cached_story_index_document.cache_clear()
                 with patch(
-                    "vntts.reading.content.story_index._cached_story_index_document",
+                    "vntts.reading.content.story_source.cached_story_index_document",
                     side_effect=AssertionError("cached catalog was parsed"),
                 ):
                     generic = inspect_story_index(source)
@@ -153,15 +152,15 @@ class PregenerationSetupTest(unittest.TestCase):
             )
             with (
                 patch(
-                    "vntts.reading.content.story_index.story_catalog_minimum_bytes", 0
+                    "vntts.reading.content.story_cache.story_catalog_minimum_bytes", 0
                 ),
                 patch(
-                    "vntts.reading.content.story_index._story_catalog_path",
+                    "vntts.reading.content.story_cache.story_catalog_path",
                     return_value=root / "catalog.sqlite3",
                 ),
             ):
                 first = inspect_story_index(source)
-                _cached_story_index_document.cache_clear()
+                cached_story_index_document.cache_clear()
                 second = inspect_story_index(source)
                 self.assertEqual(first.game_id, "foreign-game")
                 self.assertEqual(second.game_id, "foreign-game")
@@ -248,11 +247,11 @@ class PregenerationSetupTest(unittest.TestCase):
                 return_value=root / "data",
             ),
             patch(
-                "vntts.reading.content.story_index.get_local_data_directory",
+                "vntts.reading.content.story_cache.get_local_data_directory",
                 return_value=root / "data",
             ),
             patch(
-                "vntts.reading.content.story_index.story_catalog_minimum_bytes",
+                "vntts.reading.content.story_cache.story_catalog_minimum_bytes",
                 0 if persistent else 10**9,
             ),
         ):
@@ -365,7 +364,7 @@ class PregenerationSetupTest(unittest.TestCase):
     def test_verified_story_parse_is_reused_by_checksum(self):
         with TemporaryDirectory() as temporary_directory:
             path = write_story_index(Path(temporary_directory))
-            _cached_story_index_document.cache_clear()
+            cached_story_index_document.cache_clear()
             with patch(
                 "vntts.story_index_snapshot.load_story_index_document",
                 wraps=load_story_index_document,
@@ -383,26 +382,26 @@ class PregenerationSetupTest(unittest.TestCase):
             root = Path(temporary_directory)
             path = write_story_index(root / "content")
             catalog = root / "cache" / "catalog.sqlite3"
-            _cached_story_index_document.cache_clear()
+            cached_story_index_document.cache_clear()
             with (
                 patch(
-                    "vntts.reading.content.story_index.story_catalog_minimum_bytes", 0
+                    "vntts.reading.content.story_cache.story_catalog_minimum_bytes", 0
                 ),
                 patch(
-                    "vntts.reading.content.story_index._story_catalog_path",
+                    "vntts.reading.content.story_cache.story_catalog_path",
                     return_value=catalog,
                 ),
             ):
                 first = inspect_story_index(path, provider_id="first")
-                _cached_story_index_document.cache_clear()
+                cached_story_index_document.cache_clear()
                 with patch(
-                    "vntts.reading.content.story_index._cached_story_index_document",
+                    "vntts.reading.content.story_source.cached_story_index_document",
                     side_effect=AssertionError("source catalog was parsed again"),
                 ):
                     second = inspect_story_index(path, provider_id="second")
                 self.assertIn(b"Generate me.", catalog.read_bytes())
                 catalog.write_bytes(b"invalid cache")
-                _cached_story_index_document.cache_clear()
+                cached_story_index_document.cache_clear()
                 rebuilt = inspect_story_index(path, provider_id="rebuilt")
 
             self.assertTrue(catalog.is_file())
@@ -428,11 +427,11 @@ class PregenerationSetupTest(unittest.TestCase):
                         return_value=root / "data",
                     ),
                     patch(
-                        "vntts.reading.content.story_index.get_local_data_directory",
+                        "vntts.reading.content.story_cache.get_local_data_directory",
                         return_value=root / "data",
                     ),
                     patch(
-                        "vntts.reading.content.story_index.story_catalog_minimum_bytes",
+                        "vntts.reading.content.story_cache.story_catalog_minimum_bytes",
                         0 if persistent else 10**9,
                     ),
                 ):
@@ -787,7 +786,7 @@ class PregenerationSetupTest(unittest.TestCase):
             )
         )
 
-        selections = _story_selections(
+        selections = story_selections(
             SimpleNamespace(collections=collections, records=records)
         )
 
@@ -825,7 +824,7 @@ class PregenerationSetupTest(unittest.TestCase):
             )
         )
 
-        selections = _story_selections(SimpleNamespace(collections=(), records=records))
+        selections = story_selections(SimpleNamespace(collections=(), records=records))
 
         self.assertEqual(records.iterations, 1)
         self.assertEqual(
@@ -858,7 +857,7 @@ class PregenerationSetupTest(unittest.TestCase):
             )
         )
 
-        selections = _story_selections(
+        selections = story_selections(
             SimpleNamespace(collections=(collection,), records=records)
         )
 

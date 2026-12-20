@@ -28,6 +28,7 @@ from vntts.reading.content.snapshot import (
     name_key,
 )
 from vntts.reading.content.source_loader import SourceLoader
+from vntts.reading.content.story_source import story_header
 
 
 def discover_prepared_audio(
@@ -268,7 +269,7 @@ def _discover_catalogs(
             if (
                 is_standalone
                 and game is not None
-                and pack_supplies_audio_policy(stories._story_header(path), game)
+                and pack_supplies_audio_policy(story_header(path), game)
             ):
                 game = None
             catalog = stories.open_reading_catalog(

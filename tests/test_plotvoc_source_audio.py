@@ -162,10 +162,10 @@ class PlotVocSourceAudioTests(unittest.TestCase):
             story = plotvoc_story(root)
             with (
                 patch(
-                    "vntts.reading.content.story_index.story_catalog_minimum_bytes", 1
+                    "vntts.reading.content.story_cache.story_catalog_minimum_bytes", 1
                 ),
                 patch(
-                    "vntts.reading.content.story_index.get_local_data_directory",
+                    "vntts.reading.content.story_cache.get_local_data_directory",
                     return_value=root,
                 ),
             ):

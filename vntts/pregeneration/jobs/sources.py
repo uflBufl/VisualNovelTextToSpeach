@@ -13,7 +13,7 @@ from vntts.pregeneration.jobs.setup import (
     discover_game_content,
 )
 from vntts.prepared_audio import PregenerationSetupError
-from vntts.reading.content.story_index import GameContent
+from vntts.reading.content.story_content import GameContent
 from vntts.settings import AppSettings
 from vntts.source_audio_progress import SourceAudioProgress
 from vntts.support import record_game_import

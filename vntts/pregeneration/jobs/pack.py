@@ -103,12 +103,9 @@ from vntts.pregeneration.jobs.setup import (
     generation_resources_from_snapshot,
 )
 from vntts.prepared_audio import PregenerationSetupError
-from vntts.reading.content.story_index import (
-    GameContent,
-    load_verified_story_index_document,
-    load_verified_story_records,
-    story_game_id,
-)
+from vntts.reading.content.story_content import GameContent, story_game_id
+from vntts.reading.content.story_index import load_verified_story_records
+from vntts.reading.content.story_source import load_verified_story_index_document
 from vntts.reading.sequence.cursor import load_live_sequence_snapshot
 from vntts.reading.sequence.status import (
     SequenceUnavailableReason,

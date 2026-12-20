@@ -264,10 +264,10 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             store, _copies = self.store_with_pack_copies(root, pack)
             with (
                 patch(
-                    "vntts.reading.content.story_index.story_catalog_minimum_bytes", 0
+                    "vntts.reading.content.story_cache.story_catalog_minimum_bytes", 0
                 ),
                 patch(
-                    "vntts.reading.content.story_index.get_local_data_directory",
+                    "vntts.reading.content.story_cache.get_local_data_directory",
                     return_value=root,
                 ),
                 patch(
@@ -357,7 +357,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             pack, line_id, _, text_hash, _ = write_synthetic_game_pack(Path(temporary))
             with (
                 patch(
-                    "vntts.reading.content.story_index.load_story_index_snapshot",
+                    "vntts.reading.content.story_source.load_story_index_snapshot",
                     wraps=load_story_index_snapshot,
                 ) as parse,
                 patch(
@@ -642,10 +642,10 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             self.assertFalse(partial.has_original_speech)
             with (
                 patch(
-                    "vntts.reading.content.story_index.story_catalog_minimum_bytes", 0
+                    "vntts.reading.content.story_cache.story_catalog_minimum_bytes", 0
                 ),
                 patch(
-                    "vntts.reading.content.story_index._story_catalog_path",
+                    "vntts.reading.content.story_cache.story_catalog_path",
                     return_value=root / "catalog.sqlite3",
                 ),
             ):
@@ -1822,10 +1822,10 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             pack, *_ = write_synthetic_game_pack(root)
             with (
                 patch(
-                    "vntts.reading.content.story_index.story_catalog_minimum_bytes", 0
+                    "vntts.reading.content.story_cache.story_catalog_minimum_bytes", 0
                 ),
                 patch(
-                    "vntts.reading.content.story_index.get_local_data_directory",
+                    "vntts.reading.content.story_cache.get_local_data_directory",
                     return_value=root,
                 ),
             ):

@@ -19,7 +19,7 @@ from vntts.pregeneration.jobs.queue import PregenerationInput
 from vntts.pregeneration.jobs.sequence import prepare_runtime_sequence
 from vntts.pregeneration.jobs.setup import PregenerationJob
 from vntts.pregeneration.state import PreparationState
-from vntts.reading.content.story_index import GameContent
+from vntts.reading.content.story_content import GameContent
 from vntts.reading.sequence.status import (
     PreparedSequenceResult,
     SequenceUnavailableReason,

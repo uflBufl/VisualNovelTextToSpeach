@@ -36,6 +36,13 @@ from vntts.chapter_voice_preload import (
     _validated_source_audio_coverage,
 )
 from vntts.content_revision import SourceSignature, reusable_file_signature
+from vntts.document_fields import (
+    nonnegative_int,
+    optional_text,
+    required_text,
+    string_mapping,
+    text_tuple,
+)
 from vntts.document_identity import is_sha256, sha256_file
 from vntts.games import reverse1999
 from vntts.games.reverse1999 import catalog as reverse_catalog
@@ -43,18 +50,15 @@ from vntts.generation_database import read_completed_queue_ids
 from vntts.generation_database import state_path as generation_state_path
 from vntts.prepared_audio import PregenerationSetupError
 from vntts.prepared_audio.store import PreparedAudioStore
+from vntts.reading.content.story_content import GameContent
 from vntts.reading.content.story_index import (
-    GameContent,
-    PathInput,
-    StoryContentChanged,
-    _has_selection_origin,
-    _nonnegative_int,
-    _optional_text,
-    _required_text,
-    _string_mapping,
-    _text_tuple,
     inspect_story_index,
     load_verified_story_records,
+)
+from vntts.reading.content.story_source import (
+    PathInput,
+    StoryContentChanged,
+    has_selection_origin,
 )
 from vntts.settings import AppSettings
 
@@ -133,10 +137,10 @@ class PregenerationJob:
         estimate = document.get("estimate")
         if not isinstance(estimate, Mapping):
             raise PregenerationSetupError("Saved preparation estimate is invalid")
-        estimate = _string_mapping(estimate)
+        estimate = string_mapping(estimate)
         try:
             source_story_index = (
-                _required_text(document, "source_story_index")
+                required_text(document, "source_story_index")
                 if "source_story_index" in document
                 else None
             )
@@ -148,33 +152,33 @@ class PregenerationJob:
             if (source_story_index is None) != (source_story_index_sha256 is None):
                 raise ValueError("Saved source story identity is incomplete")
             return cls(
-                job_id=_required_text(document, "job_id"),
-                created_at=_required_text(document, "created_at"),
-                updated_at=_required_text(document, "updated_at"),
-                status=_required_text(document, "status"),
-                provider_id=_required_text(document, "provider_id"),
-                game=_required_text(document, "game"),
-                game_id=_required_text(document, "game_id")
+                job_id=required_text(document, "job_id"),
+                created_at=required_text(document, "created_at"),
+                updated_at=required_text(document, "updated_at"),
+                status=required_text(document, "status"),
+                provider_id=required_text(document, "provider_id"),
+                game=required_text(document, "game"),
+                game_id=required_text(document, "game_id")
                 if "game_id" in document
                 else None,
-                game_version=_optional_text(document.get("game_version")),
-                story_index=_required_text(document, "story_index"),
+                game_version=optional_text(document.get("game_version")),
+                story_index=required_text(document, "story_index"),
                 story_index_sha256=_sha256_text(document, "story_index_sha256"),
-                selected_story_ids=_text_tuple(document, "selected_story_ids"),
-                selected_line_ids=_text_tuple(document, "selected_line_ids"),
+                selected_story_ids=text_tuple(document, "selected_story_ids"),
+                selected_line_ids=text_tuple(document, "selected_line_ids"),
                 source_story_index=source_story_index,
                 source_story_index_sha256=source_story_index_sha256,
                 estimate=PreparationEstimate(
-                    selected_lines=_nonnegative_int(estimate, "selected_lines"),
-                    original_audio_lines=_nonnegative_int(
+                    selected_lines=nonnegative_int(estimate, "selected_lines"),
+                    original_audio_lines=nonnegative_int(
                         estimate, "original_audio_lines"
                     ),
-                    generation_lines=_nonnegative_int(estimate, "generation_lines"),
-                    speaker_count=_nonnegative_int(estimate, "speaker_count"),
-                    estimated_generation_minutes=_nonnegative_int(
+                    generation_lines=nonnegative_int(estimate, "generation_lines"),
+                    speaker_count=nonnegative_int(estimate, "speaker_count"),
+                    estimated_generation_minutes=nonnegative_int(
                         estimate, "estimated_generation_minutes"
                     ),
-                    estimated_disk_bytes=_nonnegative_int(
+                    estimated_disk_bytes=nonnegative_int(
                         estimate, "estimated_disk_bytes"
                     ),
                     generation_text_characters=_optional_nonnegative_int(
@@ -285,7 +289,7 @@ def discover_game_content(
             )
             checksum = sha256_file(path)
             game_id = _configured_pack_game_id(settings, path, checksum)
-            if _has_selection_origin(path):
+            if has_selection_origin(path):
                 content = inspect_story_index(
                     path, provider_id=provider_id, game_id=game_id
                 )
@@ -896,14 +900,14 @@ def _normalized_selection_ids(
 
 
 def _sha256_text(document: Mapping[str, object], name: str) -> str:
-    value = _required_text(document, name)
+    value = required_text(document, name)
     if not is_sha256(value):
         raise ValueError(f"{name} must be SHA-256 text")
     return value
 
 
 def _optional_nonnegative_int(document: Mapping[str, object], name: str) -> int:
-    return 0 if name not in document else _nonnegative_int(document, name)
+    return 0 if name not in document else nonnegative_int(document, name)
 
 
 __all__ = [

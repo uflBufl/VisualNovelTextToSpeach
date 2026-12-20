@@ -16,13 +16,16 @@ from vntts.document_identity import sha256_file
 from vntts.path_safety import open_regular_binary
 from vntts.pregeneration.jobs.pack import StoryAudioInspector
 from vntts.pregeneration.jobs.setup import PregenerationJobStore
+from vntts.reading.content.story_cache import save_story_catalog
 from vntts.reading.content.story_index import (
-    StoryContentChanged,
-    _cached_story_index_document,
-    _read_selected_story_rows,
     inspect_story_index,
-    load_verified_story_index_document,
     load_verified_story_records,
+)
+from vntts.reading.content.story_source import (
+    StoryContentChanged,
+    cached_story_index_document,
+    load_verified_story_index_document,
+    read_selected_story_rows,
 )
 from vntts.story_index_snapshot import load_story_index_snapshot
 
@@ -35,31 +38,31 @@ class SelectedStoryRecordsTest(unittest.TestCase):
         self.path = write_story_index(self.root / "content")
         self.catalog = self.root / "catalog.sqlite3"
         self.minimum = patch(
-            "vntts.reading.content.story_index.story_catalog_minimum_bytes", 0
+            "vntts.reading.content.story_cache.story_catalog_minimum_bytes", 0
         )
         self.location = patch(
-            "vntts.reading.content.story_index._story_catalog_path",
+            "vntts.reading.content.story_cache.story_catalog_path",
             return_value=self.catalog,
         )
         self.minimum.start()
         self.location.start()
         self.addCleanup(self.minimum.stop)
         self.addCleanup(self.location.stop)
-        self.addCleanup(_cached_story_index_document.cache_clear)
+        self.addCleanup(cached_story_index_document.cache_clear)
         self.content = inspect_story_index(self.path)
         self.checksum = self.content.story_index_sha256
         self.full = load_verified_story_index_document(self.path, self.checksum)
         self.selected = (self.full.records[-1].line_id,)
-        _cached_story_index_document.cache_clear()
+        cached_story_index_document.cache_clear()
 
     def test_restart_parses_only_requested_original_records(self):
         with (
             patch(
-                "vntts.reading.content.story_index.load_verified_story_index_document",
+                "vntts.reading.content.story_source.load_verified_story_index_document",
                 side_effect=AssertionError("full parse on cache hit"),
             ),
             patch(
-                "vntts.reading.content.story_index.load_story_index_snapshot",
+                "vntts.reading.content.story_source.load_story_index_snapshot",
                 wraps=load_story_index_snapshot,
             ) as parser,
         ):
@@ -83,7 +86,7 @@ import sys
 from unittest.mock import patch
 from vntts.reading.content.story_index import load_verified_story_records
 source, catalog, checksum, line = sys.argv[1:]
-with patch("vntts.reading.content.story_index.story_catalog_minimum_bytes", 0), patch("vntts.reading.content.story_index._story_catalog_path", return_value=Path(catalog)), patch("vntts.reading.content.story_index.load_verified_story_index_document", side_effect=AssertionError("full parse after restart")):
+with patch("vntts.reading.content.story_cache.story_catalog_minimum_bytes", 0), patch("vntts.reading.content.story_cache.story_catalog_path", return_value=Path(catalog)), patch("vntts.reading.content.story_source.load_verified_story_index_document", side_effect=AssertionError("full parse after restart")):
     document = load_verified_story_records(source, checksum, (line,))
 print(json.dumps([record.line_id for record in document.records]))
 """
@@ -107,7 +110,7 @@ print(json.dumps([record.line_id for record in document.records]))
     def test_source_order_uses_verified_offsets_and_default_keeps_request_order(self):
         requested = tuple(record.line_id for record in reversed(self.full.records))
         with patch(
-            "vntts.reading.content.story_index.load_verified_story_index_document",
+            "vntts.reading.content.story_source.load_verified_story_index_document",
             side_effect=AssertionError("full parse for ordering"),
         ):
             requested_view = load_verified_story_records(
@@ -126,7 +129,7 @@ print(json.dumps([record.line_id for record in document.records]))
         with closing(sqlite3.connect(self.catalog)) as connection, connection:
             connection.execute("DELETE FROM record_locations")
         with patch(
-            "vntts.reading.content.story_index.load_verified_story_index_document",
+            "vntts.reading.content.story_source.load_verified_story_index_document",
             wraps=load_verified_story_index_document,
         ) as canonical:
             source_view = load_verified_story_records(
@@ -141,7 +144,7 @@ print(json.dumps([record.line_id for record in document.records]))
         )
         selection = self.content.selections[-1]
         with patch(
-            "vntts.reading.content.story_index.load_verified_story_index_document",
+            "vntts.reading.content.story_source.load_verified_story_index_document",
             side_effect=AssertionError("full parse for readiness"),
         ):
             coverage = inspector.inspect(selection.selection_id)
@@ -185,23 +188,67 @@ print(json.dumps([record.line_id for record in document.records]))
         evidence = self.path.with_name("source-audio-semantic-evidence.json")
         original = evidence.read_bytes()
 
-        def changed(*args):
-            result = _read_selected_story_rows(*args)
+        def changed(*args, **kwargs):
+            result = read_selected_story_rows(*args, **kwargs)
             evidence.write_bytes(original + b" ")
             return result
 
         with patch(
-            "vntts.reading.content.story_index._read_selected_story_rows",
+            "vntts.reading.content.story_source.read_selected_story_rows",
             side_effect=changed,
         ):
             with self.assertRaisesRegex(StoryContentChanged, "evidence changed"):
                 load_verified_story_records(self.path, self.checksum, self.selected)
 
+    def test_missing_catalog_is_built_once_from_the_verified_document(self):
+        self.catalog.unlink()
+        with (
+            patch(
+                "vntts.reading.content.story_source.load_story_index_snapshot",
+                wraps=load_story_index_snapshot,
+            ) as parse,
+            patch(
+                "vntts.reading.content.story_cache.save_story_catalog",
+                wraps=save_story_catalog,
+            ) as save,
+        ):
+            whole = load_verified_story_records(self.path, self.checksum, self.selected)
+            parse.assert_called_once()
+            save.assert_called_once()
+            self.assertIs(save.call_args.args[2], whole)
+            cached_story_index_document.cache_clear()
+            selected = load_verified_story_records(
+                self.path, self.checksum, self.selected
+            )
+            self.assertEqual(
+                tuple(row.line_id for row in selected.records), self.selected
+            )
+            save.assert_called_once()
+
+    def test_valid_offset_for_a_different_line_cannot_redirect_a_selection(self):
+        for source_order in (False, True):
+            with self.subTest(source_order=source_order):
+                with closing(sqlite3.connect(self.catalog)) as connection, connection:
+                    connection.execute(
+                        "UPDATE record_locations SET (source_offset, source_length, row_sha256) = "
+                        "(SELECT source_offset, source_length, row_sha256 FROM record_locations "
+                        "WHERE line_id=?) WHERE line_id=?",
+                        (self.full.records[0].line_id, self.selected[0]),
+                    )
+                restored = load_verified_story_records(
+                    self.path, self.checksum, self.selected, source_order=source_order
+                )
+                self.assertEqual(restored.records, self.full.records)
+                repaired = load_verified_story_records(
+                    self.path, self.checksum, self.selected, source_order=source_order
+                )
+                self.assertEqual(repaired.records, (self.full.records[-1],))
+
     def test_corrupt_row_hint_uses_strict_canonical_admission(self):
         with closing(sqlite3.connect(self.catalog)) as connection, connection:
             connection.execute("DELETE FROM record_locations")
         with patch(
-            "vntts.reading.content.story_index.load_verified_story_index_document",
+            "vntts.reading.content.story_source.load_verified_story_index_document",
             wraps=load_verified_story_index_document,
         ) as canonical:
             selected = load_verified_story_records(
@@ -226,13 +273,13 @@ print(json.dumps([record.line_id for record in document.records]))
                 original = changed.read_bytes()
 
                 def rebuild_then_change(*args):
-                    result = inspect_story_index(*args)
+                    result = save_story_catalog(*args)
                     changed.write_bytes(original + b" ")
                     return result
 
                 try:
                     with patch(
-                        "vntts.reading.content.story_index.inspect_story_index",
+                        "vntts.reading.content.story_cache.save_story_catalog",
                         side_effect=rebuild_then_change,
                     ):
                         with self.assertRaises(StoryContentChanged):
@@ -241,7 +288,7 @@ print(json.dumps([record.line_id for record in document.records]))
                             )
                 finally:
                     changed.write_bytes(original)
-                    _cached_story_index_document.cache_clear()
+                    cached_story_index_document.cache_clear()
 
     def test_damaged_row_hint_cannot_admit_a_transient_source_edit(self):
         original = self.path.read_bytes()
@@ -280,7 +327,7 @@ print(json.dumps([record.line_id for record in document.records]))
                 yield TransientEditStream(stream)
 
         with patch(
-            "vntts.reading.content.story_index.open_regular_binary", transient_edit
+            "vntts.reading.content.story_source.open_regular_binary", transient_edit
         ):
             selected = load_verified_story_records(
                 self.path, self.checksum, self.selected
@@ -298,9 +345,9 @@ print(json.dumps([record.line_id for record in document.records]))
         whole = load_verified_story_index_document(source, content.story_index_sha256)
         expected = _validated_source_audio_coverage(source, whole)
         line_ids = (whole.records[0].line_id,)
-        _cached_story_index_document.cache_clear()
+        cached_story_index_document.cache_clear()
         with patch(
-            "vntts.reading.content.story_index.load_verified_story_index_document",
+            "vntts.reading.content.story_source.load_verified_story_index_document",
             side_effect=AssertionError("full semantic parse"),
         ):
             selected = load_verified_story_records(
@@ -320,9 +367,9 @@ print(json.dumps([record.line_id for record in document.records]))
         rows[0]["source_audio_semantics"]["applied_count"] = 2
         source.write_text("".join(json.dumps(row) + "\n" for row in rows))
         content = inspect_story_index(source)
-        _cached_story_index_document.cache_clear()
+        cached_story_index_document.cache_clear()
         with patch(
-            "vntts.reading.content.story_index.load_verified_story_index_document",
+            "vntts.reading.content.story_source.load_verified_story_index_document",
             wraps=load_verified_story_index_document,
         ) as canonical:
             selected = load_verified_story_records(

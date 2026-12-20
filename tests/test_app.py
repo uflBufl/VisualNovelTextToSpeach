@@ -127,7 +127,7 @@ from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog  # noqa:
 from vntts.pregeneration.ui.failures import PreparationFailuresPanel  # noqa: E402
 from vntts.profiles import GameProfileStore  # noqa: E402
 from vntts.reading.areas import ReadingAreas  # noqa: E402
-from vntts.reading.content.story_index import GameContent  # noqa: E402
+from vntts.reading.content.story_content import GameContent  # noqa: E402
 from vntts.reading.live import LiveDialogReader, ScreenObservation  # noqa: E402
 from vntts.reading.sequence.status import (
     LiveSequenceStatus,  # noqa: E402

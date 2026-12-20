@@ -131,7 +131,7 @@ from vntts.readiness_ui import ReadinessDialog
 from vntts.reading.auto_advance_policy import (
     auto_advance_control_state,
 )
-from vntts.reading.content.story_index import GameContent
+from vntts.reading.content.story_content import GameContent
 from vntts.reading.live import ScreenObservation
 from vntts.reading.status import RuntimeControlState
 from vntts.reading.stop import ReadingStop, ReadingStopCoordinator, stop_reading

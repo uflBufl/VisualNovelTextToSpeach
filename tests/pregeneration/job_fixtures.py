@@ -60,7 +60,8 @@ from vntts.pregeneration.jobs.voices import (
     VoicePlan,
     VoicePlanStore,
 )
-from vntts.reading.content.story_index import GameContent, inspect_story_index
+from vntts.reading.content.story_content import GameContent
+from vntts.reading.content.story_index import inspect_story_index
 from vntts.settings import AppSettings
 from vntts.speech.synthesis import (
     SynthesisCompletion,

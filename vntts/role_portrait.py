@@ -27,7 +27,7 @@ from vntts.async_ui import LatestTaskRunner
 from vntts.character_portraits import character_portraits
 
 if TYPE_CHECKING:
-    from vntts.reading.content.story_index import GameContent
+    from vntts.reading.content.story_content import GameContent
 
 _BACKGROUNDS = ("#c6d6e8", "#c9dcd5", "#d8cfe1", "#ddcfbf", "#c6dbe0")
 _INK = "#25364b"

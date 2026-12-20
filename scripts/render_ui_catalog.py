@@ -44,7 +44,7 @@ if TYPE_CHECKING:
     from vntts.pregeneration.jobs.voices import VoicePlan
     from vntts.pregeneration.ui.audition import VoiceAuditionPanel
     from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog
-    from vntts.reading.content.story_index import GameContent
+    from vntts.reading.content.story_content import GameContent
     from vntts.settings_ui.dialog import SettingsDialog
     from vntts.support import RuntimeSupportLog
 
@@ -1509,7 +1509,8 @@ def _catalog_offline_content(root: Path) -> GameContent:
     from vntts_artifacts.story_index import write_story_index_document
 
     from vntts.document_identity import sha256_file
-    from vntts.reading.content.story_index import GameContent, StorySelection
+    from vntts.reading.content.story_content import GameContent
+    from vntts.reading.content.story_selections import StorySelection
 
     story_index = root / "story-index.jsonl"
     chapters = (
@@ -1600,7 +1601,7 @@ def _catalog_generation_input(job: PregenerationJob) -> PregenerationInput:
 
     from vntts.document_identity import canonical_document_sha256, sha256_file
     from vntts.pregeneration.jobs.queue import PregenerationInput
-    from vntts.reading.content.story_index import load_verified_story_index_document
+    from vntts.reading.content.story_source import load_verified_story_index_document
 
     source = Path(job.story_index)
     story = load_verified_story_index_document(source, job.story_index_sha256)

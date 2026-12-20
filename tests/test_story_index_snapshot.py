@@ -10,7 +10,7 @@ from vntts_artifacts import StoryIndexError, load_story_index_document
 
 import vntts.game_pack as game_pack
 import vntts.games.reverse1999.importer as importer
-import vntts.reading.content.story_index as story_index
+import vntts.reading.content.story_source as story_source
 import vntts.story_index_snapshot as snapshots
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
 from tests.story_fixtures import write_story_index
@@ -18,16 +18,16 @@ from tests.story_fixtures import write_story_index
 
 class StoryIndexSnapshotTest(unittest.TestCase):
     def setUp(self):
-        story_index._cached_story_index_document.cache_clear()
-        self.addCleanup(story_index._cached_story_index_document.cache_clear)
+        story_source.cached_story_index_document.cache_clear()
+        self.addCleanup(story_source.cached_story_index_document.cache_clear)
 
     @unittest.skipUnless(
         hasattr(os, "mkfifo") and hasattr(os, "O_NONBLOCK"), "POSIX FIFO"
     )
     def test_story_capture_refuses_fifo_before_parse_or_cache_and_recovers(self):
-        for owner in (story_index, importer, game_pack):
+        for owner in (story_source, importer, game_pack):
             with self.subTest(owner=owner.__name__), TemporaryDirectory() as directory:
-                story_index._cached_story_index_document.cache_clear()
+                story_source.cached_story_index_document.cache_clear()
                 path = write_story_index(Path(directory)).resolve()
                 payload = path.read_bytes()
                 checksum = hashlib.sha256(payload).hexdigest()
@@ -42,8 +42,8 @@ class StoryIndexSnapshotTest(unittest.TestCase):
                 refused = []
                 # Importer/game_pack cases qualify their actual private story readers.
                 load = {
-                    story_index: lambda: story_index.load_verified_story_index_document(
-                        path, checksum
+                    story_source: lambda: (
+                        story_source.load_verified_story_index_document(path, checksum)
                     ),
                     importer: lambda: importer._cached_playable_voice_roles(path),
                     game_pack: lambda: game_pack._load_bound_story_index(
@@ -72,7 +72,7 @@ class StoryIndexSnapshotTest(unittest.TestCase):
                 self.assertIs(caught.exception, refused[0])
                 parse.assert_not_called()
                 self.assertEqual(
-                    story_index._cached_story_index_document.cache_info().currsize, 0
+                    story_source.cached_story_index_document.cache_info().currsize, 0
                 )
                 self.assertFalse(path.with_name("playable-voice-roles.json").exists())
                 self.assertEqual(path.read_bytes(), payload)
@@ -92,8 +92,8 @@ class StoryIndexSnapshotTest(unittest.TestCase):
                 self.assertEqual(capture.call_count, 2 if owner is game_pack else 1)
                 self.assertEqual(parse.call_count, 2 if owner is game_pack else 1)
                 self.assertEqual(
-                    story_index._cached_story_index_document.cache_info().currsize,
-                    1 if owner is story_index else 0,
+                    story_source.cached_story_index_document.cache_info().currsize,
+                    1 if owner is story_source else 0,
                 )
                 self.assertEqual(path.read_bytes(), payload)
 
@@ -120,9 +120,9 @@ class StoryIndexSnapshotTest(unittest.TestCase):
                     self.assertEqual(source.read_bytes(), payload)
 
     def test_cache_data_stays_bound_through_transient_source_replacement(self):
-        for owner in (story_index, importer, game_pack):
+        for owner in (story_source, importer, game_pack):
             error_type = {
-                story_index: story_index.StoryContentChanged,
+                story_source: story_source.StoryContentChanged,
                 importer: importer.GameContentImportError,
                 game_pack: game_pack.GamePackError,
             }[owner]
@@ -144,8 +144,8 @@ class StoryIndexSnapshotTest(unittest.TestCase):
                     cache = path.with_name("playable-voice-roles.json")
 
                     def load():
-                        if owner is story_index:
-                            return story_index.load_verified_story_index_document(
+                        if owner is story_source:
+                            return story_source.load_verified_story_index_document(
                                 path, checksum
                             )
                         if owner is game_pack:
@@ -178,7 +178,7 @@ class StoryIndexSnapshotTest(unittest.TestCase):
                                 load()
                             self.assertFalse(cache.exists())
                             self.assertEqual(
-                                story_index._cached_story_index_document.cache_info().currsize,
+                                story_source.cached_story_index_document.cache_info().currsize,
                                 0,
                             )
                             continue
@@ -196,12 +196,12 @@ class StoryIndexSnapshotTest(unittest.TestCase):
                             json.loads(cache.read_text())["index_sha256"], checksum
                         )
                     self.assertEqual(path.read_bytes(), original)
-                    story_index._cached_story_index_document.cache_clear()
+                    story_source.cached_story_index_document.cache_clear()
 
     def test_changed_captured_bytes_reject_before_parsing_or_cache_publication(self):
-        for owner in (story_index, importer, game_pack):
+        for owner in (story_source, importer, game_pack):
             error_type = {
-                story_index: story_index.StoryContentChanged,
+                story_source: story_source.StoryContentChanged,
                 importer: importer.GameContentImportError,
                 game_pack: game_pack.GamePackError,
             }[owner]
@@ -214,8 +214,8 @@ class StoryIndexSnapshotTest(unittest.TestCase):
                     patch.object(snapshots, "load_story_index_document") as parse,
                     self.assertRaisesRegex(error_type, "changed while"),
                 ):
-                    if owner is story_index:
-                        story_index.load_verified_story_index_document(path, checksum)
+                    if owner is story_source:
+                        story_source.load_verified_story_index_document(path, checksum)
                     elif owner is game_pack:
                         game_pack._load_bound_story_index(path, checksum)
                     else:
@@ -223,7 +223,7 @@ class StoryIndexSnapshotTest(unittest.TestCase):
                 parse.assert_not_called()
                 self.assertFalse(path.with_name("playable-voice-roles.json").exists())
                 self.assertEqual(
-                    story_index._cached_story_index_document.cache_info().currsize, 0
+                    story_source.cached_story_index_document.cache_info().currsize, 0
                 )
 
 

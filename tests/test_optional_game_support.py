@@ -70,7 +70,7 @@ def check_reading(root):
     check_generic_audio(catalog.store)
     check_generation_selection(inspect_story_index(path))
 
-    with patch("vntts.reading.content.story_index.story_catalog_minimum_bytes", 0):
+    with patch("vntts.reading.content.story_cache.story_catalog_minimum_bytes", 0):
         catalog = open_reading_catalog(path)
         assert isinstance(catalog.store, IndexedDialogueStore)
         with catalog.store.catalog:

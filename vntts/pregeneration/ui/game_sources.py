@@ -28,7 +28,8 @@ from vntts.pregeneration.state import PreparationStage, PreparationState
 from vntts.pregeneration.ui.library import StorySelectionPanel
 from vntts.pregeneration.ui.story_selection import StorySelectionController
 from vntts.prepared_audio import PregenerationSetupError
-from vntts.reading.content.story_index import GameContent, inspect_story_index
+from vntts.reading.content.story_content import GameContent
+from vntts.reading.content.story_index import inspect_story_index
 from vntts.role_portrait import role_portraits
 from vntts.settings import AppSettings
 from vntts.source_audio_progress import SourceAudioProgress

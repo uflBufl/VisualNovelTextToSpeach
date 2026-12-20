@@ -61,7 +61,7 @@ from vntts.voices import (
 )
 
 if TYPE_CHECKING:
-    from vntts.reading.content.story_index import GameContent
+    from vntts.reading.content.story_content import GameContent
 
 
 def available_roles(

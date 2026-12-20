@@ -26,11 +26,12 @@ from vntts.pregeneration.jobs.setup import (
     PregenerationJobStore,
     _source_audio_evidence_payload,
 )
-from vntts.reading.content.story_index import (
+from vntts.prepared_audio import PregenerationSetupError
+from vntts.reading.content.story_cache import story_catalog_schema_version
+from vntts.reading.content.story_index import inspect_story_index
+from vntts.reading.content.story_source import (
     StoryContentChanged,
-    _cached_story_index_document,
-    inspect_story_index,
-    story_catalog_schema_version,
+    cached_story_index_document,
 )
 from vntts.story_catalog import LazyLineIds, StoryCatalog, StoryCatalogError
 from vntts.versioned_json import write_versioned_json
@@ -66,19 +67,40 @@ class StoryCatalogTest(unittest.TestCase):
         self.path = write_story_index(self.root / "content")
         self.catalog = self.root / "cache" / "catalog.sqlite3"
         self.minimum = patch(
-            "vntts.reading.content.story_index.story_catalog_minimum_bytes", 0
+            "vntts.reading.content.story_cache.story_catalog_minimum_bytes", 0
         )
         self.location = patch(
-            "vntts.reading.content.story_index._story_catalog_path",
+            "vntts.reading.content.story_cache.story_catalog_path",
             return_value=self.catalog,
         )
         self.minimum.start()
         self.location.start()
         self.addCleanup(self.minimum.stop)
         self.addCleanup(self.location.stop)
-        self.addCleanup(_cached_story_index_document.cache_clear)
+        self.addCleanup(cached_story_index_document.cache_clear)
         self.first = inspect_story_index(self.path)
-        _cached_story_index_document.cache_clear()
+        cached_story_index_document.cache_clear()
+
+    def test_cold_index_rejects_replaced_bytes_before_parsing_or_publishing(self):
+        self.catalog.unlink()
+        original = self.path.read_bytes()
+        replacement = original.replace(b"Generate me.", b"Other words.")
+        self.assertNotEqual(original, replacement)
+        with (
+            patch(
+                "vntts.reading.content.story_source.read_regular_bytes",
+                return_value=replacement,
+            ),
+            patch(
+                "vntts.reading.content.story_source.load_story_index_snapshot"
+            ) as parse,
+            self.assertLogs("vntts.reading.content.story_index", level="ERROR"),
+            self.assertRaises(PregenerationSetupError) as caught,
+        ):
+            inspect_story_index(self.path)
+        self.assertIsInstance(caught.exception.__cause__, StoryContentChanged)
+        parse.assert_not_called()
+        self.assertFalse(self.catalog.exists())
 
     def test_cold_index_reports_catalog_rows_and_warm_index_reuses_them(self):
         self.catalog.unlink()
@@ -97,7 +119,7 @@ class StoryCatalogTest(unittest.TestCase):
         original = StoryCatalog.line_ids
         with (
             patch(
-                "vntts.reading.content.story_index._cached_story_index_document",
+                "vntts.reading.content.story_source.cached_story_index_document",
                 side_effect=AssertionError("canonical parse on cache hit"),
             ),
             patch.object(
@@ -153,7 +175,7 @@ class StoryCatalogTest(unittest.TestCase):
                 else:
                     self.catalog.write_bytes(b"broken database")
                 original = self.catalog.read_bytes()
-                _cached_story_index_document.cache_clear()
+                cached_story_index_document.cache_clear()
                 rebuilt = inspect_story_index(self.path)
                 self.assertEqual(rebuilt.selections, self.first.selections)
                 self.assertEqual(self.catalog.read_bytes(), original)
@@ -198,7 +220,7 @@ class StoryCatalogTest(unittest.TestCase):
                 else:
                     legacy.write_bytes(b"broken JSON")
                 original = legacy.read_bytes()
-                _cached_story_index_document.cache_clear()
+                cached_story_index_document.cache_clear()
                 rebuilt = inspect_story_index(self.path)
                 self.assertEqual(rebuilt.selections, self.first.selections)
                 self.assertEqual(legacy.read_bytes(), original)

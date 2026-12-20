@@ -19,7 +19,7 @@ from vntts.dashboard_ui import (  # noqa: E402
 from vntts.document_identity import sha256_file  # noqa: E402
 from vntts.history import DialogueHistory  # noqa: E402
 from vntts.history_ui import DialogueHistoryDialog  # noqa: E402
-from vntts.reading.content.story_index import GameContent  # noqa: E402
+from vntts.reading.content.story_content import GameContent  # noqa: E402
 from vntts.reading.status import RuntimeControlState  # noqa: E402
 from vntts.role_portrait import role_portrait, role_portraits  # noqa: E402
 from vntts.settings import AppSettings  # noqa: E402

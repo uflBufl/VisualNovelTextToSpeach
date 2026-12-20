@@ -355,10 +355,8 @@ class ChapterVoicePreloader:
     ) -> ChapterVoicePreloader:
         if not path:
             return cls(lookahead_rows=lookahead_rows)
-        from vntts.reading.content.story_index import (
-            open_reading_catalog,
-            story_catalog_minimum_bytes,
-        )
+        from vntts.reading.content.story_cache import story_catalog_minimum_bytes
+        from vntts.reading.content.story_index import open_reading_catalog
 
         try:
             indexed = Path(path).stat().st_size >= story_catalog_minimum_bytes

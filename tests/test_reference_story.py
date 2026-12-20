@@ -117,7 +117,7 @@ class ReferenceStoryTest(unittest.TestCase):
         catalog.touch()
         with (
             patch(
-                "vntts.games.reverse1999.reference_story._story_catalog_path",
+                "vntts.games.reverse1999.reference_story.story_catalog_path",
                 return_value=catalog,
             ),
             patch(

@@ -19,7 +19,8 @@ from vntts.pregeneration.ui.library import StorySelectionPanel
 from vntts.pregeneration.ui.progress import GenerationProgressPanel, StoryReadiness
 from vntts.pregeneration.ui.selection import story_title
 from vntts.prepared_audio import PregenerationSetupError
-from vntts.reading.content.story_index import GameContent, StorySelection
+from vntts.reading.content.story_content import GameContent
+from vntts.reading.content.story_selections import StorySelection
 from vntts.settings import AppSettings
 from vntts.support import record_game_import
 from vntts.ui_text import set_labeled_text

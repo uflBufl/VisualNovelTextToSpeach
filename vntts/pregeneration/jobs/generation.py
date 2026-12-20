@@ -80,7 +80,7 @@ from vntts.pregeneration.jobs.stall import GenerationStallWatchdog
 from vntts.pregeneration.jobs.voices import VoicePlan
 from vntts.prepared_audio import PregenerationSetupError
 from vntts.prepared_audio.live_fallback import supports_generation_seed
-from vntts.reading.content.story_index import load_verified_story_index_document
+from vntts.reading.content.story_source import load_verified_story_index_document
 from vntts.speech.backends.fish.batch import fish_batch_capacity
 from vntts.speech.backends.fish.model import fish_gguf_requested
 from vntts.speech.backends.moss.cpp_installation import moss_cpp_requested
