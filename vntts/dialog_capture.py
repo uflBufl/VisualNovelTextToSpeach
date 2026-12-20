@@ -3,13 +3,13 @@
 import sys
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import KW_ONLY, dataclass, replace
 from functools import partial
 from hashlib import blake2b
 from pathlib import Path
 from threading import Event
 from time import monotonic
-from typing import Protocol, TypeAlias
+from typing import Any, Protocol, TypeAlias, TypedDict, Unpack
 
 import numpy as np
 from numpy.typing import NDArray
@@ -61,9 +61,8 @@ Clock: TypeAlias = Callable[[], float]
 
 
 class DialogVoiceRouter(Protocol):
-    registry: VoiceRegistry
-
-    def speak(self, character: str, text: str) -> object: ...
+    @property
+    def registry(self) -> VoiceRegistry: ...
 
 
 class OCRError(RuntimeError):
@@ -848,121 +847,134 @@ def analyze_dialog_snapshot(
     return image, output, result
 
 
-def read_dialog(
-    voice_router: DialogVoiceRouter,
-    screenshot_directory: PathInput,
-    capture_target: object | None = None,
-    speech_handler: Callable[[str, str], object] | None = None,
-    minimum_confidence: float = default_minimum_ocr_confidence,
-    uncertain_frame_recorder: UncertainFrameRecorder | None = None,
-    diagnostic_handler: Callable[[DiagnosticSnapshot], object] | None = None,
-    voice_resolver: Callable[[str], str] | None = None,
-    ocr_language: str = "eng",
-    correction_dictionary: OCRCorrectionDictionary | None = None,
-    region: DialogRegion | None = None,
-    ocr_regions: OCRRegions | None = None,
-    result_resolver: Callable[[OCRResult], OCRResult] | None = None,
-    frame_selector: Callable[[CapturedDialogFrame], CapturedDialogFrame] | None = None,
-    prefer_dialogue: bool = True,
-    *,
-    frame_observer: Callable[[CapturedDialogFrame], None] | None = None,
-    cancelled: Callable[[], bool] | None = None,
-) -> None:
-    image, _output, result = analyze_dialog_snapshot(
-        screenshot_directory,
-        voice_router.registry,
-        capture_target=capture_target,
-        region=region,
-        minimum_confidence=minimum_confidence,
-        diagnostic_handler=diagnostic_handler,
-        voice_resolver=voice_resolver,
-        ocr_language=ocr_language,
-        correction_dictionary=correction_dictionary,
-        ocr_regions=ocr_regions,
-        result_resolver=result_resolver,
-        frame_selector=frame_selector,
-        prefer_dialogue=prefer_dialogue,
-        frame_observer=frame_observer,
-        cancel=cancelled,
-    )
-    check_cancelled(cancelled)
-    if result.text and not result.is_readable(minimum_confidence):
-        error = OCRUncertainError(result, minimum_confidence)
-        if uncertain_frame_recorder is not None:
-            uncertain_frame_recorder.record(
-                image,
-                error.result,
-                minimum_confidence,
-            )
-            check_cancelled(cancelled)
-        raise error
-    character, text = result.character, result.text
-    if uncertain_frame_recorder is not None:
-        uncertain_frame_recorder.reset()
-        check_cancelled(cancelled)
+class DialogReadOptions(TypedDict, total=False):
+    """Options shared by direct reads and the scheduler's defaults."""
 
-    if is_empty(text):
-        print("Captured dialog has no text")
-    else:
-        print(f"{character} is speaking now")
-        print(f"Captured dialog with text:\n{text}")
-
-        if speech_handler is None:
-            speak_dialog(
-                spoken_text_for_backend(text, voice_router),
-                lambda value: voice_router.speak(character, value),
-            )
-        else:
-            speech_handler(character, text)
+    capture_target: object | None
+    speech_handler: Callable[[str, str], object] | None
+    minimum_confidence: float
+    uncertain_frame_recorder: UncertainFrameRecorder | None
+    diagnostic_handler: Callable[[DiagnosticSnapshot], object] | None
+    voice_resolver: Callable[[str], str] | None
+    ocr_language: str
+    correction_dictionary: OCRCorrectionDictionary | None
+    prefer_dialogue: bool
 
 
-def read_dialog_safely(
-    voice_router: DialogVoiceRouter,
-    screenshot_directory: PathInput,
+class _DirectReadOptions(DialogReadOptions, total=False):
+    region: DialogRegion | None
+    ocr_regions: OCRRegions | None
+    result_resolver: Callable[[OCRResult], OCRResult] | None
+    frame_selector: Callable[[CapturedDialogFrame], CapturedDialogFrame] | None
+    frame_observer: Callable[[CapturedDialogFrame], None] | None
+    cancelled: Callable[[], bool] | None
+
+
+@dataclass(frozen=True, slots=True)
+class DialogRead:
+    """One capture and its recognition, diagnostics and delivery callbacks."""
+
+    voice_router: DialogVoiceRouter
+    screenshot_directory: PathInput
+    capture_target: object | None = None
+    speech_handler: Callable[[str, str], object] | None = None
+    minimum_confidence: float = default_minimum_ocr_confidence
+    uncertain_frame_recorder: UncertainFrameRecorder | None = None
+    diagnostic_handler: Callable[[DiagnosticSnapshot], object] | None = None
+    voice_resolver: Callable[[str], str] | None = None
+    ocr_language: str = "eng"
+    correction_dictionary: OCRCorrectionDictionary | None = None
+    region: DialogRegion | None = None
+    ocr_regions: OCRRegions | None = None
+    result_resolver: Callable[[OCRResult], OCRResult] | None = None
+    frame_selector: Callable[[CapturedDialogFrame], CapturedDialogFrame] | None = None
+    prefer_dialogue: bool = True
+    _: KW_ONLY
+    frame_observer: Callable[[CapturedDialogFrame], None] | None = None
+    cancelled: Callable[[], bool] | None = None
+
+    def __call__(self) -> None:
+        image, _, result = analyze_dialog_snapshot(
+            self.screenshot_directory,
+            self.voice_router.registry,
+            capture_target=self.capture_target,
+            region=self.region,
+            minimum_confidence=self.minimum_confidence,
+            diagnostic_handler=self.diagnostic_handler,
+            voice_resolver=self.voice_resolver,
+            ocr_language=self.ocr_language,
+            correction_dictionary=self.correction_dictionary,
+            ocr_regions=self.ocr_regions,
+            result_resolver=self.result_resolver,
+            frame_selector=self.frame_selector,
+            prefer_dialogue=self.prefer_dialogue,
+            frame_observer=self.frame_observer,
+            cancel=self.cancelled,
+        )
+        check_cancelled(self.cancelled)
+        recorder = self.uncertain_frame_recorder
+        if result.text and not result.is_readable(self.minimum_confidence):
+            if recorder is not None:
+                recorder.record(image, result, self.minimum_confidence)
+                check_cancelled(self.cancelled)
+            raise OCRUncertainError(result, self.minimum_confidence)
+        if recorder is not None:
+            recorder.reset()
+            check_cancelled(self.cancelled)
+
+        if is_empty(result.text):
+            print("Captured dialog has no text")
+            return
+        print(f"{result.character} is speaking now")
+        print(f"Captured dialog with text:\n{result.text}")
+        self.deliver(result.character, result.text)
+
+    def deliver(self, character: str, text: str) -> object:
+        if self.speech_handler is not None:
+            return self.speech_handler(character, text)
+        speak = getattr(self.voice_router, "speak")
+        speak_dialog(
+            spoken_text_for_backend(text, self.voice_router),
+            lambda value: speak(character, value),
+        )
+        return None
+
+
+def run_dialog_read_safely(
+    read: Callable[[], None],
     error_handler: Callable[[Exception], object] | None = None,
-    capture_target: object | None = None,
-    speech_handler: Callable[[str, str], object] | None = None,
-    minimum_confidence: float = default_minimum_ocr_confidence,
-    uncertain_frame_recorder: UncertainFrameRecorder | None = None,
-    diagnostic_handler: Callable[[DiagnosticSnapshot], object] | None = None,
-    voice_resolver: Callable[[str], str] | None = None,
-    ocr_language: str = "eng",
-    correction_dictionary: OCRCorrectionDictionary | None = None,
-    region: DialogRegion | None = None,
-    ocr_regions: OCRRegions | None = None,
-    result_resolver: Callable[[OCRResult], OCRResult] | None = None,
-    frame_selector: Callable[[CapturedDialogFrame], CapturedDialogFrame] | None = None,
-    prefer_dialogue: bool = True,
-    *,
-    frame_observer: Callable[[CapturedDialogFrame], None] | None = None,
-    cancelled: Callable[[], bool] | None = None,
 ) -> None:
     try:
-        read_dialog(
-            voice_router,
-            screenshot_directory,
-            capture_target,
-            speech_handler,
-            minimum_confidence,
-            uncertain_frame_recorder,
-            diagnostic_handler,
-            voice_resolver,
-            ocr_language,
-            correction_dictionary,
-            region,
-            ocr_regions,
-            result_resolver,
-            frame_selector,
-            prefer_dialogue,
-            frame_observer=frame_observer,
-            cancelled=cancelled,
-        )
+        read()
     except OCRPreviewCancelled:
         return
     except Exception as error:
         if isinstance(error, ScreenCaptureError) and error.cancelled:
             return
         (error_handler or report_runtime_error)(error)
+
+
+def read_dialog(
+    voice_router: DialogVoiceRouter,
+    screenshot_directory: PathInput,
+    *args: Any,
+    **options: Unpack[_DirectReadOptions],
+) -> None:
+    """Keep the original positional and keyword interface for direct callers."""
+    DialogRead(voice_router, screenshot_directory, *args, **options)()
+
+
+def read_dialog_safely(
+    voice_router: DialogVoiceRouter,
+    screenshot_directory: PathInput,
+    error_handler: Callable[[Exception], object] | None = None,
+    *args: Any,
+    **options: Unpack[_DirectReadOptions],
+) -> None:
+    run_dialog_read_safely(
+        partial(read_dialog, voice_router, screenshot_directory, *args, **options),
+        error_handler,
+    )
 
 
 def format_runtime_error(error: BaseException) -> str:

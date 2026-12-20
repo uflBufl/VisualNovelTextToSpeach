@@ -19,9 +19,12 @@ from vntts.controller import (
 )
 from vntts.diagnostics import DiagnosticSnapshot
 from vntts.generated_audio import PreparedGeneratedAudio
+from vntts.ocr.corrections import OCRCorrectionDictionary
+from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
 from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.player_session import PlayerSessionOwner
+from vntts.reading.areas import CaptureCalibration
 from vntts.reading.audio_routes import (
     AudioRouteTrace,
     GeneratedAudioRoute,
@@ -137,6 +140,56 @@ class OneShotHistoryTests(unittest.TestCase):
             ),
         ):
             capture.run_next()
+
+    def test_each_submission_keeps_its_calibration_and_corrections_until_delivery(self):
+        executor = ManualExecutor()
+        first = CaptureCalibration(
+            ("screen", None), DialogRegion(0, 0.6, 1, 0.4), None, None
+        )
+        second = replace(first, dialogue=DialogRegion(0, 0.7, 1, 0.3))
+        calibration = first
+        corrections = OCRCorrectionDictionary({"Mrcus": "Marcus"})
+        errors, selected, spoken = [], [], []
+
+        def select(frame, settings, *, cancel_event):
+            selected.append(settings)
+            return frame
+
+        schedule = create_dialog_read_scheduler(
+            executor,
+            Mock(),
+            Path("captures"),
+            speech_handler=lambda speaker, text: spoken.append(speaker),
+            error_handler=errors.append,
+            calibration_provider=lambda: calibration,
+            correction_dictionary_provider=lambda: corrections,
+            frame_selector=select,
+            prefer_dialogue=False,
+        )
+        with (
+            patch(
+                "vntts.dialog_capture.capture_dialog",
+                return_value=(Image.new("RGB", (300, 100)), None),
+            ) as capture,
+            patch(
+                "vntts.dialog_capture.recognize_dialog_image_result",
+                return_value=OCRResult("Mrcus", "Hello.", 97, "test", 1),
+            ),
+        ):
+            self.assertTrue(schedule())
+            calibration = second
+            corrections = OCRCorrectionDictionary({"Mrcus": "Marcus Aurelius"})
+            executor.run_next().result()
+            self.assertTrue(schedule())
+            executor.run_next().result()
+
+        self.assertEqual(errors, [])
+        self.assertEqual(selected, [first, second])
+        self.assertEqual(
+            [call.kwargs["region"] for call in capture.call_args_list],
+            [first.dialogue, second.dialogue],
+        )
+        self.assertEqual(spoken, ["Marcus", "Marcus Aurelius"])
 
     def test_stop_reaches_active_ocr_before_drain_and_allows_a_fresh_manual_read(self):
         controller, capture, speech, _, errors, dialogs = self.controller(

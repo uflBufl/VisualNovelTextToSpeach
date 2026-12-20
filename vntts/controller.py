@@ -4,10 +4,9 @@ import logging
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, ExitStack, nullcontext
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from functools import partial
-from pathlib import Path
-from threading import Event, RLock
+from threading import Event
 from time import monotonic
 from typing import Literal, Protocol, TypeGuard
 from uuid import uuid4
@@ -38,14 +37,12 @@ from vntts.controller_components import (
 )
 from vntts.controller_components import speak_live_chunk as speak_live_chunk
 from vntts.diagnostics import DiagnosticSnapshot, resolve_voice_label
-from vntts.dialog import speak_dialog
 from vntts.dialog_capture import (
     CapturedDialogFrame,
     DialogFrameEquivalence,
     DialogLayoutSession,
     OCRUncertainError,
     capture_live_frame,
-    read_dialog_safely,
     report_runtime_error,
 )
 from vntts.games.reverse1999.anecdote_actions import advance_anecdote
@@ -54,14 +51,13 @@ from vntts.history import DialogueHistory
 from vntts.history_playback import HistoryAudioPlayer
 from vntts.model_assets import ModelAssetManager
 from vntts.numeric_values import optional_finite_number
-from vntts.ocr.corrections import OCRCorrectionDictionary, OCRCorrectionStore
+from vntts.ocr.corrections import OCRCorrectionStore
 from vntts.ocr.regions import (
     CaptureRegionNeedsCalibration,
     DialogRegion,
 )
 from vntts.ocr.result import (
     OCRResult,
-    default_minimum_ocr_confidence,
     format_ocr_confidence,
 )
 from vntts.ocr.review import UncertainFrameRecorder
@@ -100,6 +96,10 @@ from vntts.reading.matching.matcher import (
     DialogueMatcher,
 )
 from vntts.reading.ocr_runtime import ReadingOCR
+from vntts.reading.one_shot import DialogReadScheduler
+from vntts.reading.one_shot import (
+    create_dialog_read_scheduler as create_dialog_read_scheduler,
+)
 from vntts.reading.prepared_audio import PreparedAudioSession
 from vntts.reading.recognition import StoryRecognition
 from vntts.reading.scene import ReadingScene
@@ -163,25 +163,6 @@ AUTO_ADVANCE_CONFIRMED_STATUS = "Auto advance confirmed by new dialogue"
 AUTO_ADVANCE_HIDDEN_STATUS = "Waiting for dialogue to return"
 
 
-class _DialogReadFuture(Protocol):
-    def done(self) -> bool: ...
-
-    def cancel(self) -> bool: ...
-    def cancelled(self) -> bool: ...
-    def result(self, timeout: float | None = None) -> object: ...
-
-
-class _DialogReadExecutor(Protocol):
-    def submit(
-        self, callback: Callable[..., object], /, *args: object, **kwargs: object
-    ) -> _DialogReadFuture: ...
-
-
-class _LiveReaderState(Protocol):
-    @property
-    def is_running(self) -> bool: ...
-
-
 class _Cancellation(Protocol):
     def is_set(self) -> bool: ...
 
@@ -228,202 +209,6 @@ def _is_typed_playback_backend(value: object) -> TypeGuard[TypedPlaybackBackend]
     )
 
 
-type _DeliverDialog = Callable[[str, str, CapturedDialogFrame | None], object]
-
-
-@dataclass(frozen=True)
-class _DialogReadRequest:
-    shutdown: Event | None
-    stop: Event = field(default_factory=Event)
-
-    def cancelled(self) -> bool:
-        return self.stop.is_set() or (
-            self.shutdown is not None and self.shutdown.is_set()
-        )
-
-
-class _DialogFrameSelector(Protocol):
-    def __call__(
-        self,
-        frame: CapturedDialogFrame,
-        calibration: CaptureCalibration | None,
-        /,
-        *,
-        cancel_event: Event,
-    ) -> CapturedDialogFrame: ...
-
-
-class _ScheduledDialogRead:
-    def __init__(
-        self,
-        submit: Callable[[_DeliverDialog, _DialogReadRequest], _DialogReadFuture],
-        deliver: _DeliverDialog,
-        live_reader: _LiveReaderState | None,
-        shutdown_requested: Event | None = None,
-    ) -> None:
-        self._submit = submit
-        self._deliver = deliver
-        self._live_reader = live_reader
-        self._shutdown_requested = shutdown_requested
-        self._active_read: _DialogReadFuture | None = None
-        self._request: _DialogReadRequest | None = None
-        self._draining_reads: list[_DialogReadFuture] = []
-        self._lock = RLock()
-
-    @property
-    def is_running(self) -> bool:
-        with self._lock:
-            return self._active_read is not None and not self._active_read.done()
-
-    @property
-    def has_pending_work(self) -> bool:
-        with self._lock:
-            return self.is_running or any(
-                not future.done() for future in self._draining_reads
-            )
-
-    def request_cancel(self) -> None:
-        """Signal Stop from the UI without waiting for delivery or draining futures."""
-        request = self._request
-        if request is not None:
-            request.stop.set()
-
-    def cancel(self) -> bool:
-        with self._lock:
-            active = self.is_running
-            self.request_cancel()
-            future = self._active_read
-            self._active_read = None
-            if future is not None:
-                self._draining_reads.append(future)
-        if future is not None:
-            future.cancel()
-        return active
-
-    def wait(self, timeout_seconds: float = 5.0) -> None:
-        deadline = monotonic() + timeout_seconds
-        with self._lock:
-            futures = tuple(self._draining_reads)
-        for future in futures:
-            if not future.cancelled():
-                future.result(timeout=max(0.0, deadline - monotonic()))
-        with self._lock:
-            self._draining_reads = [f for f in self._draining_reads if not f.done()]
-
-    def __call__(self) -> bool:
-        with self._lock:
-            if (
-                self._shutdown_requested is not None
-                and self._shutdown_requested.is_set()
-            ):
-                return False
-            if self._live_reader is not None and self._live_reader.is_running:
-                print("Stop live reading before requesting a one-time read")
-                return False
-            if self.is_running:
-                print("A dialog read is already in progress")
-                return False
-
-            self.request_cancel()
-            request = self._request = _DialogReadRequest(self._shutdown_requested)
-
-            def guarded_deliver(
-                character: str, text: str, selected: CapturedDialogFrame | None
-            ) -> object:
-                with self._lock:
-                    if request.cancelled():
-                        return False
-                    return self._deliver(character, text, selected)
-
-            self._active_read = self._submit(guarded_deliver, request)
-            return True
-
-
-def create_dialog_read_scheduler(
-    executor: _DialogReadExecutor,
-    voice_router: object,
-    screenshot_directory: str | Path,
-    *,
-    live_reader: _LiveReaderState | None = None,
-    shutdown_requested: Event | None = None,
-    error_handler: Callable[[Exception], object] | None = None,
-    capture_target: object | None = None,
-    speech_handler: Callable[[str, str], object] | None = None,
-    observation_handler: _DeliverDialog | None = None,
-    minimum_confidence: float = default_minimum_ocr_confidence,
-    uncertain_frame_recorder: object | None = None,
-    diagnostic_handler: Callable[[DiagnosticSnapshot], object] | None = None,
-    voice_resolver: Callable[[str], str] | None = None,
-    ocr_language: str = "eng",
-    correction_dictionary: OCRCorrectionDictionary | None = None,
-    correction_dictionary_provider: Callable[[], OCRCorrectionDictionary] | None = None,
-    calibration_provider: Callable[[], CaptureCalibration] | None = None,
-    result_resolver: Callable[[OCRResult, Callable[[], bool]], OCRResult] | None = None,
-    frame_selector: _DialogFrameSelector | None = None,
-    prefer_dialogue: bool = True,
-) -> _ScheduledDialogRead:
-    def deliver(character: str, text: str, frame: CapturedDialogFrame | None) -> object:
-        if observation_handler is not None:
-            return observation_handler(character, text, frame)
-        if speech_handler is not None:
-            return speech_handler(character, text)
-        speak = getattr(voice_router, "speak")
-        speak_dialog(
-            spoken_text_for_backend(text, voice_router),
-            lambda value: speak(character, value),
-        )
-        return None
-
-    def submit(
-        guarded_deliver: _DeliverDialog,
-        request: _DialogReadRequest,
-    ) -> _DialogReadFuture:
-        frame = None
-        calibration = (
-            calibration_provider() if calibration_provider is not None else None
-        )
-
-        def select(captured: CapturedDialogFrame) -> CapturedDialogFrame:
-            assert frame_selector is not None
-            return frame_selector(captured, calibration, cancel_event=request.stop)
-
-        def resolve(result: OCRResult) -> OCRResult:
-            assert result_resolver is not None
-            return result_resolver(result, request.cancelled)
-
-        def observe_frame(captured: CapturedDialogFrame) -> None:
-            nonlocal frame
-            frame = captured
-
-        return executor.submit(
-            read_dialog_safely,
-            voice_router,
-            screenshot_directory,
-            error_handler=error_handler,
-            capture_target=capture_target,
-            speech_handler=lambda character, text: guarded_deliver(
-                character, text, frame
-            ),
-            minimum_confidence=minimum_confidence,
-            uncertain_frame_recorder=uncertain_frame_recorder,
-            diagnostic_handler=diagnostic_handler,
-            voice_resolver=voice_resolver,
-            ocr_language=ocr_language,
-            correction_dictionary=correction_dictionary_provider()
-            if correction_dictionary_provider is not None
-            else correction_dictionary,
-            region=calibration.dialogue if calibration is not None else None,
-            ocr_regions=calibration.ocr_regions if calibration is not None else None,
-            result_resolver=resolve if result_resolver is not None else None,
-            frame_selector=select if frame_selector is not None else None,
-            frame_observer=observe_frame if observation_handler is not None else None,
-            prefer_dialogue=prefer_dialogue,
-            cancelled=request.cancelled,
-        )
-
-    return _ScheduledDialogRead(submit, deliver, live_reader, shutdown_requested)
-
-
 class AppController:
     settings: AppSettings
     capture_target: _CaptureTarget | None
@@ -436,7 +221,7 @@ class AppController:
     speech_backend: SpeechBackend | GeneratedAudioFallbackBackend | None
     tts: VoiceEngine | _VoiceRouter | None
     voice_router: _VoiceRouter | None
-    schedule_dialog_read: _ScheduledDialogRead | None
+    schedule_dialog_read: DialogReadScheduler | None
     live_speaker_corpus: LiveSpeakerCorpus | None
     live_speaker_corpus_error: str | None
     dialog_handler: Callable[..., object]

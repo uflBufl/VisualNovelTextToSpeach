@@ -708,29 +708,27 @@ class MainTest(unittest.TestCase):
         schedule_dialog_read()
 
         self.assertEqual(executor.submit.call_count, 2)
-        speech_handler = executor.submit.call_args.kwargs["speech_handler"]
-        self.assertTrue(callable(speech_handler))
-        executor.submit.assert_called_with(
-            read_dialog_safely,
-            tts,
-            screenshot_directory,
-            error_handler=None,
-            capture_target=None,
-            speech_handler=speech_handler,
-            minimum_confidence=60.0,
-            uncertain_frame_recorder=None,
-            diagnostic_handler=None,
-            voice_resolver=None,
-            ocr_language="eng",
-            correction_dictionary=None,
-            region=None,
-            ocr_regions=None,
-            result_resolver=None,
-            frame_selector=None,
-            frame_observer=None,
-            prefer_dialogue=True,
-            cancelled=ANY,
-        )
+        first, retry = executor.submit.call_args_list
+        self.assertTrue(first.args[1].cancelled())
+        self.assertFalse(retry.args[1].cancelled())
+        run, *args = retry.args
+        with (
+            patch(
+                "vntts.dialog_capture.capture_dialog",
+                return_value=(Image.new("RGB", (300, 100)), None),
+            ) as capture,
+            patch(
+                "vntts.dialog_capture.recognize_screenshot_result",
+                return_value=OCRResult("Ada", "Retry.", 98, "test", 1),
+            ) as ocr,
+            redirect_stdout(io.StringIO()),
+        ):
+            run(*args, **retry.kwargs)
+        self.assertEqual(capture.call_args.args[0], screenshot_directory)
+        self.assertFalse(capture.call_args.kwargs["save_screenshot"])
+        self.assertIs(ocr.call_args.args[1], tts.registry)
+        self.assertTrue(ocr.call_args.kwargs["diagnose_missing_sparse_model"])
+        tts.speak.assert_called_once_with("Ada", "Retry.")
 
     def test_one_shot_without_capture_evidence_does_not_reuse_diagnostics(self):
         from tests.test_dialog_capture import glyph_frame
@@ -793,7 +791,7 @@ class MainTest(unittest.TestCase):
         self.assertTrue(schedule.is_running)
         self.assertTrue(schedule.cancel())
         self.assertFalse(schedule.is_running)
-        executor.submit.call_args.kwargs["speech_handler"]("Alice", "Late dialogue")
+        executor.submit.call_args.args[1].deliver("Alice", "Late dialogue")
 
         speech_handler.assert_not_called()
 

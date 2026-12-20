@@ -970,25 +970,24 @@ class RuntimeLifecycleTest(unittest.TestCase):
             controller.runtime_lifecycle._configure_dialog_read(Path("captures"))
             schedule = controller.schedule_dialog_read
             self.assertTrue(schedule())
-            original_dictionary = executor.submit.call_args.kwargs[
-                "correction_dictionary"
-            ]
+            pending = executor.submit.call_args.args[1]
 
             external = OCRCorrectionStore.load(path)
             external.upsert_entries({"Mareus": "Profile Marcus"}, "game")
             controller.refresh_corrections()
 
             self.assertIs(controller.schedule_dialog_read, schedule)
-            self.assertEqual(original_dictionary.correct_text("Mareus")[0], "Marcus")
+            self.assertEqual(
+                pending.correction_dictionary.correct_text("Mareus")[0], "Marcus"
+            )
             self.assertFalse(schedule())
             self.assertEqual(executor.submit.call_count, 1)
             first_read.set_result(None)
             self.assertTrue(schedule())
-            current_dictionary = executor.submit.call_args.kwargs[
-                "correction_dictionary"
-            ]
+            current = executor.submit.call_args.args[1]
             self.assertEqual(
-                current_dictionary.correct_text("Mareus")[0], "Profile Marcus"
+                current.correction_dictionary.correct_text("Mareus")[0],
+                "Profile Marcus",
             )
             second_read.set_result(None)
 
