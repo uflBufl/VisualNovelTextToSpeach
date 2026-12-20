@@ -13,6 +13,7 @@ from vntts_artifacts.story_index import StoryIndexDocument, StoryIndexRecord
 
 from vntts.document_identity import is_lowercase_sha256
 from vntts.games.reverse1999.source_audio import (
+    has_event_episode_original,
     has_full_main_story_source_audio,
     project_source_audio,
     require_source_audio_support,
@@ -200,12 +201,24 @@ def validated_source_audio_coverage(
     evidence_payload: bytes | None = None,
     game_id: str | None = None,
 ) -> dict[str, str]:
-    """Main-story originals take precedence over a translated transcript mismatch."""
+    """Combine installed story originals with bound transcript evidence."""
     coverage = _semantic_coverage(path, document, evidence_payload)
     reverse_story = uses_source_audio_policy(document.metadata, game_id=game_id)
+    completion = str(document.metadata.get("source_audio_completion") or "")
     for record in document.records:
         if has_full_main_story_source_audio(
             record.document, reverse_story=reverse_story
+        ) or (
+            reverse_story
+            and coverage.get(record.line_id) != "partial"
+            and has_event_episode_original(record.document)
+            and (
+                completion != VERIFIED_SOURCE_AUDIO_COMPLETION
+                or verified_source_audio_timing(
+                    record.document, completion_contract=completion
+                )
+                is not None
+            )
         ):
             coverage[record.line_id] = "full"
     return coverage
@@ -216,11 +229,13 @@ def has_authoritative_source_audio(
     completion_contract: str | None,
     coverage: Mapping[str, str],
 ) -> bool:
-    # Only verified main-story originals and bound transcript evidence can skip TTS.
     if coverage.get(record.line_id) != "full":
         return False
     entry, main_story = project_source_audio(record.document, reverse_story=True)
-    if main_story:
+    if main_story or (
+        completion_contract != VERIFIED_SOURCE_AUDIO_COMPLETION
+        and has_event_episode_original(record.document)
+    ):
         return True
     return (
         _source_audio_status(entry) == "available"
@@ -243,6 +258,11 @@ class SourceAudioPolicy:
     def project(
         self, entry: Mapping[str, object], semantic_coverage: str | None = None
     ) -> SourceAudio:
+        event_original = (
+            self.reverse_story
+            and semantic_coverage != "partial"
+            and has_event_episode_original(entry)
+        )
         entry, main_story = project_source_audio(
             entry, reverse_story=self.reverse_story
         )
@@ -257,10 +277,20 @@ class SourceAudioPolicy:
             entry, completion_contract=self.completion_contract
         )
         if timing is None:
-            return SourceAudio(status, audio_id, main_story_original=main_story)
+            return SourceAudio(
+                status,
+                audio_id,
+                completeness="full"
+                if event_original
+                and self.completion_contract != VERIFIED_SOURCE_AUDIO_COMPLETION
+                else "unknown",
+                main_story_original=main_story,
+            )
         duration, wait = timing
         completeness = _source_audio_completeness(
-            entry, duration, "full" if main_story else semantic_coverage
+            entry,
+            duration,
+            "full" if main_story or event_original else semantic_coverage,
         )
         return SourceAudio(status, audio_id, wait, completeness, main_story)
 

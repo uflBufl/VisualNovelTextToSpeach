@@ -251,7 +251,7 @@ class PlotVocSourceAudioTests(unittest.TestCase):
             self.assertFalse(line.has_original_speech)
             self.assertEqual(line.source_audio_completeness, "unknown")
             self.assertTrue(
-                Reverse1999GameImporter()._timed_story_requires_asr(
+                Reverse1999GameImporter()._timed_story_asr_chapters(
                     story.path, {line.line_id}
                 )
             )
@@ -270,10 +270,10 @@ class PlotVocSourceAudioTests(unittest.TestCase):
                 )
                 self.assertIn("reverse1999:100631:53", line_ids)
                 self.assertEqual(
-                    Reverse1999GameImporter()._timed_story_requires_asr(
+                    Reverse1999GameImporter()._timed_story_asr_chapters(
                         story.path, {"reverse1999:100631:59"}
                     ),
-                    kind != "main_story",
+                    () if kind == "main_story" else ("100631",),
                 )
 
     def test_cue_wait_preserves_exact_wem_duration_and_waits_for_scheduled_end(self):

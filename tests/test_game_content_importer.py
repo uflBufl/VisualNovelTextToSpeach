@@ -757,7 +757,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                 path.write_bytes(b"x")
             importer = Reverse1999GameImporter(output_root=root)
             saved = {
-                "version": 4,
+                "version": 5,
                 "source_audio_completeness_policy": SOURCE_AUDIO_COMPLETENESS_POLICY,
                 "story_index": importer._file_signature(story),
                 "inputs": {
@@ -766,7 +766,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
             }
             self.assertFalse(importer._saved_story_inputs_changed(story, saved))
             for outdated in (
-                saved | {"version": 3},
+                saved | {"version": 4},
                 saved | {"source_audio_completeness_policy": "old-policy"},
             ):
                 self.assertTrue(importer._saved_story_inputs_changed(story, outdated))
@@ -1601,7 +1601,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
         load.assert_called_once_with(configs)
         self.assertEqual(importer._previous_installation(), (resources, configs, audio))
         metadata = load_story_index_document(content.story_index).metadata
-        self.assertEqual(metadata["map_content_version"], 1)
+        self.assertEqual(metadata["map_content_version"], 2)
 
     def test_explicit_and_automatic_imports_remember_validated_roots(self):
         self.enterContext(

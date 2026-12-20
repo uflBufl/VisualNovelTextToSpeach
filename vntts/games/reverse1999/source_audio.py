@@ -123,6 +123,54 @@ def has_full_main_story_source_audio(
     return bool(_extractor_policy().has_full_main_story_source_audio(record))
 
 
+def is_event_episode_source(record: Mapping[str, object]) -> bool:
+    order = record.get("event_episode_order")
+    chapter = record.get("chapter")
+    return (
+        record.get("collection_kind") == "event"
+        and type(order) is int
+        and order >= 0
+        and record.get("source_kind") == "story"
+        and isinstance(chapter, str)
+        and bool(chapter)
+        and record.get("source") == f"json_story_step_{chapter}"
+    )
+
+
+def has_event_episode_original(record: Mapping[str, object]) -> bool:
+    """Recognize installed speech on a story row attributed to an event episode."""
+    if (
+        not is_event_episode_source(record)
+        or record.get("source_audio_completeness") == "partial"
+        or not declares_source_audio(record, reverse_story=True)
+        or not _can_project_cues(record)
+    ):
+        return False
+    policy = _extractor_policy()
+    source = policy.effective_source_audio(record)
+    if source is None or policy.classify_story_audio_cue(source) != "voice_candidate":
+        return False
+    audio_id = source.get("source_audio_id")
+    media_ids = source.get("source_media_ids")
+    return (
+        isinstance(audio_id, str)
+        and bool(audio_id.strip())
+        and isinstance(media_ids, list)
+        and len(media_ids) == 1
+        and type(media_ids[0]) is int
+        and media_ids[0] > 0
+        and media_ids == source.get("available_media_ids")
+    )
+
+
+def has_full_story_source_audio(
+    record: Mapping[str, object], *, reverse_story: bool
+) -> bool:
+    return has_full_main_story_source_audio(record, reverse_story=reverse_story) or (
+        reverse_story and has_event_episode_original(record)
+    )
+
+
 def apply_main_story_source_audio_policy(
     metadata: dict[str, object], records: list[dict[str, object]]
 ) -> bool:

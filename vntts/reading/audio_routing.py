@@ -473,7 +473,7 @@ class ReadingAudioRouting:
         if not isinstance(reader, LiveDialogReader) or not reader.is_running:
             return
         if not any(
-            row.source_audio_main_story and not row.has_full_source_audio
+            row.has_original_speech and not row.has_full_source_audio
             for row in app.dialogue_matcher.chapter_rows(line.chapter)
         ):
             return

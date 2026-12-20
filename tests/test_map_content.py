@@ -176,6 +176,149 @@ class MapContentImportTest(unittest.TestCase):
             [(201, "main:harbor", "main_story"), (202, "main:train", "main_story")],
         )
 
+    def test_event_campaign_keeps_one_episode_per_game_entry_and_existing_audio(self):
+        def campaign(key, name, activity):
+            return _chapter(key, name, 201) + [None] * 16 + [activity]
+
+        def activity(key, kind):
+            return [key] + [None] * 5 + [kind] + [None] * 12 + [200100]
+
+        def episode(key, owner, title, opening, continuation=0):
+            row = _episode(key, opening=opening, continuation=continuation)
+            row[1], row[3] = owner, title
+            return row
+
+        def scene(asset):
+            return dict(
+                _line(f"json_story_step_{asset}", asset, 1, "The ferry is ready."),
+                line_id=f"game:{asset}",
+                source_kind="story",
+                story_group=None,
+                kind="dialogue",
+            )
+
+        ordinary = _collection("original", "Story", "main_story", 1)
+        story = dict(
+            scene(100101), collection_id="original", collection_kind="main_story"
+        )
+        # The extractor orders scenes by asset. Continuations need not be
+        # adjacent to their opening, or even have a higher asset number.
+        original = dict(
+            scene(200103),
+            audio_status="installed",
+            source_audio_status="available",
+            source_audio_id="41",
+            source_bank="activityvoc_guide.bnk",
+            source_event="play_activityvoc_guide_41",
+            source_media_ids=[41],
+            available_media_ids=[41],
+        )
+        scenes = [
+            story,
+            scene(200100),
+            scene(200101),
+            scene(200102),
+            original,
+            scene(200104),
+            scene(200105),
+            scene(300100),
+        ]
+        write_story_index_document(
+            self.index,
+            {
+                "game": "Reverse: 1999",
+                "language": "en",
+                "collections": [ordinary],
+                "story_group_counts": {},
+            },
+            scenes,
+        )
+        language = {
+            "event": "The <nobr>Harbor Fair</nobr>",
+            "opening": "Setting Out",
+            "later": "Home Again",
+            "bonus": "The Side Story",
+            "body": "The harbor will open tomorrow.",
+        }
+        tables = {
+            "json_activity": [activity(10, 113), activity(11, 202), activity(12, 151)],
+            "json_chapter": [
+                campaign(7, "event", 10),
+                campaign(8, "bonus", 11),
+                campaign(9, "other", 12),
+            ],
+            "json_chapter_map": [[71, 7]],
+            "json_episode": [
+                episode(71, 7, "opening", 200103, 200101),
+                episode(70, 7, "later", 0, 200102),
+                episode(72, 7, "later", 200103, 200101),
+                episode(73, 7, "later", 100101),
+                episode(81, 8, "later", 200104),
+                episode(91, 9, "opening", 300100),
+            ],
+            "json_chapter_map_element": [_marker(1, 71, fragment=5)],
+            FRAGMENT: [[5, None, None, 3, "body"]],
+        }
+        metadata, lines = self._import(language, tables)
+        self.assertEqual(
+            [r["line_id"] for r in lines[:-1]], [r["line_id"] for r in scenes]
+        )
+        self.assertEqual(lines[0]["collection_id"], "original")
+        self.assertNotIn("event_episode_order", lines[6])
+        self.assertNotIn("event_episode_order", lines[7])
+        self.assertEqual(lines[4]["source_media_ids"], [41])
+        self.assertEqual(lines[4]["source_audio_status"], "available")
+        self.assertEqual(lines[2]["episode_start_chapter"], "200103")
+        self.assertEqual(lines[2]["episode_title"], "Setting Out")
+        self.assertEqual(lines[3]["episode_start_chapter"], "200102")
+        self.assertEqual(lines[4]["collection_title"], "The Harbor Fair")
+        self.assertEqual(lines[4]["collection_id"], lines[-1]["collection_id"])
+        self.assertEqual(metadata["story_group_counts"][lines[4]["story_group"]], 4)
+        content = inspect_story_index(self.index)
+        event = [s for s in content.selections if s.kind == "event"]
+        self.assertEqual(
+            [s.title for s in event],
+            [
+                "The Harbor Fair - Prologue",
+                "The Harbor Fair - Episode 1",
+                "The Harbor Fair - Episode 2",
+                "The Harbor Fair - Map notes",
+                "The Side Story - Episode 1",
+            ],
+        )
+        self.assertEqual(event[1].line_ids, ("game:200103", "game:200101"))
+        self.assertEqual(
+            (event[1].original_audio_lines, event[1].generation_lines), (1, 1)
+        )
+        store = PregenerationJobStore(self.index.parent / "jobs")
+        job = store.create_or_resume(
+            content, [event[1].selection_id, event[3].selection_id]
+        )
+        subset = store.selected_content(job)
+        self.assertEqual(
+            [s.title for s in subset.selections], [event[1].title, event[3].title]
+        )
+
+    def test_college_avg_script_and_map_note_share_the_same_event(self):
+        self._write_index([_line("json_story_step_800841", 800841, 1, "Come in.")])
+        language = {
+            "theme": "Winter Seminar",
+            "title": "The tutor",
+            "note": "See you tomorrow.",
+        }
+        tables = {
+            "json_college_story_theme": [[8, "theme"]],
+            "json_college_story_node": [
+                [1, 8, "title", None, None, None, None, None, None, "avg#1", 800841],
+                [2, 8, "title", None, None, None, None, None, None, "fragment", 40],
+            ],
+            FRAGMENT: [[40, None, None, 5, "note"]],
+        }
+        _, lines = self._import(language, tables)
+        self.assertEqual(lines[0]["episode_title"], "The tutor")
+        self.assertEqual(lines[0]["event_episode_order"], 1)
+        self.assertEqual(lines[0]["collection_id"], lines[-1]["collection_id"])
+
     def test_event_and_exploration_notes_get_clean_ordered_text_and_collections(self):
         original = _line(MAP_DIALOGUE, 41, 1, "An unrelated conversation.")
         self._write_index([original])

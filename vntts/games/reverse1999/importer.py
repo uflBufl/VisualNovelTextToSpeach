@@ -45,7 +45,11 @@ from vntts.document_identity import (
 from vntts.game_audio_decoder import Cancellation, ProgressCallback, ensure_game_decoder
 from vntts.games import GameContentImportCancelled, GameContentImportError
 from vntts.games.reverse1999 import GAME_ID, GAME_NAME, extractor_available
-from vntts.games.reverse1999.map_content import include_map_content
+from vntts.games.reverse1999.map_content import MAP_CONTENT_VERSION, include_map_content
+from vntts.games.reverse1999.source_audio import (
+    has_full_story_source_audio,
+    is_event_episode_source,
+)
 from vntts.json_types import decode_json
 from vntts.path_safety import (
     contained_regular_file,
@@ -540,7 +544,7 @@ class Reverse1999GameImporter:
             if (
                 metadata.get("game") == "Reverse: 1999"
                 and metadata.get("source_kind_counts")
-                and not metadata.get("map_content_version")
+                and metadata.get("map_content_version") != MAP_CONTENT_VERSION
             ):
                 return True
             try:
@@ -571,7 +575,7 @@ class Reverse1999GameImporter:
             inputs = saved.get("inputs")
             if (
                 type(saved.get("version")) is not int
-                or saved.get("version") != 4
+                or saved.get("version") != 5
                 or saved.get("source_audio_completeness_policy")
                 != SOURCE_AUDIO_COMPLETENESS_POLICY
                 or not isinstance(inputs, dict)
@@ -635,7 +639,7 @@ class Reverse1999GameImporter:
             atomic_write_json(
                 story_index.parent / "source-inputs.json",
                 {
-                    "version": 4,
+                    "version": 5,
                     "source_audio_completeness_policy": SOURCE_AUDIO_COMPLETENESS_POLICY,
                     "story_index": self._file_signature(story_index),
                     "inputs": inputs,
@@ -954,7 +958,8 @@ class Reverse1999GameImporter:
             progress=progress,
             scan_progress=scan_progress,
         )
-        if not self._timed_story_requires_asr(timed_story, selected):
+        asr_chapters = self._timed_story_asr_chapters(timed_story, selected)
+        if not asr_chapters:
             return inspect_story_index(timed_story, provider_id=self.provider_id)
         self._publish_source_audio_semantics(
             timed_story,
@@ -962,7 +967,7 @@ class Reverse1999GameImporter:
             evidence,
             bank_index,
             decoder,
-            chapters,
+            asr_chapters,
             cancel_event,
             progress=progress,
             provision_model=provision_model,
@@ -1015,13 +1020,12 @@ class Reverse1999GameImporter:
         *,
         progress: ProgressCallback | None = None,
     ) -> Path:
-        """Prepare one admitted main-story chapter without a generation job."""
+        """Prepare one chapter of installed story speech without a generation job."""
         self._raise_if_cancelled(cancel_event)
         _require_extractor()
         from r1999extractor.source_audio_policy import (
             SOURCE_AUDIO_COMPLETENESS_POLICY,
             apply_main_story_source_audio_policy,
-            has_full_main_story_source_audio,
         )
 
         bank_index = self.output_root / "reverse1999" / "english-bank-index.json"
@@ -1036,13 +1040,17 @@ class Reverse1999GameImporter:
             document = revision.read_chapter(chapter)
             selected = document.records
             if not selected or any(
-                row.document.get("collection_kind") != "main_story" for row in selected
+                row.document.get("collection_kind") != "main_story"
+                and not is_event_episode_source(row.document)
+                for row in selected
             ):
                 raise GameContentImportError(
-                    "Reading source-audio timing requires a main-story chapter."
+                    "Reading source-audio timing requires a main-story chapter "
+                    "or an event episode."
                 )
             if not any(
-                has_full_main_story_source_audio(row.document) for row in selected
+                has_full_story_source_audio(row.document, reverse_story=True)
+                for row in selected
             ):
                 raise GameContentImportError(
                     "This chapter has no installed source audio."
@@ -1103,10 +1111,14 @@ class Reverse1999GameImporter:
             "speaker",
             "text_sha256",
             "collection_kind",
+            "event_episode_order",
+            "source_kind",
+            "source",
             "source_audio_status",
             "source_audio_id",
             "source_audio_cue_index",
             "source_bank",
+            "source_event",
             "source_media_ids",
             "available_media_ids",
         )
@@ -1186,22 +1198,29 @@ class Reverse1999GameImporter:
         self._raise_if_cancelled(cancel_event)
         return decoder, bank_index
 
-    def _timed_story_requires_asr(self, timed_story: Path, selected: set[str]) -> bool:
-        from r1999extractor.source_audio_policy import has_full_main_story_source_audio
-
+    def _timed_story_asr_chapters(
+        self, timed_story: Path, selected: set[str]
+    ) -> tuple[str, ...]:
         try:
             timed_document = load_story_index_document(timed_story)
         except (OSError, StoryIndexError, ValueError) as error:
             raise GameContentImportError(
                 f"Source-audio timing publisher produced an invalid story index: {error}"
             ) from error
-        return any(
-            record.line_id in selected
-            and record.source_audio_status == "available"
-            and not has_full_main_story_source_audio(record.document)
-            and has_source_media_identity(record.document)
-            and record.document.get("source_audio_completeness") == "unknown"
-            for record in timed_document.records
+        completion = str(timed_document.metadata.get("source_audio_completion") or "")
+        coverage = validated_source_audio_coverage(timed_story, timed_document)
+        return tuple(
+            sorted(
+                {
+                    record.chapter
+                    for record in timed_document.records
+                    if record.line_id in selected
+                    and record.source_audio_status == "available"
+                    and has_source_media_identity(record.document)
+                    and record.document.get("source_audio_completeness") == "unknown"
+                    and not has_authoritative_source_audio(record, completion, coverage)
+                }
+            )
         )
 
     def _publish_source_audio_semantics(
@@ -1369,15 +1388,18 @@ class Reverse1999GameImporter:
     def _semantic_evidence_is_current(
         story: Path, document: StoryIndexDocument, selected: set[str]
     ) -> bool:
-        from r1999extractor.source_audio_policy import has_full_main_story_source_audio
-
         selected_available = tuple(
             record
             for record in document.records
             if record.line_id in selected and record.source_audio_status == "available"
         )
+        story_originals = {
+            record.line_id
+            for record in selected_available
+            if has_full_story_source_audio(record.document, reverse_story=True)
+        }
         if any(
-            has_full_main_story_source_audio(record.document)
+            record.line_id in story_originals
             and verified_source_audio_timing(
                 record.document,
                 completion_contract=str(
@@ -1388,10 +1410,7 @@ class Reverse1999GameImporter:
             for record in selected_available
         ):
             return False
-        if selected_available and all(
-            has_full_main_story_source_audio(record.document)
-            for record in selected_available
-        ):
+        if story_originals and len(story_originals) == len(selected_available):
             return True
         evidence = story.parent / "source-audio-semantic-evidence.json"
         try:
@@ -1402,10 +1421,8 @@ class Reverse1999GameImporter:
             return False
         selected_source_records = tuple(
             record
-            for record in document.records
-            if record.line_id in selected
-            and record.source_audio_status == "available"
-            and not has_full_main_story_source_audio(record.document)
+            for record in selected_available
+            if record.line_id not in story_originals
             and has_source_media_identity(record.document)
         )
         return bool(selected_source_records) and all(
