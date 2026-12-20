@@ -197,6 +197,19 @@ class StoriesComparisonTest(unittest.TestCase):
                 )
                 trials.append(row)
         self.assertIn("Overlap consistently faster", report.summarize(trials))
+        # A small difference of medians can conceal a consistent paired cost.
+        delayed = [row.copy() for row in trials]
+        fresh = [row for row in delayed if row["case"] == report.FRESH]
+        for row, start in zip(
+            fresh, (100, 160, 220, 200, 320, 300, 400, 460), strict=True
+        ):
+            row["first_us"] = start * 1000
+            row["last_us"] *= 1000
+            row["total_us"] *= 1000
+        summary = report.summarize(delayed)
+        self.assertIn("No clear winner", summary)
+        self.assertIn("overlap finishes sooner", summary)
+        self.assertIn("first recording in every pair (median +40.0 ms", summary)
         for change in (
             {"first_us": 400},
             {"total_us": 1100},

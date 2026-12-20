@@ -227,16 +227,27 @@ def summarize(trials: list[Metrics]) -> str:
         )
         winner = 0
         for sign in (1, -1):
-            if (
+            if not (
                 sign * (left - right) > noise
                 and all(sign * g > 0 for g in gains)
                 and all(sign * (_steady(x) - _steady(y)) > 0 for x, y in pairs)
-                and not any(
-                    all(sign * (y[k] - x[k]) > 0 for x, y in pairs)
-                    for k in ("first_us", "max_gap_us")
-                )
             ):
-                winner = sign
+                continue
+            winner = sign
+            faster = "overlap" if sign == 1 else "sequential"
+            for key, label in (
+                ("first_us", "delays the first recording"),
+                ("max_gap_us", "increases the longest gap"),
+            ):
+                # The difference of the group medians can hide a delay in every pair.
+                delays = [sign * (y[key] - x[key]) / 1000 for x, y in pairs]
+                if min(delays) > 0:
+                    winner = 0
+                    messages.append(
+                        f"  {LABEL[case]}  {faster} finishes sooner but "
+                        f"{label} in every pair (median +{median(delays):.1f} ms, "
+                        f"range +{min(delays):.1f} to +{max(delays):.1f} ms)."
+                    )
         verdicts.append(winner)
     if reasons:
         messages.append("No recommendation. Check " + ", ".join(reasons) + ".")

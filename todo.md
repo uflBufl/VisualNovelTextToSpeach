@@ -15,7 +15,7 @@
 
 ## Stories generation performance
 
-- [ ] Run `uv run --no-project python -m scripts.profile_stories --compare --send` on Windows with a saved English Fish story. Check the paired timing, first recording, publication gaps, cache behavior and local output comparisons in the anonymous report. Enable overlap by default only after consistent gains and matching output on fresh and resumed queues.
+- [ ] Test delaying single-line Fish lookahead until the first new recording is published. Check late Reading seeks during background synthesis and keep the two-line overlap probe meaningful. Compare the candidate against sequential generation on Windows with the same timing and output checks before changing defaults.
 
 ## Live Reading OCR
 
