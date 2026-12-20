@@ -289,6 +289,60 @@ class GeneratedAudioTest(unittest.TestCase):
                 )
                 live.prepare_playback.assert_called_once_with("Ada", "Hello.")
 
+    def test_reserved_cue_conflict_allows_clean_take_but_never_waits_for_one(self):
+        text = "*gasp* Hello."
+        ready = PreparedGeneratedAudio(
+            "game:1", text_sha256(text), np.zeros(1, dtype=np.float32), 24_000
+        )
+        reference = Mock(spec=GeneratedAudioReference)
+        reference.load.return_value = (
+            replace(ready, line_id="other", audio_events_rendered=True),
+            "generated-audio-entry-ready",
+        )
+        library = Mock(spec=GeneratedAudioLibrary, runtime_progress=True)
+        library.find_audio_event_omission.return_value = None
+        library.find_live_fallback.return_value = None
+        live = self.create_live_backend()
+        backend = GeneratedAudioFallbackBackend(
+            live,
+            library,
+            self.create_resolver(
+                text=text,
+                source_audio_status="available",
+                source_audio_completeness="partial",
+                source_audio_authoritative=True,
+                source_audio_duration_seconds=0.75,
+            ),
+            audio_output=FakeAudioOutput(),
+        )
+
+        for take, expected in ((ready, GeneratedAudioRoute), (None, LiveTTSRoute)):
+            with self.subTest(route=expected.__name__):
+                library.find_with_preflight.return_value = (
+                    take,
+                    "generated-audio-entry-ready"
+                    if take
+                    else "generated-audio-entry-not-found",
+                )
+                route = backend.prepare_route(
+                    "Ada",
+                    text,
+                    line_id="game:1",
+                    prepared_audio=reference,
+                    first_observed_at=10,
+                )
+                self.assertIsInstance(route, expected)
+                self.assertEqual(route.trace.line_id, "game:1")
+                self.assertIn(
+                    "generated-audio-duplicates-native-cue", route.trace.fallback_reason
+                )
+                self.assertAlmostEqual(route.source_audio_lead_deadline, 11.1)
+                if take is not None:
+                    self.assertIs(route.prepared, ready)
+                    live.prepare_playback.assert_not_called()
+                else:
+                    live.prepare_playback.assert_called_once_with("Ada", "Hello.")
+
     def test_nondefault_speed_never_waits_for_or_uses_a_pending_recording(self):
         library = Mock(runtime_progress=True)
         library.find_audio_event_omission.return_value = None

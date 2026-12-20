@@ -3,17 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from enum import Enum, auto
 from threading import Lock
 from time import monotonic
 from typing import Protocol, TypeGuard
 
-from vntts.audio.events import (
-    fish_audio_event_text,
-    plan_inline_audio_events,
-    spoken_text_for_tts,
-)
+from vntts.audio.events import spoken_text_for_tts
 from vntts.audio.output import PlaybackAudioOutput
 from vntts.audio.playback import (
     PlaybackOutcome,
@@ -23,7 +19,6 @@ from vntts.audio.playback import (
     prepare_spoken_text,
 )
 from vntts.bounded_cache import BoundedCache
-from vntts.dialog import is_symbol_only_text
 from vntts.generated_audio import (
     GeneratedAudioLibrary,
     GeneratedAudioReference,
@@ -49,7 +44,7 @@ from vntts.reading.audio_routes import (
     SourceAudioRoute,
     remaining_source_audio_lead,
 )
-from vntts.reading.content.original_speech import SOURCE_AUDIO_COMPLETION_MARGIN_SECONDS
+from vntts.reading.audio_timing import NativeCue, game_audio_timing, has_native_events
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.route_playback import AudioRoutePlaybackOwner
@@ -79,17 +74,6 @@ def _has_result_resolver(resolver: _LineResolver) -> TypeGuard[_ResultLineResolv
     return callable(getattr(resolver, "resolve_exact_with_result", None))
 
 
-def _allows_partial_source_audio_lead(text: str) -> bool:
-    plan = plan_inline_audio_events(text)
-    previous_end = 0
-    for event in plan.events:
-        span = text[previous_end : event["start"]].strip()
-        if span and not is_symbol_only_text(span):
-            return False
-        previous_end = event["end"]
-    return True
-
-
 class _VoiceRequirement(Enum):
     NO_LIVE_VOICE = auto()
     AUTHORIZED_LIVE = auto()
@@ -100,21 +84,17 @@ _DUPLICATE_CUE = "generated-audio-duplicates-native-cue"
 _NONDEFAULT_SPEED = "generated-audio-skipped-nondefault-speed"
 
 
-def _partial_source_audio(line: ChapterDialogue | None) -> bool:
-    return (
-        line is not None
-        and line.source_audio_status == "available"
-        and line.source_audio_authoritative
-        and line.source_audio_completeness == "partial"
-    )
+@dataclass(frozen=True, slots=True)
+class _RecordingCheck:
+    audio: PreparedGeneratedAudio | None
+    state: str
+    reasons: tuple[str, ...] = ()
 
 
-def _has_native_events(line: ChapterDialogue | None) -> bool:
-    return (
-        line is not None
-        and _partial_source_audio(line)
-        and fish_audio_event_text(line.text) != line.text
-    )
+def _recording_key(line: ChapterDialogue | None) -> tuple[str, str] | None:
+    if line is None or not line.line_id or not line.text_sha256:
+        return None
+    return line.line_id, line.text_sha256
 
 
 def _compatible_recording(
@@ -226,35 +206,34 @@ class GeneratedAudioFallbackBackend:
             return _VoiceRequirement.NO_LIVE_VOICE
         if self.library is None:
             return _VoiceRequirement.LIVE
-        if line is None or not line.line_id or not line.text_sha256:
+        key = _recording_key(line)
+        if line is None or key is None:
             if isinstance(
                 self.line_resolver, DialogueMatcher
             ) and self._allows_generated(character):
                 resolver = self.line_resolver.matching_snapshot()
                 for candidate in resolver.equivalent_speech_candidates(character, text):
-                    if (
-                        candidate.has_original_speech
-                        or not candidate.line_id
-                        or not candidate.text_sha256
-                    ):
+                    candidate_key = _recording_key(candidate)
+                    if candidate.has_original_speech or candidate_key is None:
                         continue
-                    prepared, _state = self._recording(candidate)
+                    prepared, _state = self._recording(
+                        candidate_key, native_events=has_native_events(candidate)
+                    )
                     if prepared is not None:
                         return _VoiceRequirement.NO_LIVE_VOICE
             return _VoiceRequirement.LIVE
-        if (
-            self.library.find_audio_event_omission(line.line_id, line.text_sha256)
-            is not None
-        ):
+        if self.library.find_audio_event_omission(*key) is not None:
             return _VoiceRequirement.NO_LIVE_VOICE
         if self.voice_override is not None and self.voice_override(character):
             return _VoiceRequirement.LIVE
         state = "not-applicable"
         if self._generated_enabled():
-            prepared, state = self._recording(line)
+            prepared, state = self._recording(
+                key, native_events=has_native_events(line)
+            )
             if prepared is not None:
                 return _VoiceRequirement.NO_LIVE_VOICE
-        fallback, _reason = self._live_fallback(line.line_id, line.text_sha256)
+        fallback, _reason = self._live_fallback(*key)
         if fallback is not None:
             return _VoiceRequirement.AUTHORIZED_LIVE
         if self._can_wait_for_recording(cue_conflict=state == _DUPLICATE_CUE):
@@ -278,32 +257,30 @@ class GeneratedAudioFallbackBackend:
         )
 
     def _recording(
-        self, line: ChapterDialogue
+        self, key: tuple[str, str], *, native_events: bool
     ) -> tuple[PreparedGeneratedAudio | None, str]:
         # A read-only probe can run under the cursor lock. Do not wait on
         # publication, which acquires the preflight lock before the cursor lock.
-        assert line.line_id and line.text_sha256
         library = self.library
         if library is None:
             return None, "generated-audio-library-not-configured"
-        key = line.line_id, line.text_sha256
         cached = self.generated_reservations.get(key)
         return _compatible_recording(
             (cached, "generated-audio-entry-reserved")
             if cached is not None
             else library.find_with_preflight(*key),
-            native_events=_has_native_events(line),
+            native_events=native_events,
         )
 
     def _generated_identity(self, line: ChapterDialogue) -> tuple[str, str] | None:
+        key = _recording_key(line)
         if (
             line.has_original_speech
-            or not line.line_id
-            or not line.text_sha256
+            or key is None
             or not self._allows_generated(line.speaker)
         ):
             return None
-        return line.line_id, line.text_sha256
+        return key
 
     def declares_generated_audio(self, line: ChapterDialogue) -> bool:
         """Check manifest eligibility without file I/O under the story cursor lock."""
@@ -312,7 +289,7 @@ class GeneratedAudioFallbackBackend:
             return False
         entry = self.library.index.find(*key, verify_file=False)
         return entry is not None and not (
-            _has_native_events(line) and entry_renders_audio_events(entry)
+            has_native_events(line) and entry_renders_audio_events(entry)
         )
 
     def _live_fallback(
@@ -334,7 +311,9 @@ class GeneratedAudioFallbackBackend:
         if key is None:
             return False
         with self.generated_preflight_lock:
-            prepared, _state = self._recording(line)
+            prepared, _state = self._recording(
+                key, native_events=has_native_events(line)
+            )
             if prepared is None:
                 return False
             self.generated_reservations.put(key, prepared)
@@ -347,10 +326,11 @@ class GeneratedAudioFallbackBackend:
         if self.library is None or not self._allows_generated(character):
             return None
         for line in candidates:
-            if line.line_id and line.text_sha256 and not line.has_original_speech:
-                reference = self.library.reserve(line.line_id, line.text_sha256)
+            key = _recording_key(line)
+            if key and not line.has_original_speech:
+                reference = self.library.reserve(*key)
                 if reference is not None and not (
-                    _has_native_events(line)
+                    has_native_events(line)
                     and entry_renders_audio_events(reference.entry)
                 ):
                     return reference
@@ -372,243 +352,187 @@ class GeneratedAudioFallbackBackend:
         source_line, match_result = self._resolve_route_line(
             character, text, line_id, resolve_unidentified, voice_overridden
         )
-        source_audio_completion = (
-            float(source_line.source_audio_duration_seconds)
-            if source_line is not None
-            and source_line.source_audio_duration_seconds is not None
-            and (
-                not source_line.has_original_speech or source_line.has_full_source_audio
-            )
-            else None
-        )
-        source_audio_wait = (
-            source_audio_completion + SOURCE_AUDIO_COMPLETION_MARGIN_SECONDS
-            if source_audio_completion is not None
-            else None
-        )
-        # shortcut: text estimates voice onset; revisit if game runs expose delayed speech.
-        source_audio_deadline = (
-            first_observed_at + source_audio_wait
-            if first_observed_at is not None and source_audio_wait is not None
-            else None
-        )
-        source_audio_partial = _partial_source_audio(source_line)
-        if source_line is not None and source_line.has_original_speech:
-            trace = AudioRouteTrace(
-                None,
-                "game",
-                match_result,
-                None,
-                None,
-                source_line.line_id,
-                "source-audio-declared-available",
-            )
+        timing = game_audio_timing(source_line, first_observed_at)
+        if isinstance(timing, PreparedSourceAudioPassThrough):
             return SourceAudioRoute(
-                PreparedSourceAudioPassThrough(
-                    source_line.line_id,
-                    source_line.text_sha256,
-                    source_line.source_audio_id,
-                    source_audio_wait,
-                    "first-text-observation+indexed-duration+postroll"
-                    if source_audio_deadline is not None
-                    else "story-index+conservative-postroll"
-                    if source_audio_wait is not None
-                    else None,
-                    source_audio_deadline,
+                timing,
+                AudioRouteTrace(
+                    None,
+                    "game",
+                    match_result,
+                    None,
+                    None,
+                    timing.line_id,
+                    "source-audio-declared-available",
                 ),
-                trace,
             )
-        # A partial verdict does not place trailing/interleaved game cues before speech.
-        source_audio_leading = (
-            source_audio_partial
-            and source_line is not None
-            and _allows_partial_source_audio_lead(source_line.text)
-        )
-        native_audio_events_available = _has_native_events(source_line)
-        lead_seconds = (source_audio_wait or 0.0) if source_audio_leading else 0.0
-        lead_deadline = source_audio_deadline if source_audio_leading else None
-        # Game timing is independent of permission to select a prepared recording.
-        synthesis_admitted = line_id is not None or resolve_unidentified
-        line = source_line if synthesis_admitted and not voice_overridden else None
-        omission_line = line
+
+        # A late match can tell us about a game cue without claiming this speech.
+        admitted = line_id is not None or resolve_unidentified
+        line = source_line if admitted and not voice_overridden else None
+        key = _recording_key(line)
+        if key and self.library is not None and self.library.runtime_progress:
+            self.progress_line_observed(*key)
+
+        # A voice override still respects an authorized silence.
+        omission_key = key
         if voice_overridden:
-            omission_line = source_line or self._resolve_without_advancing(
-                character, text
+            omission_key = _recording_key(
+                source_line or self._resolve_without_advancing(character, text)
             )
-        if (
-            line is not None
-            and line.line_id
-            and line.text_sha256
-            and self.library is not None
-            and self.library.runtime_progress
-        ):
-            self.progress_line_observed(line.line_id, line.text_sha256)
-        fallback_reasons: list[str] = []
-        artifact_preflight_state = "not-applicable"
-        if voice_overridden:
-            fallback_reasons.append("manual-voice-override")
-            artifact_preflight_state = "skipped-manual-voice-override"
-        elif match_result != "exact":
-            fallback_reasons.append(f"story-line-{match_result}")
-        if line is not None and line.source_audio_status != "unknown":
-            if source_audio_partial:
-                artifact_preflight_state = "source-audio-partial-cue"
-            elif line.source_audio_status == "available":
-                artifact_preflight_state = "source-audio-authority-unavailable"
-            else:
-                artifact_preflight_state = f"source-audio-{line.source_audio_status}"
-            fallback_reasons.append(artifact_preflight_state)
-        omission = (
-            None
-            if (
-                omission_line is None
-                or not omission_line.line_id
-                or not omission_line.text_sha256
-                or self.library is None
-            )
-            else self.library.find_audio_event_omission(
-                omission_line.line_id, omission_line.text_sha256
-            )
-        )
-        if omission is not None:
-            trace = AudioRouteTrace(
-                None,
-                "audio-event-omission",
-                "exact",
-                f"authorized:{omission.reason}",
-                None,
-                omission.line_id,
-                "audio-event-omission-authorized",
-            )
-            return AudioEventOmissionRoute(omission, trace)
-        if (
-            prepared_audio is not None
-            and not voice_overridden
-            and self._generated_enabled()
-        ):
-            reserved, artifact_preflight_state = _compatible_recording(
-                prepared_audio.load(), native_events=native_audio_events_available
-            )
-            if reserved is not None:
-                return GeneratedAudioRoute(
-                    reserved,
+        if omission_key and self.library is not None:
+            omission = self.library.find_audio_event_omission(*omission_key)
+            if omission is not None:
+                return AudioEventOmissionRoute(
+                    omission,
                     AudioRouteTrace(
                         None,
-                        "generated",
-                        match_result,
+                        "audio-event-omission",
+                        "exact",
+                        f"authorized:{omission.reason}",
                         None,
-                        None,
-                        line.line_id if line is not None else None,
-                        artifact_preflight_state,
-                        audio_line_id=reserved.line_id,
+                        omission.line_id,
+                        "audio-event-omission-authorized",
                     ),
-                    source_audio_lead_seconds=lead_seconds,
-                    source_audio_lead_deadline=lead_deadline,
                 )
-            fallback_reasons.append(artifact_preflight_state)
-        if (
-            line is not None
-            and line.line_id
-            and line.text_sha256
-            and self._generated_enabled()
-            and self.library is not None
-        ):
-            with self.generated_preflight_lock:
-                prepared, artifact_preflight_state = self._recording(line)
-            if prepared is not None:
-                trace = AudioRouteTrace(
+
+        check = self._check_recordings(
+            line,
+            match_result,
+            timing,
+            prepared_audio,
+            voice_overridden=voice_overridden,
+        )
+        if check.audio is not None:
+            return GeneratedAudioRoute(
+                check.audio,
+                AudioRouteTrace(
                     None,
                     "generated",
                     match_result,
-                    ";".join(fallback_reasons) or None,
+                    ";".join(check.reasons) or None,
                     None,
-                    line.line_id,
-                    artifact_preflight_state,
-                    audio_line_id=prepared.line_id,
-                )
-                return GeneratedAudioRoute(
-                    prepared,
-                    trace,
-                    source_audio_lead_seconds=lead_seconds,
-                    source_audio_lead_deadline=lead_deadline,
-                )
-            fallback_reasons.append(artifact_preflight_state)
-        elif line is not None and self.audio_source_policy == "prefer-generated":
-            if self.library is None:
-                artifact_preflight_state = "generated-audio-library-not-configured"
-            elif self.speed != 1.0:
-                artifact_preflight_state = _NONDEFAULT_SPEED
-            fallback_reasons.append(artifact_preflight_state)
-        live_fallback = None
-        if line is not None and line.line_id and line.text_sha256:
-            live_fallback, mismatch = self._live_fallback(
-                line.line_id, line.text_sha256
+                    line.line_id if line is not None else None,
+                    check.state,
+                    audio_line_id=check.audio.line_id,
+                ),
+                source_audio_lead_seconds=timing.lead_seconds or 0.0,
+                source_audio_lead_deadline=timing.lead_deadline,
             )
-            if mismatch:
-                fallback_reasons.append(mismatch)
+        return self._fallback_route(character, text, line, match_result, timing, check)
+
+    def _check_recordings(
+        self,
+        line: ChapterDialogue | None,
+        match_result: str,
+        cue: NativeCue,
+        reference: GeneratedAudioReference | None,
+        *,
+        voice_overridden: bool,
+    ) -> _RecordingCheck:
+        """Try the admitted recording before the current library's canonical take."""
+        if voice_overridden:
+            return _RecordingCheck(
+                None, "skipped-manual-voice-override", ("manual-voice-override",)
+            )
+        reasons: tuple[str, ...] = (
+            () if match_result == "exact" else (f"story-line-{match_result}",)
+        )
+        state = "not-applicable"
+        if line is not None and line.source_audio_status != "unknown":
+            if cue.partial:
+                state = "source-audio-partial-cue"
+            elif line.source_audio_status == "available":
+                state = "source-audio-authority-unavailable"
+            else:
+                state = f"source-audio-{line.source_audio_status}"
+            reasons += (state,)
+
+        if reference is not None and self._generated_enabled():
+            audio, state = _compatible_recording(
+                reference.load(), native_events=cue.has_events
+            )
+            if audio is not None:
+                return _RecordingCheck(audio, state)
+            reasons += (state,)
+
+        key = _recording_key(line)
+        if key and self._generated_enabled() and self.library is not None:
+            with self.generated_preflight_lock:
+                audio, state = self._recording(key, native_events=cue.has_events)
+            if audio is not None:
+                return _RecordingCheck(audio, state, reasons)
+        elif line is None or self.audio_source_policy != "prefer-generated":
+            return _RecordingCheck(None, state, reasons)
+        elif self.library is None:
+            state = "generated-audio-library-not-configured"
+        elif self.speed != 1.0:
+            state = _NONDEFAULT_SPEED
+        return _RecordingCheck(None, state, (*reasons, state))
+
+    def _fallback_route(
+        self,
+        character: str,
+        text: str,
+        line: ChapterDialogue | None,
+        match_result: str,
+        cue: NativeCue,
+        check: _RecordingCheck,
+    ) -> PendingGeneratedAudioRoute | LiveFallbackRoute | LiveTTSRoute:
+        """Prefer an authorized live voice over waiting for an unpublished take."""
+        key = _recording_key(line)
+        fallback, mismatch = self._live_fallback(*key) if key else (None, None)
+        reasons = check.reasons
+        if mismatch:
+            reasons += (mismatch,)
+        reason = ";".join(dict.fromkeys(reasons)) or None
+        if cue.partial:
+            text = spoken_text_for_tts(text)
         if (
-            line is not None
-            and line.line_id
-            and line.text_sha256
-            and self._can_wait_for_recording(
-                cue_conflict=_DUPLICATE_CUE in fallback_reasons
-            )
-            and live_fallback is None
+            key
+            and self._can_wait_for_recording(cue_conflict=_DUPLICATE_CUE in reasons)
+            and fallback is None
         ):
             return PendingGeneratedAudioRoute(
-                line.line_id,
-                line.text_sha256,
-                spoken_text_for_tts(text) if source_audio_partial else text,
+                *key,
+                text,
                 synthesis_character(character),
                 AudioRouteTrace(
                     None,
                     "waiting-for-generation",
                     match_result,
-                    ";".join(dict.fromkeys(fallback_reasons)) or None,
+                    reason,
                     None,
-                    line.line_id,
+                    key[0],
                     "generation-in-progress",
                 ),
-                source_audio_lead_deadline=(
-                    self.clock() + lead_seconds
-                    if source_audio_leading and lead_deadline is None
-                    else lead_deadline
-                ),
-                native_audio_events_available=native_audio_events_available,
+                source_audio_lead_deadline=cue.pending_deadline(self.clock),
+                native_audio_events_available=cue.has_events,
             )
-        line_id = line.line_id if line is not None else None
-        if source_audio_partial:
-            text = spoken_text_for_tts(text)
-        if live_fallback is not None:
+
+        trace = AudioRouteTrace(
+            None,
+            "live-fallback" if fallback is not None else "live",
+            match_result,
+            reason,
+            None,
+            line.line_id if line is not None else None,
+            check.state,
+        )
+        if fallback is not None:
             return self._live_fallback_route(
-                live_fallback,
+                fallback,
                 text=text,
-                trace=AudioRouteTrace(
-                    None,
-                    "live-fallback",
-                    match_result,
-                    ";".join(dict.fromkeys(fallback_reasons)) or None,
-                    None,
-                    line_id,
-                    artifact_preflight_state,
-                ),
-                source_audio_lead_seconds=lead_seconds,
-                source_audio_lead_deadline=lead_deadline,
+                trace=trace,
+                source_audio_lead_seconds=cue.lead_seconds or 0.0,
+                source_audio_lead_deadline=cue.lead_deadline,
             )
         return self._live_tts_route(
             synthesis_character(character),
             text,
-            AudioRouteTrace(
-                None,
-                "live",
-                match_result,
-                ";".join(dict.fromkeys(fallback_reasons)) or None,
-                None,
-                line_id,
-                artifact_preflight_state,
-            ),
-            source_audio_lead_seconds=lead_seconds,
-            source_audio_lead_deadline=lead_deadline,
+            trace,
+            source_audio_lead_seconds=cue.lead_seconds or 0.0,
+            source_audio_lead_deadline=cue.lead_deadline,
         )
 
     def _live_tts_route(
