@@ -213,7 +213,7 @@ class SettingsDialog(QDialog):
             "Turning this off keeps regular dialogue and scene text available."
         )
         self.detect_anecdotes.setAccessibleDescription(self.detect_anecdotes.toolTip())
-        self.read_map_content = QCheckBox("Read map notes and conversations")
+        self.read_map_content = QCheckBox("Read map notes")
         self.read_map_content.setChecked(settings.read_map_content)
         self.read_map_content.setToolTip(
             "Enable scene text to read notes and unvoiced conversations on the "

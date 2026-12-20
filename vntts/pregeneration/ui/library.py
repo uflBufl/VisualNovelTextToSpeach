@@ -841,5 +841,5 @@ def _story_type_label(kind: str) -> str:
         "anecdote": "Anecdotes",
         "character_story": "Character stories",
         "event": "Events",
-        "exploration": "Exploration",
+        "exploration": "The Three Doors",
     }.get(kind.replace("-", "_"), "Other stories")

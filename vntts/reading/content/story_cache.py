@@ -27,7 +27,7 @@ from vntts.reading.content.story_source import RowLocation, StoryContentChanged
 from vntts.story_catalog import DialogueCatalog, LazyLineIds, StoryCatalog
 
 # Rebuild rows admitted before strict media identity and playback timeout checks.
-story_catalog_schema_version = 19
+story_catalog_schema_version = 20
 story_catalog_minimum_bytes = 8 * 1024 * 1024
 _SELECTION_FIELDS = frozenset(field.name for field in fields(StorySelection))
 

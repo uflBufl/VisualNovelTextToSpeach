@@ -12,6 +12,11 @@ from vntts.reading.content.original_speech import has_authoritative_source_audio
 _MAP_CONTENT_TITLES = {"note": "Map notes", "dialogue": "Map conversations"}
 
 
+def legacy_map_selection_replacement(selection_id: str) -> str | None:
+    parent, _, kind = selection_id.rpartition(":map:")
+    return f"{parent}:map:all" if parent and kind in _MAP_CONTENT_TITLES else None
+
+
 @dataclass(frozen=True)
 class StorySelection:
     selection_id: str
@@ -61,6 +66,8 @@ class _StoryGroup:
 def story_selections(
     document: StoryIndexDocument,
     authoritative_source_lines: Mapping[str, str] | None = None,
+    *,
+    legacy_map_sections: bool = False,
 ) -> tuple[StorySelection, ...]:
     metadata = getattr(document, "metadata", {})
     raw_completion_contract = metadata.get("source_audio_completion")
@@ -75,7 +82,9 @@ def story_selections(
             if isinstance(origin, dict)
             else frozenset()
         )
-        groups.extend(_collection_groups(document, origin_selection_ids))
+        groups.extend(
+            _collection_groups(document, origin_selection_ids, legacy_map_sections)
+        )
 
     if not document.collections or metadata.get("group_uncollected_by_chapter"):
         records_by_chapter: dict[str, list[StoryIndexRecord]] = {}
@@ -107,32 +116,54 @@ def story_selections(
 
 
 def _collection_groups(
-    document: StoryIndexDocument, origin_selection_ids: frozenset[str]
+    document: StoryIndexDocument,
+    origin_selection_ids: frozenset[str],
+    legacy_map_sections: bool,
 ) -> Iterator[_StoryGroup]:
     records_by_collection: dict[str | None, list[StoryIndexRecord]] = {}
-    map_records: dict[tuple[str | None, str], list[StoryIndexRecord]] = {}
+    map_records: dict[str | None, list[StoryIndexRecord]] = {}
     for record in document.records:
         map_kind = getattr(record, "document", {}).get("map_content_kind")
         if isinstance(map_kind, str) and map_kind in _MAP_CONTENT_TITLES:
-            map_records.setdefault((record.collection_id, map_kind), []).append(record)
+            map_records.setdefault(record.collection_id, []).append(record)
         else:
             records_by_collection.setdefault(record.collection_id, []).append(record)
 
     for collection in document.collections:
         collection_id = collection.collection_id
         records = tuple(records_by_collection.get(collection_id, ()))
+        map_rows = tuple(map_records.get(collection_id, ()))
+        split_map = legacy_map_sections or any(
+            f"{collection_id}:map:{map_kind}" in origin_selection_ids
+            for map_kind in _MAP_CONTENT_TITLES
+        )
+        if split_map:
+            map_sections = tuple(
+                (
+                    map_kind,
+                    label,
+                    tuple(
+                        row
+                        for row in map_rows
+                        if row.document["map_content_kind"] == map_kind
+                    ),
+                )
+                for map_kind, label in _MAP_CONTENT_TITLES.items()
+            )
+        else:
+            map_sections = (("all", "Map notes", map_rows),)
         supplements = [
             _StoryGroup(
                 selection_id=f"{collection_id}:map:{map_kind}",
                 title=f"{collection.title} - {label}",
                 kind=collection.kind,
                 order=collection.order,
-                records=tuple(rows),
+                records=rows,
                 parent_story_id=collection_id,
                 parent_story_title=collection.title,
             )
-            for map_kind, label in _MAP_CONTENT_TITLES.items()
-            if (rows := map_records.get((collection_id, map_kind)))
+            for map_kind, label, rows in map_sections
+            if rows
         ]
         if records:
             force_stages = bool(origin_selection_ids) and any(
@@ -162,9 +193,15 @@ def _collection_stage_groups(
     grouped: bool = False,
 ) -> tuple[_StoryGroup, ...]:
     """Split a collection only when its source story-step IDs prove stages."""
+    if kind == "event":
+        event_episodes = _event_episode_groups(collection_id, title, order, records)
+        if event_episodes:
+            return event_episodes
+        grouped = True
+
     whole_story = _StoryGroup(
         selection_id=collection_id,
-        title=title,
+        title=f"{title} - Episode 1" if kind == "event" else title,
         kind=kind,
         order=order,
         records=records,
@@ -199,7 +236,9 @@ def _collection_stage_groups(
     if len(stage_order) != len(by_chapter):
         return (whole_story,)
 
-    stage_label = "Episode" if kind in {"main_story", "main-story"} else "Stage"
+    stage_label = (
+        "Episode" if kind in {"main_story", "main-story", "event"} else "Stage"
+    )
     return tuple(
         _StoryGroup(
             selection_id=f"{collection_id}:stage:{chapter}",
@@ -215,6 +254,36 @@ def _collection_stage_groups(
             parent_story_title=title,
         )
         for position, chapter in enumerate(stage_order, start=1)
+    )
+
+
+def _event_episode_groups(
+    collection_id: str,
+    title: str,
+    order: int,
+    records: tuple[StoryIndexRecord, ...],
+) -> tuple[_StoryGroup, ...]:
+    by_episode: dict[tuple[int, str], list[StoryIndexRecord]] = {}
+    for record in records:
+        fields = getattr(record, "document", {})
+        position = fields.get("event_episode_order")
+        if type(position) is not int or position < 0:
+            return ()
+        episode_start = fields.get("episode_start_chapter")
+        chapter = episode_start if isinstance(episode_start, str) else record.chapter
+        by_episode.setdefault((position, chapter), []).append(record)
+
+    return tuple(
+        _StoryGroup(
+            selection_id=f"{collection_id}:stage:{chapter}",
+            title=f"{title} - " + (f"Episode {position}" if position else "Prologue"),
+            kind="event",
+            order=order,
+            records=tuple(sorted(rows, key=lambda row: row.chapter != chapter)),
+            parent_story_id=collection_id,
+            parent_story_title=title,
+        )
+        for (position, chapter), rows in sorted(by_episode.items())
     )
 
 

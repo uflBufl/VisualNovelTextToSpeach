@@ -256,7 +256,10 @@ def story_title(selection: StorySelection, *, grouped: bool = False) -> str:
     stage = selection.title
     if selection.parent_story_title is not None:
         stage = stage.removeprefix(f"{selection.parent_story_title} - ")
-        if selection.selection_id == selection.parent_story_id:
+        if (
+            selection.selection_id == selection.parent_story_id
+            and selection.kind != "event"
+        ):
             stage = "Story"
     title = stage if grouped else selection.title
     if selection.is_map_content:

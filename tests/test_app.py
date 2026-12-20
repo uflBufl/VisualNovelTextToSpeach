@@ -7002,6 +7002,8 @@ class TrayApplicationTest(unittest.TestCase):
         self.addCleanup(delete_dialog, dialog)
         dialog.navigation.select("Capture and OCR")
         self.assertTrue(dialog.read_map_content.isVisibleTo(dialog))
+        self.assertEqual(dialog.read_map_content.text(), "Read map notes")
+        self.assertIn("unvoiced conversations", dialog.read_map_content.toolTip())
         self.assertTrue(dialog.read_map_content.isChecked())
         dialog.read_map_content.click()
         self.assertFalse(dialog.settings().read_map_content)

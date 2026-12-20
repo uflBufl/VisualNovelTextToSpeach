@@ -39,6 +39,8 @@ from vntts.source_audio_semantics import (
     project_source_audio_semantics,
 )
 
+type _SelectionMembership = tuple[tuple[str, tuple[str, ...]], ...]
+
 _ORIGIN_SCHEMA = "vntts.selected-story-origin"
 _EVIDENCE_NAME = "source-audio-semantic-evidence.json"
 _ANNOTATION_FIELDS = frozenset(
@@ -72,7 +74,8 @@ _PROJECTED_METADATA = frozenset(
 class _SourceReceipt:
     metadata: bytes
     rows: Mapping[str, tuple[int, int, str]]
-    selections: tuple[tuple[str, tuple[str, ...]], ...]
+    selections: _SelectionMembership
+    legacy_map_selections: _SelectionMembership | None = None
     signature: SourceSignature | None = None
     indexed: bool = False
 
@@ -201,6 +204,7 @@ def _admit_source(
     evidence_sha256: str | None,
     *,
     captured_payload: bytes | None = None,
+    legacy_map_sections: bool = False,
 ) -> tuple[bytes, _SourceReceipt, StoryIndexDocument | None]:
     from vntts.story_index_snapshot import load_story_index_snapshot
 
@@ -222,13 +226,22 @@ def _admit_source(
         raise StoryIndexError(
             "Selected story origin must identify the complete catalog"
         )
-    receipt = _cached_receipt(source, expected_sha256, evidence_sha256)
+    receipt = _cached_receipt(
+        source,
+        expected_sha256,
+        evidence_sha256,
+        legacy_map_sections=legacy_map_sections,
+    )
     document = None
     if receipt is None:
         document = load_story_index_snapshot(source, payload)
         _validate_source_semantics(source, document, evidence_payload)
         receipt = _remember_source_receipt(
-            document, payload, expected_sha256, evidence_sha256
+            document,
+            payload,
+            expected_sha256,
+            evidence_sha256,
+            legacy_map_sections=legacy_map_sections,
         )
     return payload, receipt, document
 
@@ -263,12 +276,25 @@ def _remember_source_receipt(
     payload: bytes,
     expected_sha256: str,
     evidence_sha256: str | None,
+    *,
+    legacy_map_sections: bool = False,
 ) -> _SourceReceipt:
+    receipt = _build_receipt(document, payload)
+    if legacy_map_sections:
+        from vntts.reading.content.story_selections import story_selections
+
+        receipt = replace(
+            receipt,
+            legacy_map_selections=tuple(
+                (selection.selection_id, tuple(selection.line_ids))
+                for selection in story_selections(document, legacy_map_sections=True)
+            ),
+        )
     return _remember_receipt(
         document.path,
         expected_sha256,
         evidence_sha256,
-        _build_receipt(document, payload),
+        receipt,
     )
 
 
@@ -320,14 +346,27 @@ def _catalog_source_receipt(
 
 
 def _cached_receipt(
-    source: Path, checksum: str, evidence_checksum: str | None
+    source: Path,
+    checksum: str,
+    evidence_checksum: str | None,
+    *,
+    legacy_map_sections: bool = False,
 ) -> _SourceReceipt | None:
     key = (str(source), checksum, evidence_checksum)
     with _receipt_lock:
         receipt = _source_receipts.get(key)
-        if receipt is not None:
-            _source_receipts.move_to_end(key)
+        if receipt is None or (
+            legacy_map_sections and receipt.legacy_map_selections is None
+        ):
+            return None
+        _source_receipts.move_to_end(key)
     return receipt
+
+
+def _uses_legacy_map_ids(story_ids: tuple[str, ...]) -> bool:
+    from vntts.reading.content.story_selections import legacy_map_selection_replacement
+
+    return any(legacy_map_selection_replacement(story_id) for story_id in story_ids)
 
 
 def _validate_source_semantics(
@@ -369,13 +408,15 @@ def _selected_rows(
     line_ids: tuple[str, ...],
     story_ids: tuple[str, ...],
 ) -> tuple[tuple[str, int, int], ...]:
-    selections = dict(receipt.selections)
-    if any(story_id not in selections for story_id in story_ids):
-        raise StoryIndexError("Selected story contains unknown story IDs")
     selected = set(story_ids)
+    selections = receipt.selections
+    if not selected.issubset(story_id for story_id, _ in selections):
+        selections = receipt.legacy_map_selections or ()
+        if not selected.issubset(story_id for story_id, _ in selections):
+            raise StoryIndexError("Selected story contains unknown story IDs")
     expected = tuple(
         line_id
-        for story_id, lines in receipt.selections
+        for story_id, lines in selections
         if story_id in selected
         for line_id in lines
     )
@@ -473,8 +514,19 @@ def validate_selected_story_origin(document: StoryIndexDocument) -> None:
     expected_sha256 = str(origin["story_index_sha256"])
     evidence_sha256 = cast(str | None, origin["source_audio_semantic_evidence_sha256"])
     try:
-        cached = _cached_receipt(source, expected_sha256, evidence_sha256)
-        receipt = cached or _catalog_source_receipt(expected_sha256, evidence_sha256)
+        story_ids = _ids(origin["selected_story_ids"], "story selection")
+        # Current SQL catalogs contain merged map leaves. Legacy membership must
+        # be proved against the whole original source, including unselected rows.
+        legacy_map_sections = _uses_legacy_map_ids(story_ids)
+        cached = _cached_receipt(
+            source,
+            expected_sha256,
+            evidence_sha256,
+            legacy_map_sections=legacy_map_sections,
+        )
+        receipt = cached
+        if receipt is None and not legacy_map_sections:
+            receipt = _catalog_source_receipt(expected_sha256, evidence_sha256)
         if receipt is not None and receipt.indexed:
             try:
                 _validate_records(document, origin, receipt)
@@ -495,7 +547,12 @@ def validate_selected_story_origin(document: StoryIndexDocument) -> None:
                     )
                 return
         if receipt is None:
-            _, receipt, _ = _admit_source(source, expected_sha256, evidence_sha256)
+            _, receipt, _ = _admit_source(
+                source,
+                expected_sha256,
+                evidence_sha256,
+                legacy_map_sections=legacy_map_sections,
+            )
         _validate_records(document, origin, receipt)
         _validate_selected_semantics(document)
         _assert_current(source, expected_sha256, evidence_sha256, receipt.signature)
@@ -536,7 +593,11 @@ def create_selected_story_snapshot(
     evidence_sha256 = _digest(_evidence_payload(source))
     captured = read_regular_bytes(source)
     payload, receipt, document = _admit_source(
-        source, expected_sha256, evidence_sha256, captured_payload=captured
+        source,
+        expected_sha256,
+        evidence_sha256,
+        captured_payload=captured,
+        legacy_map_sections=_uses_legacy_map_ids(story_ids),
     )
     rows = _selected_rows(receipt, line_ids, story_ids)
     raw_records = [

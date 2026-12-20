@@ -55,6 +55,7 @@ from vntts.reading.content.story_index import (
     inspect_story_index,
     load_verified_story_records,
 )
+from vntts.reading.content.story_selections import legacy_map_selection_replacement
 from vntts.reading.content.story_source import (
     PathInput,
     StoryContentChanged,
@@ -624,9 +625,9 @@ class PregenerationJobStore(PreparedAudioStore):
         saved = self._catalog_call(
             self.catalog.selection, content.catalog_story_index_sha256
         )
-        if saved is not None:
-            return _normalized_selection_ids(content, saved) if saved else ()
-        return None
+        if not saved:
+            return saved
+        return _normalized_selection_ids(content, saved, restore_legacy_map_ids=True)
 
     def save_selection(
         self, content: GameContent, selected_story_ids: Iterable[object]
@@ -884,12 +885,24 @@ def _rough_audio_seconds(text_characters: int) -> int:
 
 
 def _normalized_selection_ids(
-    content: GameContent, selected_story_ids: Iterable[object]
+    content: GameContent,
+    selected_story_ids: Iterable[object],
+    *,
+    restore_legacy_map_ids: bool = False,
 ) -> tuple[str, ...]:
     requested = tuple(dict.fromkeys(str(value).strip() for value in selected_story_ids))
     if not requested or any(not value for value in requested):
         raise PregenerationSetupError("Select at least one story, stage, or chapter")
     declared = {value.selection_id for value in content.selections}
+    if restore_legacy_map_ids:
+        requested = tuple(
+            merged_id
+            if value not in declared
+            and (merged_id := legacy_map_selection_replacement(value)) is not None
+            and merged_id in declared
+            else value
+            for value in requested
+        )
     unknown = tuple(value for value in requested if value not in declared)
     if unknown:
         raise PregenerationSetupError(f"Unknown story selection: {', '.join(unknown)}")

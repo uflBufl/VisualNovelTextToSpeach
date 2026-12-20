@@ -124,7 +124,7 @@ class MapContentImportTest(unittest.TestCase):
                 ids = {s.selection_id for s in content.selections}
                 expected = {"chapter:101"}
                 if with_note:
-                    expected.add("reverse1999:exploration:8:map:note")
+                    expected.add("reverse1999:exploration:8:map:all")
                 self.assertEqual(ids, expected)
                 store = PregenerationJobStore(self.index.parent / "jobs")
                 job = store.create_or_resume(content, ("chapter:101",))
