@@ -414,7 +414,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.assertTrue(panel.reference_model.item(0, 0).font().bold())
             select_reference(panel, 1)
             self.assertFalse(panel.current_voice_box.isHidden())
-            select_reference(panel, 0)
+            panel.select_current.click()
             self.assertEqual(panel._current_entry()[0], original)
             self.assertTrue(panel.current_voice_box.isHidden())
             panel.add_reference_transcript.click()

@@ -32,7 +32,6 @@ from PySide6.QtGui import (
     QShowEvent,
 )
 from PySide6.QtWidgets import (
-    QBoxLayout,
     QDialog,
     QFrame,
     QGroupBox,
@@ -97,6 +96,7 @@ from vntts.pregeneration.ui.audition import (
     VoiceAuditionPanel,
     VoiceAuditionUIError,
 )
+from vntts.pregeneration.ui.selection import WrappingPanel
 from vntts.reference_transcripts import (
     TRANSCRIPT_BACKENDS,
     resolve_candidate_transcript,
@@ -240,12 +240,11 @@ class GameNarratorDialog(QDialog):
         current_layout.removeWidget(self.voice_panel.current_text)
         self.current_reference_details = QGroupBox("Current voice")
         self.candidate_reference_details = QGroupBox()
-        self.reference_details = QBoxLayout(QBoxLayout.Direction.RightToLeft)
-        self.reference_details.setSpacing(comparison.spacing())
-        self.reference_details.setAlignment(Qt.AlignmentFlag.AlignTop)
+        details_row = QHBoxLayout()
+        details_row.setSpacing(comparison.spacing())
         for card, body in (
-            (self.candidate_reference_details, self.voice_panel.a_box),
             (self.current_reference_details, self.voice_panel.current_text),
+            (self.candidate_reference_details, self.voice_panel.a_box),
         ):
             body_font = body.font()
             body_font.setBold(False)
@@ -257,8 +256,9 @@ class GameNarratorDialog(QDialog):
             details.setContentsMargins(12, 8, 12, 12)
             details.setAlignment(Qt.AlignmentFlag.AlignTop)
             details.addWidget(body)
-            self.reference_details.addWidget(card, 1, Qt.AlignmentFlag.AlignTop)
-        content.addLayout(self.reference_details)
+            details_row.addWidget(card, 1)
+        content.addLayout(details_row)
+        content.addStretch()
         self.voice_panel.current_voice_box.installEventFilter(self)
         phrase_header = QHBoxLayout()
         self.phrase_title = QLabel("Preview phrase")
@@ -319,7 +319,7 @@ class GameNarratorDialog(QDialog):
         self.progress = QProgressBar()
         self.progress.setRange(0, 0)
         self.progress.hide()
-        self.controls = QWidget()
+        self.controls = WrappingPanel()
         content = QVBoxLayout(self.controls)
         content.setAlignment(Qt.AlignmentFlag.AlignTop)
         content.setContentsMargins(0, 0, 0, 0)
@@ -409,6 +409,7 @@ class GameNarratorDialog(QDialog):
     def _show_recording_view(self) -> None:
         panel = self.voice_panel
         browsing = not panel.reference_browser.isHidden()
+        self.listening_comparison.setVisible(not browsing)
         toggle = self.recording_details_button
         expanded = toggle.isChecked()
         set_action_icon(toggle, "panel-right-active" if expanded else "panel-right")
@@ -419,19 +420,10 @@ class GameNarratorDialog(QDialog):
         )
         panel.recording_results.setVisible(browsing)
         self.content_scroll.setVisible(not browsing or expanded)
-        direction = (
-            QBoxLayout.Direction.TopToBottom
-            if browsing
-            else QBoxLayout.Direction.RightToLeft
-        )
-        if self.reference_details.direction() != direction:
-            self.reference_details.setDirection(direction)
-            for index in range(self.reference_details.count()):
-                self.reference_details.setStretch(index, 0 if browsing else 1)
         self.current_reference_details.setVisible(
-            not panel.current_voice_box.isHidden()
+            not browsing
+            and not panel.current_voice_box.isHidden()
             and not panel.current_text.isHidden()
-            and (not browsing or panel.has_current_voice)
         )
         self.candidate_reference_details.setVisible(
             not panel.isHidden()
@@ -913,7 +905,7 @@ class GameNarratorDialog(QDialog):
         ):
             self._open_matching_role(focus_list=True)
             return True
-        if event.type() in (QEvent.Type.Show, QEvent.Type.Hide):
+        if event.type() in (QEvent.Type.ShowToParent, QEvent.Type.HideToParent):
             if watched is self.voice_panel:
                 self.voice_panel.update_reference_browser_visibility()
                 if self.voice_panel.isHidden():
@@ -1511,6 +1503,7 @@ class GameNarratorDialog(QDialog):
             self.voice_panel.set_current_voice(
                 plan,
                 label,
+                narrator_fallback=len(authorities) > 1,
                 recording_label=(
                     "Narrator"
                     if len(authorities) > 1

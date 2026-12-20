@@ -874,8 +874,9 @@ class GameNarratorTest(unittest.TestCase):
         self.player.play_bytes.assert_not_called()
         self.assertIsNone(self.library.binding("Rhiannon"))
         panel = dialog.voice_panel
+        self.assertEqual(panel.reference_proxy.rowCount(), 1)
         panel.reference_table.setCurrentIndex(
-            panel.reference_proxy.index(1, ReferenceColumn.NUMBER)
+            panel.reference_proxy.index(0, ReferenceColumn.NUMBER)
         )
         self.listen(dialog, original=True)
         self.assertEqual(self.player.play_bytes.call_args.args[0], alternate)
@@ -1282,7 +1283,7 @@ class GameNarratorTest(unittest.TestCase):
         self.assertFalse(dialog.voice_panel.a_use.isEnabled())
         self.assertEqual(self.library.bindings(), before)
 
-    def recording_draft_editor(self):
+    def recording_draft_editor(self, *, extra=0):
         document = json.loads(self.manifest.read_text())
         original = document["voices"][0]
         original["vntts.source_character"] = "Rhiannon"
@@ -1295,6 +1296,17 @@ class GameNarratorTest(unittest.TestCase):
         )
         alternate["vntts.reference_transcript"] = "The last train leaves at dawn."
         document["voices"].append(alternate)
+        for i in range(extra):
+            name = f"take-{i}"
+            path = f"references/{name}.wav"
+            take = dict(
+                alternate, character=f"Rhiannon {name}", speaker=name, references=[path]
+            )
+            take["vntts.reference_transcript"] = f"Another line {i}."
+            document["voices"].append(take)
+            (self.manifest.parent / path).write_bytes(
+                clean_wav_bytes(seconds=7, amplitude=0.25 + i / 100)
+            )
         self.manifest.write_text(json.dumps(document))
         (self.manifest.parent / "references" / "rhiannon-alternate.wav").write_bytes(
             clean_wav_bytes(seconds=6.5, amplitude=0.2)
@@ -1312,14 +1324,135 @@ class GameNarratorTest(unittest.TestCase):
         self.select(dialog, "donor", role="Kakania", source="character:rhiannon")
         panel = dialog.voice_panel
         panel.reference_proxy.sort(1, Qt.SortOrder.DescendingOrder)
-        panel.reference_table.setCurrentIndex(panel.reference_proxy.index(0, 1))
+        panel.reference_table.setCurrentIndex(
+            panel.reference_proxy.mapFromSource(
+                panel.reference_model.index(1, ReferenceColumn.NUMBER)
+            )
+        )
         self.assertTrue(panel.candidate_recording.text().startswith("Ref 2"))
         return dialog
+
+    def test_saved_recording_stays_above_scrolled_sorted_and_filtered_choices(self):
+        dialog = self.recording_draft_editor(extra=4)
+        panel = dialog.voice_panel
+        table = panel.reference_table
+        pin = panel.pinned_recording
+        dialog.show()
+        table.setFixedHeight(2 * table.rowHeight(0) + 2 * table.frameWidth())
+        self.application.processEvents()
+        selected = panel.selected_recording
+        position = pin.mapTo(dialog, QPoint())
+        self.assertTrue(pin.isVisible())
+        self.assertLess(pin.geometry().bottom(), table.y())
+        self.assertEqual(panel.reference_proxy.rowCount(), 5)
+        self.assertFalse(
+            panel.reference_proxy.mapFromSource(
+                panel.reference_model.index(0, ReferenceColumn.NUMBER)
+            ).isValid()
+        )
+        scroll = table.verticalScrollBar()
+        self.assertGreater(scroll.maximum(), 0)
+        scroll.setValue(scroll.maximum())
+        panel.reference_proxy.sort(ReferenceColumn.LENGTH, Qt.SortOrder.AscendingOrder)
+        self.application.processEvents()
+        self.assertEqual(pin.mapTo(dialog, QPoint()), position)
+        panel.reference_search.setText("unlisted")
+        self.application.processEvents()
+        self.assertTrue(panel.no_recordings.isVisible())
+        self.assertTrue(panel.pinned_original.isVisible())
+        self.assertTrue(panel.pinned_preview.isVisible())
+        self.assertEqual(pin.mapTo(dialog, QPoint()), position)
+        self.assertEqual(panel.selected_recording, selected)
+        self.assertTrue(panel.a_use.isEnabled())
+        panel.select_current.click()
+        self.assertTrue(pin.property("selected"))
+        self.assertEqual(panel.selected_recording_number, 1)
+        self.assertEqual(panel.reference_search.text(), "unlisted")
+        self.assertFalse(panel.a_use.isEnabled())
+
+    def test_row_and_pinned_previews_compare_the_same_phrase_without_changing_draft(
+        self,
+    ):
+        from vntts.audio.ui.player import QtPcmPlayer
+
+        dialog = self.recording_draft_editor(extra=1)
+        panel = dialog.voice_panel
+        table = panel.reference_table
+        dialog.show()
+        self.application.processEvents()
+        before = self.library.bindings()
+        phrase = "A shared comparison phrase."
+        panel.preview_text.setPlainText(phrase)
+        play = panel.reference_proxy.index(0, ReferenceColumn.PLAY)
+        preview = panel.reference_proxy.index(0, ReferenceColumn.PREVIEW)
+        self.assertEqual(
+            table.visualRect(play).right() + 1, table.visualRect(preview).left()
+        )
+        self.assertEqual(
+            panel.pinned_original.geometry().right() + 1, panel.pinned_preview.x()
+        )
+        with patch.object(
+            self.service, "generate", wraps=self.service.generate
+        ) as generate:
+            button = table.visualRect(preview).center()
+            QTest.mouseClick(table.viewport(), Qt.MouseButton.LeftButton, pos=button)
+            self.drain()
+            self.assertEqual(panel.selected_recording_number, 3)
+            selected = panel.selected_recording
+            panel._playback_state_changed(QtPcmPlayer.PlaybackState.PlayingState)
+            self.assertEqual(
+                preview.data(Qt.ItemDataRole.AccessibleTextRole),
+                "Stop preview for recording 3",
+            )
+            QTest.mouseClick(table.viewport(), Qt.MouseButton.LeftButton, pos=button)
+            self.assertTrue(
+                preview.data(Qt.ItemDataRole.AccessibleTextRole).startswith("Preview")
+            )
+            panel.pinned_preview.click()
+            self.drain()
+            panel._playback_state_changed(QtPcmPlayer.PlaybackState.PlayingState)
+            self.assertEqual(
+                panel.pinned_preview.accessibleName(), "Stop current voice preview"
+            )
+            panel.pinned_preview.click()
+        draft, saved = generate.call_args_list
+        self.assertEqual(draft.args[2], selected[0])
+        self.assertNotEqual(
+            draft.args[1].candidates_by_source[draft.args[2]].reference_sha256s,
+            saved.args[1].candidates_by_source[saved.args[2]].reference_sha256s,
+        )
+        self.assertEqual(
+            [request.text for request in self.backend.requests], [phrase, phrase]
+        )
+        self.assertEqual(panel.selected_recording, selected)
+        self.assertTrue(panel.a_use.isEnabled())
+        self.assertEqual(self.library.bindings(), before)
+
+    def test_preview_requires_a_phrase_and_shift_enter_uses_the_selected_voice(self):
+        dialog = self.recording_draft_editor()
+        panel = dialog.voice_panel
+        dialog.show()
+        self.application.processEvents()
+        table = panel.reference_table
+        preview = panel.reference_proxy.index(0, ReferenceColumn.PREVIEW)
+        original = panel.reference_proxy.index(0, ReferenceColumn.PLAY)
+        panel.preview_text.clear()
+        self.assertFalse(panel.pinned_preview.isEnabled())
+        self.assertFalse(preview.flags() & Qt.ItemFlag.ItemIsEnabled)
+        self.assertTrue(panel.pinned_original.isEnabled())
+        self.assertTrue(original.flags() & Qt.ItemFlag.ItemIsEnabled)
+        phrase = "A new line for the preview."
+        panel.preview_text.setPlainText(phrase)
+        self.assertTrue(panel.pinned_preview.isEnabled())
+        self.assertTrue(preview.flags() & Qt.ItemFlag.ItemIsEnabled)
+        QTest.keyClick(table, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+        self.drain()
+        self.assertEqual(self.backend.requests[-1].text, phrase)
 
     def test_selected_recording_stays_inside_rounded_frame_when_scrolling(self):
         from vntts.theme import apply_north_theme
 
-        dialog = self.recording_draft_editor()
+        dialog = self.recording_draft_editor(extra=1)
         table = dialog.voice_panel.reference_table
         app = self.application
         previous_style = app.styleSheet()
@@ -1506,10 +1639,9 @@ class GameNarratorTest(unittest.TestCase):
                 [
                     (w.mapTo(dashboard, QPoint()), w.size())
                     for w in (
-                        panel.a_original,
-                        panel.a_play,
-                        panel.current_original,
-                        panel.current_play,
+                        panel.pinned_original,
+                        panel.pinned_preview,
+                        panel.pinned_recording,
                         table,
                         panel.preview_text,
                         panel.a_use,
@@ -1521,8 +1653,8 @@ class GameNarratorTest(unittest.TestCase):
         try:
             self.application.processEvents()
             self.assertEqual(dialog.editor_body.width(), dashboard.voices_stack.width())
-            self.assertEqual(panel.current_original.x(), panel.current_voice_label.x())
-            self.assertEqual(panel.a_original.x(), panel.candidate_voice_label.x())
+            self.assertTrue(panel.pinned_original.isVisible())
+            self.assertFalse(dialog.listening_comparison.isVisible())
             for width in (620, 860):
                 dashboard.resize(width, 500)
                 self.application.processEvents()
@@ -1541,9 +1673,9 @@ class GameNarratorTest(unittest.TestCase):
             hint = panel.preview_progress.text()
             for button in (
                 panel.a_original,
-                panel.current_original,
+                panel.pinned_original,
                 panel.a_play,
-                panel.current_play,
+                panel.pinned_preview,
             ):
                 with self.subTest(button=button.accessibleName()):
                     initial = geometry()
@@ -1553,7 +1685,7 @@ class GameNarratorTest(unittest.TestCase):
                     dialog.playbackProgress.emit(progress)
                     self.assertEqual(geometry(), initial)
                     self.assertEqual(panel.preview_progress.toolTip(), progress)
-                    preview = button in (panel.a_play, panel.current_play)
+                    preview = button in (panel.a_play, panel.pinned_preview)
                     if preview:
                         panel.preview_runner.progressChanged.emit("Loading model")
                     dialog.playbackProgress.emit("")
@@ -1578,7 +1710,7 @@ class GameNarratorTest(unittest.TestCase):
             dashboard.deleteLater()
 
     def test_transcript_follows_keyboard_selection_without_replacing_recordings(self):
-        dialog = self.recording_draft_editor()
+        dialog = self.recording_draft_editor(extra=1)
         panel = dialog.voice_panel
         dialog.show()
         self.application.processEvents()
@@ -1597,18 +1729,19 @@ class GameNarratorTest(unittest.TestCase):
             panel.candidate_text.body.text(), "The last train leaves at dawn."
         )
         table.setFocus()
-        QTest.keyClick(table, Qt.Key.Key_Down)
+        QTest.keyClick(table, Qt.Key.Key_Up)
         self.application.processEvents()
-        self.assertEqual(dialog.candidate_reference_details.title(), "Recording 1")
+        self.assertEqual(dialog.candidate_reference_details.title(), "Recording 3")
         self.assertNotIn("last train", panel.candidate_text.body.text())
         self.assertEqual(dialog.content_scroll.horizontalScrollBar().maximum(), 0)
         self.assertTrue(table.isVisible())
-        self.assertTrue(panel.a_original.isVisible())
-        self.assertTrue(panel.a_play.isVisible())
+        self.assertFalse(dialog.listening_comparison.isVisible())
+        self.assertTrue(panel.pinned_original.isVisible())
+        self.assertTrue(panel.pinned_preview.isVisible())
         self.assertTrue(panel.a_use.isVisible())
 
     def test_row_play_after_sort_and_transcript_round_trip_preserves_selection(self):
-        dialog = self.recording_draft_editor()
+        dialog = self.recording_draft_editor(extra=1)
         panel = dialog.voice_panel
         dialog.show()
         self.application.processEvents()
@@ -1633,7 +1766,7 @@ class GameNarratorTest(unittest.TestCase):
         play = panel.reference_proxy.index(0, ReferenceColumn.PLAY)
         table.scrollTo(play)
         self.assertEqual(
-            play.data(Qt.ItemDataRole.AccessibleTextRole), "Play recording 1"
+            play.data(Qt.ItemDataRole.AccessibleTextRole), "Play recording 2"
         )
         QTest.mouseClick(
             table.viewport(),
@@ -1643,7 +1776,9 @@ class GameNarratorTest(unittest.TestCase):
         self.drain()
         self.assertEqual(
             self.player.play_bytes.call_args.args[0],
-            (self.manifest.parent / "references" / "rhiannon.wav").read_bytes(),
+            (
+                self.manifest.parent / "references" / "rhiannon-alternate.wav"
+            ).read_bytes(),
         )
         selected = panel.selected_recording
         panel.reference_search.setText("unlisted")
@@ -1655,7 +1790,7 @@ class GameNarratorTest(unittest.TestCase):
         self.assertTrue(panel.no_recordings.isVisible())
         self.assertEqual(panel.selected_recording, selected)
         self.assertTrue(dialog.content_scroll.isVisible())
-        self.assertTrue(panel.a_original.isVisible())
+        self.assertTrue(panel.pinned_original.isVisible())
         self.assertTrue(panel.preview_text.isVisible())
         dialog.recording_details_button.click()
         self.assertEqual(panel.reference_search.text(), "unlisted")
@@ -1672,8 +1807,9 @@ class GameNarratorTest(unittest.TestCase):
         pending = []
         panel.before_playback = pending.append
         table = panel.reference_table
-        table.doubleClicked.emit(panel.reference_proxy.index(1, ReferenceColumn.NUMBER))
-        self.assertTrue(panel.candidate_recording.text().startswith("Ref 1"))
+        selected = panel.selected_recording
+        panel.pinned_original.click()
+        self.assertEqual(panel.selected_recording, selected)
         self.player.play_bytes.assert_not_called()
         pending.pop()()
         self.drain()
@@ -1783,7 +1919,7 @@ class GameNarratorTest(unittest.TestCase):
         self.assertTrue(panel.a_use.isEnabled())
         self.assertEqual(self.library.bindings(), before)
 
-    def test_same_character_replacement_shows_both_reference_texts_and_keeps_saved_audio(
+    def test_same_character_replacement_pins_the_original_and_keeps_saved_audio(
         self,
     ):
         old_text = "Good morning, traveller."
@@ -1820,7 +1956,7 @@ class GameNarratorTest(unittest.TestCase):
         self.assertFalse(panel.a_use.isEnabled())
         self.assertEqual(panel.reference_model.rowCount(), 2)
         panel.reference_table.setCurrentIndex(
-            panel.reference_proxy.index(1, ReferenceColumn.NUMBER)
+            panel.reference_proxy.index(0, ReferenceColumn.NUMBER)
         )
         self.assertTrue(panel.current_recording.text().startswith("Ref 1"))
         self.assertTrue(panel.candidate_recording.text().startswith("Ref 2"))
@@ -1828,7 +1964,9 @@ class GameNarratorTest(unittest.TestCase):
         self.assertEqual(panel.candidate_text.body.text(), new_text)
         dialog.recording_details_button.click()
         self.application.processEvents()
-        self.assertTrue(panel.current_text.body.isVisible())
+        self.assertFalse(panel.current_text.body.isVisible())
+        self.assertTrue(panel.pinned_recording.isVisible())
+        self.assertIn(old_text, panel.select_current.accessibleName())
         self.assertTrue(panel.candidate_text.body.isVisible())
         self.assertTrue(panel.reference_table.isVisible())
         self.assertLess(
@@ -1843,7 +1981,7 @@ class GameNarratorTest(unittest.TestCase):
             .candidates_by_source[panel.current_selection[2]]
             .reference_sha256s,
         )
-        panel.current_original.click()
+        panel.pinned_original.click()
         self.drain()
         self.assertEqual(self.player.play_bytes.call_args.args[0], original)
         self.assertTrue(panel.a_use.isEnabled())
@@ -2629,18 +2767,16 @@ class GameNarratorTest(unittest.TestCase):
         self.assertTrue(panel.current_voice_box.isHidden())
         self.assertEqual(panel.title(), "Current voice")
         self.assertFalse(panel.a_use.isEnabled())
-        status = panel.reference_table.currentIndex().siblingAtColumn(
-            ReferenceColumn.STATUS
-        )
-        self.assertEqual(
-            status.data(Qt.ItemDataRole.AccessibleDescriptionRole),
-            "Current voice reference",
-        )
+        self.assertTrue(panel.pinned_recording.property("selected"))
+        self.assertEqual(panel.reference_proxy.rowCount(), 1)
 
         panel.reference_transcript.setPlainText("The corrected words.")
         self.assertFalse(panel.current_voice_box.isHidden())
+        self.assertEqual(panel.reference_proxy.rowCount(), 2)
+        self.assertEqual(panel.reference_table.currentIndex().data(), "1")
         self.assertTrue(panel.a_use.isEnabled())
         panel.reference_transcript.setPlainText(transcript)
+        self.assertEqual(panel.reference_proxy.rowCount(), 1)
         self.assertTrue(panel.current_voice_box.isHidden())
         self.assertFalse(panel.a_use.isEnabled())
 

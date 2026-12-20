@@ -309,6 +309,14 @@ def _stylesheet(c: _Colors) -> str:
     QListWidget[voiceRoles="true"]::item {{ border-radius: 8px; padding: 5px 6px; }}
     QTableView[voiceReferences="true"] {{ padding: 5px; }}
     QTableView[voiceReferences="true"]::item {{ padding: 0px 4px; border: none; }}
+    QFrame[pinnedRecording="true"] {{
+        background: {c.panel}; border: 1px solid {c.border}; border-radius: 8px;
+    }}
+    QFrame[pinnedRecording="true"][selected="true"] {{ border-color: {c.accent}; }}
+    QPushButton[recordingTitle="true"] {{
+        text-align: left; font-weight: 600; color: {c.text}; padding: 2px 5px;
+    }}
+    QFrame[pinnedRecording="true"] QPushButton:flat:hover {{ background: {c.button}; }}
     QGroupBox[previewDock="true"] {{
         background: transparent; padding: 0px; border: none;
     }}
