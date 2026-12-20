@@ -69,7 +69,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
             status_handler=Mock(),
             dialog_handler=Mock(),
         )
-        controller.automatic_prepared_reading = True
+        controller.prepared_audio = Mock(active=True, snapshot=None, library=None)
         controller.live_reader = AutoAdvanceFakeFrameHarness().reader
         controller.audio_routing.request_original = Mock()
         controller.voice_warmup.observe = Mock()
@@ -445,8 +445,8 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                     Image.new("RGB", (300, 100)), 0, recognized_result=self.raw()
                 )
                 with patch.object(
-                    controller,
-                    "_refresh_prepared_audio",
+                    controller.prepared_audio,
+                    "refresh",
                     side_effect=invalidate_during_refresh,
                 ):
                     with self.assertRaises(OCRPreviewCancelled):
@@ -482,7 +482,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
         frame = CapturedDialogFrame(
             Image.new("RGB", (300, 100)), 0, recognized_result=self.raw()
         )
-        with patch.object(controller, "_refresh_prepared_audio", side_effect=refresh):
+        with patch.object(controller.prepared_audio, "refresh", side_effect=refresh):
             recognized = controller.recognition.recognize_frame(frame)
 
         self.assertIsInstance(recognized, RecognizedDialog)

@@ -95,7 +95,7 @@ class StoryRecognition:
         def cancelled() -> bool:
             return session != self._session_locked()
 
-        app._refresh_prepared_audio(cancelled=cancelled)
+        app.prepared_audio.refresh(cancelled=cancelled)
         with app.navigation.lock:
             return StoryObservationLease(self.owner_locked(), stale=cancelled())
 
@@ -329,7 +329,7 @@ class StoryRecognition:
                 backend=backend
                 if isinstance(backend, GeneratedAudioFallbackBackend)
                 else None,
-                automatic=app.automatic_prepared_reading,
+                automatic=app.prepared_audio.active,
                 has_plan=app.navigation.plan is not None,
                 line_ids=self._candidate_ids_locked(),
                 chapter_line_ids=app.navigation.transitions._chapter_line_ids_locked(),
@@ -420,7 +420,7 @@ class StoryRecognition:
         app = self._app
         matcher = app.dialogue_matcher
         settings = app.settings
-        automatic = app.automatic_prepared_reading
+        automatic = app.prepared_audio.active
         cursor = app.navigation.cursor
         sequence_active = (
             app.navigation.plan is not None and settings.live_sequence_mode != "off"
@@ -620,7 +620,7 @@ class StoryRecognition:
         if (
             line is None
             and stable
-            and app.automatic_prepared_reading
+            and app.prepared_audio.active
             and (
                 app.navigation.plan is None or app.settings.live_sequence_mode == "off"
             )

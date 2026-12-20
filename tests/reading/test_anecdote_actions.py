@@ -257,7 +257,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         controller = self.controller
         controller.voice_router = SimpleNamespace(registry=None)
         controller._resolve_voice_label = Mock(return_value="Narrator")
-        controller._refresh_prepared_audio = Mock()
+        controller.prepared_audio.refresh = Mock()
         compare = self.reader.frame_equivalent = DialogFrameEquivalence(
             controller._live_frame_evidence_context
         )

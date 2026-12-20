@@ -337,7 +337,7 @@ class ControllerComponentsTest(unittest.TestCase):
         controller = SimpleNamespace(
             tts=backend,
             speech_backend=routed,
-            automatic_prepared_reading=True,
+            prepared_audio=SimpleNamespace(active=True),
             settings=AppSettings(warm_up_voices=False),
             _warmup_progress=Mock(),
             status_handler=Mock(),
@@ -371,7 +371,7 @@ class ControllerComponentsTest(unittest.TestCase):
         controller = SimpleNamespace(
             tts=backend,
             speech_backend=routed,
-            automatic_prepared_reading=True,
+            prepared_audio=SimpleNamespace(active=True),
             settings=AppSettings(force_live_narrator=True, warm_up_voices=False),
             dialogue_matcher=SimpleNamespace(line_for_id=lines.get),
             _warmup_progress=Mock(),
@@ -456,7 +456,7 @@ class ControllerComponentsTest(unittest.TestCase):
         controller = SimpleNamespace(
             tts=backend,
             speech_backend=routed,
-            automatic_prepared_reading=not source_only,
+            prepared_audio=SimpleNamespace(active=not source_only),
             settings=AppSettings(speaker_announcement_mode=mode, warm_up_voices=False),
             dialogue_matcher=DialogueMatcher((line,)),
             _warmup_progress=Mock(),
@@ -640,16 +640,18 @@ class ControllerComponentsTest(unittest.TestCase):
         voice = LiveGameVoiceReferences(Mock())
         voice._resolved["alice"] = None
         line = SimpleNamespace(speaker="Alice", text="Hello", line_id="line")
-        controller.prepared_audio_snapshot = SimpleNamespace(
-            catalogs=[
-                SimpleNamespace(
-                    game_id="reverse1999",
-                    store=SimpleNamespace(line_for_id=lambda _: line),
-                    live_voice_references=voice,
-                )
-            ]
+        controller.prepared_audio = Mock(
+            active=True,
+            snapshot=SimpleNamespace(
+                catalogs=[
+                    SimpleNamespace(
+                        game_id="reverse1999",
+                        store=SimpleNamespace(line_for_id=lambda _: line),
+                        live_voice_references=voice,
+                    )
+                ]
+            ),
         )
-        controller.automatic_prepared_reading = True
         controller.dialogue_matcher = Mock(current_match=None)
         controller.dialogue_matcher.resolve_complete_among.return_value = (
             line,

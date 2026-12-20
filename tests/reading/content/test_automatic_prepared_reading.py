@@ -45,7 +45,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         self.voices.matches.return_value = True
         self.capture = self.enterContext(
             patch(
-                "vntts.controller.CurrentVoiceSnapshot.capture",
+                "vntts.reading.prepared_audio.CurrentVoiceSnapshot.capture",
                 return_value=self.voices,
             )
         )
@@ -114,8 +114,9 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         pocket = runtime(registry, defer_startup=True)
         self.controller.voice_router = pocket
         self.controller.dialogue_matcher = DialogueMatcher((line,))
-        self.controller.prepared_audio_snapshot = PreparedAudioSnapshot(
-            catalogs=(catalog,)
+        self.controller.prepared_audio.current = replace(
+            self.controller.prepared_audio.current,
+            snapshot=PreparedAudioSnapshot(catalogs=(catalog,)),
         )
         self.backend.playback_owner.live_backend = pocket
         self.backend.line_resolver = self.controller.dialogue_matcher
@@ -168,12 +169,12 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
     def test_explicit_reload_readmits_sources_while_availability_refresh_reuses_them(
         self,
     ):
-        inventory = self.controller.prepared_audio_inventory
+        inventory = self.controller.prepared_audio.current.inventory
         with patch.object(PreparedAudioSnapshot, "changed", return_value=True):
-            self.controller._prepared_audio_checked_at = 0
-            self.controller._refresh_prepared_audio()
+            self.controller.prepared_audio._checked_at = 0
+            self.controller.prepared_audio.refresh()
         self.assertIs(self.discovery.call_args.kwargs["previous"], inventory)
-        self.controller._refresh_prepared_audio(force=True)
+        self.controller.prepared_audio.refresh(force=True)
         self.assertIsNone(self.discovery.call_args.kwargs["previous"])
 
     def test_original_speech_is_checked_once_but_each_voice_is_matched(self):
@@ -189,8 +190,8 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
             self.assertEqual(self.voices.matches.call_count, 2)
 
     def test_backend_reconfiguration_reuses_inventory_and_unchanged_routes(self):
-        inventory = self.controller.prepared_audio_inventory
-        library = self.controller.prepared_audio_library
+        inventory = self.controller.prepared_audio.current.inventory
+        library = self.controller.prepared_audio.library
         matcher = self.controller.dialogue_matcher
         self.controller.dialogue_matcher = DialogueMatcher()
         with patch.object(
@@ -204,7 +205,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         self.assertIs(backend.line_resolver, matcher)
 
     def test_backend_reconfiguration_rebuilds_routes_after_voice_change(self):
-        old_library = self.controller.prepared_audio_library
+        old_library = self.controller.prepared_audio.library
         voices = Mock(spec=CurrentVoiceSnapshot)
         voices.matches.return_value = True
         voices.settings = self.controller.settings
@@ -212,7 +213,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         self.capture.return_value = voices
         backend = self.controller.audio_routing.create_backend(self.live)
         self.assertIsNot(backend.library, old_library)
-        self.assertIs(self.controller.current_voice_snapshot, voices)
+        self.assertIs(self.controller.prepared_audio.current.voices, voices)
 
     def test_named_complete_line_keeps_prepared_route_despite_other_speaker_continuation(
         self,
@@ -235,7 +236,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
                 ),
             )
         )
-        self.controller._refresh_prepared_audio(force=True)
+        self.controller.prepared_audio.refresh(force=True)
         for previous_line in (None, other.line_id):
             with self.subTest(previous_line=previous_line):
                 matcher = self.controller.dialogue_matcher
@@ -271,7 +272,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         self.snapshot = PreparedAudioSnapshot(
             (replace(source, store=MemoryDialogueStore(rows)),)
         )
-        self.controller._refresh_prepared_audio(force=True)
+        self.controller.prepared_audio.refresh(force=True)
         admitted, line = self.resolve(duplicate)
         self.assertIsNone(line)
         queued = self.controller.navigation.playback.accept_chunk(
@@ -313,7 +314,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
                 ),
             )
         )
-        self.controller._refresh_prepared_audio(force=True)
+        self.controller.prepared_audio.refresh(force=True)
         return recorded, successor
 
     def test_ambiguous_ready_audio_does_not_claim_its_recording_chapter(self):
@@ -358,7 +359,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         _, identified = self.resolve(successor.text)
         self.assertEqual(identified.line_id, successor.line_id)
         self.snapshot = PreparedAudioSnapshot()
-        self.controller._refresh_prepared_audio(force=True)
+        self.controller.prepared_audio.refresh(force=True)
 
         route = self.controller.audio_routing.prepare_chunk(queued)
 
@@ -380,7 +381,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
     ):
         self.ambiguous_ready_story()
         self.voices.matches.return_value = False
-        self.controller._refresh_prepared_audio(force=True)
+        self.controller.prepared_audio.refresh(force=True)
         admitted, line = self.resolve(self.text)
         self.assertIsNone(line)
         queued = self.controller.navigation.playback.accept_chunk(
@@ -390,7 +391,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         self.assertIsNone(queued.prepared_audio)
         self.assertIsNone(self.controller.dialogue_matcher.current_match)
         self.voices.matches.return_value = True
-        self.controller._refresh_prepared_audio(force=True)
+        self.controller.prepared_audio.refresh(force=True)
 
         route = self.controller.audio_routing.prepare_chunk(queued)
 
@@ -446,7 +447,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
                 self.assertEqual(line.line_id, line_id)
                 self.assertTrue(line.has_original_speech)
                 self.snapshot = PreparedAudioSnapshot()
-                self.controller._refresh_prepared_audio(force=True)
+                self.controller.prepared_audio.refresh(force=True)
                 with self.controller.navigation.lock:
                     self.assertIsNone(
                         self.controller.navigation.canonical_line_locked("event-7")
@@ -464,7 +465,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
                 story_index=str(path)
             )
             self.snapshot = discover_prepared_audio(story_index=path)
-            self.controller._refresh_prepared_audio(force=True)
+            self.controller.prepared_audio.refresh(force=True)
             return self.controller.dialogue_matcher
 
         first_reader = refresh(first)
@@ -481,7 +482,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
     def test_metadata_refresh_keeps_capture_backend_and_accepted_identity(self):
         _, line = self.resolve(self.text)
         reader = self.controller.live_reader
-        self.controller._refresh_prepared_audio(force=True)
+        self.controller.prepared_audio.refresh(force=True)
         self.assertIs(self.controller.speech_backend, self.backend)
         self.assertIs(self.controller.live_reader, reader)
         self.assertEqual(
@@ -505,7 +506,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         self.capture.return_value = Mock(
             spec=CurrentVoiceSnapshot, settings=self.controller.settings, library=Mock()
         )
-        self.controller._refresh_prepared_audio()
+        self.controller.prepared_audio.refresh()
         current = self.controller.dialogue_matcher
         self.assertIs(current.store, previous.store)
         self.assertIs(self.backend.line_resolver, current)
@@ -521,7 +522,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         changed.matches.return_value = False
         self.capture.return_value = changed
         self.controller.voice_assignments = Mock()
-        self.controller._refresh_prepared_audio()
+        self.controller.prepared_audio.refresh()
         self.discovery.assert_called_once()
         self.controller.voice_assignments.refresh_current_voices.assert_called_once_with(
             changed.library,
@@ -535,8 +536,55 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
             self.backend.generated_reservations.get((self.line_id, self.text_hash))
         )
 
+    def test_older_refresh_cannot_replace_newer_recordings_for_the_same_story(self):
+        session = self.controller.prepared_audio
+        matcher = self.controller.dialogue_matcher
+        newer = replace(self.snapshot)
+        voices = Mock(
+            spec=CurrentVoiceSnapshot, settings=self.controller.settings, library=Mock()
+        )
+        self.controller.voice_assignments = Mock()
+        self.capture.side_effect = (self.voices, voices)
+        self.discovery.side_effect = (self.snapshot, newer)
+        build = PreparedAudioSnapshot.library_for
+        key = self.line_id, self.text_hash
+        reserved = object()
+
+        def finish_newer_first(snapshot, selected_voices):
+            if selected_voices is self.voices:
+                session.refresh(force=True)
+                self.backend.generated_reservations.put(key, reserved)
+            return build(snapshot, selected_voices)
+
+        with (
+            patch.object(PreparedAudioSnapshot, "library_for", finish_newer_first),
+            patch.object(self.controller.reading_content, "retain_catalogs") as retain,
+        ):
+            session.refresh(force=True)
+
+        self.assertIs(session.current.inventory, newer)
+        self.assertIs(session.current.voices, voices)
+        self.assertIs(self.backend.line_resolver, matcher)
+        self.assertIs(self.backend.library, session.library)
+        self.assertIs(self.backend.generated_reservations.get(key), reserved)
+        retain.assert_called_once_with(newer.catalogs)
+
+    def test_voice_capture_cannot_publish_into_a_replaced_reader_or_backend(self):
+        session = self.controller.prepared_audio
+        before = session.current
+        for field in ("live_reader", "speech_backend"):
+            with self.subTest(field=field), patch.object(self.controller, field):
+
+                def replace_owner(*_args):
+                    setattr(self.controller, field, Mock())
+                    return self.voices
+
+                self.capture.side_effect = replace_owner
+                session.refresh(force=True)
+                self.assertIs(session.current, before)
+
     def test_stop_or_profile_switch_rejects_late_discovery(self):
-        before = self.controller.prepared_audio_snapshot
+        before = self.controller.prepared_audio.snapshot
         for action in (
             lambda: self.controller.shutdown_requested.set(),
             lambda: setattr(
@@ -550,12 +598,12 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
                 self.discovery.side_effect = lambda *args, **kwargs: (
                     action() or self.snapshot
                 )
-                self.controller._refresh_prepared_audio(force=True)
-                self.assertIs(self.controller.prepared_audio_snapshot, before)
+                self.controller.prepared_audio.refresh(force=True)
+                self.assertIs(self.controller.prepared_audio.snapshot, before)
 
     def test_stop_does_not_wait_for_archive_route_construction(self):
         entered, release = Event(), Event()
-        before = self.controller.prepared_audio_snapshot
+        before = self.controller.prepared_audio.snapshot
         original = PreparedAudioSnapshot.library_for
 
         def build(snapshot, voices):
@@ -565,7 +613,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
 
         with patch.object(PreparedAudioSnapshot, "library_for", build):
             worker = Thread(
-                target=lambda: self.controller._refresh_prepared_audio(force=True)
+                target=lambda: self.controller.prepared_audio.refresh(force=True)
             )
             worker.start()
             try:
@@ -579,7 +627,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
                 release.set()
                 worker.join(2)
         self.assertFalse(worker.is_alive())
-        self.assertIs(self.controller.prepared_audio_snapshot, before)
+        self.assertIs(self.controller.prepared_audio.snapshot, before)
 
     def test_game_change_clears_previous_chapter_and_unbinding_clears_routes(self):
         self.resolve(self.text)
@@ -594,19 +642,19 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         self.controller.settings = self.controller.settings.updated(
             game_window_title="Other Game"
         )
-        self.controller._refresh_prepared_audio(force=True)
+        self.controller.prepared_audio.refresh(force=True)
         self.assertIsNone(self.controller.dialogue_matcher.current_match)
         self.controller.settings = self.controller.settings.updated(
             game_window_title=None
         )
-        self.controller._refresh_prepared_audio(force=True)
-        self.assertIsNone(self.controller.prepared_audio_snapshot)
+        self.controller.prepared_audio.refresh(force=True)
+        self.assertIsNone(self.controller.prepared_audio.snapshot)
         self.assertIsNone(self.backend.library)
         self.assertFalse(self.controller.dialogue_matcher.dialogue)
 
     def test_waiting_for_audio_preflight_leaves_stop_lock_available(self):
         entered, release = Event(), Event()
-        before = self.controller.prepared_audio_snapshot
+        before = self.controller.prepared_audio.snapshot
 
         class HeldPreflight:
             def __enter__(self):
@@ -618,7 +666,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
 
         with patch.object(self.backend, "generated_preflight_lock", HeldPreflight()):
             worker = Thread(
-                target=lambda: self.controller._refresh_prepared_audio(force=True)
+                target=lambda: self.controller.prepared_audio.refresh(force=True)
             )
             worker.start()
             try:
@@ -632,7 +680,43 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
                 release.set()
                 worker.join(2)
         self.assertFalse(worker.is_alive())
-        self.assertIs(self.controller.prepared_audio_snapshot, before)
+        self.assertIs(self.controller.prepared_audio.snapshot, before)
+
+    def test_unbinding_drains_preflight_before_clearing_reservations(self):
+        self.controller.settings = self.controller.settings.updated(
+            game_window_title=None
+        )
+        entered = Event()
+        preflight = self.backend.generated_preflight_lock
+        key = self.line_id, self.text_hash
+
+        class ObservedPreflight:
+            def __enter__(self):
+                entered.set()
+                preflight.acquire()
+
+            def __exit__(self, *_args):
+                preflight.release()
+
+        with patch.object(
+            self.backend, "generated_preflight_lock", ObservedPreflight()
+        ):
+            with preflight:
+                worker = Thread(
+                    target=self.controller.prepared_audio.refresh,
+                    kwargs={"force": True},
+                )
+                worker.start()
+                self.assertTrue(entered.wait(1))
+                self.assertTrue(self.controller.navigation.lock.acquire(timeout=0.2))
+                self.controller.navigation.lock.release()
+                self.backend.generated_reservations.put(key, object())
+            worker.join(2)
+        self.assertFalse(worker.is_alive())
+        self.assertIsNone(self.backend.generated_reservations.get(key))
+        self.assertIsNone(self.backend.library)
+        self.assertIs(self.backend.line_resolver, self.controller.dialogue_matcher)
+        self.assertFalse(self.controller.prepared_audio.active)
 
     def test_incomplete_text_probe_uses_refreshed_catalog(self):
         probe = self.controller._get_live_configuration()["tracker_options"][
@@ -655,14 +739,14 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         self.snapshot = PreparedAudioSnapshot(
             (replace(self.snapshot.sources[0], store=MemoryDialogueStore((new,))),)
         )
-        self.controller._refresh_prepared_audio(force=True)
+        self.controller.prepared_audio.refresh(force=True)
         self.assertFalse(probe("Ada", short_text))
 
     def test_missing_archive_uses_live_and_later_preparation_can_join_same_backend(
         self,
     ):
         self.snapshot = PreparedAudioSnapshot()
-        self.controller._refresh_prepared_audio(force=True)
+        self.controller.prepared_audio.refresh(force=True)
         self.assertIsInstance(
             self.controller.audio_routing.prepare_chunk(
                 SpeechChunk(1, "Ada", self.text)
@@ -671,7 +755,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         )
         pack = self.root / "game-pack.json"
         self.snapshot = discover_prepared_audio(game_pack=pack)
-        self.controller._refresh_prepared_audio(force=True)
+        self.controller.prepared_audio.refresh(force=True)
         self.assertIs(self.controller.speech_backend, self.backend)
         _, line = self.resolve(self.text)
         self.assertIsNotNone(line)

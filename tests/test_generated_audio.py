@@ -1229,8 +1229,9 @@ for module in sys.modules:
                     )
                     controller.speech_backend = backend
                     controller.voice_router = Mock(registry=CharacterVoiceRegistry())
-                    controller.automatic_prepared_reading = True
-                    controller._refresh_prepared_audio = Mock()
+                    controller.prepared_audio = Mock(
+                        active=True, snapshot=None, library=None
+                    )
                     controller._resolve_voice_label = Mock(return_value="Elma")
                     frame = CapturedDialogFrame(
                         Image.new("RGB", (300, 100)),

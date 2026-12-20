@@ -3217,8 +3217,8 @@ class TrayApplicationTest(unittest.TestCase):
                             snapshot
                         ),
                     )
-                    reader._refresh_prepared_audio(force=True)
-                    selected = reader.prepared_audio_snapshot
+                    reader.prepared_audio.refresh(force=True)
+                    selected = reader.prepared_audio.snapshot
                     self.assertEqual(
                         tuple(source.pack_manifest for source in selected.sources),
                         (current,),

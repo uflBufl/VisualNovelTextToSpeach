@@ -243,7 +243,9 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 harness = self.reader_harness(controller)
                 reader = harness.reader
                 reader.prepare_chunk = Mock(return_value=object())
-                controller.automatic_prepared_reading = True
+                controller.prepared_audio = Mock(
+                    active=True, snapshot=None, library=None
+                )
                 line = lines[0]
                 controller.schedule_dialog_read = Mock(
                     side_effect=lambda: controller._enqueue_dialog(

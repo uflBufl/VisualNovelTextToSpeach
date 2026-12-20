@@ -133,7 +133,7 @@ class ReadingAudioRouting:
     def reserve_equivalent(self, chunk: SpeechChunk) -> SpeechChunk:
         app = self._app
         backend = app.speech_backend
-        if app.automatic_prepared_reading and isinstance(
+        if app.prepared_audio.active and isinstance(
             backend, GeneratedAudioFallbackBackend
         ):
             candidates = app.dialogue_matcher.equivalent_speech_candidates(
@@ -184,21 +184,21 @@ class ReadingAudioRouting:
         live_name = (
             app.settings.speech_backend if live_backend is None else live_backend.name
         )
-        app._refresh_prepared_audio(force=True, reuse_inventory=True)
+        app.prepared_audio.refresh(force=True, reuse_inventory=True)
         has_original = app.dialogue_matcher.has_original_speech
         if policy == "live-tts-only" and not has_original:
             logging.getLogger(__name__).info("Using live TTS only (%s)", live_name)
             return None
         if (
             not app.settings.story_index
-            and not app.automatic_prepared_reading
+            and not app.prepared_audio.active
             and not has_original
         ):
             app.status_handler(
                 "Audio fallback disabled: configure a story index for stable line IDs"
             )
             return None
-        library = None if policy == "live-tts-only" else app.prepared_audio_library
+        library = None if policy == "live-tts-only" else app.prepared_audio.library
         if policy == "prefer-generated" and library is None and not has_original:
             app.status_handler(
                 f"Generated audio unavailable; using live TTS ({live_name})"
@@ -225,7 +225,7 @@ class ReadingAudioRouting:
         """Decide whether live startup can be deferred before the first observation."""
         app = self._app
         entries = backend.library.index.entries if backend.library is not None else ()
-        if app.automatic_prepared_reading:
+        if app.prepared_audio.active:
             # Automatic discovery can span the whole game. Do not scan or decode it.
             # Startup only schedules loading. Playback checks speed per line.
             if not app.settings.force_live_narrator:
@@ -306,7 +306,7 @@ class ReadingAudioRouting:
         self, backend: SpeechBackend, character: str, text: str, line_id: str | None
     ) -> PreparedPlayback:
         app = self._app
-        snapshot = app.prepared_audio_snapshot
+        snapshot = app.prepared_audio.snapshot
         if (
             backend.name == "pocket-tts"
             and line_id
@@ -396,7 +396,7 @@ class ReadingAudioRouting:
                     plan = cached[2]
             if isinstance(plan, LiveSequencePlan):
                 return self._fish_context_for_line(plan, store, line)
-            snapshot = app.prepared_audio_snapshot
+            snapshot = app.prepared_audio.snapshot
             if snapshot is None:
                 return None
             sources = [
@@ -449,7 +449,7 @@ class ReadingAudioRouting:
         return contexts.get(line.line_id or "")
 
     def catalog_for(self, line: ChapterDialogue) -> ReadingCatalog | None:
-        snapshot = self._app.prepared_audio_snapshot
+        snapshot = self._app.prepared_audio.snapshot
         if snapshot is not None:
             for catalog in snapshot.catalogs:
                 row = catalog.store.line_for_id(line.line_id or "")
@@ -595,7 +595,7 @@ class ReadingAudioRouting:
                     chunk.character,
                     chunk.text,
                     line_id=chunk.line_id,
-                    resolve_unidentified=not app.automatic_prepared_reading,
+                    resolve_unidentified=not app.prepared_audio.active,
                     prepared_audio=chunk.prepared_audio,
                     first_observed_at=(
                         None if chunk.explicit_replay else chunk.first_observed_at

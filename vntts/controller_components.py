@@ -1207,7 +1207,7 @@ class LiveSessionComponent:
                 )
 
         try:
-            controller._refresh_prepared_audio(cancelled=cancelled)
+            controller.prepared_audio.refresh(cancelled=cancelled)
             with controller.navigation.lock:
                 matcher = controller.dialogue_matcher
                 lease = controller.recognition.lease_locked()
@@ -1413,7 +1413,7 @@ class LiveSessionComponent:
             self.emergency_stop()
             return False
         if (
-            controller.automatic_prepared_reading
+            controller.prepared_audio.active
             and not controller.navigation.audio_active()
         ):
             controller.dialogue_matcher.current_match = None
@@ -1900,7 +1900,7 @@ class VoiceAssignmentComponent:
     def unresolved_live_speakers(self) -> tuple[str, ...] | None:
         controller = self.controller
         if (
-            controller.automatic_prepared_reading
+            controller.prepared_audio.active
             and not controller.navigation.audio_active()
         ):
             return ()

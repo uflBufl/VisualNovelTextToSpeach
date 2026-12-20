@@ -31,7 +31,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
     def ordinary(self, rows, *, owner=None, prepared=None):
         controller = authority.StoryOCRAuthorityTest().controller(rows)
         controller.settings = controller.settings.updated(live_sequence_mode="off")
-        controller.automatic_prepared_reading = True
+        controller.prepared_audio = Mock(active=True, snapshot=None, library=None)
         harness = AutoAdvanceFakeFrameHarness(
             tracker_options={"complete_dialogue_only": True}
         )
@@ -1327,7 +1327,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                     prepared=() if state == "unprepared" else (line,),
                 )
                 if state == "disabled":
-                    controller.automatic_prepared_reading = False
+                    controller.prepared_audio.active = False
                 elif state == "stale-hash":
                     library.has_entry.side_effect = lambda line_id, digest: (
                         (line_id, digest) == (line.line_id, "old-digest")

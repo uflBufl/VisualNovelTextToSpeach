@@ -161,7 +161,7 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
             ),
             dialogue_matcher=DialogueMatcher(rows),
         )
-        controller.automatic_prepared_reading = True
+        controller.prepared_audio = Mock(active=True, snapshot=None, library=None)
         live = Mock()
         live.name = "live-test"
         live.capabilities = SpeechBackendCapabilities(False, False, True)
@@ -438,7 +438,7 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
                 controller.settings = controller.settings.updated(
                     audio_source_policy=policy
                 )
-                with patch.object(controller, "_refresh_prepared_audio"):
+                with patch.object(controller.prepared_audio, "refresh"):
                     backend = controller.audio_routing.create_backend(live)
                 self.assertIsInstance(backend, GeneratedAudioFallbackBackend)
                 controller.speech_backend = backend
@@ -454,11 +454,11 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
         original = story_line("original", "The original spoken line.", full=True)
         unvoiced = story_line("unvoiced", "The unvoiced spoken line.")
         controller, live = self.controller((original, unvoiced))
-        controller.prepared_audio_library = controller.speech_backend.library
+        controller.prepared_audio.library = controller.speech_backend.library
         controller.settings = controller.settings.updated(
             audio_source_policy="live-tts-only"
         )
-        with patch.object(controller, "_refresh_prepared_audio"):
+        with patch.object(controller.prepared_audio, "refresh"):
             backend = controller.audio_routing.create_backend(live)
         self.assertIsInstance(backend, GeneratedAudioFallbackBackend)
         self.assertIsNone(backend.library)

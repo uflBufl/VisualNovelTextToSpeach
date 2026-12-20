@@ -223,7 +223,7 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
             )
         )
         self.controller.dialogue_matcher = matcher
-        self.controller.automatic_prepared_reading = True
+        self.controller.prepared_audio = Mock(active=True, snapshot=None, library=None)
         matcher.last_resolution_diagnostics = {"match_result": "unchanged"}
 
         selected = self.select(self.line(caption.text))
@@ -241,7 +241,7 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
             detect_anecdotes=True,
             cancel_event=self.cancel,
         )
-        with patch.object(self.controller, "_refresh_prepared_audio"):
+        with patch.object(self.controller.prepared_audio, "refresh"):
             self.assertEqual(
                 recognize_live_frame(
                     selected, result_resolver=self.controller.recognition.resolve_text
@@ -368,8 +368,7 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
     def test_switching_to_source_free_game_does_not_reuse_discovered_source_authority(
         self,
     ):
-        self.controller.automatic_prepared_reading = True
-        self.controller.discovered_story_matcher = self.matcher
+        self.controller.prepared_audio.current = Mock(discovered_matcher=self.matcher)
         with patch.object(self.controller, "_create_capture_target", return_value=None):
             self.controller.runtime_lifecycle._refresh_runtime_settings(
                 AppSettings(

@@ -203,7 +203,9 @@ class FishReadingContextTests(unittest.TestCase):
                 scope=("synthetic", "revision"),
                 content_sha256="revision",
             )
-            controller.prepared_audio_snapshot = PreparedAudioSnapshot((source,))
+            controller.prepared_audio.current = Mock(
+                snapshot=PreparedAudioSnapshot((source,))
+            )
             controller.audio_routing.prepare_live_dialogue(
                 backend, line.speaker, line.text, line.line_id
             )
@@ -212,7 +214,7 @@ class FishReadingContextTests(unittest.TestCase):
             conflicting = SimpleNamespace(
                 **{**vars(source), "scope": ("synthetic", "other")}
             )
-            controller.prepared_audio_snapshot = PreparedAudioSnapshot(
+            controller.prepared_audio.current.snapshot = PreparedAudioSnapshot(
                 (source, conflicting)
             )
             controller.audio_routing.prepare_live_dialogue(

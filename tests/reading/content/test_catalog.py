@@ -70,7 +70,8 @@ class ReadingCatalogTests(unittest.TestCase):
         voices = Mock(spec=CurrentVoiceSnapshot)
         voices.matches.return_value = True
         capture = patch(
-            "vntts.controller.CurrentVoiceSnapshot.capture", return_value=voices
+            "vntts.reading.prepared_audio.CurrentVoiceSnapshot.capture",
+            return_value=voices,
         )
         capture.start()
         self.addCleanup(capture.stop)
@@ -143,7 +144,7 @@ class ReadingCatalogTests(unittest.TestCase):
         second, second_backend, _ = self.controller()
 
         other = second.dialogue_matcher
-        self.assertIs(first.prepared_audio_snapshot, second.prepared_audio_snapshot)
+        self.assertIs(first.prepared_audio.snapshot, second.prepared_audio.snapshot)
         self.assertIs(matcher.store, other.store)
         self.assertIs(first_backend.line_resolver, matcher)
         self.assertIs(second_backend.line_resolver, other)
@@ -159,10 +160,10 @@ class ReadingCatalogTests(unittest.TestCase):
         matcher.select_line_id("reverse1999:100630:6")
         for _ in range(3):
             with patch(
-                "vntts.controller.DialogueMatcher",
+                "vntts.reading.prepared_audio.DialogueMatcher",
                 side_effect=AssertionError("recognition rebuilt"),
             ):
-                controller._refresh_prepared_audio(force=True)
+                controller.prepared_audio.refresh(force=True)
             self.assertIs(controller.dialogue_matcher, matcher)
             self.assertEqual(matcher.current_match.chapter, "100630")
 
@@ -182,10 +183,10 @@ class ReadingCatalogTests(unittest.TestCase):
             self.snapshot, sources=(replace(source, library=copy(source.library)),)
         )
         with patch(
-            "vntts.controller.DialogueMatcher",
+            "vntts.reading.prepared_audio.DialogueMatcher",
             side_effect=AssertionError("audio progress rebuilt recognition"),
         ):
-            controller._refresh_prepared_audio(force=True)
+            controller.prepared_audio.refresh(force=True)
         self.assertIs(controller.dialogue_matcher, matcher)
 
     def test_settings_reload_cannot_discard_unchanged_automatic_catalog(self):
@@ -195,10 +196,10 @@ class ReadingCatalogTests(unittest.TestCase):
         matcher.last_resolution_diagnostics = {"match_result": "before reload"}
         controller.dialogue_matcher = DialogueMatcher.load_optional(None)
         with patch(
-            "vntts.controller.DialogueMatcher",
+            "vntts.reading.prepared_audio.DialogueMatcher",
             side_effect=AssertionError("recognition rebuilt"),
         ):
-            controller._refresh_prepared_audio(force=True)
+            controller.prepared_audio.refresh(force=True)
         self.assertIs(controller.dialogue_matcher, matcher)
         self.assertIsNone(matcher.current_match)
         self.assertEqual(matcher.last_resolution_diagnostics, {})

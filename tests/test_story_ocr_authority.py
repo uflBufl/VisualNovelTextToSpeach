@@ -64,7 +64,9 @@ class StoryOCRAuthorityTest(unittest.TestCase):
         for text in (line.text, "she CLOSES her eyes."):
             with self.subTest(text=text):
                 controller = self.controller(rows)
-                controller.automatic_prepared_reading = True
+                controller.prepared_audio = Mock(
+                    active=True, snapshot=None, library=None
+                )
                 frame = CapturedDialogFrame(
                     Image.new("RGB", (300, 100)),
                     0,
@@ -72,7 +74,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                     navigation_allowed=False,
                     recognized_result=OCRResult("Narrator", text, 98, "caption", 1),
                 )
-                with patch.object(controller, "_refresh_prepared_audio"):
+                with patch.object(controller.prepared_audio, "refresh"):
                     actual = controller.recognition.recognize_frame(frame)
                 self.assertIsInstance(actual, RecognizedDialog)
                 self.assertEqual(

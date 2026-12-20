@@ -140,7 +140,7 @@ class LiveScopeBootstrapTest(unittest.TestCase):
         controller = self.controller
         prepared = controller.prepare_live_scope()
         self.cancellation.set()
-        with patch.object(controller, "_refresh_prepared_audio") as refresh:
+        with patch.object(controller.prepared_audio, "refresh") as refresh:
             self.assertIsNone(
                 controller.prepare_live_scope(cancellation=self.cancellation)
             )
@@ -151,15 +151,15 @@ class LiveScopeBootstrapTest(unittest.TestCase):
     def test_cancelled_refresh_cannot_replace_the_restarted_readers_catalog(self):
         controller = self.controller
         controller.settings = controller.settings.updated(game_window_title="Game")
-        controller.prepared_audio_snapshot = Mock(sources=(), catalogs=())
-        controller.prepared_audio_snapshot.changed.return_value = True
-        old, new = (
+        initial, old, new = (
             Mock(sources=(), catalogs=(), store=MemoryDialogueStore((self.line,)))
-            for _ in range(2)
+            for _ in range(3)
         )
-        old.for_settings.return_value = old
-        new.for_settings.return_value = new
-        controller.prepared_audio_discovery_factory = Mock(side_effect=(old, new))
+        for inventory in (initial, old, new):
+            inventory.for_settings.return_value = inventory
+        initial.changed.return_value = True
+        initial.same_dialogue_as.return_value = False
+        controller.prepared_audio._discover = Mock(side_effect=(initial, old, new))
         restarted = []
 
         def restart_while_building_routes(_voices):
@@ -167,11 +167,16 @@ class LiveScopeBootstrapTest(unittest.TestCase):
             restarted.append(controller.prepare_live_scope())
 
         old.library_for.side_effect = restart_while_building_routes
-        with patch("vntts.controller.CurrentVoiceSnapshot.capture"):
+        with patch(
+            "vntts.reading.prepared_audio.CurrentVoiceSnapshot.capture",
+            return_value=Mock(settings=controller.settings),
+        ):
+            controller.prepared_audio.refresh(force=True)
+            controller.prepared_audio._checked_at = 0
             self.assertIsNone(
                 controller.prepare_live_scope(cancellation=self.cancellation)
             )
-        self.assertIs(controller.prepared_audio_snapshot, new)
+        self.assertIs(controller.prepared_audio.snapshot, new)
         self.assertIs(controller.dialogue_matcher.store, new.store)
         self.assertTrue(restarted[0].accept())
         self.read.assert_called_once()

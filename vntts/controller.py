@@ -38,7 +38,6 @@ from vntts.controller_components import (
     create_live_toggle as create_live_toggle,
 )
 from vntts.controller_components import speak_live_chunk as speak_live_chunk
-from vntts.current_voice import CurrentVoiceSnapshot
 from vntts.diagnostics import DiagnosticSnapshot, resolve_voice_label
 from vntts.dialog import is_symbol_only_text, speak_dialog, symbol_text_key
 from vntts.dialog_capture import (
@@ -56,7 +55,6 @@ from vntts.games.reverse1999.anecdote_actions import (
     advance_anecdote,
     load_anecdote_script,
 )
-from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.history import DialogueHistory
 from vntts.history_playback import HistoryAudioPlayer
 from vntts.model_assets import ModelAssetManager, ModelDownloadCancelled
@@ -118,6 +116,7 @@ from vntts.reading.live import (
 from vntts.reading.matching.matcher import (
     DialogueMatcher,
 )
+from vntts.reading.prepared_audio import PreparedAudioSession
 from vntts.reading.recognition import StoryRecognition
 from vntts.reading.sequence.contracts import SequencePlan
 from vntts.reading.sequence.cursor import (
@@ -492,16 +491,10 @@ class AppController:
         self.allow_model_downloads = allow_model_downloads
         self.profile_store = profile_store or GameProfileStore.load()
         self.voice_library = voice_library or application_voice_library()
-        self.prepared_audio_store = prepared_audio_store
-        self.prepared_audio_discovery_factory = prepared_audio_discovery_factory
         self.reading_content = reading_content or GameReadingContent()
-        self.prepared_audio_snapshot: PreparedAudioSnapshot | None = None
-        self.prepared_audio_inventory: PreparedAudioSnapshot | None = None
-        self.discovered_story_matcher: DialogueMatcher | None = None
-        self.prepared_audio_library: GeneratedAudioLibrary | None = None
-        self.current_voice_snapshot: CurrentVoiceSnapshot | None = None
-        self.automatic_prepared_reading = False
-        self._prepared_audio_checked_at = 0.0
+        self.prepared_audio = PreparedAudioSession(
+            self, prepared_audio_store, prepared_audio_discovery_factory
+        )
         self.capture_target_factory = capture_target_factory
         self.selected_game_window: WindowInfo | None = None
         self._selected_capture_target: WindowCaptureTarget | None = None
@@ -947,11 +940,11 @@ class AppController:
                 self.settings.audio_source_policy != "live-tts-only"
                 or self.dialogue_matcher.has_original_speech
                 or self.navigation.audio_active()
-                or self.automatic_prepared_reading
+                or self.prepared_audio.active
             ),
         }
         if tracker_options["complete_dialogue_only"] and (
-            self.dialogue_matcher.has_dialogue or self.automatic_prepared_reading
+            self.dialogue_matcher.has_dialogue or self.prepared_audio.active
         ):
             tracker_options["incomplete_dialogue_probe"] = lambda character, text: (
                 self.dialogue_matcher.is_unique_incomplete_prefix(character, text)
@@ -979,181 +972,6 @@ class AppController:
         """Rebind recordings on the next observation without restarting speech."""
         with self.navigation.lock:
             self.settings = self.settings.with_offline_preferences(selected)
-
-    def _refresh_prepared_audio(
-        self,
-        *,
-        force: bool = False,
-        reuse_inventory: bool = False,
-        cancelled: Callable[[], bool] | None = None,
-    ) -> None:
-        """Refresh session metadata without replacing capture or accepted speech."""
-        if not force and self.prepared_audio_snapshot is None:
-            return
-        settings = self.settings
-        if not any(
-            (settings.game_window_title, settings.story_index, settings.game_pack)
-        ):
-            with self.navigation.lock:
-                if self.settings is not settings or (cancelled and cancelled()):
-                    return
-                self.prepared_audio_snapshot = None
-                self.prepared_audio_inventory = None
-                self.reading_content.retain_catalogs(())
-                self.discovered_story_matcher = None
-                self.prepared_audio_library = None
-                self.current_voice_snapshot = None
-                self.automatic_prepared_reading = False
-                self.dialogue_matcher = DialogueMatcher()
-                backend = self.speech_backend
-                if isinstance(backend, GeneratedAudioFallbackBackend):
-                    backend.library = None
-                    backend.line_resolver = self.dialogue_matcher
-                    backend.generated_reservations.clear()
-            return
-        previous = self.prepared_audio_snapshot
-        previous_voices = self.current_voice_snapshot
-        voices = CurrentVoiceSnapshot.capture(
-            self.voice_library, settings, previous_voices
-        )
-        voices_changed = voices is not previous_voices
-        now = monotonic()
-        check_archive = force or now - self._prepared_audio_checked_at >= 1.0
-        changed = force or previous is None or (check_archive and previous.changed())
-        if not changed and not voices_changed:
-            if check_archive:
-                self._prepared_audio_checked_at = now
-            return
-        reader = self.live_reader
-        epoch = (
-            reader.frame_route_epoch if isinstance(reader, LiveDialogReader) else None
-        )
-        inventory: PreparedAudioSnapshot | None
-        if changed:
-            if previous is None:
-                self.status_handler("Loading game dialogue...")
-            inventory = self.prepared_audio_discovery_factory(
-                self.prepared_audio_store or PreparedAudioStore(),
-                game_pack=settings.game_pack,
-                story_index=settings.story_index,
-                generated_audio_manifest=settings.generated_audio_manifest,
-                warn=self.status_handler,
-                previous=(
-                    self.prepared_audio_inventory
-                    if not force or reuse_inventory
-                    else None
-                ),
-                game_window_title=settings.game_window_title,
-                revalidate_previous=reuse_inventory,
-            )
-            snapshot = inventory.for_settings(settings)
-        else:
-            assert previous is not None
-            snapshot = previous
-            inventory = self.prepared_audio_inventory
-        same_profile = previous_voices is not None and (
-            previous_voices.settings.active_profile_id == settings.active_profile_id
-        )
-        if settings.live_sequence_plan:
-            matcher = self.dialogue_matcher
-            bound_store = snapshot.pack_story_store(settings)
-            if bound_store is not None and (
-                matcher.store is not bound_store or not same_profile
-            ):
-                matcher = DialogueMatcher(bound_store)
-            elif (
-                bound_store is None
-                and previous is not None
-                and previous.pack_story_store(settings) is matcher.store
-            ):
-                # The sequence no longer has a verified story for its events.
-                matcher = DialogueMatcher()
-        elif (
-            same_profile
-            and self.discovered_story_matcher is not None
-            and previous is not None
-            and previous.same_dialogue_as(snapshot)
-        ):
-            matcher = self.discovered_story_matcher
-        else:
-            matcher = DialogueMatcher(snapshot.store)
-        same_routes = (
-            previous is not None
-            and previous.sources == snapshot.sources
-            and previous.catalogs == snapshot.catalogs
-            and not voices_changed
-        )
-        library = (
-            self.prepared_audio_library
-            if reuse_inventory and same_routes
-            else snapshot.library_for(voices)
-        )
-        projection = (
-            self.voice_assignments.project_current_voices(voices.library)
-            if voices_changed and previous_voices is not None
-            else None
-        )
-        backend = self.speech_backend
-        with (
-            (
-                backend.generated_preflight_lock
-                if isinstance(backend, GeneratedAudioFallbackBackend)
-                else nullcontext()
-            ),
-            self.navigation.lock,
-        ):
-            if (
-                self.shutdown_requested.is_set()
-                or (cancelled is not None and cancelled())
-                or self.settings is not settings
-                or self.speech_backend is not backend
-                or (
-                    reader is not None
-                    and epoch is not None
-                    and not reader.frame_route_epoch_is_current(epoch)
-                )
-            ):
-                return
-            if check_archive:
-                self._prepared_audio_checked_at = now
-            self.audio_routing.invalidate_context()
-            self.prepared_audio_snapshot = snapshot
-            self.prepared_audio_inventory = inventory
-            self.reading_content.retain_catalogs(snapshot.catalogs)
-            self.discovered_story_matcher = (
-                matcher if not settings.live_sequence_plan else None
-            )
-            self.prepared_audio_library = library
-            self.current_voice_snapshot = voices
-            self.automatic_prepared_reading = True
-            if voices_changed and previous_voices is not None:
-                self.voice_assignments.refresh_current_voices(
-                    voices.library, projection=projection
-                )
-            if not settings.live_sequence_plan:
-                current = self.dialogue_matcher.current_match
-                same_game = (
-                    previous is not None
-                    and previous.dialogue_scope == snapshot.dialogue_scope
-                )
-                if matcher is not self.dialogue_matcher:
-                    matcher.last_resolution_diagnostics = {}
-                if (
-                    current is not None
-                    and same_game
-                    and same_profile
-                    and current.chapter in matcher.store.chapter_ids()
-                ):
-                    matcher.current_match = current
-                else:
-                    matcher.current_match = None
-            self.dialogue_matcher = matcher
-            if isinstance(backend, GeneratedAudioFallbackBackend):
-                backend.generated_reservations.clear()
-                backend.library = (
-                    None if settings.audio_source_policy == "live-tts-only" else library
-                )
-                backend.line_resolver = self.dialogue_matcher
 
     def refresh_corrections(self) -> None:
         store = OCRCorrectionStore.load(self.correction_store.path)
@@ -2172,7 +1990,7 @@ class AppController:
             return False
         if routed_character is None:
             routed_character = canonical_character
-        if self.automatic_prepared_reading:
+        if self.prepared_audio.active:
             matcher = self.dialogue_matcher
             match = matcher.current_match
             line_ids = (
