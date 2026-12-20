@@ -7,11 +7,15 @@ from vntts.dialog_capture import CapturedDialogFrame
 from vntts.ocr.detection import (
     ScreenTextDetection,
     TextBlock,
+    TextLine,
     center_in_region,
     group_text_lines,
 )
 from vntts.ocr.result import OCRResult
 from vntts.reading.dialogue import StoryObservationMatch
+
+type StoryMatcher = Callable[[str, str], StoryObservationMatch]
+_NO_MATCH = {"expected-no-match", "no-expected-candidates"}
 
 
 def select_caption(
@@ -19,73 +23,111 @@ def select_caption(
     detection: ScreenTextDetection,
     minimum_confidence: float,
     *,
-    story_matcher: Callable[[str, str], StoryObservationMatch] | None = None,
+    story_matcher: StoryMatcher | None = None,
     silent_event_id: str | None = None,
 ) -> CapturedDialogFrame:
     """Select among already permitted blocks; never concatenate ambiguous groups."""
-    image = frame.canonical_image
-    if image is None or detection.dialogue_text_present:
+    if frame.canonical_image is None or detection.dialogue_text_present:
         return frame
-    speaker = None
-    candidates: tuple[TextBlock, ...]
-    pending_layout = "anecdote" if detection.anecdote else frame.layout_id
     if detection.anecdote:
-        if detection.anecdote_covered and story_matcher is None:
-            return frame.as_pending(pending_layout)
-        if (
-            detection.anecdote in ("confirmation", "ellipsis")
-            and silent_event_id is None
-        ):
-            return frame.as_pending(pending_layout)
-        body = detection.lines
-        if detection.anecdote == "dialogue" and body:
-            speaker, body = body[0], body[1:]
-        if not body or (speaker and speaker.confidence < minimum_confidence):
-            return frame.as_pending(pending_layout)
-        candidates = (TextBlock(body),)
-    else:
-        dialogue = frame.dialogue_text_region
-        if dialogue is not None and any(
-            line.text.strip() and center_in_region(line.box, dialogue)
-            for line in detection.lines
-        ):
-            return frame
-        candidates = group_text_lines(
-            line
-            for line in detection.lines
-            if frame.capture_region is None
-            or not center_in_region(line.box, frame.capture_region)
+        return _select_anecdote(
+            frame, detection, minimum_confidence, story_matcher, silent_event_id
         )
-        if not candidates:
-            return frame
+
+    dialogue = frame.dialogue_text_region
+    if dialogue is not None and any(
+        line.text.strip() and center_in_region(line.box, dialogue)
+        for line in detection.lines
+    ):
+        return frame
+    candidates = group_text_lines(
+        line
+        for line in detection.lines
+        if frame.capture_region is None
+        or not center_in_region(line.box, frame.capture_region)
+    )
+    if not candidates:
+        return frame
     if story_matcher is not None:
         matches = [
-            (block, story_matcher(speaker.text if speaker else "", block.text))
-            for block in candidates
-        ]
-        matches = [
             (block, match)
-            for block, match in matches
-            if match.method not in {"expected-no-match", "no-expected-candidates"}
+            for block in candidates
+            if (match := story_matcher("", block.text)).method not in _NO_MATCH
         ]
-        if not matches and not detection.anecdote:
+        if not matches:
             return frame
         if len(matches) != 1 or not matches[0][1].complete:
-            return frame.as_pending(pending_layout)
-        candidates = (matches[0][0],)
-    if len(candidates) != 1:
-        return frame.as_pending(pending_layout)
-    candidate = candidates[0]
-    confidence = min(line.confidence for line in candidate.lines)
-    if confidence < minimum_confidence:
-        return frame.as_pending(pending_layout)
+            return frame.as_pending()
+        candidate = matches[0][0]
+    elif len(candidates) == 1:
+        candidate = candidates[0]
+    else:
+        return frame.as_pending()
+    return _crop_block(
+        frame,
+        candidate,
+        minimum_confidence,
+        layout="caption",
+        silent_event_id=silent_event_id,
+    )
+
+
+def _select_anecdote(
+    frame: CapturedDialogFrame,
+    detection: ScreenTextDetection,
+    minimum: float,
+    story_matcher: StoryMatcher | None,
+    silent_event_id: str | None,
+) -> CapturedDialogFrame:
+    """Keep the newest entry together, including its speaker and safe click target."""
+    if detection.anecdote_covered and story_matcher is None:
+        return frame.as_pending("anecdote")
+    if detection.anecdote in ("confirmation", "ellipsis") and silent_event_id is None:
+        return frame.as_pending("anecdote")
+    speaker = None
+    body = detection.lines
+    if detection.anecdote == "dialogue" and body:
+        speaker, body = body[0], body[1:]
+    if not body or (speaker and speaker.confidence < minimum):
+        return frame.as_pending("anecdote")
+    block = TextBlock(body)
+    if story_matcher is not None:
+        match = story_matcher(speaker.text if speaker else "", block.text)
+        if match.method in _NO_MATCH or not match.complete:
+            return frame.as_pending("anecdote")
     continue_point = None
-    if detection.anecdote and not detection.anecdote_covered:
+    if not detection.anecdote_covered:
         # The last body row stays inside the active entry even when earlier
         # rows scroll or the speaker label extends past a short reply.
-        row = candidate.lines[-1].box
+        row = body[-1].box
         continue_point = (row.left + row.width / 2, row.top + row.height / 2)
-    box = TextBlock(detection.lines).box if speaker else candidate.box
+    return _crop_block(
+        frame,
+        block,
+        minimum,
+        layout="anecdote",
+        speaker=speaker,
+        continue_point=continue_point,
+        silent_event_id=silent_event_id,
+    )
+
+
+def _crop_block(
+    frame: CapturedDialogFrame,
+    candidate: TextBlock,
+    minimum: float,
+    *,
+    layout: str,
+    speaker: TextLine | None = None,
+    continue_point: tuple[float, float] | None = None,
+    silent_event_id: str | None = None,
+) -> CapturedDialogFrame:
+    confidence = min(line.confidence for line in candidate.lines)
+    if confidence < minimum:
+        return frame.as_pending("anecdote" if layout == "anecdote" else None)
+    image = frame.canonical_image
+    assert image is not None
+    box = TextBlock((speaker, *candidate.lines)).box if speaker else candidate.box
     crop = box.crop(image)
     provenance = frame.provenance
     if provenance is not None:
@@ -101,8 +143,8 @@ def select_caption(
         frame,
         image=crop,
         ocr_regions=None,
-        layout_id="anecdote" if detection.anecdote else "caption",
-        layout_kind="anecdote" if detection.anecdote else "caption",
+        layout_id=layout,
+        layout_kind=layout,
         navigation_allowed=continue_point is not None,
         continue_point=continue_point,
         silent_event_id=silent_event_id,

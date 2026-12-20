@@ -111,7 +111,7 @@ class LiveLayoutsTest(unittest.TestCase):
     def check_manual_step(self, *, speak_hints):
         controller = AppController(AppSettings(speak_anecdote_hints=speak_hints))
         controller.live_reader = self.reader
-        controller.anecdote_script = AnecdoteScript(
+        controller.anecdotes.script = AnecdoteScript(
             {"source:First.": "Select a route."}
         )
         controller.status_handler = Mock()
@@ -283,7 +283,7 @@ class LiveLayoutsTest(unittest.TestCase):
         controller = AppController(AppSettings())
         controller.live_reader = self.reader
         letter = ReadingDocument("letter", "Letter", "Dear Ada.")
-        controller.anecdote_script = AnecdoteScript(
+        controller.anecdotes.script = AnecdoteScript(
             ellipsis_after={"line": ("pause", "...")},
             documents_after={"line": (letter,)},
         )
@@ -298,8 +298,8 @@ class LiveLayoutsTest(unittest.TestCase):
         )
 
         def verify_entry():
-            self.assertEqual(controller._silent_anecdote_reply(dots), "pause")
-            self.assertEqual(controller._pending_anecdote_documents(), (letter,))
+            self.assertEqual(controller.anecdotes.silent_reply(dots), "pause")
+            self.assertEqual(controller.anecdotes.pending_documents(), (letter,))
 
         text = "He waits."
         self.push(text, kind="anecdote", allowed=True, complete=True)
@@ -315,14 +315,14 @@ class LiveLayoutsTest(unittest.TestCase):
         self.push("Temporary caption", kind="caption")
         self.speech.run_next().result()
         self.playback.run_next().result()
-        self.assertIsNone(controller._silent_anecdote_reply(dots))
+        self.assertIsNone(controller.anecdotes.silent_reply(dots))
         self.push(text, kind="anecdote", allowed=True, complete=True)
         self.assertGreater(self.reader.active_generation, original)
         verify_entry()
         self.assertEqual(self.played, [text, text, "Temporary caption"])
         self.reader.clear_queue()
-        self.assertIsNone(controller._silent_anecdote_reply(dots))
-        self.assertEqual(controller._pending_anecdote_documents(), ())
+        self.assertIsNone(controller.anecdotes.silent_reply(dots))
+        self.assertEqual(controller.anecdotes.pending_documents(), ())
 
     def start_split_anecdote(self):
         self.reader.require_visible_auto_advance = True

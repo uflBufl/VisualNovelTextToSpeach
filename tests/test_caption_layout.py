@@ -157,7 +157,7 @@ class CaptionLayoutTest(unittest.TestCase):
             patch("vntts.controller.cached_text_detection_models") as prepare,
         ):
             original = self.frame()
-            self.assertIs(controller._select_text_layout(original), original)
+            self.assertIs(controller.scene.select(original), original)
             prepare.assert_not_called()
 
     def test_multiple_blocks_and_uncertain_text_hold_speech_and_keys(self):
@@ -279,7 +279,7 @@ class CaptionLayoutTest(unittest.TestCase):
 
         def select():
             try:
-                results.append(controller._select_text_layout(self.frame()))
+                results.append(controller.scene.select(self.frame()))
             except Exception as error:
                 errors.append(error)
 

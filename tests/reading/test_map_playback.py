@@ -10,10 +10,13 @@ from tests.reading.test_map_text import line, row
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus
 from vntts.controller import AppController, create_dialog_read_scheduler
 from vntts.dialog_capture import CapturedDialogFrame
+from vntts.games.reverse1999.anecdote_actions import AnecdoteScript
 from vntts.ocr.detection import ScreenTextDetection
 from vntts.ocr.regions import DialogRegion
+from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.areas import CaptureCalibration
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
+from vntts.reading.documents import ReadingDocument
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.settings import AppSettings
@@ -105,6 +108,49 @@ class MapPlaybackTest(unittest.TestCase):
     def capture(self, *lines):
         self.detector.detect.return_value = ScreenTextDetection(lines)
         return self.controller._capture_live_frame()
+
+    def test_open_letter_precedes_a_map_note_with_the_same_visible_text(self):
+        self.controller.settings = self.controller.settings.updated(
+            detect_anecdotes=True
+        )
+        letter = ReadingDocument("letter", "Journal", self.note[1].text)
+        self.controller.anecdotes.script = AnecdoteScript()
+        with patch.object(
+            self.controller.anecdotes, "pending_documents", return_value=(letter,)
+        ):
+            frame = self.capture(line(letter.title, y=0.2), line(letter.text, y=0.82))
+        self.assertEqual(frame.layout_id, "anecdote")
+        self.assertIs(self.reader.open_document, letter)
+        self.assertFalse(frame.navigation_allowed)
+        self.playback.run_next().result()
+        self.assertEqual(self.live.call_args.args[:2], ("Narrator", letter.text))
+        self.reader.auto_advance.assert_not_called()
+
+    def test_visible_anecdote_entry_cannot_open_an_overlapping_document(self):
+        self.controller.settings = self.controller.settings.updated(
+            detect_anecdotes=True
+        )
+        letter = ReadingDocument("letter", "Journal", self.note[1].text)
+        self.detector.detect.return_value = ScreenTextDetection(
+            (line(letter.title, y=0.2), line(letter.text, y=0.82)), anecdote="narration"
+        )
+        frame = self.controller.scene.select(
+            self.frame, self.controller._capture_calibration(), documents=(letter,)
+        )
+        self.assertEqual(frame.layout_id, "anecdote")
+        self.assertIsNone(frame.document)
+        self.assertFalse(self.playback.jobs)
+
+    def test_replacing_the_catalog_during_detection_discards_the_old_note(self):
+        def detect(*args, **kwargs):
+            self.controller.dialogue_matcher = DialogueMatcher(())
+            return ScreenTextDetection((line(self.note[1].text),))
+
+        self.detector.detect.side_effect = detect
+        with self.assertRaises(OCRPreviewCancelled):
+            self.controller._capture_live_frame()
+        self.assertIsNone(self.reader.open_document)
+        self.assertFalse(self.playback.jobs)
 
     def test_scrolling_and_one_uncertain_capture_do_not_restart_a_note(self):
         for lines in [
@@ -288,18 +334,18 @@ class MapPlaybackTest(unittest.TestCase):
         )
         self.assertFalse(self.playback.jobs)
 
-    def test_one_time_read_keeps_the_exact_rows_in_a_single_manual_generation(self):
-        self.detector.detect.return_value = ScreenTextDetection(
-            (line(self.note[1].text),)
-        )
+    def read_once(self, *lines):
+        self.detector.detect.return_value = ScreenTextDetection(lines)
         executor = Mock()
+        diagnostic = Mock()
         schedule = create_dialog_read_scheduler(
             executor,
             Mock(),
             Path("captures"),
             live_reader=self.reader,
+            diagnostic_handler=diagnostic,
             calibration_provider=self.controller._capture_calibration,
-            frame_selector=self.controller._select_text_layout,
+            frame_selector=self.controller.scene.select,
             observation_handler=self.controller._enqueue_dialog,
             prefer_dialogue=False,
         )
@@ -312,7 +358,20 @@ class MapPlaybackTest(unittest.TestCase):
 
         with patch("vntts.dialog_capture.capture_dialog", side_effect=capture):
             read(*args, **executor.submit.call_args.kwargs)
+        return diagnostic.call_args.args[0]
 
+    def test_one_time_read_skips_the_dialogue_under_a_typing_map_reply(self):
+        with patch("vntts.dialog_capture.recognize_screenshot_result") as dialogue:
+            snapshot = self.read_once(
+                line("Ferry Pilot", y=0.74), line("We should", y=0.8)
+            )
+        dialogue.assert_not_called()
+        self.assertEqual(snapshot.preprocessing_profile, "layout-pending")
+        self.assertFalse(self.reader.accepted_chunks)
+        self.reader.auto_advance.assert_not_called()
+
+    def test_one_time_read_keeps_the_exact_rows_in_a_single_manual_generation(self):
+        self.read_once(line(self.note[1].text))
         observed = self.reader.observation_frame
         self.assertEqual(observed.layout_id, "map")
         self.assertEqual(observed.document.rows, self.note)
@@ -332,7 +391,7 @@ class MapPlaybackTest(unittest.TestCase):
 
     def test_preview_uses_unsaved_toggle_without_starting_playback(self):
         self.detector.detect.return_value = ScreenTextDetection(
-            (line(self.note[1].text),)
+            (line(self.note[1].text, y=0.82),)
         )
 
         def preview(enabled):
@@ -345,6 +404,14 @@ class MapPlaybackTest(unittest.TestCase):
             )
 
         self.assertFalse(preview(False).text)
-        self.assertEqual(preview(True).text, "\n".join(r.text for r in self.note))
+        self.assertEqual(
+            self.detector.detect.call_args.kwargs["covered_region"],
+            self.frame.capture_region,
+        )
+        note = preview(True)
+        self.assertIsNone(self.detector.detect.call_args.kwargs["covered_region"])
+        self.assertIsNone(self.detector.detect.call_args.kwargs["dialogue_region"])
+        self.assertEqual(note.profile, "map-note")
+        self.assertEqual(note.text, "\n".join(r.text for r in self.note))
         self.assertFalse(self.playback.jobs)
         self.assertIsNone(self.reader.open_document)

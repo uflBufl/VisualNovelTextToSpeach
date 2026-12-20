@@ -56,9 +56,7 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
     def select(self, *lines):
         self.worker.detect.return_value = ScreenTextDetection(lines)
         with patch.object(self.controller, "_story_region", return_value=self.story):
-            return self.controller._select_text_layout(
-                self.frame, cancel_event=self.cancel
-            )
+            return self.controller.scene.select(self.frame, cancel_event=self.cancel)
 
     def test_live_capture_keeps_captions_and_dialogue_when_anecdotes_are_off(self):
         self.controller.settings = self.controller.settings.updated(
@@ -77,8 +75,8 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
                     ("screen", None), self.region, None, self.story
                 ),
             ),
-            patch.object(self.controller, "_pending_anecdote_documents") as documents,
-            patch.object(self.controller, "_hold_anecdote_action") as hold,
+            patch.object(self.controller.anecdotes, "pending_documents") as documents,
+            patch.object(self.controller.anecdotes, "hold_action") as hold,
         ):
             caption = self.controller._capture_live_frame()
             dialogue = self.controller._capture_live_frame()
@@ -139,7 +137,7 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
                         self.controller.recognition, "snapshot_locked"
                     ) as matching,
                 ):
-                    selected = self.controller._select_text_layout(
+                    selected = self.controller.scene.select(
                         self.frame, cancel_event=self.cancel
                     )
                 self.assertEqual(selected.layout_kind, "dialogue")
@@ -286,7 +284,7 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
                 self.assertIsNone(self.controller.dialogue_matcher.current_match)
         with patch.object(self.controller, "_story_region", return_value=None):
             self.worker.detect.reset_mock()
-            self.assertIs(self.controller._select_text_layout(self.frame), self.frame)
+            self.assertIs(self.controller.scene.select(self.frame), self.frame)
             self.worker.detect.assert_not_called()
 
     def test_equivalent_narrator_caption_waits_for_same_punctuation_continuation(self):
@@ -363,7 +361,7 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
         self.controller.dialogue_matcher = DialogueMatcher()
         self.assertEqual(self.select(self.line("Ears")).layout_kind, "caption")
         with patch.object(self.controller, "_story_region", return_value=None):
-            self.assertIs(self.controller._select_text_layout(self.frame), self.frame)
+            self.assertIs(self.controller.scene.select(self.frame), self.frame)
 
     def test_switching_to_source_free_game_does_not_reuse_discovered_source_authority(
         self,

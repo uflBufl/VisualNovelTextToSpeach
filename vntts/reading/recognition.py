@@ -521,7 +521,9 @@ class StoryRecognition:
             raise OCRPreviewCancelled("Story caption selection cancelled")
         if detection.dialogue_text_present:
             return frame
-        silent_id = app._silent_anecdote_reply(detection)
+        silent_id = (
+            app.anecdotes.silent_reply(detection) if detection.anecdote else None
+        )
         if silent_id is not None or detection.anecdote in ("confirmation", "ellipsis"):
             return select_caption(
                 frame, detection, minimum_confidence, silent_event_id=silent_id

@@ -875,7 +875,7 @@ class RuntimeLifecycleComponent:
             calibration_provider=partial(
                 controller._capture_calibration, settings=settings, target=target
             ),
-            frame_selector=partial(controller._select_text_layout, settings=settings),
+            frame_selector=partial(controller.scene.select, settings=settings),
             prefer_dialogue=not prefer_scene_text(settings),
             result_resolver=controller.recognition.resolve_text,
         )
@@ -1339,7 +1339,7 @@ class LiveSessionComponent:
             calibration.ocr_regions,
             partial(controller.recognition.resolve_text, lease=lease),
             partial(
-                controller._select_text_layout,
+                controller.scene.select,
                 calibration=calibration,
                 settings=settings,
             ),
@@ -2023,7 +2023,7 @@ class DiagnosticTools:
             ocr_regions=calibration.ocr_regions,
             result_resolver=controller.recognition.resolve_text,
             frame_selector=partial(
-                controller._select_text_layout,
+                controller.scene.select,
                 calibration=calibration,
                 settings=settings,
                 cancel_event=cancel,
@@ -2053,7 +2053,7 @@ class DiagnosticTools:
         frame_selector = None
         if region is not None and story_region is not None:
             frame_selector = partial(
-                controller._select_text_layout,
+                controller.scene.select,
                 story_region=story_region,
                 require_model=True,
             )
@@ -2071,7 +2071,7 @@ class DiagnosticTools:
                 )
                 region, split = calibration.dialogue, calibration.ocr_regions
                 frame_selector = partial(
-                    controller._select_text_layout,
+                    controller.scene.select,
                     calibration=calibration,
                     settings=settings,
                     require_model=True,

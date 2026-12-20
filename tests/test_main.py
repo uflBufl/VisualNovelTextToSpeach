@@ -2764,7 +2764,7 @@ class MainTest(unittest.TestCase):
                 ) as analyze,
                 patch.object(type(controller.diagnostic_tools), "_test_audio_route"),
                 patch.object(controller, "_capture_calibration") as calibration,
-                patch.object(controller, "_select_text_layout") as select,
+                patch.object(controller.scene, "select") as select,
             ):
                 self.assertEqual(
                     controller.test_current_dialog(
@@ -2802,7 +2802,7 @@ class MainTest(unittest.TestCase):
             ),
             patch.object(controller, "_story_region") as persisted_story,
         ):
-            controller._select_text_layout(frame, story_region=story)
+            controller.scene.select(frame, story_region=story)
         self.assertEqual(discovery.detect.call_args.kwargs["allowed_region"], story)
         self.assertEqual(discovery.detect.call_args.kwargs["covered_region"], dialogue)
         persisted_story.assert_not_called()

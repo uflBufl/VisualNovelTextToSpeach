@@ -249,10 +249,10 @@ class StoryAreaPreviewTest(unittest.TestCase):
             capture_region=self.dialogue,
         )
         with patch.object(self.controller, "_story_region", return_value=None):
-            self.assertIs(self.controller._select_text_layout(frame), frame)
+            self.assertIs(self.controller.scene.select(frame), frame)
         self.assertEqual(self.worker.detect.call_count, 1)
         with patch.object(self.controller, "_story_region", return_value=self.story):
-            selected = self.controller._select_text_layout(frame)
+            selected = self.controller.scene.select(frame)
         self.assertEqual(selected.layout_kind, "caption")
         self.assertIs(self.controller.caption_discovery, self.worker)
 
@@ -387,16 +387,16 @@ class StoryAreaPreviewTest(unittest.TestCase):
                 canonical_image=self.image,
                 capture_region=self.dialogue,
             )
-            self.assertIs(self.controller._select_text_layout(frame), frame)
+            self.assertIs(self.controller.scene.select(frame), frame)
             self.controller.settings = replace(
                 self.controller.settings, discover_text_layouts=True
             )
             with patch.object(self.controller, "_story_region", return_value=None):
-                self.assertIs(self.controller._select_text_layout(frame), frame)
+                self.assertIs(self.controller.scene.select(frame), frame)
             with patch.object(
                 self.controller, "_story_region", return_value=self.story
             ):
-                selected = self.controller._select_text_layout(frame)
+                selected = self.controller.scene.select(frame)
             self.assertEqual(selected.layout_kind, "caption")
             preparation.assert_called_once()
             factory.assert_called_once()
