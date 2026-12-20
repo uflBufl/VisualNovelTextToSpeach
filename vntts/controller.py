@@ -132,11 +132,9 @@ from vntts.reading.auto_advance_policy import (
     auto_advance_allowed,
     auto_advance_key_labels,
 )
-from vntts.reading.content.discovery import (
-    PreparedAudioSnapshot,
-    discover_prepared_audio,
-)
+from vntts.reading.content.discovery import discover_prepared_audio
 from vntts.reading.content.game import GameReadingContent
+from vntts.reading.content.snapshot import PreparedAudioSnapshot
 from vntts.reading.documents import ReadingDocument
 from vntts.reading.live import (
     AdaptiveSpeechBackpressure,

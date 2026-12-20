@@ -37,10 +37,8 @@ from vntts.path_safety import read_regular_bytes
 from vntts.pregeneration.jobs.setup import PregenerationJobStore
 from vntts.prepared_audio.store import PreparedAudioStore
 from vntts.reading.content.catalog import ReadingCatalog
-from vntts.reading.content.discovery import (
-    PreparedAudioSnapshot,
-    discover_prepared_audio,
-)
+from vntts.reading.content.discovery import discover_prepared_audio
+from vntts.reading.content.snapshot import PreparedAudioSnapshot
 from vntts.reading.content.story_index import inspect_story_index, open_reading_catalog
 from vntts.reading.sequence.cursor import load_live_sequence_snapshot
 from vntts.selected_story_snapshot import create_selected_story_snapshot
@@ -94,11 +92,11 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             store, _copies = self.store_with_pack_copies(root, pack)
             with (
                 patch(
-                    "vntts.reading.content.discovery.open_reading_catalog",
+                    "vntts.reading.content.story_index.open_reading_catalog",
                     wraps=open_reading_catalog,
                 ) as opened,
                 patch(
-                    "vntts.reading.content.discovery.load_live_sequence_snapshot",
+                    "vntts.reading.content.discovery_cache.load_live_sequence_snapshot",
                     wraps=load_live_sequence_snapshot,
                 ) as plans,
             ):
@@ -169,7 +167,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 return payload
 
             with patch(
-                "vntts.reading.content.discovery.read_regular_bytes",
+                "vntts.path_safety.read_regular_bytes",
                 side_effect=read_then_replace,
             ):
                 warnings = []
@@ -221,7 +219,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 return library
 
             with patch(
-                "vntts.reading.content.discovery.GeneratedAudioLibrary.load_optional",
+                "vntts.generated_audio.GeneratedAudioLibrary.load_optional",
                 side_effect=load_then_replace,
             ):
                 snapshot = discover_prepared_audio(store)
@@ -273,7 +271,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                     return_value=root,
                 ),
                 patch(
-                    "vntts.reading.content.discovery.read_regular_bytes",
+                    "vntts.path_safety.read_regular_bytes",
                     wraps=read_regular_bytes,
                 ) as read_metadata,
             ):
@@ -563,19 +561,19 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             )
             with (
                 patch(
-                    "vntts.reading.content.discovery._signature",
+                    "vntts.reading.content.snapshot.path_signature",
                     side_effect=AssertionError("admitted file polled"),
                 ),
                 patch(
-                    "vntts.reading.content.discovery._bound_component",
+                    "vntts.reading.content.pack._bound_component",
                     side_effect=AssertionError("admitted component rehashed"),
                 ),
                 patch(
-                    "vntts.reading.content.discovery.open_reading_catalog",
+                    "vntts.reading.content.story_index.open_reading_catalog",
                     side_effect=AssertionError("admitted catalog reopened"),
                 ),
                 patch(
-                    "vntts.reading.content.discovery.RecordedReferenceSources.capture",
+                    "vntts.current_voice.RecordedReferenceSources.capture",
                     side_effect=AssertionError("admitted voices reread"),
                 ),
             ):
@@ -999,7 +997,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 (replace(snapshot.sources[0], reference_sources=references),)
             )
             with patch(
-                "vntts.reading.content.discovery.RecordedReferenceSources.capture",
+                "vntts.current_voice.RecordedReferenceSources.capture",
                 return_value=references,
             ):
                 library = snapshot.library_for(voices)
@@ -1014,7 +1012,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             ):
                 source = replace(snapshot.sources[0], voice_roles={line_id: role})
                 with patch(
-                    "vntts.reading.content.discovery.RecordedReferenceSources.capture",
+                    "vntts.current_voice.RecordedReferenceSources.capture",
                     return_value=references,
                 ):
                     library = PreparedAudioSnapshot((source,)).library_for(voices)
@@ -1395,7 +1393,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             generation_database.write_state(generated.state, updated)
             self.assertTrue(refreshed.changed())
             with patch(
-                "vntts.reading.content.discovery.read_regular_bytes",
+                "vntts.path_safety.read_regular_bytes",
                 side_effect=AssertionError("unchanged story reread"),
             ):
                 incremental = discover_prepared_audio(store, previous=refreshed)
@@ -1441,7 +1439,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 return catalog
 
             with patch(
-                "vntts.reading.content.discovery.open_reading_catalog",
+                "vntts.reading.content.story_index.open_reading_catalog",
                 open_then_replace,
             ):
                 initial = discover_prepared_audio(
@@ -1455,6 +1453,30 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 revalidate_previous=True,
             )
             self.assertEqual(refreshed.catalogs[0].game_name, "Updated Name")
+
+    def test_malformed_game_name_does_not_hide_other_window_matches(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for provider, game in (
+                ("bad", ["Synthetic Game"]),
+                ("good", "Synthetic Game"),
+            ):
+                directory = root / provider / provider
+                write_synthetic_game_pack(directory, include_generated=False)
+                path = directory / "story-index.jsonl"
+                rows = [json.loads(row) for row in path.read_text().splitlines()]
+                rows[0].update(game_id=provider, game=game)
+                path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            warnings = []
+            snapshot = discover_prepared_audio(
+                catalog_root=root,
+                game_window_title="Synthetic Game - Player",
+                warn=warnings.append,
+            )
+            self.assertEqual(
+                [catalog.game_id for catalog in snapshot.catalogs], ["good"]
+            )
+            self.assertIn("game name", " ".join(warnings))
 
     def test_window_title_matches_a_complete_game_name(self):
         with TemporaryDirectory() as temporary:
@@ -1603,7 +1625,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             self.assertEqual(len(snapshot.catalogs), 1)
             self.assertFalse(snapshot.sources)
             with patch(
-                "vntts.reading.content.discovery._bound_component",
+                "vntts.reading.content.pack._bound_component",
                 side_effect=AssertionError("Unchanged pack should be reused"),
             ):
                 refreshed = discover_prepared_audio(
@@ -1742,7 +1764,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             pack, *_ = write_synthetic_game_pack(Path(temporary), include_sequence=True)
             previous = discover_prepared_audio(game_pack=pack)
             with patch(
-                "vntts.reading.content.discovery._bound_component",
+                "vntts.reading.content.pack._bound_component",
                 side_effect=AssertionError("unchanged pack readmitted"),
             ):
                 refreshed = discover_prepared_audio(
@@ -1901,7 +1923,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             with (
                 patch("vntts.game_pack.import_game_pack", side_effect=AssertionError),
                 patch(
-                    "vntts.reading.content.discovery.read_regular_bytes",
+                    "vntts.path_safety.read_regular_bytes",
                     side_effect=read_metadata,
                 ),
             ):
@@ -1976,6 +1998,23 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             self.assertIsNone(
                 snapshot.library_for(lambda entry: True).reserve(line_id, text_hash)
             )
+
+    def test_malformed_schema_version_does_not_hide_other_archived_packs(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            pack, *_ = write_synthetic_game_pack(root / "assets")
+            store, (bad, good) = self.store_with_pack_copies(root, pack)
+            document = json.loads(bad.read_text())
+            for version in ([1], True, 2.0):
+                with self.subTest(version=version):
+                    document["schema_version"] = version
+                    bad.write_text(json.dumps(document))
+                    warnings = []
+                    snapshot = discover_prepared_audio(store, warn=warnings.append)
+                    self.assertEqual(
+                        [source.pack_manifest for source in snapshot.sources], [good]
+                    )
+                    self.assertIn("Unsupported prepared game pack", " ".join(warnings))
 
     def test_changed_component_binding_is_rejected(self):
         with TemporaryDirectory() as temporary:

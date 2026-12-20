@@ -14,10 +14,8 @@ from vntts.generated_audio import (
     LiveFallbackDecision,
     PendingGeneratedAudioRoute,
 )
-from vntts.reading.content.discovery import (
-    PreparedAudioSnapshot,
-    discover_prepared_audio,
-)
+from vntts.reading.content.discovery import discover_prepared_audio
+from vntts.reading.content.snapshot import PreparedAudioSnapshot
 from vntts.reading.sequence.cursor import write_live_sequence_plan
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings

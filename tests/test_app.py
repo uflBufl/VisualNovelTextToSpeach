@@ -3156,10 +3156,8 @@ class TrayApplicationTest(unittest.TestCase):
 
     def test_old_saved_story_selection_cannot_pin_another_story_after_restart(self):
         from tests.pregeneration.jobs.test_pack import game_fixture
-        from vntts.reading.content.discovery import (
-            PreparedAudioSnapshot,
-            discover_prepared_audio,
-        )
+        from vntts.reading.content.discovery import discover_prepared_audio
+        from vntts.reading.content.snapshot import PreparedAudioSnapshot
 
         with TemporaryDirectory() as directory:
             root = Path(directory)

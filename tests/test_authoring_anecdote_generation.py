@@ -31,7 +31,8 @@ from vntts.authoring.generation_manifest import approved_manifest_entries
 from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.current_voice import CurrentVoiceSnapshot
 from vntts.generated_audio import GeneratedAudioLibrary
-from vntts.reading.content.discovery import PreparedAudioSnapshot, PreparedAudioSource
+from vntts.reading.content.recordings import PreparedAudioSource
+from vntts.reading.content.snapshot import PreparedAudioSnapshot
 from vntts.settings import AppSettings
 from vntts.speech.synthesis import SynthesisCompletion
 from vntts.voice_library import VoiceLibrary

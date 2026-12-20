@@ -23,10 +23,8 @@ from vntts.generated_audio import (
 )
 from vntts.ocr.result import OCRResult
 from vntts.reading.content.catalog import ReadingCatalog
-from vntts.reading.content.discovery import (
-    PreparedAudioSnapshot,
-    discover_prepared_audio,
-)
+from vntts.reading.content.discovery import discover_prepared_audio
+from vntts.reading.content.snapshot import PreparedAudioSnapshot
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
 from vntts.speech.contracts import SpeechBackendCapabilities

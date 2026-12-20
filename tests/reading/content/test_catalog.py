@@ -17,10 +17,8 @@ from vntts.current_voice import CurrentVoiceSnapshot
 from vntts.games import GameContentImportCancelled, GameContentImportError
 from vntts.generated_audio import LiveTTSRoute, SourceAudioRoute
 from vntts.ocr.result import OCRResult
-from vntts.reading.content.discovery import (
-    PreparedAudioSnapshot,
-    discover_prepared_audio,
-)
+from vntts.reading.content.discovery import discover_prepared_audio
+from vntts.reading.content.snapshot import PreparedAudioSnapshot
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
 from vntts.speech.contracts import SpeechBackendCapabilities
@@ -113,7 +111,7 @@ class ReadingCatalogTests(unittest.TestCase):
 
     def test_admitted_catalog_is_reused_until_explicit_reload(self):
         with patch(
-            "vntts.reading.content.discovery.open_reading_catalog",
+            "vntts.reading.content.story_index.open_reading_catalog",
             side_effect=AssertionError("reloaded unchanged catalog"),
         ):
             unchanged = discover_prepared_audio(
@@ -140,8 +138,9 @@ class ReadingCatalogTests(unittest.TestCase):
         preloader = controller.chapter_voice_preloader
         preloader.select_line_id("reverse1999:100630:6")
         for _ in range(3):
-            with patch(
-                "vntts.reading.content.discovery.ChapterVoicePreloader",
+            with patch.object(
+                ChapterVoicePreloader,
+                "from_store",
                 side_effect=AssertionError("recognition rebuilt"),
             ):
                 controller._refresh_prepared_audio(force=True)
@@ -163,8 +162,9 @@ class ReadingCatalogTests(unittest.TestCase):
         self.snapshot = replace(
             self.snapshot, sources=(replace(source, library=copy(source.library)),)
         )
-        with patch(
-            "vntts.reading.content.discovery.ChapterVoicePreloader",
+        with patch.object(
+            ChapterVoicePreloader,
+            "from_store",
             side_effect=AssertionError("audio progress rebuilt recognition"),
         ):
             controller._refresh_prepared_audio(force=True)
@@ -175,8 +175,9 @@ class ReadingCatalogTests(unittest.TestCase):
         preloader = controller.chapter_voice_preloader
         preloader.select_line_id("reverse1999:100630:6")
         controller.chapter_voice_preloader = ChapterVoicePreloader.load_optional(None)
-        with patch(
-            "vntts.reading.content.discovery.ChapterVoicePreloader",
+        with patch.object(
+            ChapterVoicePreloader,
+            "from_store",
             side_effect=AssertionError("recognition rebuilt"),
         ):
             controller._refresh_prepared_audio(force=True)
