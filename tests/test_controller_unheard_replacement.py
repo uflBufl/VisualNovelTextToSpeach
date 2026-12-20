@@ -79,7 +79,7 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
         for reason in ("replaced", "stopped", "shutdown"):
             with self.subTest(reason=reason):
                 controller = self.controller()
-                controller._prepare_speaker_announcement = Mock()
+                controller.speaker_announcements.prepare = Mock()
                 controller._refresh_diagnostic_metrics = Mock()
                 controller.route_trace_handler = Mock()
                 controller.last_audio_source_description = "Current source"
@@ -97,7 +97,7 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
 
                 controller.speech_backend = SimpleNamespace(prepare_route=prepare)
                 controller.audio_routing.prepare_chunk(SpeechChunk(1, "Ada", "Stale."))
-                controller._prepare_speaker_announcement.assert_not_called()
+                controller.speaker_announcements.prepare.assert_not_called()
                 controller.route_trace_handler.assert_not_called()
                 controller._refresh_diagnostic_metrics.assert_not_called()
                 controller.live_reader.allow_unheard_replacement.assert_not_called()
@@ -117,7 +117,7 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
                 controller.audio_routing.materialize_route = lambda route, _cancelled: (
                     route
                 )
-                controller._prepare_speaker_announcement = Mock(
+                controller.speaker_announcements.prepare = Mock(
                     return_value=(None, None)
                 )
                 controller.audio_diagnostics._record_pipeline_route = Mock()
@@ -244,7 +244,7 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
                 controller.audio_routing.materialize_route = Mock(
                     side_effect=lambda value, _: value
                 )
-                controller._prepare_speaker_announcement = Mock(
+                controller.speaker_announcements.prepare = Mock(
                     return_value=(None, None)
                 )
                 controller.audio_diagnostics.describe_source = Mock(return_value="test")
@@ -294,8 +294,8 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
         )
         with (
             patch.object(
-                controller,
-                "_play_speaker_announcement",
+                controller.speaker_announcements,
+                "play",
                 return_value=PlaybackOutcome(
                     PlaybackStatus.INTERRUPTED,
                     20,
@@ -333,10 +333,12 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
                     chunk = SpeechChunk(1, "Ada", "Current words.")
                     route = LiveTTSRoute(prepared(), trace())
                     if announcement:
-                        outcome = controller._play_speaker_announcement(
+                        outcome = controller.speaker_announcements.play(
                             chunk, route, "Ada"
                         )
-                        self.assertIsNone(controller.last_visible_speaker_key)
+                        self.assertIsNone(
+                            controller.speaker_announcements.last_visible_speaker_key
+                        )
                     else:
                         outcome = controller._dispatch_live_playback(
                             controller.live_reader, chunk, route

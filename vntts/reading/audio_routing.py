@@ -26,10 +26,10 @@ from vntts.audio.playback import (
 )
 from vntts.dialog import is_symbol_only_text
 from vntts.games import GameContentImportCancelled, GameContentImportError
+from vntts.reading.announcements import SpeakerAnnouncementRoute
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_diagnostics import diagnostic_route_metrics
 from vntts.reading.audio_routes import (
-    GeneratedAudioRoute,
     LiveFallbackRoute,
     LiveTTSRoute,
 )
@@ -107,9 +107,6 @@ def _materialize_live_audio(
     return materialize_voice_sequence(
         prepared, lambda part: materialize(part, cancellation=cancellation)
     )
-
-
-SpeakerAnnouncementRoute = LiveTTSRoute | GeneratedAudioRoute
 
 
 @dataclass(frozen=True)
@@ -656,7 +653,7 @@ class ReadingAudioRouting:
                 if cancelled():
                     return prepared
             try:
-                announcement, announced_speaker = app._prepare_speaker_announcement(
+                announcement, announced_speaker = app.speaker_announcements.prepare(
                     chunk, prepared
                 )
                 if isinstance(announcement, LiveTTSRoute):
@@ -669,7 +666,7 @@ class ReadingAudioRouting:
             except Exception as error:
                 announcement, announced_speaker = None, None
                 if not cancelled():
-                    app._report_speaker_announcement_error(error)
+                    app.speaker_announcements.report_error(error)
             if cancelled():
                 return prepared
             source = app.audio_diagnostics.publish(chunk, prepared, cancelled=cancelled)

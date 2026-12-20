@@ -2,7 +2,7 @@ import unittest
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event, RLock
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import ANY, Mock, patch
 
@@ -21,10 +21,12 @@ from vntts.game_audio_decoder import DecoderSetupCancelled
 from vntts.games.reverse1999.voices import LiveGameVoiceReferences
 from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.ocr.corrections import OCRCorrectionStore
+from vntts.reading.announcements import ReadingSpeakerAnnouncements
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_routing import ReadingAudioRouting
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.matching.matcher import DialogueMatcher
+from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
 from vntts.speech.backends.coqui.backend import XTTSVoiceRouterBackend
 from vntts.speech.backends.moss.cpp_installation import MossCppInstallRequired
@@ -341,6 +343,7 @@ class ControllerComponentsTest(unittest.TestCase):
             status_handler=Mock(),
         )
         controller.audio_routing = ReadingAudioRouting(controller)
+        controller.speaker_announcements = ReadingSpeakerAnnouncements(controller)
         lifecycle = RuntimeLifecycleComponent(controller)
         self.assertTrue(lifecycle._start_prepared_audio_fallback())
         backend.load.assert_not_called()
@@ -375,6 +378,7 @@ class ControllerComponentsTest(unittest.TestCase):
             status_handler=Mock(),
         )
         controller.audio_routing = ReadingAudioRouting(controller)
+        controller.speaker_announcements = ReadingSpeakerAnnouncements(controller)
         lifecycle = RuntimeLifecycleComponent(controller)
         self.assertFalse(lifecycle._start_prepared_audio_fallback())
         backend.load.assert_called_once_with()
@@ -435,6 +439,7 @@ class ControllerComponentsTest(unittest.TestCase):
         )
         backend = Mock(deferred_startup=True)
         routed = Mock(spec=GeneratedAudioFallbackBackend)
+        routed.live_backend = backend
         routed.library = (
             None
             if source_only
@@ -457,11 +462,8 @@ class ControllerComponentsTest(unittest.TestCase):
             _warmup_progress=Mock(),
             status_handler=Mock(),
             shutdown_requested=Event(),
-            speaker_announcement_lock=RLock(),
-            unavailable_speaker_announcement_configuration=None,
-            _speaker_announcement_configuration=Mock(return_value=("configuration",)),
-            _report_speaker_announcement_error=Mock(),
         )
+        controller.speaker_announcements = ReadingSpeakerAnnouncements(controller)
         controller.audio_routing = ReadingAudioRouting(controller)
         controller.audio_routing.has_manual_voice_override = Mock(return_value=False)
         return controller, backend
@@ -526,9 +528,8 @@ class ControllerComponentsTest(unittest.TestCase):
                     mode, fallback=True
                 )
                 controller.audio_routing.has_manual_voice_override.return_value = True
-                lifecycle = RuntimeLifecycleComponent(controller)
                 self.assertEqual(
-                    lifecycle._prepared_speaker_announcements_needed(
+                    controller.speaker_announcements.needs_live_engine(
                         controller.speech_backend
                     ),
                     needed,
@@ -541,12 +542,17 @@ class ControllerComponentsTest(unittest.TestCase):
         error = RuntimeError("Fallback speech model failed to load")
         backend.load.side_effect = error
         lifecycle = RuntimeLifecycleComponent(controller)
-        self.assertTrue(lifecycle._start_prepared_audio_fallback())
-        controller._report_speaker_announcement_error.assert_called_once_with(error)
+        with self.assertLogs("vntts.reading.announcements", level="WARNING") as logs:
+            self.assertTrue(lifecycle._start_prepared_audio_fallback())
+        self.assertIn(str(error), logs.output[0])
         self.assertEqual(
-            controller.unavailable_speaker_announcement_configuration,
-            controller._speaker_announcement_configuration(),
+            controller.speaker_announcements.prepare(
+                SpeechChunk(1, "Ada", "Hello."),
+                PreparedPlayback("dialogue", None, None, None, "live"),
+            ),
+            (None, None),
         )
+        backend.prepare_speaker_announcement.assert_not_called()
         backend.load_in_background.assert_not_called()
 
     def test_prepared_speaker_announcement_loading_preserves_shutdown(self):
@@ -554,9 +560,11 @@ class ControllerComponentsTest(unittest.TestCase):
         controller.shutdown_requested.set()
         backend.load.side_effect = RuntimeError("Startup cancelled")
         lifecycle = RuntimeLifecycleComponent(controller)
-        with self.assertRaisesRegex(RuntimeError, "Startup cancelled"):
+        with (
+            self.assertNoLogs("vntts.reading.announcements", level="WARNING"),
+            self.assertRaisesRegex(RuntimeError, "Startup cancelled"),
+        ):
             lifecycle._start_prepared_audio_fallback()
-        controller._report_speaker_announcement_error.assert_not_called()
 
     def test_history_replay_carries_actual_start_observer_into_speech_executor(self):
         controller = AppController(AppSettings())

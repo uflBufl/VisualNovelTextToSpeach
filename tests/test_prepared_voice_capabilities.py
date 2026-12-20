@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from tests.audio.output_fixtures import FakeAudioOutput
+from vntts.audio.lifecycle import audio_lifecycle_context
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.controller import AppController
 from vntts.generated_audio import GeneratedAudioLibrary, PreparedGeneratedAudio
@@ -205,7 +206,7 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
                 )
                 self.addCleanup(worker.shutdown)
                 controller.speech_backend.playback_owner.live_backend = worker
-                route, speaker = controller._prepare_speaker_announcement(
+                route, speaker = controller.speaker_announcements.prepare(
                     SpeechChunk(1, "Poacher I", "Stay here.", ordinal=1),
                     PreparedPlayback(object(), None, None, None, "generated"),
                 )
@@ -243,7 +244,7 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
     def test_only_the_separate_name_route_trims_silence(self):
         controller = self.announcement_controller()
         dialogue = PreparedPlayback(object(), None, None, None, "generated")
-        route, _ = controller._prepare_speaker_announcement(
+        route, _ = controller.speaker_announcements.prepare(
             SpeechChunk(1, "Ada", "Hello.", ordinal=1), dialogue
         )
         self.assertTrue(route.prepared.speaker_announcement)
@@ -257,9 +258,10 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
         controller.settings = AppSettings(
             speaker_announcement_mode="narrator-fallback-roles"
         )
-        controller.unavailable_speaker_announcement_configuration = (
-            controller._speaker_announcement_configuration()
-        )
+        with self.assertLogs("vntts.reading.announcements", level="WARNING"):
+            controller.speaker_announcements.report_error(
+                TTSConfigurationError("Unavailable")
+            )
         backend = controller.speech_backend
         backend.library = Mock(spec=GeneratedAudioLibrary)
         name = PreparedGeneratedAudio(
@@ -297,13 +299,13 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
         backend.live_backend.prepare_playback.assert_not_called()
         controller.live_reader = Mock()
         controller.live_reader.is_playback_current.return_value = False
-        interrupted = controller._play_speaker_announcement(
+        interrupted = controller.speaker_announcements.play(
             chunk, route, routes.announced_speaker
         )
         self.assertIs(interrupted.status, PlaybackStatus.INTERRUPTED)
         self.assertFalse(backend.playback_owner.audio_output.plays)
         controller.live_reader.is_playback_current.return_value = True
-        outcome = controller._play_speaker_announcement(
+        outcome = controller.speaker_announcements.play(
             chunk, route, routes.announced_speaker
         )
         self.assertIs(outcome.status, PlaybackStatus.COMPLETED)
@@ -313,8 +315,40 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
         )
         self.assertEqual(controller.history.snapshot(), [])
         self.assertEqual(
-            controller._prepare_speaker_announcement(chunk, dialogue), (None, None)
+            controller.speaker_announcements.prepare(chunk, dialogue), (None, None)
         )
+        controller.speaker_announcements.reset_speaker()
+        backend.library.find_speaker_announcement.return_value = None
+        self.assertEqual(
+            controller.speaker_announcements.prepare(chunk, dialogue), (None, None)
+        )
+        backend.live_backend.prepare_playback.assert_not_called()
+        backend.library.find_speaker_announcement.return_value = name
+        repeated, _ = controller.speaker_announcements.prepare(chunk, dialogue)
+        self.assertIs(repeated.prepared, name)
+        self.assertEqual(self.errors, [])
+
+    def test_announcement_setup_failure_restores_dialogue_playback_context(self):
+        controller = self.announcement_controller()
+        controller.live_reader = reader = Mock()
+        reader.set_playback_audio.side_effect = RuntimeError("Display failed")
+        chunk = SpeechChunk(1, "Ada", "Hello.")
+        dialogue = PreparedPlayback(object(), None, None, None, "generated")
+        announcements = controller.speaker_announcements
+        route, speaker = announcements.prepare(chunk, dialogue)
+        audio = PreparedLiveChunkRoutes(dialogue, route, speaker)
+        context = {"chunk_id": "dialogue"}
+
+        with (
+            audio_lifecycle_context.set(context),
+            self.assertLogs("vntts.reading.announcements", level="WARNING") as logs,
+        ):
+            self.assertIsNone(announcements.play_before_dialogue(chunk, audio))
+            self.assertIs(audio_lifecycle_context.get(), context)
+
+        self.assertIn("Display failed", logs.output[0])
+        reader.finish_audible_playback.assert_called_once_with(chunk)
+        self.assertIsNone(announcements.last_visible_speaker_key)
         self.assertEqual(self.errors, [])
 
     def test_missing_stored_announcement_uses_live_narrator(self):
@@ -328,7 +362,7 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
             ),
             AudioRouteTrace(None, "generated", "exact", None, None, "line", "verified"),
         )
-        route, speaker = controller._prepare_speaker_announcement(
+        route, speaker = controller.speaker_announcements.prepare(
             SpeechChunk(1, "???", "Hello.", ordinal=1), dialogue
         )
         self.assertIsInstance(route, LiveTTSRoute)
@@ -341,11 +375,13 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
         )
 
     def test_configuration_failure_preserves_dialogue_and_does_not_mark_spoken(self):
-        logs = self.enterContext(self.assertLogs("vntts.controller", level="WARNING"))
+        logs = self.enterContext(
+            self.assertLogs("vntts.reading.announcements", level="WARNING")
+        )
         controller = self.announcement_controller()
         chunk = SpeechChunk(1, "Ada", "Hello.", ordinal=1, explicit_replay=True)
         dialogue = PreparedPlayback(object(), None, None, None, "generated")
-        announcement, speaker = controller._prepare_speaker_announcement(
+        announcement, speaker = controller.speaker_announcements.prepare(
             chunk, dialogue
         )
         self.assertIsInstance(announcement, LiveTTSRoute)
@@ -359,7 +395,7 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
         )
         with (
             patch.object(
-                controller, "_dispatch_speaker_announcement", return_value=failed
+                controller.speaker_announcements, "_dispatch", return_value=failed
             ) as announce,
             patch.object(
                 controller,
@@ -373,14 +409,14 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
         self.assertEqual(announce.call_count, 1)
         self.assertEqual(play.call_count, 2)
         self.assertIs(play.call_args.args[2], dialogue)
-        self.assertIsNone(controller.last_visible_speaker_key)
+        self.assertIsNone(controller.speaker_announcements.last_visible_speaker_key)
         self.assertEqual(self.errors, [])
         self.assertEqual(len(logs.records), 1)
         self.assertIn("authenticate", logs.output[0])
         self.assertIn("dialogue will continue", logs.output[0])
         self.assertTrue(any("authenticate" in status for status in self.statuses))
         self.assertEqual(
-            controller._prepare_speaker_announcement(chunk, dialogue), (None, None)
+            controller.speaker_announcements.prepare(chunk, dialogue), (None, None)
         )
 
     def test_preparation_capability_failure_is_retained_but_temporary_failure_retries(
@@ -406,7 +442,9 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
                         "materialize_route",
                         side_effect=lambda route, _cancelled: route,
                     ),
-                    self.assertLogs("vntts.controller", level="WARNING") as logs,
+                    self.assertLogs(
+                        "vntts.reading.announcements", level="WARNING"
+                    ) as logs,
                 ):
                     controller.audio_routing.prepare_chunk(chunk)
                     controller.audio_routing.prepare_chunk(chunk)
@@ -415,7 +453,9 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
                 self.assertEqual(self.errors, [])
                 self.assertEqual(len(logs.records), expected)
                 self.assertTrue(all(str(failure) in item for item in logs.output))
-                self.assertIsNone(controller.last_visible_speaker_key)
+                self.assertIsNone(
+                    controller.speaker_announcements.last_visible_speaker_key
+                )
 
     def test_failed_speculative_prime_keeps_prepared_speech_and_required_live_error(
         self,
@@ -495,7 +535,7 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
         ):
             with self.subTest(change=change):
                 controller = self.announcement_controller()
-                controller._report_speaker_announcement_error(
+                controller.speaker_announcements.report_error(
                     TTSConfigurationError("Locked")
                 )
                 live = controller.speech_backend.live_backend
@@ -516,7 +556,7 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
                     setattr(
                         live, change, object() if change == "process" else "new-voice"
                     )
-                route, speaker = controller._prepare_speaker_announcement(
+                route, speaker = controller.speaker_announcements.prepare(
                     SpeechChunk(1, "Ada", "Hello.", ordinal=1),
                     PreparedPlayback(object(), None, None, None, "generated"),
                 )

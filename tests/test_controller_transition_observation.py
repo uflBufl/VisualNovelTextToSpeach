@@ -634,7 +634,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         controller.voice_router = SimpleNamespace(registry=CharacterVoiceRegistry())
         controller.uncertain_frame_recorder = None
         controller._publish_diagnostic = Mock()
-        controller._prepare_speaker_announcement = Mock(return_value=(None, None))
+        controller.speaker_announcements.prepare = Mock(return_value=(None, None))
         controller.error_handler = harness.errors.append
         controller.status_handler = Mock()
         reader.stable_frame_owner = controller.navigation.transitions.stable_frame_owner

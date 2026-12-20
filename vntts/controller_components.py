@@ -45,7 +45,6 @@ from vntts.dialog_capture import (
     fingerprint_dialog_frame,
 )
 from vntts.games.reverse1999.layout import prefer_scene_text
-from vntts.generated_audio import GeneratedAudioLibrary, _narrator_fallback_role
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
 from vntts.ocr.sparse import cached_sparse_ocr_model
@@ -78,7 +77,6 @@ from vntts.settings import (
     capture_target_identity,
     preserve_loaded_runtime_settings,
 )
-from vntts.speaker_announcements import announcement_label
 from vntts.speech.backends.coqui.backend import XTTSVoiceRouterBackend
 from vntts.speech.backends.moss.cpp_installation import MossCppInstallRequired
 from vntts.speech.backends.pocket import model as pocket_model
@@ -590,7 +588,7 @@ class RuntimeLifecycleComponent:
             ) and controller.audio_routing.has_prepared_content(routed)
             if ready:
                 assert isinstance(routed, GeneratedAudioFallbackBackend)
-                if self._prepared_speaker_announcements_needed(routed):
+                if controller.speaker_announcements.needs_live_engine(routed):
                     controller.status_handler(
                         "Preparing speaker announcements before reading..."
                     )
@@ -599,12 +597,9 @@ class RuntimeLifecycleComponent:
                     except Exception as error:
                         if controller.shutdown_requested.is_set():
                             raise
-                        controller._report_speaker_announcement_error(error)
-                        with controller.speaker_announcement_lock:
-                            configuration = (
-                                controller._speaker_announcement_configuration()
-                            )
-                            controller.unavailable_speaker_announcement_configuration = configuration
+                        controller.speaker_announcements.report_error(
+                            error, startup=True
+                        )
                         return True
                     return False
                 controller.status_handler(
@@ -616,41 +611,6 @@ class RuntimeLifecycleComponent:
                 )
                 return True
             load()
-        return False
-
-    def _prepared_speaker_announcements_needed(
-        self, routed: GeneratedAudioFallbackBackend
-    ) -> bool:
-        controller = self.controller
-        mode = controller.settings.effective_speaker_announcement_mode
-        library = routed.library
-        if mode == "off" or library is None:
-            return False
-        for entry in library.index.entries:
-            fallback_role = None
-            if mode == "narrator-fallback-roles":
-                fallback_role = _narrator_fallback_role(entry)
-                if fallback_role is None:
-                    continue
-            # A covered role needs neither an audio read nor another story lookup.
-            speaker = fallback_role or getattr(entry, "document", {}).get("speaker")
-            if (
-                isinstance(speaker, str)
-                and isinstance(library, GeneratedAudioLibrary)
-                and library.has_speaker_announcement(
-                    entry.line_id, entry.text_sha256, announcement_label(speaker)
-                )
-            ):
-                continue
-            line = controller.dialogue_matcher.line_for_id(entry.line_id)
-            if line is None:
-                return True
-            if line.has_original_speech or (
-                fallback_role is not None
-                and controller.audio_routing.has_manual_voice_override(line.speaker)
-            ):
-                continue
-            return True
         return False
 
     def _configure_sparse_ocr(self, settings: AppSettings | None = None) -> None:
@@ -827,8 +787,7 @@ class RuntimeLifecycleComponent:
         controller.settings = settings
         if previous_language.casefold() != settings.ocr_language.casefold():
             self._configure_sparse_ocr()
-        with controller.speaker_announcement_lock:
-            controller.last_visible_speaker_key = None
+        controller.speaker_announcements.reset_speaker()
         controller.dialogue_matcher = DialogueMatcher.load_optional(
             settings.story_index
         )
@@ -1482,8 +1441,7 @@ class LiveSessionComponent:
         controller.narrator_fallback_names.update(
             controller.next_live_narrator_fallback_names
         )
-        with controller.speaker_announcement_lock:
-            controller.last_visible_speaker_key = None
+        controller.speaker_announcements.reset_speaker()
         controller.navigation.start_session()
         running = reader.toggle()
         if running:

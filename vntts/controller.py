@@ -16,9 +16,6 @@ from PIL import Image
 
 from vntts.anecdote_speech import ANECDOTE_LINE_PREFIX
 from vntts.audio.control import AudioDeviceChangedError, PcmAdmissionRejected
-from vntts.audio.events import (
-    spoken_text_for_tts,
-)
 from vntts.audio.lifecycle import audio_lifecycle_context
 from vntts.audio.observer import observe_playback_start
 from vntts.audio.playback import (
@@ -101,6 +98,7 @@ from vntts.profiles import (
     resolve_story_region,
 )
 from vntts.reading.anecdote_documents import visible_document
+from vntts.reading.announcements import ReadingSpeakerAnnouncements
 from vntts.reading.areas import CaptureCalibration
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_diagnostics import (
@@ -121,7 +119,6 @@ from vntts.reading.audio_routes import (
 from vntts.reading.audio_routing import (
     PreparedLiveChunkRoutes,
     ReadingAudioRouting,
-    SpeakerAnnouncementRoute,
 )
 from vntts.reading.auto_advance import DialogueAdvancer
 from vntts.reading.auto_advance_policy import (
@@ -183,11 +180,8 @@ from vntts.settings import (
     AppSettings,
     capture_target_identity,
 )
-from vntts.speaker_announcements import announcement_cue, announcement_label
 from vntts.speech.backends.coqui.engine import TTSEngine
-from vntts.speech.backends.pocket import model as pocket_model
 from vntts.speech.contracts import SpeechBackend
-from vntts.speech.errors import TTSConfigurationError
 from vntts.speech.worker.factories import (
     create_chatterbox_worker_backend,
     create_fish_worker_backend,
@@ -205,7 +199,6 @@ from vntts.voices import (
     VoiceManifestError,
     application_voice_library,
     is_narrator,
-    is_unattributed_speaker,
     normalize_character_name,
 )
 
@@ -472,7 +465,6 @@ class AppController:
     playback_state_handler: Callable[[], object]
     live_scope_identification_failure: str | None
     live_scope_identification_match_result: str | None
-    last_visible_speaker_key: str | None
     capture_interval_ms: float
 
     def __init__(
@@ -598,6 +590,7 @@ class AppController:
         self.error_handler = error_handler
         self.audio_diagnostics = ReadingAudioDiagnostics(self)
         self.audio_routing = ReadingAudioRouting(self)
+        self.speaker_announcements = ReadingSpeakerAnnouncements(self)
         self.voice_warmup = VoiceWarmup(self, lookahead_rows=voice_lookahead_rows)
         self.recognition = StoryRecognition(self)
         self.navigation = ReadingNavigation(self)
@@ -654,11 +647,6 @@ class AppController:
         )
         self.game_focused = True
         self.diagnostic_lock = Lock()
-        self.speaker_announcement_lock = Lock()
-        self.last_visible_speaker_key = None
-        self.unavailable_speaker_announcement_configuration: (
-            tuple[object, ...] | None
-        ) = None
         self.reported_unknown_speakers: set[str] = set()
         self.pending_unknown_speakers: set[str] = set()
         self.narrator_fallback_speakers: set[str] = set()
@@ -735,8 +723,7 @@ class AppController:
         return self.runtime_lifecycle.start()
 
     def prepare_startup(self) -> None:
-        with self.speaker_announcement_lock:
-            self.unavailable_speaker_announcement_configuration = None
+        self.speaker_announcements.reset_availability()
         self.runtime_lifecycle.prepare_startup()
 
     def prepare_reading_recognition(
@@ -2681,24 +2668,9 @@ class AppController:
             return False
         announcement_interruption = None
         if isinstance(audio, PreparedLiveChunkRoutes):
-            if (
-                audio.speaker_announcement is not None
-                and audio.announced_speaker is not None
-            ):
-                try:
-                    announcement_outcome = self._play_speaker_announcement(
-                        chunk,
-                        audio.speaker_announcement,
-                        audio.announced_speaker,
-                    )
-                    if announcement_outcome.error_type is AudioDeviceChangedError:
-                        announcement_interruption = PlaybackOutcome(
-                            PlaybackStatus.INTERRUPTED,
-                            None,
-                            error_type=AudioDeviceChangedError,
-                        )
-                except Exception as error:
-                    self._report_speaker_announcement_error(error)
+            announcement_interruption = self.speaker_announcements.play_before_dialogue(
+                chunk, audio
+            )
             audio = audio.dialogue
             if announcement_interruption is None and not reader.wait_until_playable(
                 chunk
@@ -3030,293 +3002,6 @@ class AppController:
                 chunk.generation,
                 monotonic(),
                 **playback_telemetry,
-            )
-        except Exception as error:
-            self.error_handler(error)
-
-    def _prepare_speaker_announcement(
-        self, chunk: SpeechChunk, dialogue_route: object
-    ) -> tuple[SpeakerAnnouncementRoute | None, str | None]:
-        mode = self.settings.effective_speaker_announcement_mode
-        if (
-            mode == "off"
-            or chunk.ordinal not in {None, 1}
-            or not spoken_text_for_tts(chunk.text)
-        ):
-            return None, None
-        visible_speaker = str(chunk.character or "Narrator").strip() or "Narrator"
-        announcement_speaker = self._speaker_announcement_candidate(
-            mode, visible_speaker, dialogue_route
-        )
-        speaker_key = normalize_character_name(
-            announcement_speaker or visible_speaker
-        ) or ("unknown" if is_unattributed_speaker(visible_speaker) else "narrator")
-        with self.speaker_announcement_lock:
-            if speaker_key == self.last_visible_speaker_key:
-                return None, None
-            if announcement_speaker is None:
-                self.last_visible_speaker_key = speaker_key
-                return None, None
-            if isinstance(
-                dialogue_route,
-                (
-                    SourceAudioRoute,
-                    PreparedSourceAudioPassThrough,
-                    AudioEventOmissionRoute,
-                ),
-            ):
-                self.last_visible_speaker_key = speaker_key
-                return None, None
-            label = announcement_label(announcement_speaker)
-            recording = None
-            if (
-                isinstance(dialogue_route, GeneratedAudioRoute)
-                and isinstance(self.speech_backend, GeneratedAudioFallbackBackend)
-                and isinstance(self.speech_backend.library, GeneratedAudioLibrary)
-            ):
-                dialogue = dialogue_route.prepared
-                recording = self.speech_backend.library.find_speaker_announcement(
-                    dialogue.line_id, dialogue.text_sha256, label
-                )
-            if recording is None:
-                if (
-                    self.unavailable_speaker_announcement_configuration
-                    == self._speaker_announcement_configuration()
-                ):
-                    return None, None
-                prepared = self._prepare_live_speaker_announcement(label)
-                source = "live-accessibility-announcement"
-                reference = self.audio_diagnostics.voice_reference_identifier(
-                    "Narrator", prepared.payload
-                )
-            else:
-                source = "generated-accessibility-announcement"
-                reference = None
-        trace = AudioRouteTrace(
-            chunk.generation,
-            source,
-            "speaker-change",
-            "setting-enabled",
-            reference,
-            chunk.line_id if recording is not None else None,
-            "speaker-announcement-v2",
-            chunk_id=f"{chunk.chunk_id or chunk.generation}:speaker-announcement",
-            chunk_ordinal=0,
-            chunk_characters=len(label),
-            audio_line_id=recording.line_id if recording is not None else None,
-        )
-        try:
-            self.route_trace_handler(trace)
-            self.pipeline_event_handler(
-                "speaker-announcement-route",
-                chunk.generation,
-                monotonic(),
-                **trace.support_details(),
-            )
-        except Exception as error:
-            self.error_handler(error)
-        if recording is not None:
-            return GeneratedAudioRoute(recording, trace), announcement_speaker
-        return LiveTTSRoute(prepared, trace), announcement_speaker
-
-    def _prepare_live_speaker_announcement(self, label: str) -> PreparedPlayback:
-        backend = getattr(self.speech_backend, "live_backend", self.speech_backend)
-        prepare_name = getattr(backend, "prepare_speaker_announcement", None)
-        if callable(prepare_name):
-            prepared = prepare_name(label)
-        else:
-            prepare = getattr(backend, "prepare_playback", None)
-            if not callable(prepare):
-                raise TypeError(
-                    "Live backend does not implement typed speaker announcements"
-                )
-            cue = announcement_cue(getattr(backend, "name", ""), label, native=True)
-            prepared = prepare("Narrator", cue.text)
-        if not isinstance(prepared, PreparedPlayback):
-            raise TypeError("Live backend returned an untyped speaker announcement")
-        return replace(prepared, speaker_announcement=True)
-
-    def _speaker_announcement_configuration(self) -> tuple[object, ...]:
-        backend = getattr(self.speech_backend, "live_backend", self.speech_backend)
-        registry = getattr(backend, "registry", None)
-        return (
-            id(backend),
-            id(getattr(backend, "process", None)),
-            getattr(backend, "narrator_reference", None),
-            registry.resolve("Narrator") if registry is not None else None,
-            self.settings.speech_backend == "pocket-tts"
-            and pocket_model.pocket_model_ready(self.settings.effective_tts_model),
-            self.settings.effective_speaker_announcement_mode,
-        )
-
-    def _report_speaker_announcement_error(self, error: Exception) -> None:
-        if isinstance(error, TTSConfigurationError):
-            with self.speaker_announcement_lock:
-                configuration = self._speaker_announcement_configuration()
-                if self.unavailable_speaker_announcement_configuration == configuration:
-                    return
-                self.unavailable_speaker_announcement_configuration = configuration
-            error = TTSConfigurationError(
-                "Speaker announcements are unavailable; dialogue will continue. "
-                f"Fix the live narrator configuration and restart reading setup: {error}"
-            )
-        logging.getLogger(__name__).warning(
-            "Optional speaker announcement failed: %s", error, exc_info=error
-        )
-        self.status_handler(
-            f"Speaker announcement unavailable; continuing dialogue: {error}"
-        )
-
-    def _speaker_announcement_candidate(
-        self, mode: str, visible_speaker: str, dialogue_route: object
-    ) -> str | None:
-        if mode == "narrator-fallback-roles":
-            if isinstance(dialogue_route, GeneratedAudioRoute):
-                return dialogue_route.prepared.narrator_fallback_role
-            if isinstance(dialogue_route, LiveFallbackRoute):
-                return (
-                    "Unknown"
-                    if is_unattributed_speaker(visible_speaker)
-                    else dialogue_route.decision.requested_voice_character
-                )
-            if isinstance(dialogue_route, (LiveTTSRoute, PreparedPlayback)):
-                if self.audio_routing.has_resolved_voice(dialogue_route):
-                    return None
-                return (
-                    "Unknown"
-                    if is_unattributed_speaker(visible_speaker)
-                    else visible_speaker
-                    if not is_narrator(visible_speaker)
-                    and self.voice_router is not None
-                    and self.voice_router.registry.resolve(visible_speaker) is None
-                    else None
-                )
-            return None
-        return (
-            "Unknown" if is_unattributed_speaker(visible_speaker) else visible_speaker
-        )
-
-    def _play_speaker_announcement(
-        self,
-        chunk: SpeechChunk,
-        route: SpeakerAnnouncementRoute,
-        announced_speaker: str,
-    ) -> PlaybackOutcome:
-        speaker_key = normalize_character_name(announced_speaker) or "unknown"
-        with self.speaker_announcement_lock:
-            if speaker_key == self.last_visible_speaker_key or (
-                isinstance(route, LiveTTSRoute)
-                and self.unavailable_speaker_announcement_configuration
-                == self._speaker_announcement_configuration()
-            ):
-                return PlaybackOutcome(
-                    PlaybackStatus.PASSTHROUGH_UNOBSERVED,
-                    0.0,
-                    audio_source=route.trace.effective_source,
-                )
-        outcome = self._dispatch_speaker_announcement(chunk, route, announced_speaker)
-        self._report_speaker_announcement(chunk, route, announced_speaker, outcome)
-        self._observe_live_playback_backpressure(outcome.underflowed)
-        if outcome.status is PlaybackStatus.COMPLETED:
-            with self.speaker_announcement_lock:
-                self.last_visible_speaker_key = speaker_key
-        elif outcome.status is PlaybackStatus.FAILED:
-            try:
-                raise_playback_failure(outcome)
-            except Exception as error:
-                self._report_speaker_announcement_error(error)
-        return outcome
-
-    def _dispatch_speaker_announcement(
-        self,
-        chunk: SpeechChunk,
-        route: SpeakerAnnouncementRoute,
-        announced_speaker: str,
-    ) -> PlaybackOutcome:
-        backend = self.speech_backend
-        play_route = getattr(backend, "play_route", None)
-        live_backend = getattr(backend, "live_backend", backend)
-        play_prepared = getattr(live_backend, "play_prepared", None)
-        if not callable(play_route) and (
-            isinstance(route, GeneratedAudioRoute) or not callable(play_prepared)
-        ):
-            raise TypeError("Backend cannot play a typed speaker announcement")
-        reader = self.live_reader
-        if reader is None:
-            raise RuntimeError("The speech engine is not ready")
-        context_token = audio_lifecycle_context.set(
-            {
-                "session_id": self.live_reader_session_id,
-                "generation": chunk.generation,
-                "chunk_id": route.trace.chunk_id,
-            }
-        )
-
-        def announcement_started() -> None:
-            if reader.record_playback_start(
-                chunk, character="Narrator", text=f"{announced_speaker}."
-            ):
-                self.status_handler(f"Announcing speaker: {announced_speaker}")
-
-        voice_label = (
-            route.prepared.voice_character
-            if isinstance(route, GeneratedAudioRoute)
-            else route.prepared.voice_label
-        )
-        reader.set_playback_audio(chunk, "Speaker announcement", voice_label or "")
-        try:
-            with observe_playback_start(announcement_started):
-                if callable(play_route):
-                    outcome = play_route(
-                        route,
-                        playback_guard=lambda: reader.is_playback_current(chunk),
-                    )
-                else:
-                    assert callable(play_prepared)
-                    outcome = play_prepared(
-                        route.prepared,
-                        playback_guard=lambda: reader.is_playback_current(chunk),
-                    )
-        except PcmAdmissionRejected:
-            outcome = PlaybackOutcome(PlaybackStatus.INTERRUPTED, None)
-        finally:
-            audio_lifecycle_context.reset(context_token)
-            reader.finish_audible_playback(chunk)
-        if not isinstance(outcome, PlaybackOutcome):
-            raise TypeError("Live backend returned an untyped announcement outcome")
-        if (
-            outcome.status is PlaybackStatus.FAILED
-            and outcome.error_type is PcmAdmissionRejected
-        ):
-            outcome = replace(
-                outcome, status=PlaybackStatus.INTERRUPTED, error=None, error_type=None
-            )
-        return replace(outcome, audio_source=route.trace.effective_source)
-
-    def _report_speaker_announcement(
-        self,
-        chunk: SpeechChunk,
-        route: SpeakerAnnouncementRoute,
-        announced_speaker: str,
-        outcome: PlaybackOutcome,
-    ) -> None:
-        try:
-            self.pipeline_event_handler(
-                "speaker-announcement-outcome",
-                chunk.generation,
-                monotonic(),
-                outcome=outcome.status.value,
-                underflowed=outcome.underflowed,
-                generation_limited=outcome.generation_limited,
-                synthesis_ms=outcome.synthesis_ms,
-                playback_ms=outcome.playback_ms,
-                first_audio_ms=outcome.first_audio_ms,
-                cache_source=outcome.cache_source,
-                effective_source=outcome.audio_source,
-                announced_speaker=announced_speaker,
-                chunk_id=route.trace.chunk_id,
-                chunk_ordinal=route.trace.chunk_ordinal,
-                chunk_characters=route.trace.chunk_characters,
             )
         except Exception as error:
             self.error_handler(error)

@@ -8925,7 +8925,7 @@ class MainTest(unittest.TestCase):
                 controller.live_reader.wait_until_playable.return_value = True
                 chunk = SpeechChunk(1, "Rhiannon", "A line.", ordinal=1)
                 dialogue = backend.prepare_playback(chunk.character, chunk.text)
-                announcement, label = controller._prepare_speaker_announcement(
+                announcement, label = controller.speaker_announcements.prepare(
                     chunk, dialogue
                 )
                 backend.outcomes = [True]
@@ -8935,10 +8935,10 @@ class MainTest(unittest.TestCase):
                     )
                 backend.outcomes = [True]
                 with self.assertRaisesRegex(TypeError, "untyped announcement"):
-                    controller._play_speaker_announcement(chunk, announcement, label)
+                    controller.speaker_announcements.play(chunk, announcement, label)
                 backend.prepare_playback = Mock(return_value=object())
                 with self.assertRaisesRegex(TypeError, "untyped speaker announcement"):
-                    controller._prepare_speaker_announcement(chunk, dialogue)
+                    controller.speaker_announcements.prepare(chunk, dialogue)
                 controller.settings = controller.settings.updated(
                     speaker_announcement_mode="off"
                 )
@@ -9022,14 +9022,14 @@ class MainTest(unittest.TestCase):
             stub_route_trace("game-source", "game:1"),
         )
 
-        announcement, speaker = controller._prepare_speaker_announcement(
+        announcement, speaker = controller.speaker_announcements.prepare(
             SpeechChunk(1, "Rhiannon", "Original line.", ordinal=1), source
         )
-        same_speaker, _same_label = controller._prepare_speaker_announcement(
+        same_speaker, _same_label = controller.speaker_announcements.prepare(
             SpeechChunk(2, "Rhiannon", "Generated line.", ordinal=1),
             backend.prepare_playback("Rhiannon", "Generated line."),
         )
-        narrator_announcement, narrator = controller._prepare_speaker_announcement(
+        narrator_announcement, narrator = controller.speaker_announcements.prepare(
             SpeechChunk(3, "???", "Unknown line.", ordinal=1),
             backend.prepare_playback("???", "Unknown line."),
         )
@@ -9064,32 +9064,32 @@ class MainTest(unittest.TestCase):
                 stub_route_trace("generated", "game:1"),
             )
 
-        true_narrator, _ = controller._prepare_speaker_announcement(
+        true_narrator, _ = controller.speaker_announcements.prepare(
             SpeechChunk(1, "Narrator", "Narration.", ordinal=1), generated()
         )
-        poacher, poacher_label = controller._prepare_speaker_announcement(
+        poacher, poacher_label = controller.speaker_announcements.prepare(
             SpeechChunk(2, "Poacher I", "Stop there.", ordinal=1),
             generated("Poacher I"),
         )
         controller.live_reader = Mock(max_speech_jobs=2)
         controller.live_reader.wait_until_playable.return_value = True
-        controller._play_speaker_announcement(
+        controller.speaker_announcements.play(
             SpeechChunk(2, "Poacher I", "Stop there.", ordinal=1),
             poacher,
             poacher_label,
         )
-        same_poacher, _ = controller._prepare_speaker_announcement(
+        same_poacher, _ = controller.speaker_announcements.prepare(
             SpeechChunk(3, "Poacher I", "Again.", ordinal=1),
             generated("Poacher I"),
         )
-        narrator_again, _ = controller._prepare_speaker_announcement(
+        narrator_again, _ = controller.speaker_announcements.prepare(
             SpeechChunk(4, "Narrator", "Narration.", ordinal=1), generated()
         )
-        poacher_again, _ = controller._prepare_speaker_announcement(
+        poacher_again, _ = controller.speaker_announcements.prepare(
             SpeechChunk(5, "Poacher I", "Return.", ordinal=1),
             generated("Poacher I"),
         )
-        unknown, unknown_label = controller._prepare_speaker_announcement(
+        unknown, unknown_label = controller.speaker_announcements.prepare(
             SpeechChunk(6, "???", "Who am I?", ordinal=1), generated("Unknown")
         )
 
@@ -9115,12 +9115,12 @@ class MainTest(unittest.TestCase):
                 stub_route_trace("live-fallback", queue_id),
             )
 
-        aderyn_fallback, aderyn_label = controller._prepare_speaker_announcement(
+        aderyn_fallback, aderyn_label = controller.speaker_announcements.prepare(
             SpeechChunk(7, "Aderyn", "Fallback line.", ordinal=1),
             live_fallback("game:aderyn", "Aderyn"),
         )
         unknown_fallback, unknown_fallback_label = (
-            controller._prepare_speaker_announcement(
+            controller.speaker_announcements.prepare(
                 SpeechChunk(8, "???", "Fallback line.", ordinal=1),
                 live_fallback("game:unknown", "Narrator"),
             )
@@ -9168,10 +9168,10 @@ class MainTest(unittest.TestCase):
             stub_route_trace("game-source", "game:1"),
         )
 
-        live_announcement, _ = controller._prepare_speaker_announcement(
+        live_announcement, _ = controller.speaker_announcements.prepare(
             SpeechChunk(1, "Poacher I", "Line.", ordinal=1), live
         )
-        source_announcement, _ = controller._prepare_speaker_announcement(
+        source_announcement, _ = controller.speaker_announcements.prepare(
             SpeechChunk(2, "Poacher I", "Original.", ordinal=1), source
         )
 
@@ -9209,14 +9209,14 @@ class MainTest(unittest.TestCase):
                 ("Narrator", None),
             ):
                 with self.subTest(typed=typed, role=role):
-                    controller.last_visible_speaker_key = None
+                    controller.speaker_announcements.reset_speaker()
                     prepared = backend.prepare_playback(role, "Line.")
                     route = (
                         LiveTTSRoute(prepared, stub_route_trace("live-tts"))
                         if typed
                         else prepared
                     )
-                    announcement, label = controller._prepare_speaker_announcement(
+                    announcement, label = controller.speaker_announcements.prepare(
                         SpeechChunk(1, role, "Line.", ordinal=1), route
                     )
                     self.assertEqual(label, expected)
@@ -9227,7 +9227,9 @@ class MainTest(unittest.TestCase):
                         )
 
     def test_failed_speaker_announcement_does_not_skip_dialogue(self):
-        logs = self.enterContext(self.assertLogs("vntts.controller", level="WARNING"))
+        logs = self.enterContext(
+            self.assertLogs("vntts.reading.announcements", level="WARNING")
+        )
         errors = []
         backend = RecordingAnnouncementBackend(
             outcomes=[
@@ -9287,19 +9289,21 @@ class MainTest(unittest.TestCase):
         controller.speech_backend = backend
         dialogue = backend.prepare_playback("Rhiannon", "Line.")
 
-        first, _ = controller._prepare_speaker_announcement(
+        first, _ = controller.speaker_announcements.prepare(
             SpeechChunk(1, "Rhiannon", "Line.", ordinal=1), dialogue
         )
-        replacement, _ = controller._prepare_speaker_announcement(
+        replacement, _ = controller.speaker_announcements.prepare(
             SpeechChunk(2, "Rhiannon", "Replacement.", ordinal=1), dialogue
         )
 
         self.assertIsNotNone(first)
         self.assertIsNotNone(replacement)
-        self.assertIsNone(controller.last_visible_speaker_key)
+        self.assertIsNone(controller.speaker_announcements.last_visible_speaker_key)
 
     def test_speaker_announcement_exception_does_not_skip_dialogue(self):
-        logs = self.enterContext(self.assertLogs("vntts.controller", level="WARNING"))
+        logs = self.enterContext(
+            self.assertLogs("vntts.reading.announcements", level="WARNING")
+        )
         errors = []
         statuses = []
         backend = RecordingAnnouncementBackend(
@@ -9331,7 +9335,9 @@ class MainTest(unittest.TestCase):
         self.assertIn("continuing dialogue", statuses[-2])
 
     def test_speaker_announcement_prepare_exception_keeps_dialogue_route(self):
-        logs = self.enterContext(self.assertLogs("vntts.controller", level="WARNING"))
+        logs = self.enterContext(
+            self.assertLogs("vntts.reading.announcements", level="WARNING")
+        )
         errors = []
         statuses = []
         backend = FailingAnnouncementPrepareBackend()
