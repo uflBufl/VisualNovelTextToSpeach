@@ -550,15 +550,21 @@ class StoryRecognition:
         cancellation: CancellationSignal,
         *,
         corrections: OCRCorrectionDictionary | None = None,
+        expected_matcher: DialogueMatcher | None = None,
     ) -> CapturedDialogFrame:
         app = self._app
-        if cancellation.is_set() or app.shutdown_requested.is_set():
-            raise OCRPreviewCancelled("Story caption selection cancelled")
-        if detection.dialogue_text_present:
-            return frame
-        # Script lookup can consult the current catalog just like ordinary
-        # caption matching. Both results belong to the same observation.
         with app.navigation.lock:
+            if cancellation.is_set() or app.shutdown_requested.is_set():
+                raise OCRPreviewCancelled("Story caption selection cancelled")
+            # The catalog also determined which parts of the frame OCR could
+            # inspect. Never admit its pixels under a replacement catalog.
+            if (
+                expected_matcher is not None
+                and expected_matcher is not app.dialogue_matcher
+            ):
+                raise OCRPreviewCancelled("Story source changed during scene detection")
+            if detection.dialogue_text_present:
+                return frame
             lease = StoryObservationLease(
                 self.observation_owner(), request_cancelled=cancellation.is_set
             )

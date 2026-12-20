@@ -481,6 +481,33 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
         )
         reader.fully_observed_dialog.assert_called_once()
 
+    def test_replaced_catalog_cannot_claim_pixels_from_a_previous_detection(self):
+        for detection in (
+            ScreenTextDetection((self.line(self.caption.text),)),
+            ScreenTextDetection((self.line("..."),), anecdote="ellipsis"),
+            ScreenTextDetection((), dialogue_text_present=True),
+        ):
+            with self.subTest(detection=detection):
+                self.controller.dialogue_matcher = self.matcher
+
+                def detect(*args, **kwargs):
+                    self.controller.dialogue_matcher = DialogueMatcher()
+                    return detection
+
+                self.worker.detect.side_effect = detect
+                with (
+                    patch.object(self.controller.anecdotes, "silent_reply") as silent,
+                    patch.object(
+                        self.controller.recognition, "snapshot_locked"
+                    ) as snapshot,
+                    self.assertRaises(OCRPreviewCancelled),
+                ):
+                    self.controller.scene.select(
+                        self.frame, story_region=self.story, cancel_event=self.cancel
+                    )
+                silent.assert_not_called()
+                snapshot.assert_not_called()
+
     def test_cancelled_or_replaced_source_cannot_publish_selected_caption(self):
         original = DialogueMatcher.resolve_observation_among
 

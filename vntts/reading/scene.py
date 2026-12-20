@@ -188,5 +188,10 @@ class ReadingScene:
                     raise OCRPreviewCancelled("Scene document selection cancelled")
                 return opened, detection
         return app.recognition.select_caption(
-            frame, detection, minimum, cancellation, corrections=corrections
+            frame,
+            detection,
+            minimum,
+            cancellation,
+            corrections=corrections,
+            expected_matcher=matcher,
         ), detection
