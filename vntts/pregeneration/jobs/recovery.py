@@ -33,7 +33,6 @@ from vntts.authoring.generation_state import (
 )
 from vntts.document_identity import is_lowercase_sha256, sha256_file
 from vntts.generation_database import measure_generation_run
-from vntts.generation_database import state_path as generation_state_path
 from vntts.pregeneration.contract import (
     OfflineGenerationCancelled,
     OfflineGenerationError,
@@ -792,28 +791,24 @@ def _resume_generation(
     recover_audio = getattr(type(generator), "recover_unavailable_audio", None)
     if callable(recover_audio):
         audited = recover_audio(generator, source, cancel_event, voice_plan)
-        if audited is not None:
-            return _resume_from_state(source, audited)
+        if audited is None:
+            # The audit already checked the output and found no saved database.
+            return None, {}
+        return _resume_from_state(source, audited)
     try:
         current = generator.inspect(source)
     except OfflineGenerationError:
-        return _saved_generation_state(
-            source, validate_files=not callable(recover_audio)
-        )
-    return current, _generation_queue_statuses(
-        current, source, validate_files=not callable(recover_audio)
-    )
+        return _saved_generation_state(source)
+    return current, _generation_queue_statuses(current, source)
 
 
 def _generation_queue_statuses(
     generation_result: OfflineGenerationResult,
     generation_input: PregenerationInput,
-    *,
-    validate_files: bool = True,
 ) -> dict[str, str]:
     try:
         state = generation_input.load_state(
-            generation_result.state, validate_files=validate_files
+            generation_result.state, validate_files=True
         )
     except (BulkGenerationError, OSError, ValueError) as error:
         raise OfflineRecoveryError(
@@ -834,15 +829,12 @@ def _generation_queue_statuses(
 
 def _saved_generation_state(
     generation_input: PregenerationInput,
-    *,
-    validate_files: bool = True,
 ) -> tuple[OfflineGenerationResult | None, dict[str, str]]:
-    output = runtime_generation_state_path(generation_input).parent
-    state_path = generation_state_path(output)
+    state_path = runtime_generation_state_path(generation_input)
     if not state_path.is_file():
         return None, {}
     try:
-        state = generation_input.load_state(state_path, validate_files=validate_files)
+        state = generation_input.load_state(state_path, validate_files=True)
     except (BulkGenerationError, OSError, ValueError) as error:
         raise OfflineRecoveryError(
             f"Unable to resume offline generation: {error}"

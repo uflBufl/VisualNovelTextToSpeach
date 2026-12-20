@@ -1486,7 +1486,11 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
                 return OfflineRecoveryResult(repaired, 1, 1, 0, ())
 
             with (
-                patch.object(generator, "inspect", side_effect=OfflineGenerationError),
+                patch.object(
+                    generator,
+                    "inspect",
+                    side_effect=AssertionError("Reopened missing database after audit"),
+                ),
                 patch.object(generator, "generate", side_effect=generate),
                 patch.object(worker, "recover", side_effect=recover),
                 patch(

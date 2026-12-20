@@ -15,7 +15,7 @@
 
 ## Stories generation performance
 
-- [ ] Run `uv run --no-project python -m scripts.profile_stories --send` on Windows with unfinished Stories dialogue. Inspect `measurements.json` on the resulting `stories-measurements-*` branch. Compare SQLite opens and closes with database and render times. Only retain a connection if an in-place restore can be detected even when file size, mtime and the SQLite header are unchanged. Verify with a replaced cancellation record.
+- [ ] For single-line Fish generation, measure running the next synthesis while Whisper checks the current WAV. Keep one pending render at most, preserve cancellation, priority changes and retries, and publish only verified audio. Compare elapsed time on the same Windows story with `scripts.profile_stories` before enabling it.
 
 ## Live Reading OCR
 
@@ -199,6 +199,8 @@ Evidence: `vntts-support (31).zip` and diagnostic session
       unsupported effects remain explicit omissions.
 
 ## Investigate intermittent macOS Qt test crash
+
+- [ ] Trace the active Qt worker when teardown times out after `test_live_scope_failure_explains_story_match_instead_of_missing_text`. Verify that opening Stories from the prompt leaves no background task running into the next test.
 
 For a new Darwin SIGSEGV, keep the full failure bundle and native report. On the failing revision run `uv run python -m scripts.reduce_unittest_crash <bundle>` to narrow the order. Reproduce the same native stack and establish a deterministic lifetime regression before changing runtime ownership.
 
