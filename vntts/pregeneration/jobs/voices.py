@@ -1573,9 +1573,14 @@ class VoicePlanStore:
         # A selected-story snapshot contains the lines, but portraits stay
         # beside the original catalog.
         catalog = resolve_data_reference(job.catalog_story_index)
-        portraits = character_portraits(catalog, job.catalog_story_index_sha256)
-        # Reverse: 1999 scene heads include bystanders and are not speaker IDs.
-        if portraits is None and "reverse1999" in (job.provider_id, job.game_id):
+        reverse = "reverse1999" in (job.provider_id, job.game_id)
+        portraits = character_portraits(
+            catalog,
+            job.catalog_story_index_sha256,
+            story_lines=records if reverse else (),
+        )
+        # Never use an unverified scene image when the game's catalog is missing.
+        if portraits is None and reverse:
             portraits = {}
         portrait_snapshots: dict[str, PortraitSnapshot] = {}
         grouped: dict[str, list[GroupValue]] = {}
