@@ -10,8 +10,9 @@ from vntts.asset_integrity import ModelIntegrityError
 from vntts.cleanup import cleanup_on_exit
 from vntts.model_assets import ModelDownloadCancelled
 from vntts.ocr.assets import RecognitionFilesUnavailable
-from vntts.ocr.detection import ScreenTextDetection, cached_text_detection_models
+from vntts.ocr.detection import cached_text_detection_models
 from vntts.ocr.detection_worker import TextDetectionWorker
+from vntts.ocr.screen_text import ScreenTextDetection
 from vntts.ocr.sparse import cached_sparse_ocr_model
 from vntts.ocr.timeout import CancellationSignal, OCRPreviewCancelled
 from vntts.ocr.worker import (

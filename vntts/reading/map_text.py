@@ -13,7 +13,7 @@ from rapidfuzz import fuzz
 from rapidfuzz.distance import Levenshtein
 
 from vntts.dialog import symbol_text_key
-from vntts.ocr.detection import TextLine, group_text_lines
+from vntts.ocr.screen_text import TextLine, group_text_lines
 from vntts.story_text_matching import (
     MatchingText,
     compare_text,

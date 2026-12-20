@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
     from vntts.controller import AppController
     from vntts.dialog_capture import CapturedDialogFrame
-    from vntts.ocr.detection import ScreenTextDetection
+    from vntts.ocr.screen_text import ScreenTextDetection
     from vntts.reading.map_text import MapTextIndex
 
 

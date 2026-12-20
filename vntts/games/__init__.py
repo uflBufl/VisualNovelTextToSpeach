@@ -9,6 +9,9 @@ from typing import TYPE_CHECKING
 from vntts.prepared_audio import PregenerationSetupError
 
 if TYPE_CHECKING:
+    from PIL import Image
+
+    from vntts.games.reverse1999.anecdote_ocr import AnecdoteParagraph
     from vntts.games.reverse1999.importer import Reverse1999GameImporter
     from vntts.ocr.regions import DialogRegion
     from vntts.settings import AppSettings
@@ -52,6 +55,17 @@ def reading_layout_for_target(
             detect_anecdotes=detect_anecdotes, read_map_content=read_map_content
         )
     return DEFAULT_READING_LAYOUT
+
+
+def find_scene_entry(
+    image: Image.Image, allowed_region: DialogRegion | None, *, detect_anecdotes: bool
+) -> AnecdoteParagraph | None:
+    """Recognize page layouts by pixels, including in full-screen captures."""
+    if allowed_region is None or not detect_anecdotes:
+        return None
+    from vntts.games.reverse1999.anecdote_ocr import anecdote_paragraph
+
+    return anecdote_paragraph(image, allowed_region)
 
 
 class GameContentImportError(PregenerationSetupError):

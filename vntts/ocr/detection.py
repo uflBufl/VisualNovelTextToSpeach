@@ -2,21 +2,20 @@
 
 from __future__ import annotations
 
-import math
-from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from functools import partial
 from importlib import import_module
 from numbers import Real
 from pathlib import Path
 from threading import Event
-from typing import Any, Literal
+from typing import Any
 
 import numpy as np
 from PIL import Image
 
 from vntts.asset_integrity import AssetError, ModelIntegrityError
+from vntts.games import find_scene_entry
 from vntts.model_assets import ModelAsset, ModelAssetManager, ModelDownloadCancelled
-from vntts.ocr.anecdote import anecdote_paragraph
 from vntts.ocr.assets import (
     RecognitionFilesUnavailable,
     recognition_assets,
@@ -24,6 +23,7 @@ from vntts.ocr.assets import (
 )
 from vntts.ocr.layout import has_dialogue_pixels
 from vntts.ocr.regions import DialogRegion
+from vntts.ocr.screen_text import ScreenTextDetection, TextLine, center_in_region
 
 _DETECTOR_FILENAME = "ch_PP-OCRv4_det_mobile.onnx"
 _DETECTION_MAX_SIDE = 640
@@ -101,133 +101,6 @@ def prepare_text_detection_models(
     if cancel_event is not None and cancel_event.is_set():
         raise ModelDownloadCancelled("Screen text model preparation cancelled")
     return detector_path, recognizer_path
-
-
-@dataclass(frozen=True)
-class TextLine:
-    """Frame-relative normalized geometry and recognition confidence in 0..100."""
-
-    box: DialogRegion
-    text: str
-    confidence: float
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.box, DialogRegion) or not isinstance(self.text, str):
-            raise ValueError("Text lines require a normalized box and text")
-        if (
-            isinstance(self.confidence, bool)
-            or not isinstance(self.confidence, Real)
-            or not math.isfinite(self.confidence)
-            or not 0 <= self.confidence <= 100
-        ):
-            raise ValueError(
-                "Text line confidence must be finite and between 0 and 100"
-            )
-
-
-@dataclass(frozen=True)
-class ScreenTextDetection:
-    lines: tuple[TextLine, ...]
-    dialogue_text_present: bool = False
-    # One ordered entry. In dialogue the first line is the speaker label.
-    anecdote: Literal["dialogue", "narration", "confirmation", "ellipsis"] | None = None
-
-    # The chapter end may overlap a readable line but is never a click target.
-    anecdote_covered: bool = False
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.lines, tuple) or not all(
-            isinstance(line, TextLine) for line in self.lines
-        ):
-            raise ValueError(
-                "Screen text detection requires an immutable tuple of lines"
-            )
-        if type(self.dialogue_text_present) is not bool:
-            raise ValueError("Dialogue text presence must be a boolean")
-        if self.anecdote not in (
-            None,
-            "narration",
-            "dialogue",
-            "confirmation",
-            "ellipsis",
-        ):
-            raise ValueError("Invalid anecdote entry type")
-
-
-@dataclass(frozen=True)
-class TextBlock:
-    lines: tuple[TextLine, ...]
-
-    def __post_init__(self) -> None:
-        if (
-            not isinstance(self.lines, tuple)
-            or not self.lines
-            or not all(isinstance(line, TextLine) for line in self.lines)
-        ):
-            raise ValueError("Text blocks require a nonempty tuple of lines")
-
-    @property
-    def box(self) -> DialogRegion:
-        left = min(line.box.left for line in self.lines)
-        top = min(line.box.top for line in self.lines)
-        right = max(line.box.left + line.box.width for line in self.lines)
-        bottom = max(line.box.top + line.box.height for line in self.lines)
-        return DialogRegion(left, top, right - left, bottom - top)
-
-    @property
-    def text(self) -> str:
-        return " ".join(line.text for line in self.lines)
-
-
-def group_text_lines(lines: Iterable[TextLine]) -> tuple[TextBlock, ...]:
-    """Group neighboring, similarly sized lines without screen-position rules."""
-    rows = tuple(lines)
-    return tuple(
-        TextBlock(tuple(rows[index] for index in group))
-        for group in _group_box_indices(tuple(line.box for line in rows))
-    )
-
-
-def center_in_region(box: DialogRegion, region: DialogRegion) -> bool:
-    x, y = box.left + box.width / 2, box.top + box.height / 2
-    return (
-        region.left <= x <= region.left + region.width
-        and region.top <= y <= region.top + region.height
-    )
-
-
-def _group_box_indices(boxes: Sequence[DialogRegion]) -> tuple[tuple[int, ...], ...]:
-    def position(index: int) -> tuple[float, float]:
-        return boxes[index].top, boxes[index].left
-
-    groups: list[list[int]] = []
-    for index in sorted(range(len(boxes)), key=position):
-        neighbors = [
-            group
-            for group in groups
-            if any(_neighbor(boxes[item], boxes[index]) for item in group)
-        ]
-        if not neighbors:
-            groups.append([index])
-            continue
-        neighbors[0].append(index)
-        for group in neighbors[1:]:
-            neighbors[0].extend(group)
-            groups.remove(group)
-    return tuple(tuple(sorted(group, key=position)) for group in groups)
-
-
-def _neighbor(a: DialogRegion, b: DialogRegion) -> bool:
-    height = min(a.height, b.height)
-    if max(a.height, b.height) > 1.7 * height:
-        return False
-    if a.top > b.top:
-        a, b = b, a
-    gap = b.top - (a.top + a.height)
-    overlap = min(a.left + a.width, b.left + b.width) - max(a.left, b.left)
-    return -0.25 * height <= gap <= 1.8 * height and (
-        overlap >= 0.35 * min(a.width, b.width) or abs(a.left - b.left) <= 0.75 * height
-    )
 
 
 class ScreenTextDetector:
@@ -331,28 +204,13 @@ class ScreenTextDetector:
         # The worker already sends RGB. Avoid copying the whole window just to
         # inspect the dialogue strip.
         original = image if image.mode == "RGB" else image.convert("RGB")
-        if detect_anecdotes and allowed_region is not None:
-            # A scrolling sheet crosses the ordinary dialogue strip. Identify
-            # it before that strip can suppress the rest of the paragraph.
-            entry = anecdote_paragraph(original, allowed_region)
-            if entry is not None:
-                if entry.ellipsis:
-                    return ScreenTextDetection(
-                        tuple(TextLine(box, "...", 100) for box in entry.lines),
-                        anecdote="ellipsis",
-                    )
-                crops = [
-                    np.ascontiguousarray(np.asarray(box.crop(original))[:, :, ::-1])
-                    for box in entry.lines
-                ]
-                lines = self._recognize_lines(entry.lines, crops) if crops else ()
-                if entry.confirmation:
-                    return ScreenTextDetection(lines, anecdote="confirmation")
-                return ScreenTextDetection(
-                    lines if len(lines) == len(entry.lines) else (),
-                    anecdote="dialogue" if entry.has_speaker else "narration",
-                    anecdote_covered=entry.covered,
-                )
+        # A page may overlap the dialogue strip. Even an unreadable entry
+        # owns the frame until the page disappears.
+        entry = find_scene_entry(
+            original, allowed_region, detect_anecdotes=detect_anecdotes
+        )
+        if entry is not None:
+            return entry.recognize(partial(self._recognize_regions, original))
         if (
             dialogue_region is not None
             and max(original.size) > _DETECTION_MAX_SIDE
@@ -394,6 +252,15 @@ class ScreenTextDetector:
         return ScreenTextDetection(
             tuple(sorted(lines, key=lambda line: (line.box.top, line.box.left)))
         )
+
+    def _recognize_regions(
+        self, image: Image.Image, boxes: tuple[DialogRegion, ...]
+    ) -> tuple[TextLine, ...]:
+        crops = [
+            np.ascontiguousarray(np.asarray(box.crop(image))[:, :, ::-1])
+            for box in boxes
+        ]
+        return self._recognize_lines(boxes, crops)
 
     def _recognize_lines(
         self, boxes: Sequence[DialogRegion], crops: list[np.ndarray]

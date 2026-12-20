@@ -3,8 +3,8 @@ from hashlib import sha256
 from unittest.mock import patch
 
 from vntts.dialogue_search import MemoryDialogueStore
-from vntts.ocr.detection import TextLine
 from vntts.ocr.regions import DialogRegion
+from vntts.ocr.screen_text import TextLine
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.map_text import MapTextIndex
 

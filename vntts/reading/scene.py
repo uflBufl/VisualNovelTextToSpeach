@@ -17,8 +17,8 @@ if TYPE_CHECKING:
 
     from vntts.controller import AppController
     from vntts.ocr.corrections import OCRCorrectionDictionary
-    from vntts.ocr.detection import ScreenTextDetection
     from vntts.ocr.regions import DialogRegion
+    from vntts.ocr.screen_text import ScreenTextDetection
     from vntts.reading.areas import CaptureCalibration
     from vntts.reading.documents import ReadingDocument
     from vntts.settings import AppSettings

@@ -11,8 +11,8 @@ from unittest.mock import Mock, call, patch
 from PIL import Image
 
 from vntts.ocr import detection_worker as worker
-from vntts.ocr.detection import ScreenTextDetection
 from vntts.ocr.regions import DialogRegion
+from vntts.ocr.screen_text import ScreenTextDetection
 from vntts.ocr.timeout import OCRPreviewCancelled
 
 

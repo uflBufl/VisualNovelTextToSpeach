@@ -4,14 +4,14 @@ from collections.abc import Callable
 from dataclasses import replace
 
 from vntts.dialog_capture import CapturedDialogFrame
-from vntts.ocr.detection import (
+from vntts.ocr.result import OCRResult
+from vntts.ocr.screen_text import (
     ScreenTextDetection,
     TextBlock,
     TextLine,
     center_in_region,
     group_text_lines,
 )
-from vntts.ocr.result import OCRResult
 from vntts.reading.dialogue import StoryObservationMatch
 
 type StoryMatcher = Callable[[str, str], StoryObservationMatch]

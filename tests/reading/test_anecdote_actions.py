@@ -17,9 +17,9 @@ from vntts.games.reverse1999.anecdote_actions import (
     anecdote_script,
     load_anecdote_script,
 )
-from vntts.ocr.detection import ScreenTextDetection, TextLine
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
+from vntts.ocr.screen_text import ScreenTextDetection, TextLine
 from vntts.reading.advance_click import ClickContinueResult
 from vntts.reading.anecdote_documents import visible_document
 from vntts.reading.dialogue import ChapterDialogue

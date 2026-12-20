@@ -7,8 +7,8 @@ from unittest.mock import Mock, patch
 from tests.reading.test_live import FakeClock, ManualTimerScheduler, QueuedExecutor
 from vntts.controller import AppController
 from vntts.games.reverse1999.anecdote_actions import AnecdoteScript
-from vntts.ocr.detection import ScreenTextDetection, TextLine
 from vntts.ocr.regions import DialogRegion
+from vntts.ocr.screen_text import ScreenTextDetection, TextLine
 from vntts.reading.documents import ReadingDocument
 from vntts.reading.live import AutoAdvanceAttempt, LiveDialogReader, RecognizedDialog
 from vntts.reading.tracking import IncrementalDialogTracker

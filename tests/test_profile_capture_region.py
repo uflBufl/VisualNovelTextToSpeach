@@ -14,7 +14,6 @@ from PySide6.QtWidgets import QApplication
 from tests.ocr import test_adaptive as test_adaptive_ocr
 from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
 from vntts.controller import AppController
-from vntts.ocr.detection import ScreenTextDetection
 from vntts.ocr.regions import (
     CAPTURE_COORDINATE_SPACE,
     DialogRegion,
@@ -25,6 +24,7 @@ from vntts.ocr.regions import (
     save_story_region,
 )
 from vntts.ocr.result import OCRResult
+from vntts.ocr.screen_text import ScreenTextDetection
 from vntts.path_safety import read_regular_text
 from vntts.profiles import GameProfileStore
 from vntts.profiles_ui import GameProfilesDialog

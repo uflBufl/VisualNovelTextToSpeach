@@ -3,7 +3,7 @@
 from collections.abc import Iterable
 from difflib import SequenceMatcher
 
-from vntts.ocr.detection import TextLine
+from vntts.ocr.screen_text import TextLine
 from vntts.reading.documents import ReadingDocument
 
 

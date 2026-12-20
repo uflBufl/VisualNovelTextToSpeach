@@ -13,16 +13,18 @@ from PIL import Image
 from vntts.asset_integrity import ModelIntegrityError
 from vntts.model_assets import ModelDownloadCancelled
 from vntts.ocr.detection import (
-    ScreenTextDetection,
     ScreenTextDetector,
     StoryTextModelRequired,
-    TextBlock,
-    TextLine,
     cached_text_detection_models,
-    group_text_lines,
     prepare_text_detection_models,
 )
 from vntts.ocr.regions import DialogRegion
+from vntts.ocr.screen_text import (
+    ScreenTextDetection,
+    TextBlock,
+    TextLine,
+    group_text_lines,
+)
 
 
 def line(left=0.2, top=0.3, width=0.6, height=0.03, text="A line"):

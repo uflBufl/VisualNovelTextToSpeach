@@ -7,14 +7,16 @@ from unittest.mock import Mock, patch
 import numpy as np
 from PIL import Image
 
+from tests.ocr.anecdote_fixtures import dialogue as anecdote_dialogue
 from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
 from vntts.capture.window import WindowInfo
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.model_assets import ModelDownloadCancelled
 from vntts.ocr.assets import RecognitionFilesUnavailable
-from vntts.ocr.detection import ScreenTextDetection, ScreenTextDetector, TextLine
+from vntts.ocr.detection import ScreenTextDetector
 from vntts.ocr.regions import CaptureRegionNeedsCalibration, DialogRegion, OCRRegions
+from vntts.ocr.screen_text import ScreenTextDetection, TextLine
 from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.areas import CaptureCalibration
 from vntts.settings import AppSettings
@@ -38,6 +40,13 @@ class StoryAreaPreviewTest(unittest.TestCase):
             self.image, self.story, self.dialogue, self.cancel, **kwargs
         )
 
+    def use_detector(self, detector):
+        def detect(image, *, cancel_event, **scope):
+            self.assertIs(cancel_event, self.cancel)
+            return detector.detect(image, **scope)
+
+        self.worker.detect.side_effect = detect
+
     def test_preview_uses_draft_anecdote_preference_without_changing_live_settings(
         self,
     ):
@@ -46,6 +55,31 @@ class StoryAreaPreviewTest(unittest.TestCase):
         self.assertFalse(self.worker.detect.call_args.kwargs["detect_anecdotes"])
         self.preview()
         self.assertTrue(self.worker.detect.call_args.kwargs["detect_anecdotes"])
+
+    def test_sheet_detection_follows_the_preview_area_and_toggle_on_any_source(self):
+        detector = ScreenTextDetector()
+        detector._detector = Mock(return_value=SimpleNamespace(boxes=[]))
+        detector._crop_line = Mock()
+        detector._recognizer = Mock(
+            return_value=SimpleNamespace(
+                txts=("Ada", "A new line that wraps", "onto the next row."),
+                scores=(0.99, 0.99, 0.99),
+            )
+        )
+
+        self.use_detector(detector)
+        self.image = anecdote_dialogue("#d78b64")
+        self.story = DialogRegion(0, 0, 1, 1)
+        for target in (DisplayCaptureTarget(), WindowCaptureTarget("Novel")):
+            with self.subTest(source=type(target).__name__):
+                detected = self.preview(target=target)
+                self.assertEqual(detected.profile, "anecdote-ppocr")
+                self.assertEqual(detected.character, "Ada")
+                self.assertEqual(
+                    detected.text, "A new line that wraps onto the next row."
+                )
+                disabled = self.preview(target=target, detect_anecdotes=False)
+                self.assertEqual(disabled.profile, "story-area-empty")
 
     def test_returns_selected_production_crop_without_touching_live_state(self):
         first = self.line()
@@ -98,9 +132,7 @@ class StoryAreaPreviewTest(unittest.TestCase):
             return_value=SimpleNamespace(txts=("Permitted caption",), scores=(0.95,))
         )
         detector._crop_line = Mock(return_value=np.zeros((12, 320, 3), dtype=np.uint8))
-        self.worker.detect.side_effect = lambda image, *, cancel_event, **scope: (
-            detector.detect(image, **scope)
-        )
+        self.use_detector(detector)
         result = self.preview()
         self.assertEqual(result.profile, "dialogue-active")
         self.assertEqual(result.text, "")

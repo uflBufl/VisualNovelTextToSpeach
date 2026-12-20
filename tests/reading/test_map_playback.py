@@ -11,8 +11,8 @@ from vntts.audio.playback import PlaybackOutcome, PlaybackStatus
 from vntts.controller import AppController, create_dialog_read_scheduler
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.games.reverse1999.anecdote_actions import AnecdoteScript
-from vntts.ocr.detection import ScreenTextDetection
 from vntts.ocr.regions import DialogRegion
+from vntts.ocr.screen_text import ScreenTextDetection
 from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.areas import CaptureCalibration
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend

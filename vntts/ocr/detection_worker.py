@@ -14,15 +14,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Lock
 from time import monotonic
-from typing import TYPE_CHECKING
 
 from PIL import Image
 
 from vntts.ocr.regions import DialogRegion
+from vntts.ocr.screen_text import ScreenTextDetection, TextLine
 from vntts.ocr.timeout import CancellationSignal, OCRPreviewCancelled
-
-if TYPE_CHECKING:
-    from vntts.ocr.detection import ScreenTextDetection
 
 type _DetectionKey = tuple[
     tuple[int, int],
@@ -117,8 +114,6 @@ def _worker_main(
 def _read_detection_result(
     path: Path, check: Callable[[], float]
 ) -> ScreenTextDetection:
-    from vntts.ocr.detection import ScreenTextDetection, TextLine
-
     with path.open("rb") as source:
         payload = source.read(_MAX_RESULT_BYTES + 1)
     if len(payload) > _MAX_RESULT_BYTES:

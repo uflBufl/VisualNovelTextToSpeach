@@ -23,7 +23,6 @@ from vntts.live_replay_capture import (
     LiveReplayCaptureSession,
     capture_replay_session,
 )
-from vntts.ocr.detection import ScreenTextDetection, TextLine
 from vntts.ocr.layout import detect_standalone_ellipsis_frame
 from vntts.ocr.regions import (
     DialogRegion,
@@ -32,6 +31,7 @@ from vntts.ocr.regions import (
     save_story_region,
 )
 from vntts.ocr.result import OCRResult
+from vntts.ocr.screen_text import ScreenTextDetection, TextLine
 from vntts.profiles import GameProfile
 from vntts.settings import AppSettings
 

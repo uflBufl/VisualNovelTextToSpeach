@@ -7,9 +7,9 @@ from PIL import Image
 from vntts.anecdote_speech import anecdote_voice_parts
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.controller import AppController
-from vntts.ocr.detection import ScreenTextDetection, TextLine
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
+from vntts.ocr.screen_text import ScreenTextDetection, TextLine
 from vntts.reading.areas import CaptureCalibration
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings

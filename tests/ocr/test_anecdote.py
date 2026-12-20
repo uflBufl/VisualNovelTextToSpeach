@@ -6,8 +6,9 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from PIL import Image, ImageDraw
+from PIL import ImageDraw
 
+from tests.ocr.anecdote_fixtures import dialogue, sheet
 from vntts.caption_layout import select_caption
 from vntts.dialog_capture import (
     CapturedDialogFrame,
@@ -15,37 +16,12 @@ from vntts.dialog_capture import (
     fingerprint_dialog_frame,
     recognize_live_frame,
 )
+from vntts.games.reverse1999.anecdote_ocr import anecdote_paragraph
 from vntts.live_replay import _load_frame, _recognize_replay_frame
-from vntts.ocr.anecdote import anecdote_paragraph
 from vntts.ocr.detection import ScreenTextDetector
 from vntts.ocr.regions import DialogRegion
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.matching.matcher import DialogueMatcher
-
-
-def sheet():
-    image = Image.new("RGB", (1000, 750), "#181818")
-    draw = ImageDraw.Draw(image)
-    draw.rectangle((0, 0, 999, 25), fill="white")
-    draw.rectangle((20, 165, 303, 610), fill="#cfb898")
-    draw.text((70, 300), "Date and place", fill="black", font_size=16)
-    draw.rectangle((325, 180, 958, 599), fill="#ebe9e6")
-    draw.line((333, 400, 360, 400), fill="#999999", width=4)
-    draw.rectangle((949, 232, 951, 584), fill="#777777")
-    draw.polygon(((912, 585), (924, 585), (918, 596)), fill="black")
-    return image
-
-
-def dialogue(color):
-    image = sheet()
-    draw = ImageDraw.Draw(image)
-    draw.text((352, 224), "Previous entry.", fill="black", font_size=15)
-    draw.ellipse((450, 251, 810, 468), fill="#555555")
-    draw.rectangle((352, 506, 428, 526), fill=color)
-    draw.text((357, 507), "Ada", fill="black", font_size=15)
-    draw.text((352, 536), "A new line that wraps", fill="black", font_size=15)
-    draw.text((352, 553), "onto the next row.", fill="black", font_size=15)
-    return image
 
 
 class AnecdoteTest(unittest.TestCase):
@@ -74,16 +50,33 @@ class AnecdoteTest(unittest.TestCase):
             self.lower.crop(image), 0, canonical_image=image, capture_region=self.lower
         )
 
-    def test_disabled_anecdotes_leave_the_same_sheet_to_ordinary_scene_ocr(self):
+    def test_disabled_or_unscoped_detection_leaves_the_sheet_to_ordinary_ocr(self):
         image = dialogue("#d78b64")
         self.assertIsNotNone(anecdote_paragraph(image, self.whole))
-        self.detector._detector = Mock(return_value=SimpleNamespace(boxes=[]))
-        result = self.detector.detect(
-            image, allowed_region=self.whole, detect_anecdotes=False
-        )
-        self.detector._detector.assert_called_once()
-        self.assertIsNone(result.anecdote)
-        self.assertEqual(result.lines, ())
+        for area, enabled in ((self.whole, False), (None, True)):
+            with self.subTest(area=area, enabled=enabled):
+                self.detector._detector = Mock(return_value=SimpleNamespace(boxes=[]))
+                result = self.detector.detect(
+                    image, allowed_region=area, detect_anecdotes=enabled
+                )
+                self.detector._detector.assert_called_once()
+                self.detector._recognizer.assert_not_called()
+                self.assertIsNone(result.anecdote)
+                self.assertEqual(result.lines, ())
+
+    def test_an_entry_never_relabels_body_text_when_any_ocr_row_is_blank(self):
+        image = dialogue("#d78b64")
+        for missing in range(3):
+            with self.subTest(missing=missing):
+                rows = ["Ada", "A new line that wraps", "onto the next row."]
+                rows[missing] = " "
+                detected = self.detect(image, *rows)
+                self.assertEqual(detected.anecdote, "dialogue")
+                self.assertFalse(detected.lines)
+                selected = select_caption(self.frame(image), detected, 60)
+                self.assertEqual(selected.layout_kind, "pending")
+                self.assertFalse(selected.navigation_allowed)
+                self.assertIsNone(selected.recognized_result)
 
     def test_scrolled_dialogue_keeps_speaker_and_wraps_across_lower_region(self):
         for color in ("#d78b64", "#a3a09b"):

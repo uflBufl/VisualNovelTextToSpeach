@@ -23,8 +23,8 @@ from vntts.dialog_capture import (
 )
 from vntts.live_replay import _recognize_replay_frame, load_live_replay_corpus
 from vntts.live_replay_capture import LiveReplayCaptureSession
-from vntts.ocr.detection import ScreenTextDetection, TextBlock, TextLine
 from vntts.ocr.regions import DialogRegion, OCRRegions
+from vntts.ocr.screen_text import ScreenTextDetection, TextBlock, TextLine
 from vntts.profiles import GameProfile
 from vntts.settings import AppSettings
 

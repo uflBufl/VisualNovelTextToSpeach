@@ -1,5 +1,6 @@
-"""Find the newest entry on a scrolling Reverse: 1999 anecdote sheet."""
+"""Find and recognize the newest entry on a scrolling Reverse: 1999 sheet."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -7,15 +8,30 @@ from PIL import Image, ImageOps
 
 from vntts.ocr.layout import detect_standalone_ellipsis_frame
 from vntts.ocr.regions import DialogRegion
+from vntts.ocr.screen_text import AnecdoteKind, ScreenTextDetection, TextLine
 
 
 @dataclass(frozen=True)
 class AnecdoteParagraph:
     lines: tuple[DialogRegion, ...] = ()
-    has_speaker: bool = False
-    confirmation: bool = False
+    kind: AnecdoteKind = "narration"
     covered: bool = False
-    ellipsis: bool = False
+
+    def recognize(
+        self,
+        read_lines: Callable[[tuple[DialogRegion, ...]], tuple[TextLine, ...]],
+    ) -> ScreenTextDetection:
+        if self.kind == "ellipsis":
+            lines = tuple(TextLine(box, "...", 100) for box in self.lines)
+        else:
+            lines = read_lines(self.lines) if self.lines else ()
+            # Dropping an unreadable row could turn the first words into a name
+            # or let an incomplete reply advance the page.
+            if len(lines) != len(self.lines):
+                lines = ()
+        return ScreenTextDetection(
+            lines, anecdote=self.kind, anecdote_covered=self.covered
+        )
 
 
 def _confirmation_box(
@@ -175,7 +191,7 @@ def anecdote_paragraph(
             if confirmation is not None:
                 if not visible or not allowed.contains(confirmation):
                     return AnecdoteParagraph()
-                return AnecdoteParagraph((confirmation,), confirmation=True)
+                return AnecdoteParagraph((confirmation,), "confirmation")
         banner = ink[start:end].mean() > 0.6
         badge = not banner and filled[start:end].mean() > 0.6
         if badge:
@@ -254,5 +270,9 @@ def anecdote_paragraph(
                     break
                 lines.append(row)
                 last_start = start
-            return AnecdoteParagraph(tuple(reversed(lines)), ellipsis=True)
-    return AnecdoteParagraph(tuple(reversed(lines)), speaker, covered=not visible)
+            return AnecdoteParagraph(tuple(reversed(lines)), "ellipsis")
+    return AnecdoteParagraph(
+        tuple(reversed(lines)),
+        "dialogue" if speaker else "narration",
+        covered=not visible,
+    )

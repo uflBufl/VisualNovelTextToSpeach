@@ -10,9 +10,9 @@ from vntts.capture.window import WindowInfo
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame, recognize_live_frame
 from vntts.ocr.corrections import OCRCorrectionDictionary
-from vntts.ocr.detection import ScreenTextDetection, TextLine
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
+from vntts.ocr.screen_text import ScreenTextDetection, TextLine
 from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.areas import CaptureCalibration
 from vntts.reading.dialogue import ChapterDialogue

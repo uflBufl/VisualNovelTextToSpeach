@@ -17,7 +17,7 @@ from vntts.reading.live import LiveDialogReader
 
 if TYPE_CHECKING:
     from vntts.controller import AppController
-    from vntts.ocr.detection import ScreenTextDetection
+    from vntts.ocr.screen_text import ScreenTextDetection
     from vntts.reading.documents import ReadingDocument
     from vntts.reading.tracking import SpeechChunk
 

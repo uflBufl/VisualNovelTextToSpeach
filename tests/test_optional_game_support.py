@@ -28,6 +28,7 @@ def check_reading(root):
 
     from vntts.main import read_dialog
 
+    assert "vntts.games.reverse1999.anecdote_ocr" not in sys.modules
     assert "vntts.games.reverse1999.importer" not in sys.modules
     assert "vntts.games.reverse1999.voices" not in sys.modules
     from vntts.app import TrayApplication
