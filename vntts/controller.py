@@ -2105,6 +2105,9 @@ class AppController:
     def get_live_sequence_status(self) -> LiveSequenceStatus:
         return self.navigation.status()
 
+    def poll_live_sequence_status(self) -> LiveSequenceStatus | None:
+        return self.navigation.try_status()
+
     def set_sequence_unavailable_reason(
         self, reason: SequenceUnavailableReason | None
     ) -> None:

@@ -255,6 +255,15 @@ class ReadingNavigation:
         with self.lock:
             return self._status_locked()
 
+    def try_status(self) -> LiveSequenceStatus | None:
+        """Skip a UI poll while a worker owns the cursor or loads a plan."""
+        if not self.lock.acquire(blocking=False):
+            return None
+        try:
+            return self._status_locked()
+        finally:
+            self.lock.release()
+
     def set_unavailable_reason(self, reason: SequenceUnavailableReason | None) -> None:
         app = self._app
         with self.lock:

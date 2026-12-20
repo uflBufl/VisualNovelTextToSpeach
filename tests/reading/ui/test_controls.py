@@ -61,16 +61,35 @@ class ReadingControlsTest(ReadingTrayTestCase):
         for shown, current in ((screen, indexed), (indexed, screen)):
             with self.subTest(shown=shown.mode):
                 controller.is_live_running = shown is indexed
-                controller.get_live_sequence_status.return_value = shown
+                controller.poll_live_sequence_status.return_value = shown
                 tray.set_ready(True)
                 self.assertTrue(tray.dashboard.read_button.isEnabled())
                 controller.is_live_running = current is indexed
-                controller.get_live_sequence_status.return_value = current
+                controller.poll_live_sequence_status.return_value = current
 
                 tray.dashboard.read_button.click()
 
                 controller.read_once.assert_not_called()
                 controller.read_indexed_current_dialogue.assert_not_called()
+
+    def test_busy_navigation_keeps_the_label_and_never_switches_a_read_to_ocr(self):
+        tray, controller, _, _ = self._tray()
+        indexed = LiveSequenceStatus(
+            "audio-auto", "waiting-transition", indexed_current_event_id="line"
+        )
+        controller.poll_live_sequence_status.return_value = indexed
+        tray.set_ready(True)
+        self.assertTrue(tray.reading_controls.presented.indexed_current)
+        controller.poll_live_sequence_status.return_value = None
+        tray.reading_controls.refresh()
+        tray.read_once()
+        self.assertFalse(tray.dashboard.read_button.isEnabled())
+        self.assertTrue(tray.reading_controls.presented.indexed_current)
+        controller.read_indexed_current_dialogue.assert_not_called()
+        controller.read_once.assert_not_called()
+        controller.poll_live_sequence_status.return_value = indexed
+        tray.reading_controls.refresh()
+        self.assertTrue(tray.dashboard.read_button.isEnabled())
 
     def test_stories_cannot_replace_the_session_while_stop_is_draining(self):
         tray, controller, panel, _ = self._tray()
@@ -96,14 +115,14 @@ class ReadingControlsTest(ReadingTrayTestCase):
     def test_one_refresh_publishes_the_same_playback_and_sequence_snapshot(self):
         tray, controller, _, _ = self._tray()
         controller.runtime_control_snapshot.reset_mock()
-        controller.get_live_sequence_status.reset_mock()
+        controller.poll_live_sequence_status.reset_mock()
         controller.runtime_control_snapshot.return_value = {"speaking": True}
-        controller.get_live_sequence_status.return_value = LiveSequenceStatus(
+        controller.poll_live_sequence_status.return_value = LiveSequenceStatus(
             "audio-manual", "locked", expected_candidate_count=1
         )
         tray.set_ready(True)
         controller.runtime_control_snapshot.assert_called_once_with()
-        controller.get_live_sequence_status.assert_called_once_with()
+        controller.poll_live_sequence_status.assert_called_once_with()
         self.assertEqual(tray.live_action.text(), "Stop reading")
         for surface in (tray.dashboard, tray.compact_controller):
             self.assertEqual(
@@ -115,7 +134,7 @@ class ReadingControlsTest(ReadingTrayTestCase):
         sequence = LiveSequenceStatus(
             "audio-manual", "locked", expected_candidate_count=1
         )
-        controller.get_live_sequence_status.return_value = sequence
+        controller.poll_live_sequence_status.return_value = sequence
         tray.set_ready(True)
         for starting in (True, False):
             with self.subTest(starting=starting):

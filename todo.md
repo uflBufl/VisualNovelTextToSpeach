@@ -1,5 +1,10 @@
 # TODO
 
+## Reading controls and story discovery
+
+- [ ] Route controller failures through one generation-checked Qt callback. Verify replaced workers cannot report a stale error, change repair state or clear a newer retry. Keep current failures actionable.
+- [ ] Keep a verified game pack's dialogue catalog available without generated audio. Verify configured pack scope, refresh and invalidation, original dialogue and isolation from other games with and without recordings.
+
 ## Map notes and conversations
 
 - [ ] In a live event with a choice or unsigned narration, verify that the player keeps control, only the narrator reads the unsigned lines, and ordinary dialogue resumes after leaving the map.

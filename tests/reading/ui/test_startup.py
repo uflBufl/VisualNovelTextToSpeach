@@ -27,6 +27,12 @@ class ReadingStartupTest(ReadingTrayTestCase):
         return tray, controller, panel
 
     def test_warm_plan_loading_keeps_qt_responsive_and_finishes_once(self):
+        self._check_plan_loading(configuring=False)
+
+    def test_settings_plan_loading_keeps_qt_responsive_and_publishes_status(self):
+        self._check_plan_loading(configuring=True)
+
+    def _check_plan_loading(self, *, configuring):
         pack, *_ = write_synthetic_game_pack(self.root, include_sequence=True)
         requested = apply_game_pack(
             AppSettings(
@@ -44,7 +50,10 @@ class ReadingStartupTest(ReadingTrayTestCase):
         controller.settings = requested.updated(live_sequence_plan=None)
         tray.set_ready(True)
         pool = QThreadPool()
-        tray.reading_startup.runner.thread_pool = pool
+        runner = (
+            tray.configuration_runner if configuring else tray.reading_startup.runner
+        )
+        runner.thread_pool = pool
         entered, release, timed_out = Event(), Event(), Event()
         load = controller.live_sequence_plan_factory
 
@@ -66,9 +75,14 @@ class ReadingStartupTest(ReadingTrayTestCase):
             patch.object(tray, "schedule_hotkeys"),
         ):
             with release_and_wait_for_pool(pool, release):
-                tray.prepare_reading(start_live=True, reading_settings=requested)
+                if configuring:
+                    tray._start_configuration_apply(
+                        requested, progress_status=None, success_status=None
+                    )
+                else:
+                    tray.prepare_reading(start_live=True, reading_settings=requested)
+                    self.assertTrue(tray.lifecycle.reading_start.reuse_runtime)
                 self.assertTrue(entered.wait(3))
-                self.assertTrue(tray.lifecycle.reading_start.reuse_runtime)
                 QTimer.singleShot(0, tray, refresh)
                 self.application.processEvents()
                 self.assertEqual(refreshed, [False])
@@ -77,8 +91,12 @@ class ReadingStartupTest(ReadingTrayTestCase):
             self.application.processEvents()
             self.assertTrue(tray.lifecycle.controller_available)
             self.assertIsNotNone(controller.navigation.plan)
-            tray.reading_startup.finished(True, None)
-            start.assert_called_once_with(window_checked=True)
+            self.assertTrue(tray.sequence_resync_action.isVisible())
+            if configuring:
+                start.assert_not_called()
+            else:
+                tray.reading_startup.finished(True, None)
+                start.assert_called_once_with(window_checked=True)
 
     def test_replaced_worker_cannot_report_a_window_for_the_next_request(self):
         tray, controller, panel = self._window_tray()

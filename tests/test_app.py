@@ -11819,7 +11819,7 @@ class TrayApplicationTest(unittest.TestCase):
             "speaking": False,
             "queued": False,
         }
-        controller.get_live_sequence_status.return_value = LiveSequenceStatus(
+        controller.poll_live_sequence_status.return_value = LiveSequenceStatus(
             "audio-auto", "waiting-transition", indexed_current_event_id="event-111"
         )
         tray = TrayApplication(
@@ -14692,7 +14692,7 @@ class TrayApplicationTest(unittest.TestCase):
         with (
             patch.object(controller.navigation, "cursor", Mock()),
             patch.object(
-                controller, "get_live_sequence_status", return_value=sequence_status
+                controller, "poll_live_sequence_status", return_value=sequence_status
             ),
         ):
             controller._auto_advance_state_changed("dispatched", 3, 1)

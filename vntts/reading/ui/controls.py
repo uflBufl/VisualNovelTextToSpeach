@@ -53,15 +53,8 @@ class ReadingControls(QObject):
             return f"{tray.last_controller_error} Select Check readiness to recover."
         return None
 
-    def _sequence_status(self) -> LiveSequenceStatus | None:
-        # Loading the plan holds the navigation lock. Leave the last published
-        # status visible until the worker has released it.
-        if self.tray.reading_startup.runner.active:
-            return None
-        return self.tray.controller.get_live_sequence_status()
-
     def state(self) -> RuntimeControlState:
-        return self._state(self._sequence_status())
+        return self._state(self.tray.controller.poll_live_sequence_status())
 
     def _state(self, sequence: LiveSequenceStatus | None) -> RuntimeControlState:
         tray = self.tray
@@ -71,7 +64,12 @@ class ReadingControls(QObject):
             enabled = False
         changed_source = enabled and not tray.reading_startup.loaded_source_matches()
         choosing_voice = tray.narrator_dialog is not None
-        ready = enabled and not (changed_source or retrying_window or choosing_voice)
+        # A busy cursor cannot authorize an indexed read or a fallback to OCR.
+        ready = (
+            enabled
+            and sequence is not None
+            and not (changed_source or retrying_window or choosing_voice)
+        )
         can_initialize = (
             (not tray.lifecycle.ready or changed_source or retrying_window)
             and tray.settings.onboarding_completed
@@ -88,8 +86,10 @@ class ReadingControls(QObject):
         snapshot = self._snapshot()
         live = getattr(tray.controller, "is_live_running", False)
         one_shot = getattr(tray.controller, "is_one_shot_read_running", False)
-        indexed_current = isinstance(
-            getattr(sequence, "indexed_current_event_id", None), str
+        indexed_current = (
+            self.presented.indexed_current
+            if sequence is None
+            else isinstance(getattr(sequence, "indexed_current_event_id", None), str)
         )
         read_shortcut, live_shortcut = tray._shortcut_labels
         if (
@@ -313,7 +313,7 @@ class ReadingControls(QObject):
     def refresh(self) -> None:
         tray = self.tray
         tray._sync_recent_dialogue_source()
-        sequence = self._sequence_status()
+        sequence = tray.controller.poll_live_sequence_status()
         state = self._state(sequence)
         preparation = tray.pregeneration_dialog
         preparing = preparation is not None and preparation.has_pending_work()
