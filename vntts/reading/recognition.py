@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from threading import Event
@@ -47,6 +47,7 @@ if TYPE_CHECKING:
 class StoryObservationLease:
     owner: tuple[object, ...]
     stale: bool = False
+    request_cancelled: Callable[[], bool] | None = None
 
 
 class StoryRecognition:
@@ -64,6 +65,7 @@ class StoryRecognition:
         cursor, reader = app.navigation.cursor, app.live_reader
         return (
             id(app.settings),
+            id(app.capture_target),
             id(app.correction_dictionary),
             app.dialogue_matcher.current_match,
             id(app.navigation.plan),
@@ -85,6 +87,16 @@ class StoryRecognition:
     def observation_owner(self) -> tuple[object, ...]:
         """Poll without blocking OCR. Only authorize publication under the navigation lock."""
         return self._session_identity(), id(self._app.dialogue_matcher)
+
+    def observation_cancelled(self, lease: StoryObservationLease) -> bool:
+        # A match can legitimately advance its own lease. Poll its current owner
+        # without taking the navigation lock while holding the OCR request lock.
+        return (
+            self._app.shutdown_requested.is_set()
+            or lease.stale
+            or (lease.request_cancelled is not None and lease.request_cancelled())
+            or self.observation_owner() != lease.owner
+        )
 
     def _refresh_lease(self) -> StoryObservationLease:
         app = self._app
@@ -118,10 +130,9 @@ class StoryRecognition:
     def lease_locked(
         self, lease: StoryObservationLease | None = None
     ) -> StoryObservationLease:
-        owner = self.observation_owner()
         if lease is None:
-            return StoryObservationLease(owner)
-        if lease.owner != owner:
+            return StoryObservationLease(self.observation_owner())
+        if self.observation_cancelled(lease):
             lease.stale = True
         return lease
 
@@ -223,6 +234,7 @@ class StoryRecognition:
             ellipsis_speaker_resolver=app.dialogue_matcher,
             result_resolver=resolve_result,
             raw_result_observer=observe_raw_result,
+            cancelled=lambda: self.observation_cancelled(lease),
         )
         character = self.canonical_character(character, text, lease=lease)
         with app.navigation.lock:
@@ -322,20 +334,9 @@ class StoryRecognition:
             if confirmation is None:
                 return StoryOCRResolution(result, "ocr-uncertain")
             backend = app.speech_backend
-            owner = lease.owner
-
-            def recheck_cancelled() -> bool:
-                # The worker may hold its request lock. It must not wait for
-                # navigation to finish a stop, resync or settings change.
-                return (
-                    app.shutdown_requested.is_set()
-                    or lease.stale
-                    or self.observation_owner() != owner
-                )
-
             query = StoryMatch(
                 matcher=self.snapshot_locked(),
-                cancelled=recheck_cancelled,
+                cancelled=lambda: self.observation_cancelled(lease),
                 settings=app.settings,
                 reader=app.live_reader,
                 corrections=app.correction_dictionary,

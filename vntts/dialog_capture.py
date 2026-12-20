@@ -50,7 +50,7 @@ from vntts.ocr.result import (
     format_ocr_confidence,
 )
 from vntts.ocr.review import UncertainFrameRecorder
-from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.ocr.timeout import OCRPreviewCancelled, check_cancelled
 from vntts.ocr.worker import recognize_dialog_image_result
 from vntts.reading.documents import ReadingDocument
 from vntts.reading.observation import ReadingObservation, observation_for
@@ -190,19 +190,19 @@ def recognize_screenshot_result(
     raw_result_observer: Callable[[OCRResult], None] | None = None,
     *,
     diagnose_missing_sparse_model: bool = False,
-    cancel: Event | None = None,
+    cancel: Event | Callable[[], bool] | None = None,
 ) -> OCRResult:
+    cancelled = cancel.is_set if isinstance(cancel, Event) else cancel
+    check_cancelled(cancelled)
     try:
         if ocr_backend is not None:
             recognize = ocr_backend.recognize
-        elif diagnose_missing_sparse_model or cancel is not None:
-            recognize = partial(
-                recognize_dialog_image_result,
-                diagnose_missing_sparse_model=diagnose_missing_sparse_model,
-                cancelled=cancel.is_set if cancel is not None else None,
-            )
         else:
             recognize = recognize_dialog_image_result
+            if diagnose_missing_sparse_model:
+                recognize = partial(recognize, diagnose_missing_sparse_model=True)
+            if cancelled is not None:
+                recognize = partial(recognize, cancelled=cancelled)
         if ocr_regions is None:
             result = recognize(
                 image,
@@ -218,8 +218,7 @@ def recognize_screenshot_result(
                 language=ocr_language,
                 ocr_regions=ocr_regions,
             )
-        if cancel is not None and cancel.is_set():
-            raise OCRPreviewCancelled("OCR preview cancelled")
+        check_cancelled(cancelled)
         return _resolve_ocr_result(
             result, correction_dictionary, result_resolver, raw_result_observer
         )
@@ -573,6 +572,7 @@ def recognize_live_frame(
     clock: Clock = monotonic,
     result_resolver: Callable[[OCRResult], OCRResult] | None = None,
     raw_result_observer: Callable[[OCRResult], None] | None = None,
+    cancelled: Callable[[], bool] | None = None,
 ) -> tuple[str | None, str]:
     image = _frame_image(frame)
     capture_ms = getattr(frame, "capture_ms", None)
@@ -580,12 +580,13 @@ def recognize_live_frame(
         raise TypeError("Dialog frame has no capture timing")
     ocr_started = clock()
     precomputed = getattr(frame, "recognized_result", None)
-    result = (
-        _resolve_ocr_result(
+    if isinstance(precomputed, OCRResult):
+        check_cancelled(cancelled)
+        result = _resolve_ocr_result(
             precomputed, correction_dictionary, result_resolver, raw_result_observer
         )
-        if isinstance(precomputed, OCRResult)
-        else recognize_screenshot_result(
+    else:
+        result = recognize_screenshot_result(
             image,
             voice_registry,
             minimum_confidence,
@@ -594,8 +595,9 @@ def recognize_live_frame(
             ocr_regions=getattr(frame, "ocr_regions", None),
             result_resolver=result_resolver,
             raw_result_observer=raw_result_observer,
+            cancel=cancelled,
         )
-    )
+    check_cancelled(cancelled)
     regions = getattr(frame, "ocr_regions", None)
     dialogue_image = (
         regions.dialogue.crop(image) if isinstance(regions, OCRRegions) else image
@@ -643,8 +645,10 @@ def recognize_live_frame(
         capture_provenance=getattr(image, "info", {}).get("capture_provenance"),
         ocr_regions=regions,
     )
+    check_cancelled(cancelled)
     if diagnostic_handler is not None:
         diagnostic_handler(snapshot)
+        check_cancelled(cancelled)
     if (
         (
             not visual_text_confirmed
@@ -708,9 +712,10 @@ def analyze_dialog_snapshot(
     capture_context: Callable[[], AbstractContextManager[None]] | None = None,
     frame_selector: Callable[[CapturedDialogFrame], CapturedDialogFrame] | None = None,
     prefer_dialogue: bool = False,
-    cancel: Event | None = None,
+    cancel: Event | Callable[[], bool] | None = None,
     frame_observer: Callable[[CapturedDialogFrame], None] | None = None,
 ) -> tuple[Image.Image, Path | None, OCRResult]:
+    cancelled = cancel.is_set if isinstance(cancel, Event) else cancel
     region, ocr_regions = _capture_regions(region, ocr_regions)
     canonical: list[Image.Image] = []
     provenance: list[CaptureProvenance] = []
@@ -729,8 +734,7 @@ def analyze_dialog_snapshot(
         )
         capture_ms = (clock() - capture_started) * 1000
 
-    if cancel is not None and cancel.is_set():
-        raise OCRPreviewCancelled("OCR preview cancelled")
+    check_cancelled(cancelled)
     ocr_started = clock()
     precomputed = None
     dialogue_error = None
@@ -778,8 +782,7 @@ def analyze_dialog_snapshot(
         canonical.clear()
         if selected is not None:
             selected = replace(selected, canonical_image=None)
-    if cancel is not None and cancel.is_set():
-        raise OCRPreviewCancelled("OCR preview cancelled")
+    check_cancelled(cancelled)
     if precomputed is None and dialogue_error is not None:
         raise dialogue_error
     result = (
@@ -796,6 +799,7 @@ def analyze_dialog_snapshot(
             cancel=cancel,
         )
     )
+    check_cancelled(cancelled)
     ocr_ms = (clock() - ocr_started) * 1000
     snapshot = DiagnosticSnapshot(
         image=image,
@@ -819,8 +823,10 @@ def analyze_dialog_snapshot(
         capture_provenance=getattr(image, "info", {}).get("capture_provenance"),
         ocr_regions=ocr_regions,
     )
+    check_cancelled(cancelled)
     if diagnostic_handler is not None:
         diagnostic_handler(snapshot)
+        check_cancelled(cancelled)
     if prefer_dialogue and result.sparse_model_needed and not result.text.strip():
         raise ShortDialogueModelRequired(
             f"Short dialogue recognition files are missing or damaged. {recognition_repair_hint()}"

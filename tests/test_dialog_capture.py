@@ -5,6 +5,7 @@ from contextlib import contextmanager, redirect_stdout
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest.mock import Mock, patch
 
 from PIL import Image, ImageDraw
@@ -29,6 +30,7 @@ from vntts.dialog_capture import (
     capture_live_frame,
     format_runtime_error,
     read_dialog,
+    recognize_live_frame,
     recognize_screenshot_result,
 )
 from vntts.ocr.regions import DialogRegion, OCRRegions
@@ -37,6 +39,50 @@ from vntts.ocr.timeout import OCRPreviewCancelled
 
 
 class ScreenshotRecognitionTest(unittest.TestCase):
+    def test_cancelled_custom_backend_never_publishes_a_late_result(self):
+        stopped = Event()
+        backend, observe, resolve = Mock(), Mock(), Mock()
+        image = Image.new("RGB", (20, 20))
+
+        def recognize(*args, **kwargs):
+            stopped.set()
+            return OCRResult("Narrator", "Late", 95, "test", 1)
+
+        backend.recognize.side_effect = recognize
+        for cancel in (stopped, stopped.is_set):
+            with self.assertRaises(OCRPreviewCancelled):
+                recognize_screenshot_result(
+                    image,
+                    ocr_backend=backend,
+                    cancel=cancel,
+                    raw_result_observer=observe,
+                    result_resolver=resolve,
+                )
+        backend.recognize.assert_called_once()
+        observe.assert_not_called()
+        resolve.assert_not_called()
+
+    def test_precomputed_frame_cancelled_during_voice_lookup_skips_diagnostics(self):
+        stopped = Event()
+        frame = CapturedDialogFrame(
+            Image.new("RGB", (300, 100)),
+            0,
+            recognized_result=OCRResult("Narrator", "Late", 20, "test", 1),
+        )
+        publish, recorder, uncertain = Mock(), Mock(), Mock()
+        with self.assertRaises(OCRPreviewCancelled):
+            recognize_live_frame(
+                frame,
+                cancelled=stopped.is_set,
+                voice_resolver=lambda _: stopped.set(),
+                diagnostic_handler=publish,
+                uncertain_frame_recorder=recorder,
+                uncertain_handler=uncertain,
+            )
+        publish.assert_not_called()
+        self.assertFalse(recorder.mock_calls)
+        uncertain.assert_not_called()
+
     def test_cancellation_keeps_its_type_and_identity(self):
         for regions in (
             None,

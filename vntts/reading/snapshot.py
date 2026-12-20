@@ -27,6 +27,7 @@ def read_live_snapshot(
     ocr_regions: OCRRegions | None = None,
     result_resolver: Callable[[OCRResult], OCRResult] | None = None,
     frame_selector: Callable[[CapturedDialogFrame], CapturedDialogFrame] | None = None,
+    cancelled: Callable[[], bool] | None = None,
 ) -> tuple[str | None, str]:
     image, _, result = analyze_dialog_snapshot(
         screenshot_directory,
@@ -41,6 +42,7 @@ def read_live_snapshot(
         ocr_regions=ocr_regions,
         result_resolver=result_resolver,
         frame_selector=frame_selector,
+        cancel=cancelled,
     )
     if result.text and not result.is_readable(minimum_confidence):
         if uncertain_frame_recorder is not None:

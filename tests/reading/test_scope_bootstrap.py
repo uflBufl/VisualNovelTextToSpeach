@@ -6,6 +6,8 @@ from unittest.mock import Mock, patch
 from vntts_artifacts.hashing import text_sha256
 
 from tests.capture.native_fixtures import native_frame
+from vntts.capture.native import CaptureError
+from vntts.capture.screenshot import ScreenCaptureError
 from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
 from vntts.controller import AppController
 from vntts.dialogue_search import MemoryDialogueStore
@@ -241,6 +243,11 @@ class LiveScopeBootstrapTest(unittest.TestCase):
         self.assertIsNone(provenance["requested_window_title"])
 
     def test_screen_scope_rejects_cancellation_and_source_change_during_ocr(self):
+        self.read.side_effect = read_live_snapshot
+        self.controller.settings = self.controller.settings.updated(
+            discover_text_layouts=False
+        )
+        self.controller.uncertain_frame_recorder = Mock()
         for change, outcome in (
             (self.cancellation.set, "cancelled"),
             (
@@ -251,16 +258,57 @@ class LiveScopeBootstrapTest(unittest.TestCase):
             ),
         ):
             with self.subTest(outcome=outcome):
-                self.use_screen_capture()
+                target = self.use_screen_capture()
                 self.cancellation.clear()
 
-                def read(*_args):
+                def recognize(*args, cancelled, **kwargs):
+                    self.assertFalse(cancelled())
                     change()
-                    return self.line.speaker, self.line.text
+                    self.assertTrue(cancelled())
+                    return OCRResult(self.line.speaker, self.line.text, 100, "test", 1)
 
-                self.read.side_effect = read
-                self.assertFalse(self.identify())
+                with (
+                    patch.object(target, "capture_native", return_value=native_frame()),
+                    patch("vntts.capture.screenshot.ensure_screen_capture_supported"),
+                    patch(
+                        "vntts.dialog_capture.recognize_dialog_image_result",
+                        side_effect=recognize,
+                    ) as ocr,
+                    patch.object(
+                        self.controller.recognition, "resolve_text"
+                    ) as resolve,
+                    patch.object(self.controller.diagnostics, "publish") as publish,
+                ):
+                    self.assertFalse(self.identify())
+                ocr.assert_called_once()
+                resolve.assert_not_called()
+                publish.assert_not_called()
+                self.assertFalse(self.controller.uncertain_frame_recorder.mock_calls)
                 self.assert_outcome(outcome)
+
+    def test_scope_cancellation_during_capture_is_distinct_from_capture_failure(self):
+        target = self.use_screen_capture()
+        self.read.side_effect = read_live_snapshot
+
+        def capture(*, cancel, **kwargs):
+            self.assertFalse(cancel())
+            self.cancellation.set()
+            self.assertTrue(cancel())
+            raise CaptureError("Stopped", code="cancelled")
+
+        with (
+            patch.object(target, "capture_native", side_effect=capture) as native,
+            patch("vntts.capture.screenshot.ensure_screen_capture_supported"),
+            patch("vntts.dialog_capture.recognize_dialog_image_result") as ocr,
+        ):
+            self.assertFalse(self.identify())
+            self.assert_outcome("cancelled")
+            self.cancellation.clear()
+            native.side_effect = CaptureError("Lost connection")
+            with self.assertRaises(ScreenCaptureError):
+                self.identify()
+            self.assert_outcome("error")
+        ocr.assert_not_called()
 
     def test_no_selected_target_never_reads_desktop(self):
         self.controller.capture_target = None

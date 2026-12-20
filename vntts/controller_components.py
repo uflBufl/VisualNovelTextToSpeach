@@ -46,6 +46,7 @@ from vntts.dialog_capture import (
 from vntts.games.reverse1999.layout import prefer_scene_text
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
+from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_routes import (
     AudioEventOmissionRoute,
@@ -1165,15 +1166,22 @@ class LiveSessionComponent:
             with controller.navigation.lock:
                 matcher = controller.dialogue_matcher
                 lease = controller.recognition.lease_locked()
+                lease.request_cancelled = cancelled
             refusal = request_refusal()
             if refusal is not None:
                 finish("focus-wait" if refusal == "focus-lost" else refusal)
                 return None
             window = getattr(target, "last_window", None)
 
-            character, text, uncertain = self._read_scope_snapshot(
-                settings, voice_router, target, request_refusal, lease
-            )
+            try:
+                character, text, uncertain = self._read_scope_snapshot(
+                    settings, voice_router, target, request_refusal, lease
+                )
+            except (OCRPreviewCancelled, ScreenCaptureError) as error:
+                if isinstance(error, ScreenCaptureError) and not error.cancelled:
+                    raise
+                finish(request_refusal() or "cancelled")
+                return None
             prepared, match_result, refusal = self._match_scope_snapshot(
                 character, text, uncertain, request_refusal, lease, finish
             )
@@ -1297,6 +1305,7 @@ class LiveSessionComponent:
                 calibration=calibration,
                 settings=settings,
             ),
+            partial(controller.recognition.observation_cancelled, lease),
         )
         return character, text, uncertain
 

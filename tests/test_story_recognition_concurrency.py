@@ -1,5 +1,5 @@
 import unittest
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -13,6 +13,7 @@ from vntts_artifacts.generated_audio import text_sha256
 from tests.reading.test_live import AutoAdvanceFakeFrameHarness
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame
+from vntts.ocr import worker as ocr_worker
 from vntts.ocr.corrections import OCRCorrectionDictionary
 from vntts.ocr.result import OCRResult
 from vntts.ocr.timeout import OCRPreviewCancelled
@@ -463,6 +464,75 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                 )
                 controller.diagnostics.publish.assert_not_called()
                 controller.audio_routing.request_original.assert_not_called()
+
+    def test_queued_primary_ocr_stops_before_the_busy_worker_is_available(self):
+        controller = self.controller(sequence=True)
+        controller.voice_router = SimpleNamespace(registry=CharacterVoiceRegistry())
+        frame = CapturedDialogFrame(Image.new("RGB", (300, 100)), 0)
+        service = ocr_worker.PersistentOCR()
+        queued = Event()
+        lock = service._lock
+
+        def acquire(**kwargs):
+            queued.set()
+            return lock.acquire(**kwargs)
+
+        with (
+            patch.object(ocr_worker, "_shared_service", return_value=service),
+            patch.object(ocr_worker, "recognize_pipeline") as pipeline,
+            patch.object(service, "_lock", Mock(wraps=lock, acquire=acquire)),
+            ThreadPoolExecutor(max_workers=1) as pool,
+            lock,
+        ):
+            pending = pool.submit(controller.recognition.recognize_frame, frame)
+            self.assertTrue(queued.wait(2))
+            self.assertTrue(controller.resync_live_sequence("previous"))
+            with self.assertRaises(OCRPreviewCancelled):
+                pending.result(timeout=2)
+        pipeline.assert_not_called()
+        controller.audio_routing.request_original.assert_not_called()
+
+    def test_active_primary_ocr_polls_without_navigation_and_next_frame_can_match(self):
+        controller = self.controller()
+        controller.voice_router = SimpleNamespace(registry=CharacterVoiceRegistry())
+        controller.diagnostics.publish = Mock()
+        controller.uncertain_frame_recorder = Mock()
+        controller._resolve_voice_label = Mock(return_value="Fixture voice")
+        service = ocr_worker.PersistentOCR()
+
+        def recognize(*args, cancelled, **kwargs):
+            with controller.navigation.lock:
+                self.promptly(lambda: self.assertFalse(cancelled()))
+                controller.live_reader.invalidate_observation()
+                self.promptly(lambda: self.assertTrue(cancelled()))
+            return self.raw()
+
+        with (
+            patch.object(ocr_worker, "_shared_service", return_value=service),
+            patch.object(
+                ocr_worker, "recognize_pipeline", side_effect=recognize
+            ) as pipeline,
+        ):
+            with (
+                patch.object(controller.recognition, "resolve_result") as resolve,
+                self.assertRaises(OCRPreviewCancelled),
+            ):
+                controller.recognition.recognize_frame(
+                    CapturedDialogFrame(Image.new("RGB", (300, 100)), 0)
+                )
+            resolve.assert_not_called()
+            controller.diagnostics.publish.assert_not_called()
+            controller.audio_routing.request_original.assert_not_called()
+            self.assertFalse(controller.uncertain_frame_recorder.mock_calls)
+
+            pipeline.side_effect = None
+            pipeline.return_value = self.raw()
+            recognized = controller.recognition.recognize_frame(
+                CapturedDialogFrame(Image.new("RGB", (300, 100)), 0)
+            )
+        self.assertEqual(recognized.line_id, self.target.line_id)
+        controller.diagnostics.publish.assert_called_once()
+        controller.audio_routing.request_original.assert_called_once_with(self.target)
 
     def test_current_live_frame_can_match_against_refreshed_story_index(self):
         controller = self.controller()

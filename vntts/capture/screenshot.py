@@ -15,7 +15,7 @@ from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 
 from vntts.capture.backends.linux import ensure_screen_capture_supported
-from vntts.capture.native import NativeFrame
+from vntts.capture.native import CaptureError, NativeFrame
 from vntts.capture.provenance import CaptureProvenance, notify_capture_provenance
 from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
 from vntts.capture.window import WindowCaptureError
@@ -32,6 +32,11 @@ class ScreenshotSettings(Protocol):
 
 class ScreenCaptureError(RuntimeError):
     provenance: CaptureProvenance | None = None
+
+    @property
+    def cancelled(self) -> bool:
+        cause = self.__cause__
+        return isinstance(cause, CaptureError) and cause.code == "cancelled"
 
 
 def get_screenshot_directory(settings: ScreenshotSettings | None = None) -> Path:
@@ -129,7 +134,7 @@ def capture_dialog(
     region: DialogRegion | None = None,
     capture_target: object | None = None,
     keep_open: bool = False,
-    cancel: Event | None = None,
+    cancel: Event | Callable[[], bool] | None = None,
     run_id: str | None = None,
     provenance_handler: Callable[[CaptureProvenance], object] | None = None,
     canonical_handler: Callable[[Image.Image], None] | None = None,

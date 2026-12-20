@@ -6,7 +6,12 @@ from time import monotonic
 
 
 class OCRPreviewCancelled(RuntimeError):
-    """The user cancelled a pending or active OCR preview."""
+    """A pending or active OCR request was cancelled."""
+
+
+def check_cancelled(cancelled: Callable[[], bool] | None) -> None:
+    if cancelled is not None and cancelled():
+        raise OCRPreviewCancelled("OCR request cancelled")
 
 
 def ocr_budget(

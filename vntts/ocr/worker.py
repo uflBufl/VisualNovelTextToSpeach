@@ -35,7 +35,7 @@ from vntts.ocr.pipeline import recognize_dialog_image_result as recognize_pipeli
 from vntts.ocr.regions import OCRRegions
 from vntts.ocr.result import OcrData, OCRResult, default_minimum_ocr_confidence
 from vntts.ocr.tesseract_config import tesseract_config
-from vntts.ocr.timeout import OCRPreviewCancelled, ocr_budget
+from vntts.ocr.timeout import OCRPreviewCancelled, check_cancelled, ocr_budget
 from vntts.reading_diagnostics import record_diagnostic_event
 
 _MAX_PIXELS = 32 * 1024 * 1024
@@ -425,7 +425,7 @@ class PersistentOCR:
                 closed = self._closed
                 cancellation = self._cancel
             if closed:
-                _check_cancelled(cancelled)
+                check_cancelled(cancelled)
                 raise RuntimeError("OCR service is closed")
             check = ocr_budget(
                 _DEFAULT_TIMEOUT if timeout is None else timeout, is_cancelled
@@ -499,11 +499,6 @@ def configure_sparse_ocr(model_path: str | Path | None) -> None:
         service.configure_sparse_model(model_path)
 
 
-def _check_cancelled(cancelled: Callable[[], bool] | None) -> None:
-    if cancelled is not None and cancelled():
-        raise OCRPreviewCancelled("OCR request cancelled")
-
-
 def _shared_service(*, cancelled: Callable[[], bool] | None = None) -> PersistentOCR:
     global _service
     with _service_lock:
@@ -513,7 +508,7 @@ def _shared_service(*, cancelled: Callable[[], bool] | None = None) -> Persisten
             return _service
     # Shutdown can seal admission after the request owner signals cancellation.
     # Never call application code under a service or state lock.
-    _check_cancelled(cancelled)
+    check_cancelled(cancelled)
     raise RuntimeError("OCR service is shutting down")
 
 
@@ -548,13 +543,13 @@ def recognize_dialogue_band(
     """Recheck a noisy dialogue body with the already configured English worker."""
     from vntts.ocr.sparse import isolate_dialogue_band
 
-    _check_cancelled(cancelled)
+    check_cancelled(cancelled)
     service = _shared_service(cancelled=cancelled)
     if not service._sparse_model_path:
         return None
     crop = isolate_dialogue_band(image)
     if crop is None:
-        _check_cancelled(cancelled)
+        check_cancelled(cancelled)
         return None
     with service._request_scope(crop, None, cancelled) as (check, _):
         return service._run_sparse(crop, check)
