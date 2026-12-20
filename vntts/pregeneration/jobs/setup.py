@@ -53,7 +53,6 @@ from vntts.reading.content.story_index import (
     _required_text,
     _string_mapping,
     _text_tuple,
-    _with_game_id,
     inspect_story_index,
     load_verified_story_records,
 )
@@ -221,6 +220,7 @@ def _cached_story_index(
     expected_sha256: str,
     evidence_sha256: str,
     extractor_available: bool,
+    game_id: str | None = None,
 ) -> GameContent:
     evidence_payload = _source_audio_evidence_payload(path)
     if hashlib.sha256(evidence_payload).hexdigest() != evidence_sha256:
@@ -230,6 +230,7 @@ def _cached_story_index(
     content = inspect_story_index(
         path,
         provider_id=provider_id,
+        game_id=game_id,
         source_audio_evidence_payload=evidence_payload,
     )
     if content.story_index_sha256 != expected_sha256:
@@ -282,17 +283,23 @@ def discover_game_content(
             provider_id = (
                 reverse1999.GAME_ID if path in trusted_game_paths else provider_id
             )
+            checksum = sha256_file(path)
+            game_id = _configured_pack_game_id(settings, path, checksum)
             if _has_selection_origin(path):
-                content = inspect_story_index(path, provider_id=provider_id)
+                content = inspect_story_index(
+                    path, provider_id=provider_id, game_id=game_id
+                )
+                if content.story_index_sha256 != checksum:
+                    raise StoryContentChanged("Selected story changed during discovery")
             else:
                 content = _cached_story_index(
                     str(path),
                     provider_id,
-                    sha256_file(path),
+                    checksum,
                     hashlib.sha256(_source_audio_evidence_payload(path)).hexdigest(),
                     reverse1999.extractor_available(),
+                    game_id,
                 )
-            content = _configured_game_pack_content(settings, path, content)
             discovered.append(content)
         except (OSError, ValueError) as error:
             logging.getLogger(__name__).exception(
@@ -305,11 +312,11 @@ def discover_game_content(
     return ContentDiscovery(tuple(discovered), tuple(errors))
 
 
-def _configured_game_pack_content(
+def _configured_pack_game_id(
     settings: AppSettings | object,
     path: Path,
-    content: GameContent,
-) -> GameContent:
+    checksum: str,
+) -> str | None:
     if (
         isinstance(settings, AppSettings)
         and settings.game_pack
@@ -322,26 +329,24 @@ def _configured_game_pack_content(
             imported = import_game_pack(settings.game_pack)
             if (
                 imported.story_index == path
-                and imported.pack.story_index.sha256 == content.story_index_sha256
+                and imported.pack.story_index.sha256 == checksum
             ):
-                content = _with_game_id(content, imported.pack.game_id)
+                game_id: str = imported.pack.game_id
+                return game_id
         except (
             GamePackError,
             OSError,
             ValueError,
-            PregenerationSetupError,
         ) as error:
             logging.getLogger(__name__).exception(
                 "Unable to admit configured game pack %s for story index %s",
                 settings.game_pack,
                 path,
             )
-            if isinstance(error, PregenerationSetupError):
-                raise
             raise PregenerationSetupError(
                 f"Configured game pack is invalid: {error}"
             ) from error
-    return content
+    return None
 
 
 def estimate_preparation(
@@ -495,6 +500,7 @@ def _resource_estimate(
 class _DialogueRevision:
     path: Path
     sha256: str
+    game_id: str | None
     line_ids: tuple[str, ...]
     origin: tuple[Path, str] | None
     files: tuple[SourceSignature | str | None, ...]
@@ -523,7 +529,12 @@ class _DialogueRevision:
         except OSError, ValueError:
             return None
         return cls(
-            path, job.story_index_sha256, job.selected_line_ids, origin, tuple(files)
+            path,
+            job.story_index_sha256,
+            job.game_id,
+            job.selected_line_ids,
+            origin,
+            tuple(files),
         )
 
 
@@ -532,11 +543,15 @@ class _PreparationDialogue:
     story: StoryIndexDocument
     selected: tuple[StoryIndexRecord, ...]
     evidence: bytes | None
+    game_id: str | None
 
     @cached_property
     def to_voice(self) -> tuple[StoryIndexRecord, ...]:
         coverage = _validated_source_audio_coverage(
-            self.story.path, self.story, evidence_payload=self.evidence
+            self.story.path,
+            self.story,
+            evidence_payload=self.evidence,
+            game_id=self.game_id,
         )
         completion = self.story.metadata.get("source_audio_completion")
         return tuple(
@@ -589,7 +604,7 @@ class PregenerationJobStore(PreparedAudioStore):
         )
         if not bound and "selection_origin" in story.metadata:
             raise StoryContentChanged("Selected story evidence changed while read")
-        dialogue = _PreparationDialogue(story, selected, evidence)
+        dialogue = _PreparationDialogue(story, selected, evidence, job.game_id)
         if (
             revision is not None
             and bound
@@ -629,13 +644,21 @@ class PregenerationJobStore(PreparedAudioStore):
         line_ids = tuple(line_id for value in selected for line_id in value.line_ids)
         identity = hashlib.sha256()
         identity.update(content.story_index_sha256.encode("ascii"))
+        if content.audio_policy_binding is not None:
+            # The same bytes opened standalone can require a different queue.
+            identity.update(b"\0pack-audio\0" + content.audio_policy_binding.encode())
         for selection_id in selected_ids:
             identity.update(b"\0")
             identity.update(selection_id.encode("utf-8"))
         job_id = identity.hexdigest()[:24]
-        document = self._load_job_document(job_id)
-        if document is not None:
-            job = PregenerationJob.from_document(document)
+        job = self._find_job(job_id)
+        if job is not None and not content.shares_audio_policy(job.game_id):
+            # Older pack jobs used the unqualified key. Preserve their recordings
+            # while giving the standalone story its own resumable job.
+            identity.update(b"\0standalone")
+            job_id = identity.hexdigest()[:24]
+            job = self._find_job(job_id)
+        if job is not None:
             if (
                 job.story_index_sha256 != content.story_index_sha256
                 or job.selected_story_ids != selected_ids
@@ -728,15 +751,17 @@ class PregenerationJobStore(PreparedAudioStore):
             raise PregenerationSetupError("Selected story snapshot changed its lines")
         return content
 
-    def _load_job_document(self, job_id: str) -> dict[str, object] | None:
+    def _find_job(self, job_id: str) -> PregenerationJob | None:
         self.directory_for(job_id)
-        return self._catalog_call(self.catalog.load_job, job_id)
+        document = self._catalog_call(self.catalog.load_job, job_id)
+        return (
+            PregenerationJob.from_document(document) if document is not None else None
+        )
 
     def load(self, job_id: str) -> PregenerationJob:
-        document = self._load_job_document(job_id)
-        if document is None:
+        job = self._find_job(job_id)
+        if job is None:
             raise PregenerationSetupError("Offline audio preparation was not found")
-        job = PregenerationJob.from_document(document)
         if job.job_id != job_id:
             raise PregenerationSetupError("Saved preparation identity changed")
         return job
@@ -753,12 +778,13 @@ class PregenerationJobStore(PreparedAudioStore):
             yield PregenerationJob.from_document(document)
 
     def jobs_for_content(self, content: GameContent) -> tuple[PregenerationJob, ...]:
-        return tuple(
+        jobs = (
             PregenerationJob.from_document(document)
             for document in self._catalog_call(
                 self.catalog.jobs, content.catalog_story_index_sha256
             )
         )
+        return tuple(job for job in jobs if content.shares_audio_policy(job.game_id))
 
     def remember_story_source(self, path: PathInput) -> None:
         self._catalog_call(

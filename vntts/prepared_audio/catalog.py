@@ -132,6 +132,7 @@ class StoryJob(NamedTuple):
     job_id: str
     status: str
     selected_story_ids: tuple[str, ...]
+    game_id: str | None
 
 
 type StoryAudioRow = tuple[str, int, int, int, int, int, int, bool]
@@ -398,15 +399,15 @@ class PreparationCatalog:
             if db is None:
                 return ()
             rows = db.execute(
-                "SELECT j.job_id, j.status, s.story_id FROM jobs j "
+                "SELECT j.job_id, j.status, s.story_id, j.game_id FROM jobs j "
                 "JOIN job_stories s ON s.job_id=j.job_id "
                 "WHERE j.catalog_story_index_sha256=? ORDER BY j.updated_at, j.job_id, s.ordinal",
                 (checksum,),
             )
             return tuple(
-                StoryJob(job_id, status, tuple(row[2] for row in items))
-                for (job_id, status), items in groupby(
-                    rows, key=lambda row: (row[0], row[1])
+                StoryJob(job_id, status, tuple(row[2] for row in items), game_id)
+                for (job_id, status, game_id), items in groupby(
+                    rows, key=lambda row: (row[0], row[1], row[3])
                 )
             )
 

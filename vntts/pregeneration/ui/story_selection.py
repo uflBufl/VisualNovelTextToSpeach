@@ -153,7 +153,13 @@ class StorySelectionController(QObject):
         migration_errors: dict[str, Exception] | None = None,
     ) -> tuple[str, ...]:
         self.cancel_index()
-        jobs = self._job_store.catalog.story_jobs(content.catalog_story_index_sha256)
+        jobs = tuple(
+            job
+            for job in self._job_store.catalog.story_jobs(
+                content.catalog_story_index_sha256
+            )
+            if content.shares_audio_policy(job.game_id)
+        )
         self.stories_with_jobs = {
             key
             for job in jobs

@@ -704,8 +704,11 @@ class StoryCatalog:
             != document["source_audio_semantic_evidence_sha256"]
         ):
             raise StoryCatalogError("Story catalog source evidence changed")
+        game_id = document.get("game_id")
         dialogue = iter(
-            ChapterVoicePreloader.dialogue_from_story_index(story.path, story)
+            ChapterVoicePreloader.dialogue_from_story_index(
+                story.path, story, game_id=game_id if isinstance(game_id, str) else None
+            )
         )
         digest = hashlib.sha256()
         try:

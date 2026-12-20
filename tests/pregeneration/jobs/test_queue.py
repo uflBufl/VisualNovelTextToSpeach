@@ -1571,6 +1571,41 @@ class PregenerationInputStoreTest(unittest.TestCase):
             with self.assertRaisesRegex(PregenerationQueueError, "one narrator"):
                 _collect_effective_routes(narrator_selections)
 
+    def test_pack_only_original_is_excluded_from_generation_but_not_standalone(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = write_content(root / "content")
+            story = load_story_index_document(path)
+            records = [row.to_record() for row in story.records]
+            records[0]["collection_kind"] = "main_story"
+            write_story_index_document(
+                path, story.metadata | {"game": "Synthetic Game"}, records
+            )
+            original_bytes = path.read_bytes()
+            jobs = PregenerationJobStore(root / "jobs")
+            inputs = PregenerationInputStore(jobs)
+            plans = VoicePlanStore(jobs, voice_library=VoiceLibrary(root / "library"))
+            manifest = write_manifest(root / "voices")
+            for binding in (None, "reverse1999", None):
+                with self.subTest(binding=binding):
+                    content = inspect_story_index(path, game_id=binding)
+                    job = jobs.create_or_resume(content, ("selected",))
+                    plan = plans.create(
+                        job,
+                        AppSettings(speech_backend="pocket-tts"),
+                        manifest_path=manifest,
+                    )
+                    prepared = inputs.materialize(job, plan)
+                    projected = load_story_index_document(prepared.story_index)
+                    self.assertEqual(projected.metadata.get("game_id"), binding)
+                    queued = {
+                        item.line_id
+                        for item in VoiceGenerationQueue.load(prepared.queue).items
+                    }
+                    self.assertEqual("original" in queued, binding is None)
+                    self.assertIn("rhiannon", queued)
+            self.assertEqual(path.read_bytes(), original_bytes)
+
     def test_materializes_selected_story_effective_voices_and_queue(self):
         with TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)

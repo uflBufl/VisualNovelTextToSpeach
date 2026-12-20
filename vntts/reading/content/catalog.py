@@ -28,6 +28,7 @@ class ReadingCatalog:
     audio_root: Path | None = None
     pack_manifest: Path | None = None
     metadata_paths: tuple[Path, ...] = ()
+    standalone: bool = False
 
     @property
     def story_index(self) -> Path:

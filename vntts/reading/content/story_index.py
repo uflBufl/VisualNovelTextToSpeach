@@ -11,6 +11,7 @@ from dataclasses import asdict, dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 from time import perf_counter, process_time
+from typing import Literal
 
 from vntts_artifacts.story_index import (
     StoryIndexDocument,
@@ -30,6 +31,10 @@ from vntts.dialogue_search import IndexedDialogueStore, MemoryDialogueStore
 from vntts.document_identity import sha256_file
 from vntts.games import reverse1999
 from vntts.games.reverse1999 import catalog as reverse_catalog
+from vntts.games.reverse1999.source_audio import (
+    pack_supplies_audio_policy,
+    uses_source_audio_policy,
+)
 from vntts.json_types import decode_json
 from vntts.path_safety import open_regular_binary, open_regular_text, read_regular_bytes
 from vntts.prepared_audio import PregenerationSetupError
@@ -96,6 +101,19 @@ class GameContent:
     source_story_index: Path | None = None
     source_story_index_sha256: str | None = None
     game_id: str | None = None
+    audio_policy_source: Literal["story", "pack"] | None = None
+
+    @property
+    def audio_policy_binding(self) -> str | None:
+        return self.game_id if self.audio_policy_source == "pack" else None
+
+    def shares_audio_policy(self, job_game_id: str | None) -> bool:
+        """A job for the same bytes may have been prepared without the pack."""
+        if self.audio_policy_source == "story":
+            return True
+        return pack_supplies_audio_policy({}, job_game_id) == (
+            self.audio_policy_source == "pack"
+        )
 
     @property
     def catalog_story_index(self) -> Path:
@@ -182,10 +200,12 @@ def _inspect_story_index(
         if source_audio_evidence_payload is None:
             source_audio_evidence_payload = _source_audio_evidence_payload(path)
         evidence_sha256 = hashlib.sha256(source_audio_evidence_payload).hexdigest()
-        selected_snapshot = _has_selection_origin(path)
+        header = _story_header(path)
+        selected_snapshot = "selection_origin" in header
+        binding = game_id if pack_supplies_audio_policy(header, game_id) else None
         persistent_cache = size >= story_catalog_minimum_bytes and not selected_snapshot
         content = (
-            _load_story_catalog(path, checksum, provider_id, evidence_sha256)
+            _load_story_catalog(path, checksum, provider_id, evidence_sha256, binding)
             if persistent_cache
             else None
         )
@@ -203,7 +223,10 @@ def _inspect_story_index(
             selections = _story_selections(
                 document,
                 _validated_source_audio_coverage(
-                    path, document, evidence_payload=source_audio_evidence_payload
+                    path,
+                    document,
+                    evidence_payload=source_audio_evidence_payload,
+                    game_id=binding,
                 ),
             )
             if not selections:
@@ -219,6 +242,7 @@ def _inspect_story_index(
                 provider_id=provider_id,
                 game=document.game or "Visual novel",
                 game_id=story_game_id(document),
+                audio_policy_source="pack" if binding else None,
                 game_version=version.strip()
                 if isinstance(version, str) and version.strip()
                 else None,
@@ -228,6 +252,7 @@ def _inspect_story_index(
                 source_story_index=origin[0] if origin else None,
                 source_story_index_sha256=origin[1] if origin else None,
             )
+            content = _with_game_id(content, binding)
             cache_state = (
                 "memory"
                 if _cached_story_index_document.cache_info().hits > cache_hits
@@ -241,6 +266,8 @@ def _inspect_story_index(
             content, reverse_catalog.adapter_game_id(content.game, provider_id)
         )
         content = _with_game_id(content, game_id)
+        if uses_source_audio_policy(header):
+            content = replace(content, audio_policy_source="story")
     except (OSError, StoryIndexError, ValueError, PregenerationSetupError) as error:
         logging.getLogger(__name__).exception(
             "Unable to inspect story index %s (provider %s)", path, provider_id
@@ -265,10 +292,14 @@ def _inspect_story_index(
     return content, document
 
 
-def _story_catalog_path(checksum: str, evidence_sha256: str) -> Path:
+def _story_catalog_path(
+    checksum: str, evidence_sha256: str, binding: str | None = None
+) -> Path:
     # SQLite stores original-speech decisions. After removing the provider, a
     # cache hit must not bypass admission of a source that needs its policy.
     key = f"{checksum}:{evidence_sha256}"
+    if binding is not None:
+        key += f":pack:{binding}"
     if not reverse1999.extractor_available():
         key += ":text-only"
     identity = hashlib.sha256(key.encode()).hexdigest()
@@ -296,7 +327,11 @@ def open_reading_catalog(
     evidence_sha256 = hashlib.sha256(_source_audio_evidence_payload(path)).hexdigest()
     if path.stat().st_size >= story_catalog_minimum_bytes:
         catalog = StoryCatalog(
-            _story_catalog_path(content.story_index_sha256, evidence_sha256)
+            _story_catalog_path(
+                content.story_index_sha256,
+                evidence_sha256,
+                content.audio_policy_binding,
+            )
         )
         if (
             _has_selection_origin(path)
@@ -331,7 +366,9 @@ def open_reading_catalog(
         raise StoryContentChanged("Story content changed during reading admission")
     assert document is not None
     store = MemoryDialogueStore(
-        ChapterVoicePreloader.dialogue_from_story_index(path, document),
+        ChapterVoicePreloader.dialogue_from_story_index(
+            path, document, game_id=content.game_id
+        ),
         voice_roles={
             record.line_id: record.voice_character for record in document.records
         },
@@ -346,9 +383,13 @@ def open_reading_catalog(
 
 
 def _load_story_catalog(
-    path: Path, checksum: str, provider_id: str, evidence_sha256: str
+    path: Path,
+    checksum: str,
+    provider_id: str,
+    evidence_sha256: str,
+    binding: str | None = None,
 ) -> GameContent | None:
-    catalog = _story_catalog_path(checksum, evidence_sha256)
+    catalog = _story_catalog_path(checksum, evidence_sha256, binding)
     try:
         document = StoryCatalog(catalog).load(
             checksum, evidence_sha256, story_catalog_schema_version
@@ -368,6 +409,7 @@ def _load_story_catalog(
             }
             or document["source_story_index_sha256"] != checksum
             or document["source_audio_semantic_evidence_sha256"] != evidence_sha256
+            or (binding is not None and document["game_id"] != binding)
         ):
             raise ValueError("story catalog cache identity changed")
         raw_selections = document["selections"]
@@ -381,13 +423,14 @@ def _load_story_catalog(
                 selection.line_ids.recover = (
                     lambda selection_id=selection.selection_id: (
                         _recover_story_catalog_line_ids(
-                            path, checksum, evidence_sha256, selection_id
+                            path, checksum, evidence_sha256, selection_id, binding
                         )
                     )
                 )
         content = GameContent(
             provider_id=provider_id,
             game=_required_text(document, "game"),
+            audio_policy_source="pack" if binding else None,
             game_id=_required_text(document, "game_id")
             if document["game_id"] is not None
             else None,
@@ -408,7 +451,11 @@ def _load_story_catalog(
 
 
 def _recover_story_catalog_line_ids(
-    path: Path, checksum: str, evidence_sha256: str, selection_id: str
+    path: Path,
+    checksum: str,
+    evidence_sha256: str,
+    selection_id: str,
+    binding: str | None = None,
 ) -> tuple[str, ...]:
     evidence_payload = _source_audio_evidence_payload(path)
     if hashlib.sha256(evidence_payload).hexdigest() != evidence_sha256:
@@ -419,7 +466,7 @@ def _recover_story_catalog_line_ids(
     selections = _story_selections(
         document,
         _validated_source_audio_coverage(
-            path, document, evidence_payload=evidence_payload
+            path, document, evidence_payload=evidence_payload, game_id=binding
         ),
     )
     for selection in selections:
@@ -436,7 +483,9 @@ def _save_story_catalog(
     progress: Callable[[int, int], None] | None = None,
 ) -> None:
     try:
-        catalog = _story_catalog_path(content.story_index_sha256, evidence_sha256)
+        catalog = _story_catalog_path(
+            content.story_index_sha256, evidence_sha256, content.audio_policy_binding
+        )
         catalog.parent.mkdir(parents=True, exist_ok=True)
         StoryCatalog(catalog).save(
             {
@@ -702,10 +751,14 @@ def _assert_story_records_current(
         )
 
 
-def _has_selection_origin(path: Path) -> bool:
+def _story_header(path: Path) -> Mapping[str, object]:
     with open_regular_text(path, encoding="utf-8") as stream:
         metadata = decode_json(stream.readline())
-    return isinstance(metadata, dict) and "selection_origin" in metadata
+    return metadata if isinstance(metadata, dict) else {}
+
+
+def _has_selection_origin(path: Path) -> bool:
+    return "selection_origin" in _story_header(path)
 
 
 def _story_selections(

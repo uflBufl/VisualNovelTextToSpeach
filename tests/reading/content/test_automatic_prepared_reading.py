@@ -14,6 +14,7 @@ from vntts.chapter_voice_preload import ChapterDialogue, ChapterVoicePreloader
 from vntts.content_revision import ContentRevision
 from vntts.controller import AppController
 from vntts.current_voice import CurrentVoiceSnapshot
+from vntts.game_pack import apply_game_pack
 from vntts.games.reverse1999.voices import LiveGameVoiceReferences
 from vntts.generated_audio import (
     GeneratedAudioFallbackBackend,
@@ -418,6 +419,41 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
                 self.assertIsNone(route.trace.line_id)
                 self.assertIsNone(self.controller.chapter_voice_preloader.current_match)
                 self.live.prepare_playback.assert_called_once_with(character, text)
+
+    def test_sequence_uses_pack_originals_even_with_live_tts_only(self):
+        for generated in (True, False):
+            with self.subTest(generated=generated):
+                pack, line_id, *_ = write_synthetic_game_pack(
+                    self.root / str(generated),
+                    include_generated=generated,
+                    include_sequence=True,
+                    pack_game_id="reverse1999",
+                    main_story_original=True,
+                )
+                settings = apply_game_pack(
+                    AppSettings(audio_source_policy="live-tts-only"), pack
+                ).updated(live_sequence_mode="audio-auto")
+                self.snapshot = discover_prepared_audio(
+                    game_pack=pack, story_index=settings.story_index
+                )
+                self.controller.settings = settings
+                self.controller.chapter_voice_preloader = (
+                    ChapterVoicePreloader.load_optional(settings.story_index)
+                )
+                self.assertTrue(self.controller.navigation.load_plan())
+                self.assertIsNotNone(
+                    self.controller.audio_routing.create_backend(self.live)
+                )
+                with self.controller.navigation.lock:
+                    line = self.controller.navigation.canonical_line_locked("event-7")
+                self.assertEqual(line.line_id, line_id)
+                self.assertTrue(line.has_original_speech)
+                self.snapshot = PreparedAudioSnapshot()
+                self.controller._refresh_prepared_audio(force=True)
+                with self.controller.navigation.lock:
+                    self.assertIsNone(
+                        self.controller.navigation.canonical_line_locked("event-7")
+                    )
 
     def test_anonymous_story_position_belongs_to_one_file_and_revision(self):
         first = self.root / "story-index.jsonl"

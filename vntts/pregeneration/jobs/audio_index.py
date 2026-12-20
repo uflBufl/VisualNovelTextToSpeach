@@ -325,8 +325,11 @@ class StoryAudioIndex:
         index = cls()
         selections = {item.selection_id: item for item in content.selections}
         active_key = _source(store, Path(active)) if active else None
+        owners = {job.job_id for job in jobs}
         for row in store.catalog.story_audio(content.catalog_story_index_sha256):
             source, owner, key = row["source"], row["job_id"], row["story_id"]
+            if owner is not None and owner not in owners:
+                continue
             index.sources.add(source)
             if key not in selections or (owner is None and source != active_key):
                 continue

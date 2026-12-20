@@ -1,9 +1,5 @@
 # TODO
 
-## Reading controls and story discovery
-
-- [ ] Align import, Reading and Stories when only the game pack identifies Reverse: 1999. Define when original speech can replace synthesis and verify the same index standalone and packaged in both cache load orders.
-
 ## Map notes and conversations
 
 - [ ] In a live event with a choice or unsigned narration, verify that the player keeps control, only the narrator reads the unsigned lines, and ordinary dialogue resumes after leaving the map.

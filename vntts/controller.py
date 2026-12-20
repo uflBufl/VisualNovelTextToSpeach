@@ -1107,13 +1107,22 @@ class AppController:
             == tuple((source.scope, source.preloader) for source in snapshot.sources)
             and previous.catalogs == snapshot.catalogs
         )
-        preloader = (
-            self.chapter_voice_preloader
-            if settings.live_sequence_plan
-            else self.discovered_story_preloader
-            if same_dialogue and self.discovered_story_preloader is not None
-            else snapshot.preloader
-        )
+        if settings.live_sequence_plan:
+            preloader = self.chapter_voice_preloader
+            bound_store = snapshot.pack_story_store(settings)
+            if bound_store is not None and preloader.store is not bound_store:
+                preloader = ChapterVoicePreloader.from_store(bound_store)
+            elif (
+                bound_store is None
+                and previous is not None
+                and previous.pack_story_store(settings) is preloader.store
+            ):
+                # The sequence no longer has a verified story for its events.
+                preloader = ChapterVoicePreloader()
+        elif same_dialogue and self.discovered_story_preloader is not None:
+            preloader = self.discovered_story_preloader
+        else:
+            preloader = snapshot.preloader
         same_routes = (
             previous is not None
             and previous.sources == snapshot.sources
@@ -1186,7 +1195,7 @@ class AppController:
                     preloader.current_match = current
                 else:
                     preloader.current_match = None
-                self.chapter_voice_preloader = preloader
+            self.chapter_voice_preloader = preloader
             if isinstance(backend, GeneratedAudioFallbackBackend):
                 backend.generated_reservations.clear()
                 backend.library = (

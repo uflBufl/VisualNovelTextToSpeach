@@ -1646,6 +1646,32 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 selected.library_for(lambda _: True).find(line_id, text_hash)
             )
 
+    def test_archived_pack_does_not_authorize_skipping_an_unbound_original(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            pack, line_id, *_ = write_synthetic_game_pack(
+                root / "selected", pack_game_id="reverse1999", main_story_original=True
+            )
+            story = pack.with_name("story-index.jsonl")
+            store, _ = self.store_with_pack_copies(root, pack, games=("reverse1999",))
+            inventory = None
+            for binding in (None, pack, None):
+                settings = AppSettings(
+                    story_index=str(story), game_pack=str(binding) if binding else None
+                )
+                inventory = discover_prepared_audio(
+                    store,
+                    story_index=story,
+                    game_pack=binding,
+                    previous=inventory,
+                    revalidate_previous=True,
+                )
+                selected = inventory.for_settings(settings)
+                self.assertEqual(
+                    selected.preloader.line_for_id(line_id).has_original_speech,
+                    bool(binding),
+                )
+
     def test_explicit_story_gains_and_loses_the_selected_pack_identity(self):
         with TemporaryDirectory() as temporary:
             pack, line_id, *_ = write_synthetic_game_pack(Path(temporary))
@@ -1724,6 +1750,23 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 )
             self.assertIs(refreshed.sources[0], previous.sources[0])
             self.assertEqual(refreshed.catalogs, previous.catalogs)
+
+    def test_same_pack_with_new_game_identity_reclassifies_unchanged_lines(self):
+        with TemporaryDirectory() as temporary:
+            pack, line_id, *_ = write_synthetic_game_pack(
+                Path(temporary), main_story_original=True
+            )
+            previous = discover_prepared_audio(game_pack=pack)
+            for game in ("reverse1999", "synthetic-game"):
+                document = json.loads(pack.read_bytes())
+                document["game"]["id"] = game
+                pack.write_text(json.dumps(document))
+                previous = discover_prepared_audio(
+                    game_pack=pack, previous=previous, revalidate_previous=True
+                )
+                self.assertEqual(previous.sources[0].game_id, game)
+                line = previous.preloader.line_for_id(line_id)
+                self.assertEqual(line.has_original_speech, game == "reverse1999")
 
     def test_changed_pack_components_cannot_reuse_admitted_source(self):
         for component in ("pack", "story", "voices", "plan", "generated"):

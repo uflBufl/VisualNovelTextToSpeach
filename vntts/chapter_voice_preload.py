@@ -386,9 +386,15 @@ class ChapterVoicePreloader:
 
     @classmethod
     def dialogue_from_story_index(
-        cls, path: str | Path, document: StoryIndexDocument
+        cls,
+        path: str | Path,
+        document: StoryIndexDocument,
+        *,
+        game_id: str | None = None,
     ) -> tuple[ChapterDialogue, ...]:
-        return cls._index_dialogue(path, document.metadata, document.records, document)
+        return cls._index_dialogue(
+            path, document.metadata, document.records, document, game_id=game_id
+        )
 
     @classmethod
     def _index_dialogue(
@@ -397,9 +403,11 @@ class ChapterVoicePreloader:
         metadata: Mapping[str, object],
         indexed_lines: Sequence[object],
         document: StoryIndexDocument | None,
+        *,
+        game_id: str | None = None,
     ) -> tuple[ChapterDialogue, ...]:
         lines: Sequence[object] = indexed_lines
-        reverse_story = uses_source_audio_policy(metadata)
+        reverse_story = uses_source_audio_policy(metadata, game_id=game_id)
         main_story_originals = {
             record.line_id
             for record in (() if document is None else document.records)
@@ -423,7 +431,7 @@ class ChapterVoicePreloader:
             for collection in (_string_mapping(raw_collection),)
         }
         completion_declared = completion_contract == VERIFIED_SOURCE_AUDIO_COMPLETION
-        coverage = _validated_source_audio_coverage(path, document)
+        coverage = _validated_source_audio_coverage(path, document, game_id=game_id)
         if document is not None:
             source_audio_by_line_id = {
                 line.line_id: _source_audio_extension(
@@ -1876,10 +1884,11 @@ def _validated_source_audio_coverage(
     document: StoryIndexDocument | None = None,
     *,
     evidence_payload: bytes | None = None,
+    game_id: str | None = None,
 ) -> dict[str, str]:
     if document is None:
         return {}
-    reverse_story = uses_source_audio_policy(document.metadata)
+    reverse_story = uses_source_audio_policy(document.metadata, game_id=game_id)
     coverage = {
         record.line_id: "full"
         for record in document.records

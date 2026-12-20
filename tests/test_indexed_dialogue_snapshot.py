@@ -29,10 +29,8 @@ class IndexedDialogueSnapshotTests(unittest.TestCase):
         )
         self.enterContext(
             patch(
-                "vntts.reading.content.story_index._story_catalog_path",
-                side_effect=lambda checksum, evidence: (
-                    self.root / "cache" / f"{checksum}-{evidence}.sqlite3"
-                ),
+                "vntts.reading.content.story_index.get_local_data_directory",
+                return_value=self.root / "cache",
             )
         )
         _cached_story_index_document.cache_clear()

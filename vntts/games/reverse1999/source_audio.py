@@ -32,6 +32,13 @@ def uses_source_audio_policy(
     )
 
 
+def pack_supplies_audio_policy(
+    metadata: Mapping[str, object], game_id: str | None
+) -> bool:
+    """Only a binding that changes the story's policy needs its own derived data."""
+    return game_id in (GAME_ID, GAME_NAME) and not uses_source_audio_policy(metadata)
+
+
 def _legacy_source(record: Mapping[str, object]) -> bool:
     if str(record.get("line_id", "")).startswith(f"{GAME_ID}:"):
         return True

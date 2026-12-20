@@ -3,12 +3,14 @@ import unittest
 from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timezone
+from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from vntts_artifacts import write_story_index_document
+from vntts_artifacts.game_pack import write_game_pack
 from vntts_artifacts.story_index import load_story_index_document
 
 from tests.story_fixtures import (
@@ -16,6 +18,7 @@ from tests.story_fixtures import (
     write_synthetic_game_pack,
 )
 from tests.symlink_support import symlink_or_skip
+from vntts.dialogue_search import IndexedDialogueStore, MemoryDialogueStore
 from vntts.games.reverse1999 import catalog as reverse_catalog
 from vntts.pregeneration.jobs.setup import (
     PregenerationJob,
@@ -184,6 +187,159 @@ class PregenerationSetupTest(unittest.TestCase):
             self.assertEqual(len(discovery.content), 1)
             self.assertEqual(discovery.content[0].game_id, "synthetic-game")
             self.assertEqual(discovery.content[0].game, "Synthetic Game")
+
+    @staticmethod
+    def _pack_with_original_and_side_dialogue(root):
+        manifest, original_id, *_ = write_synthetic_game_pack(
+            root / "pack", include_generated=False
+        )
+        source = manifest.with_name("story-index.jsonl")
+        story = load_story_index_document(source)
+        main_line = story.records[0].to_record() | {
+            "collection_kind": "main_story",
+            "source_audio_status": "available",
+            "source_audio_id": "123",
+        }
+        side_id = "synthetic:chapter-1:line-8"
+        side_line = main_line | {
+            "line_id": side_id,
+            "sequence": 8,
+            "speaker": "Narrator",
+            "collection_kind": "character_story",
+            "source_audio_id": "456",
+        }
+        write_story_index_document(source, story.metadata, [main_line, side_line])
+        write_game_pack(
+            manifest,
+            {
+                "game": {"id": "reverse1999", "version": "1.0"},
+                "producers": [{"name": "synthetic-extractor", "version": "1.0"}],
+                "created_at": "2026-08-16T12:05:00Z",
+            },
+            {
+                "story_index": source,
+                "voice_manifest": manifest.with_name("voice-manifest.json"),
+            },
+        )
+        return manifest, original_id, side_id
+
+    def test_pack_only_game_identity_applies_to_original_audio(self):
+        for persistent, pack_first in product((False, True), repeat=2):
+            with (
+                self.subTest(persistent=persistent, pack_first=pack_first),
+                TemporaryDirectory() as directory,
+            ):
+                self._check_pack_and_standalone(
+                    Path(directory).resolve(), persistent, pack_first
+                )
+
+    def _check_pack_and_standalone(self, root, persistent, pack_first):
+        manifest, original_id, side_id = self._pack_with_original_and_side_dialogue(
+            root
+        )
+        source = manifest.with_name("story-index.jsonl")
+        source_bytes = source.read_bytes()
+        environment = {"R1999_EXTRACTOR_DATA": str(root / "extractor")}
+        store = PregenerationJobStore(root / "jobs")
+        jobs = []
+        with (
+            patch(
+                "vntts.pregeneration.jobs.setup.get_local_data_directory",
+                return_value=root / "data",
+            ),
+            patch(
+                "vntts.reading.content.story_index.get_local_data_directory",
+                return_value=root / "data",
+            ),
+            patch(
+                "vntts.reading.content.story_index.story_catalog_minimum_bytes",
+                0 if persistent else 10**9,
+            ),
+        ):
+            for use_pack in (pack_first, not pack_first):
+                settings = AppSettings(
+                    story_index=str(source),
+                    game_pack=str(manifest) if use_pack else None,
+                )
+                game_id = "reverse1999" if use_pack else None
+                original_ids = (original_id,) if use_pack else ()
+                discovery = discover_game_content(settings, environment=environment)
+                self.assertEqual(discovery.errors, ())
+                (content,) = discovery.content
+                self.assertEqual(content.game_id, game_id)
+                self.assertEqual(content.game, "Synthetic Game")
+                (selection,) = content.selections
+                self.assertEqual(tuple(selection.line_ids), (original_id, side_id))
+                selection_ids = (selection.selection_id,)
+                estimate = estimate_preparation(content, selection_ids)
+                self.assertEqual(estimate.original_audio_lines, len(original_ids))
+                self.assertEqual(estimate.generation_lines, 2 - len(original_ids))
+
+                reading = open_reading_catalog(source, game_id=game_id)
+                try:
+                    self.assertIsInstance(
+                        reading.store,
+                        IndexedDialogueStore if persistent else MemoryDialogueStore,
+                    )
+                    self.assertEqual(reading.game_id, game_id or "")
+                    self.assertEqual(
+                        tuple(
+                            row.line_id for row in reading.store.iter_original_rows()
+                        ),
+                        original_ids,
+                    )
+                    self.assertEqual(
+                        reading.by_line_id[original_id].has_original_speech,
+                        use_pack,
+                    )
+                    self.assertFalse(reading.by_line_id[side_id].has_original_speech)
+                finally:
+                    if isinstance(reading.store, IndexedDialogueStore):
+                        reading.store.catalog.close()
+
+                job = store.create_or_resume(content, selection_ids)
+                self.assertTrue(
+                    all(
+                        saved.game_id == game_id
+                        for saved in store.jobs_for_content(content)
+                    )
+                )
+                self.assertEqual(job.game_id, game_id)
+                self.assertEqual(job.estimate, estimate)
+                selected = store.selected_content(job)
+                self.assertEqual(selected.game_id, game_id)
+                self.assertEqual(selected.catalog_story_index, source)
+                self.assertEqual(
+                    estimate_preparation(selected, selection_ids), estimate
+                )
+                selected_job = store.create_or_resume(selected, selection_ids)
+                self.assertEqual(selected_job.game_id, game_id)
+                self.assertEqual(selected_job.estimate, estimate)
+                self.assertEqual(selected_job.selected_line_ids, (original_id, side_id))
+                jobs.extend((job, selected_job))
+        for job in jobs:
+            self.assertEqual(store.load(job.job_id), job)
+        self.assertEqual(source.read_bytes(), source_bytes)
+
+    def test_preexisting_pack_job_cannot_claim_a_standalone_index(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            pack, *_ = write_synthetic_game_pack(
+                root / "content", pack_game_id="reverse1999", main_story_original=True
+            )
+            story = pack.with_name("story-index.jsonl")
+            content = inspect_story_index(story)
+            selected = (content.selections[0].selection_id,)
+            jobs = PregenerationJobStore(root / "jobs")
+            legacy = replace(
+                jobs.create_or_resume(content, selected), game_id="reverse1999"
+            )
+            jobs.catalog.save_job(legacy.to_document())
+            standalone = jobs.create_or_resume(content, selected)
+            self.assertIsNone(standalone.game_id)
+            self.assertEqual(jobs.latest_for_content(content), standalone)
+            self.assertEqual(jobs.create_or_resume(content, selected), standalone)
+            self.assertEqual(jobs.load(legacy.job_id), legacy)
 
     def test_invalid_canonical_metadata_is_rejected(self):
         for identity in (None, "", " padded ", 42):

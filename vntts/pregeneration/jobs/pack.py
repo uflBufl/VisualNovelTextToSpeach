@@ -251,7 +251,7 @@ class StoryAudioInspector:
                 ) from error
             _raise_if_cancelled(self.cancel_event)
             authorized = _validated_source_audio_coverage(
-                self.content.story_index, source
+                self.content.story_index, source, game_id=self.content.game_id
             )
             if self._source is None:
                 self._source = (source, authorized)
@@ -619,7 +619,9 @@ def _story_audio_pack(
             explicit,
             story,
             {record.line_id: record for record in story.records},
-            _validated_source_audio_coverage(imported.story_index, story),
+            _validated_source_audio_coverage(
+                imported.story_index, story, game_id=imported.pack.game_id
+            ),
             library,
         )
     except (
@@ -715,9 +717,9 @@ def _load_publication_sources(
 class _ForecastStory:
     sha256: str
     document: StoryIndexDocument
-    _original: tuple[str | None, frozenset[str]] | None = None
+    _original: tuple[tuple[str, str | None], frozenset[str]] | None = None
 
-    def original_lines(self) -> frozenset[str]:
+    def original_lines(self, *, game_id: str) -> frozenset[str]:
         story = self.document
         evidence = (
             _source_audio_evidence_payload(story.path)
@@ -725,11 +727,12 @@ class _ForecastStory:
             else None
         )
         digest = hashlib.sha256(evidence).hexdigest() if evidence is not None else None
+        key = game_id, digest
         previous = self._original
-        if previous is not None and previous[0] == digest:
+        if previous is not None and previous[0] == key:
             return previous[1]
         coverage = _validated_source_audio_coverage(
-            story.path, story, evidence_payload=evidence
+            story.path, story, evidence_payload=evidence, game_id=game_id
         )
         completion = story.metadata.get("source_audio_completion")
         original = frozenset(
@@ -738,7 +741,7 @@ class _ForecastStory:
             if record.speakable
             and _has_authoritative_source_audio(record, completion, coverage)
         )
-        self._original = digest, original
+        self._original = key, original
         return original
 
 
@@ -861,7 +864,8 @@ class OfflinePackPublisher:
             )
         phase_started, cpu_started = perf_counter(), process_time()
         queued = {item.line_id for item in queue.items}
-        original = len(projection.original_lines() - queued)
+        game_id = _publication_game_id(job, story)
+        original = len(projection.original_lines(game_id=game_id) - queued)
         _record_acceptance_phase("source-coverage", phase_started, cpu_started)
         _raise_if_cancelled(cancel_event)
         phase_started, cpu_started = perf_counter(), process_time()
@@ -2112,7 +2116,7 @@ def _load_existing(
         if type(declared) is not int or declared != actual:
             raise OfflinePackError("Existing offline pack route counts changed")
     source_audio_coverage = _validated_source_audio_coverage(
-        imported.story_index, story
+        imported.story_index, story, game_id=imported.pack.game_id
     )
     pack = _StoryAudioPack(
         imported.pack.manifest_path,

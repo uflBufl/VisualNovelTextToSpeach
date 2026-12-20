@@ -95,6 +95,7 @@ from vntts.document_identity import (
     is_lowercase_sha256,
     sha256_file,
 )
+from vntts.games.reverse1999.source_audio import pack_supplies_audio_policy
 from vntts.generation_database import (
     read_state,
     recorded_queue_ids,
@@ -450,6 +451,7 @@ class _PreparedDialogue:
         # names roles. A split role can, however, change the projected story.
         return (
             self.job.job_id == job.job_id
+            and self.job.game_id == job.game_id
             and self.job.story_index_sha256 == job.story_index_sha256
             and self.job.selected_line_ids == job.selected_line_ids
             and self.job.created_at == job.created_at
@@ -646,6 +648,7 @@ class PregenerationInputStore:
                     selected,
                     effective,
                     cancellation,
+                    game_id=job.game_id,
                     playback=playback,
                     previous=prior.context if prior else None,
                 )
@@ -764,7 +767,12 @@ class PregenerationInputStore:
                 projected = prior.prepared if prior is not None else projection
                 if projected is None:
                     projected = _write_projected_story(
-                        staging, story_path, story, selected, effective
+                        staging,
+                        story_path,
+                        story,
+                        selected,
+                        effective,
+                        game_id=job.game_id,
                     )
                     projection = projected
                 else:
@@ -1272,6 +1280,8 @@ def _write_projected_story(
     story: StoryIndexDocument,
     selected: Sequence[StoryIndexRecord],
     effective: EffectiveVoiceRoutes,
+    *,
+    game_id: str | None,
 ) -> _StoryProjection:
     phase_started, cpu_started = perf_counter(), process_time()
     routed_records = _routed_story_records(
@@ -1287,6 +1297,9 @@ def _write_projected_story(
     )
     story_metadata = dict(story_metadata)
     story_metadata.pop("selection_origin", None)
+    if pack_supplies_audio_policy(story_metadata, game_id):
+        # Only the private generation input is detached from its pack.
+        story_metadata["game_id"] = game_id
     story_metadata["line_count"] = len(selected_records)
     write_story_index(story_path, story_metadata, selected_records)
     # Parse the captured bytes exactly once. The publisher reads a file, so a
@@ -1365,6 +1378,7 @@ def _prepare_fish_generation_context(
     cancellation: _Cancellation | None,
     *,
     playback: SequencePreparation,
+    game_id: str | None,
     previous: _FishGenerationContext | None = None,
 ) -> tuple[_FishGenerationContext, _StoryProjection | None]:
     """Retry unavailable sequence preparation, reusing verified immutable plans."""
@@ -1398,7 +1412,7 @@ def _prepare_fish_generation_context(
     with staged_directory(root, prefix=".fish-context-") as staging:
         story_path = staging / "story-index.jsonl"
         projection = _write_projected_story(
-            staging, story_path, story, selected, effective
+            staging, story_path, story, selected, effective, game_id=game_id
         )
         for directory, document in saved:
             if document.get("story_index_sha256") != projection.story_index_sha256:

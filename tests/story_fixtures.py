@@ -464,6 +464,8 @@ def write_synthetic_game_pack(
     include_generated: bool = True,
     include_sequence: bool = False,
     include_semantics: bool = False,
+    pack_game_id: str = "synthetic-game",
+    main_story_original: bool = False,
 ) -> tuple[Path, str, str, str, Path | None]:
     line_id = "synthetic:chapter-1:line-7"
     text = "Keep this exact line intact."
@@ -503,6 +505,10 @@ def write_synthetic_game_pack(
         "kind": "dialogue",
         "source_audio_status": "absent",
     }
+    if main_story_original:
+        story_record.update(
+            collection_kind="main_story", source_audio_status="available"
+        )
     if published_evidence is not None:
         story_record.update(
             text_sha256=text_hash,
@@ -578,7 +584,7 @@ def write_synthetic_game_pack(
         write_live_sequence_plan(
             sequence,
             {
-                "game_id": "synthetic-game",
+                "game_id": pack_game_id,
                 "producer": {"name": "synthetic-extractor", "version": "0.7.0"},
                 "source_extract_sha256": "1" * 64,
                 "chapters": [
@@ -602,7 +608,7 @@ def write_synthetic_game_pack(
         )
         components["live_sequence_plan"] = sequence
     pack_metadata: dict[str, object] = {
-        "game": {"id": "synthetic-game", "version": "1.0"},
+        "game": {"id": pack_game_id, "version": "1.0"},
         "producers": [{"name": "synthetic-extractor", "version": "0.6.0"}],
         "created_at": "2026-08-16T12:05:00Z",
     }

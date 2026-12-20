@@ -39,6 +39,7 @@ from vntts.authoring.bulk_generation import BulkGenerationError
 from vntts.authoring.generation_state import load_generation_state_from_snapshot
 from vntts.document_identity import canonical_document_sha256
 from vntts.game_pack import import_game_pack
+from vntts.games.reverse1999 import extractor_available
 from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.generation_database import read_state
 from vntts.pregeneration.contract import OfflineGenerationCancelled
@@ -2199,6 +2200,64 @@ class OfflinePackPublisherTest(unittest.TestCase):
             )
             self.assertEqual(published.ready_line_ids, expected)
             self.assertEqual(reopened.ready_line_ids, expected)
+
+    @unittest.skipUnless(extractor_available(), "optional Reverse: 1999 support")
+    def test_pack_identity_controls_original_coverage_of_story_without_game_id(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            job, inputs, result, _items = fixture(root)
+            story = load_story_index_document(inputs.story_index)
+            original_id = "pack:original"
+            original = story.records[0].to_record() | {
+                "line_id": original_id,
+                "sequence": 3,
+                "collection_kind": "main_story",
+                "source_audio_status": "available",
+                "source_audio_id": "11",
+            }
+            write_story_index_document(
+                inputs.story_index,
+                story.metadata,
+                [record.to_record() for record in story.records] + [original],
+            )
+            checksum = sha256_file(inputs.story_index)
+            inputs = replace(inputs, story_index_sha256=checksum)
+            job = replace(
+                job,
+                story_index_sha256=checksum,
+                selected_line_ids=(*job.selected_line_ids, original_id),
+            )
+            bound_job = replace(job, game_id="reverse1999")
+            publisher = OfflinePackPublisher()
+            self.assertEqual(publisher.inspect_changes(job, inputs).original, 0)
+            self.assertEqual(publisher.inspect_changes(bound_job, inputs).original, 1)
+            self.assertEqual(publisher.inspect_changes(job, inputs).original, 0)
+
+            published = publisher.publish(bound_job, inputs, result)
+            self.assertEqual(published.imported.pack.story_index.sha256, checksum)
+            self.assertEqual(published.line_routes[original_id], "original")
+            self.assertEqual(load_saved_pack(published.manifest), published)
+
+            content = inspect_story_index(inputs.story_index)
+            selection_id = content.selections[0].selection_id
+            store = PregenerationJobStore(root / "jobs")
+            self.assertEqual(
+                inspect_story_audio(content, selection_id, store).original, 0
+            )
+            self.assertEqual(
+                inspect_story_audio(
+                    content, selection_id, store, imported_pack=published.imported
+                ).original,
+                1,
+            )
+            self.assertEqual(
+                inspect_story_audio(
+                    replace(content, game_id=published.imported.pack.game_id),
+                    selection_id,
+                    store,
+                ).original,
+                1,
+            )
 
     def test_published_pack_uses_the_state_bytes_hashed_for_its_identity(self):
         with TemporaryDirectory() as temporary_directory:

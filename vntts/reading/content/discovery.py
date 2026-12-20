@@ -36,6 +36,7 @@ from vntts.content_revision import source_signature
 from vntts.current_voice import CurrentVoiceSnapshot, RecordedReferenceSources
 from vntts.dialogue_search import DialogueStore, MemoryDialogueStore
 from vntts.document_identity import is_lowercase_sha256, sha256_file
+from vntts.games.reverse1999.source_audio import pack_supplies_audio_policy
 from vntts.generated_audio import (
     AudioEventOmissionDecision,
     GeneratedAudioEntryLike,
@@ -63,6 +64,7 @@ from vntts.reading.content.dialogue_store import (
 )
 from vntts.reading.content.story_index import (
     _has_selection_origin,
+    _story_header,
     open_reading_catalog,
 )
 from vntts.reading.sequence.cursor import (
@@ -141,17 +143,17 @@ class PreparedAudioSnapshot:
             self.metadata_signatures,
         )
 
+    @property
+    def _entries(self) -> tuple[PreparedAudioSource | ReadingCatalog, ...]:
+        return (*self.sources, *self.catalogs)
+
     def for_settings(self, settings: AppSettings) -> PreparedAudioSnapshot:
         """Bind the current capture to one known game without guessing from OCR."""
-        entries: tuple[PreparedAudioSource | ReadingCatalog, ...] = (
-            *self.sources,
-            *self.catalogs,
-        )
         if settings.game_pack:
             path = Path(settings.game_pack).expanduser().resolve()
             games = {
                 entry.game_id
-                for entry in entries
+                for entry in self._entries
                 if entry.pack_manifest is not None
                 and entry.pack_manifest.resolve() == path
             }
@@ -171,7 +173,7 @@ class PreparedAudioSnapshot:
                     and source.catalog_story_index.resolve() == path
                 )
             }
-            if not games and len(matching) == 1 and not matching[0].game_id:
+            if len(matching) == 1 and not matching[0].game_id:
                 # A local story without an identity owns just this file.
                 return replace(self, sources=(), catalogs=matching)
             games.update(catalog.game_id for catalog in matching)
@@ -179,7 +181,7 @@ class PreparedAudioSnapshot:
             title = _name_key(settings.game_window_title or "")
             games = {
                 entry.game_id
-                for entry in entries
+                for entry in self._entries
                 if entry.game_id
                 and (name := _name_key(entry.game_name))
                 and f" {name} " in f" {title} "
@@ -201,6 +203,25 @@ class PreparedAudioSnapshot:
                 tuple(dict.fromkeys(catalog.store for catalog in self.catalogs)),
             )
         )
+
+    def pack_story_store(self, settings: AppSettings) -> DialogueStore | None:
+        """A sequence can only use the exact story bound to its configured pack."""
+        if not settings.game_pack or not settings.story_index:
+            return None
+        pack = Path(settings.game_pack).expanduser().resolve()
+        story = Path(settings.story_index).expanduser().resolve()
+        for entry in self._entries:
+            if (
+                entry.pack_manifest is not None
+                and entry.pack_manifest.resolve() == pack
+                and entry.story_index.resolve() == story
+            ):
+                return (
+                    entry.store
+                    if isinstance(entry, ReadingCatalog)
+                    else entry.preloader.store
+                )
+        return None
 
     def library_for(
         self,
@@ -796,6 +817,8 @@ def discover_prepared_audio(
             )
             and store_open(old.preloader.store)
             and old.story_index == story
+            and old.pack_manifest == pack_manifest
+            and (not game or old.game_id == game)
             and (story_hash is None or old.story_sha256 == story_hash)
             and (not content_hash or old.content_sha256 == content_hash)
         ):
@@ -1149,6 +1172,7 @@ def discover_prepared_audio(
             for component in (path, evidence, path.parent):
                 admit(component)
             game = games.get(canonical) or games.get(path)
+            standalone = path == configured_story and not game_pack
             match_title = (
                 f" {_name_key(game_window_title)} "
                 if path not in direct_stories
@@ -1158,6 +1182,7 @@ def discover_prepared_audio(
             )
             if (
                 old is not None
+                and standalone == old.standalone
                 and game == (prior_games.get(canonical) or prior_games.get(path))
                 and (old.game_id or path == configured_story)
                 and (
@@ -1180,6 +1205,14 @@ def discover_prepared_audio(
                 name = _name_key(header.get("game", ""))
                 if not name or f" {name} " not in match_title:
                     return
+            # A historical job naming this file does not bind a standalone
+            # selection to its pack's original-speech policy.
+            if (
+                standalone
+                and game is not None
+                and pack_supplies_audio_policy(_story_header(path), game)
+            ):
+                game = None
             catalog = open_reading_catalog(
                 path,
                 provider_id=path.parent.parent.name,
@@ -1191,7 +1224,9 @@ def discover_prepared_audio(
                     if root is not None and catalog.game_id
                     else None
                 )
-                catalogs.append(replace(catalog, audio_root=audio_root))
+                catalogs.append(
+                    replace(catalog, audio_root=audio_root, standalone=standalone)
+                )
 
         attempt(add_catalog)
     stamps.update((path, observed(path)) for path in watched)
