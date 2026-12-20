@@ -303,7 +303,7 @@ class LiveReplayCaptureTest(unittest.TestCase):
             )
             with (
                 patch(
-                    "vntts.live_replay_capture.ChapterVoicePreloader.load_optional",
+                    "vntts.live_replay_capture.DialogueMatcher.load_optional",
                     side_effect=load_during_replacement,
                 ),
                 patch(
@@ -377,7 +377,7 @@ class LiveReplayCaptureTest(unittest.TestCase):
                     ) as profiles,
                     patch.object(live_replay_capture.OCRCorrectionStore, "load"),
                     patch.object(
-                        live_replay_capture.ChapterVoicePreloader,
+                        live_replay_capture.DialogueMatcher,
                         "load_optional",
                         return_value=FakeStoryResolver(),
                     ) as load_story,

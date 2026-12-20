@@ -9,7 +9,6 @@ from pathlib import Path
 from threading import Event, Lock
 from typing import Protocol
 
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.content_revision import ContentRevision
 from vntts.game_audio_decoder import Cancellation, ProgressCallback
 from vntts.games import (
@@ -19,6 +18,7 @@ from vntts.games import (
 )
 from vntts.reading.content.catalog import ReadingCatalog
 from vntts.reading.dialogue import ChapterDialogue
+from vntts.reading.matching.matcher import DialogueMatcher
 
 
 class ReadingAudioProvider(Protocol):
@@ -52,7 +52,7 @@ class _PreparationCancellation:
 class _ChapterPreparation:
     catalog: ReadingCatalog
     cancellation: _PreparationCancellation
-    future: Future[ChapterVoicePreloader]
+    future: Future[DialogueMatcher]
 
 
 class GameReadingContent:
@@ -63,7 +63,7 @@ class GameReadingContent:
         self._provider_factory = provider_factory
         self._providers: dict[tuple[str, Path | None], ReadingAudioProvider] = {}
         self._chapters: dict[tuple[int, str], _ChapterPreparation] = {}
-        self._work: set[Future[ChapterVoicePreloader]] = set()
+        self._work: set[Future[DialogueMatcher]] = set()
         self._executor: ThreadPoolExecutor | None = None
         self._lock = Lock()
         self._closed = False
@@ -74,7 +74,7 @@ class GameReadingContent:
         chapter: str,
         cancellation: Cancellation,
         progress: ProgressCallback,
-    ) -> Future[ChapterVoicePreloader]:
+    ) -> Future[DialogueMatcher]:
         key = (id(catalog), chapter)
         with self._lock:
             if self._closed or cancellation.is_set():
@@ -116,7 +116,7 @@ class GameReadingContent:
         chapter: str,
         cancellation: _PreparationCancellation,
         progress: ProgressCallback,
-    ) -> ChapterVoicePreloader:
+    ) -> DialogueMatcher:
         def report(message: str) -> None:
             if not cancellation.is_set():
                 progress(message)
@@ -129,7 +129,7 @@ class GameReadingContent:
                 raise GameContentImportCancelled(
                     "Reading source-audio preparation cancelled"
                 )
-            prepared = ChapterVoicePreloader.load_optional(path)
+            prepared = DialogueMatcher.load_optional(path)
             if cancellation.is_set():
                 raise GameContentImportCancelled(
                     "Reading source-audio preparation cancelled"

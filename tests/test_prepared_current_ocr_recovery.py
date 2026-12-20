@@ -7,30 +7,30 @@ from vntts_artifacts.generated_audio import text_sha256
 
 from tests import test_controller_transition_observation as transitions
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.ocr.result import OCRResult
 from vntts.reading.dialogue import ChapterDialogue
+from vntts.reading.matching.matcher import DialogueMatcher
 
 
 class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
     text = "The supplies are stored beside the locked cellar."
 
-    def preloader(self, *extra):
+    def matcher(self, *extra):
         rows = tuple(
             ChapterDialogue(
                 f"line-{index}", "chapter", index, speaker, text, text_sha256(text)
             )
             for index, (speaker, text) in enumerate((("Ada", self.text), *extra), 1)
         )
-        preloader = ChapterVoicePreloader(rows)
-        preloader.select_line_id(rows[0].line_id)
-        return preloader, rows
+        matcher = DialogueMatcher(rows)
+        matcher.select_line_id(rows[0].line_id)
+        return matcher, rows
 
     def test_fully_seen_current_line_recovers_one_missing_edge_letter(self):
         for observed in (self.text[1:], self.text[:-2] + "."):
             with self.subTest(observed=observed):
-                preloader, rows = self.preloader()
-                line, _ = preloader.resolve_complete_among(
+                matcher, rows = self.matcher()
+                line, _ = matcher.resolve_complete_among(
                     "Ada",
                     observed,
                     (rows[0].line_id,),
@@ -41,10 +41,10 @@ class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
     def test_boundary_recovery_requires_fully_seen_current_owner(self):
         for current, seen in ((True, None), (False, "line-1")):
             with self.subTest(current=current, seen=seen):
-                preloader, rows = self.preloader(("Ada", "Birds fill the garden."))
+                matcher, rows = self.matcher(("Ada", "Birds fill the garden."))
                 if not current:
-                    preloader.select_line_id(rows[1].line_id)
-                line, _ = preloader.resolve_complete_among(
+                    matcher.select_line_id(rows[1].line_id)
+                line, _ = matcher.resolve_complete_among(
                     "Ada",
                     self.text[:-2] + ".",
                     tuple(row.line_id for row in rows),
@@ -54,8 +54,8 @@ class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
 
     def test_fully_seen_owner_does_not_complete_an_unseen_target(self):
         target = "Birds gather beside the fountain."
-        preloader, rows = self.preloader(("Ada", target))
-        line, _ = preloader.resolve_complete_among(
+        matcher, rows = self.matcher(("Ada", target))
+        line, _ = matcher.resolve_complete_among(
             "Ada",
             target[:-2] + ".",
             tuple(row.line_id for row in rows),
@@ -72,8 +72,8 @@ class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
             ("Ada", "The supplies are stored beside the locked", False),
         ):
             with self.subTest(speaker=speaker, observed=observed):
-                preloader, rows = self.preloader()
-                line, _ = preloader.resolve_complete_among(
+                matcher, rows = self.matcher()
+                line, _ = matcher.resolve_complete_among(
                     speaker,
                     observed,
                     (rows[0].line_id,),
@@ -87,25 +87,25 @@ class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
             ("There are 12.", "There are 1."),
         ):
             with self.subTest(text=text):
-                preloader = ChapterVoicePreloader(
+                matcher = DialogueMatcher(
                     (
                         ChapterDialogue(
                             "line-1", "chapter", 1, "Ada", text, text_sha256(text)
                         ),
                     )
                 )
-                preloader.select_line_id("line-1")
+                matcher.select_line_id("line-1")
                 self.assertIsNone(
-                    preloader.resolve_complete_among("Ada", observed, ("line-1",))[0]
+                    matcher.resolve_complete_among("Ada", observed, ("line-1",))[0]
                 )
-                line, _ = preloader.resolve_complete_among(
+                line, _ = matcher.resolve_complete_among(
                     "Ada", observed, ("line-1",), fully_observed_line_id="line-1"
                 )
-                self.assertIs(line, preloader.line_for_id("line-1"))
+                self.assertIs(line, matcher.line_for_id("line-1"))
 
     def test_current_owner_cannot_win_against_competing_target(self):
-        preloader, rows = self.preloader(("Ada", self.text.replace("cellar", "cellad")))
-        line, _ = preloader.resolve_complete_among(
+        matcher, rows = self.matcher(("Ada", self.text.replace("cellar", "cellad")))
+        line, _ = matcher.resolve_complete_among(
             "Ada",
             self.text[:-2] + ".",
             tuple(row.line_id for row in rows),
@@ -184,19 +184,17 @@ class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
                     if checksum == "valid"
                     else replace(lines[1], text_sha256=checksum)
                 )
-                controller.chapter_voice_preloader = ChapterVoicePreloader(
+                controller.dialogue_matcher = DialogueMatcher(
                     (lines[0], successor, *lines[2:])
                 )
                 fixture.accept(controller, lines[0])
-                owner = controller.chapter_voice_preloader.current_match
+                owner = controller.dialogue_matcher.current_match
                 cursor = controller.navigation.cursor.snapshot()
 
                 resolved = controller.navigation.canonical_line_locked("event-2")
 
                 self.assertEqual(resolved, successor if checksum == "valid" else None)
-                self.assertEqual(
-                    controller.chapter_voice_preloader.current_match, owner
-                )
+                self.assertEqual(controller.dialogue_matcher.current_match, owner)
                 self.assertEqual(controller.navigation.cursor.snapshot(), cursor)
 
     def test_explicit_indexed_current_read_selects_visible_story_owner(self):
@@ -214,7 +212,7 @@ class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
 
         self.assertTrue(controller.read_indexed_current_dialogue())
 
-        current = controller.chapter_voice_preloader.current_match
+        current = controller.dialogue_matcher.current_match
         self.assertEqual(
             (current.chapter, current.sequence, current.story_order),
             (lines[1].chapter, lines[1].sequence, lines[1].story_order),

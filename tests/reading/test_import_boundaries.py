@@ -14,13 +14,13 @@ class ReadingImportTest(unittest.TestCase):
 from vntts.reading import dialogue, dialogue_keys
 from vntts.reading.content import dialogue_projection, original_speech, story_content, story_selections, story_source
 
-for name in ("vntts.chapter_voice_preload", "vntts.story_catalog", "vntts.reading.content.story_cache",
+for name in ("vntts.reading.matching.matcher", "vntts.story_catalog", "vntts.reading.content.story_cache",
              "vntts.reading.content.story_index"):
     if name in sys.modules:
         raise AssertionError(f"Story inputs loaded {name}")
 """)
 
-    def test_catalog_search_does_not_load_the_voice_preloader(self):
+    def test_catalog_search_does_not_load_matching_or_voice_warmup(self):
         self.run_probe("""
 from pathlib import Path
 from unittest.mock import patch
@@ -55,8 +55,9 @@ with indexed.catalog:
                 raise AssertionError("Cancelled query was executed")
         except StoryMatchingCancelled:
             pass
-if "vntts.chapter_voice_preload" in sys.modules:
-    raise AssertionError("Reading the dialogue catalog loaded voice preloading")
+for name in ("vntts.reading.matching.matcher", "vntts.reading.voice_warmup"):
+    if name in sys.modules:
+        raise AssertionError(f"Reading the dialogue catalog loaded {name}")
 """)
 
     def test_reading_loads_without_qt_or_the_application_controller(self):

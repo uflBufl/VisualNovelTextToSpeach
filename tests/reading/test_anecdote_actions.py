@@ -10,7 +10,6 @@ from tests.reading.test_live import QueuedExecutor
 from tests.test_dialog_capture import glyph_frame
 from vntts.audio.control import pcm_admission_context, playback_pause_context
 from vntts.capture.targets import WindowCaptureTarget
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame, DialogFrameEquivalence
 from vntts.games.reverse1999.anecdote_actions import (
@@ -26,6 +25,7 @@ from vntts.reading.anecdote_documents import visible_document
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.documents import ReadingDocument
 from vntts.reading.live import LiveDialogReader
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.observation import ReadingLayout
 from vntts.reading.session import ReadingSession
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
@@ -169,7 +169,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         self.ambiguous_heading()
         tracker = self.reader.reading_session.tracker
         tracker.silent_event_id = None
-        self.controller.chapter_voice_preloader = ChapterVoicePreloader(
+        self.controller.dialogue_matcher = DialogueMatcher(
             ChapterDialogue(
                 f"reverse1999:hero-story-plot:{key}",
                 str(key),
@@ -204,7 +204,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         self.controller.anecdote_script = anecdote_script(rows, language)
         self.assertEqual(match(detected), "reverse1999:hero-story-plot:11")
         self.assertIsNone(tracker.canonical_line_id)
-        self.assertIsNone(self.controller.chapter_voice_preloader.current_match)
+        self.assertIsNone(self.controller.dialogue_matcher.current_match)
         self.reader.active_generation += 1
         self.assertIsNone(match(detected))
 
@@ -378,7 +378,7 @@ class AnecdoteActionsTest(unittest.TestCase):
 
     def test_only_confirmed_story_captions_can_release_a_choice(self):
         text = "A new scene begins at the station."
-        self.controller.chapter_voice_preloader = ChapterVoicePreloader(
+        self.controller.dialogue_matcher = DialogueMatcher(
             [
                 ChapterDialogue("story:1", "story", 1, "Narrator", text, "digest"),
                 ChapterDialogue(
@@ -407,7 +407,7 @@ class AnecdoteActionsTest(unittest.TestCase):
                     selected.layout_kind, "caption" if candidate == text else "pending"
                 )
                 self.assertFalse(selected.navigation_allowed)
-        self.assertIsNone(self.controller.chapter_voice_preloader.current_match)
+        self.assertIsNone(self.controller.dialogue_matcher.current_match)
 
     def test_normal_typing_only_prompts_for_unknown_action_after_timeout(self):
         self.controller.anecdote_script.hints = {}
@@ -441,7 +441,7 @@ class AnecdoteActionsTest(unittest.TestCase):
     def ambiguous_heading(self):
         self.reader.reading_session.tracker.canonical_line_id = None
         self.finish_entry(SpeechChunk(1, "Narrator", "At home."))
-        self.controller.chapter_voice_preloader = ChapterVoicePreloader(
+        self.controller.dialogue_matcher = DialogueMatcher(
             ChapterDialogue(key, key, 1, "Narrator", "At home.", "digest")
             for key in ("first", "second")
         )
@@ -457,7 +457,7 @@ class AnecdoteActionsTest(unittest.TestCase):
             self.announce.call_args.args[1], "Possible action. Swipe left."
         )
         self.assertIsNone(self.reader.reading_session.tracker.canonical_line_id)
-        self.assertIsNone(self.controller.chapter_voice_preloader.current_match)
+        self.assertIsNone(self.controller.dialogue_matcher.current_match)
 
     def test_ambiguous_heading_never_guesses_between_conflicting_actions(self):
         self.ambiguous_heading()

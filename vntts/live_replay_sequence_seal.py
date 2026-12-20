@@ -14,7 +14,6 @@ from typing import Protocol, TypeAlias
 
 from vntts_artifacts.generated_audio import GeneratedAudioDocument
 
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.cli import cli_error, cli_messages
 from vntts.dialog import is_symbol_only_text
 from vntts.directory_publication import (
@@ -41,6 +40,7 @@ from vntts.live_replay_evidence import _decode_json as _decode_json
 from vntts.live_replay_evidence import _read_regular_file as _read_regular_file
 from vntts.path_safety import read_regular_bytes
 from vntts.reading.dialogue import ChapterDialogue
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.sequence.cursor import LiveSequenceEvent, LiveSequencePlan
 from vntts.reading.sequence.cursor import _next_visible_events as _next_visible_events
 from vntts.reading.sequence.cursor import (
@@ -198,7 +198,7 @@ def seal_sequence_replay(
                 semantic_payload,
             )
         try:
-            resolver = ChapterVoicePreloader.load_optional(story_copy)
+            resolver = DialogueMatcher.load_optional(story_copy)
             plan = LiveSequencePlan.load(plan_copy, story_copy)
         except Exception as error:
             raise SequenceReplaySealError(
@@ -366,7 +366,7 @@ def seal_sequence_replay(
 
 def _map_dialogue(
     raw_dialogue: Sequence[JSONDocument],
-    resolver: ChapterVoicePreloader,
+    resolver: DialogueMatcher,
     plan: LiveSequencePlan,
 ) -> list[JSONDocument]:
     mappings: list[JSONDocument] = []
@@ -462,7 +462,7 @@ def _map_dialogue(
 
 
 def _initial_text_candidates(
-    plan: LiveSequencePlan, resolver: ChapterVoicePreloader, text: str
+    plan: LiveSequencePlan, resolver: DialogueMatcher, text: str
 ) -> tuple[LiveSequenceEvent, ...]:
     return tuple(
         event
@@ -473,9 +473,7 @@ def _initial_text_candidates(
     )
 
 
-def _canonical_line(
-    resolver: ChapterVoicePreloader, line_id: str | None
-) -> ChapterDialogue:
+def _canonical_line(resolver: DialogueMatcher, line_id: str | None) -> ChapterDialogue:
     line: ChapterDialogue | None = resolver.line_for_id(line_id)
     assert line is not None
     return line
@@ -523,7 +521,7 @@ def _snapshot_generated_audio(
     manifest: PathInput | None,
     staging: Path,
     mappings: Sequence[JSONDocument],
-    resolver: ChapterVoicePreloader,
+    resolver: DialogueMatcher,
 ) -> tuple[JSONDocument | None, set[str]]:
     if manifest is None:
         return None, set()
@@ -604,7 +602,7 @@ def _snapshot_generated_audio(
 
 
 def _generated_audio_identities(
-    mappings: Sequence[JSONDocument], resolver: ChapterVoicePreloader
+    mappings: Sequence[JSONDocument], resolver: DialogueMatcher
 ) -> set[tuple[str, str | None]]:
     identities: set[tuple[str, str | None]] = set()
     for mapping in mappings:
@@ -619,7 +617,7 @@ def _generated_audio_identities(
 def _sealed_dialogue(
     frame_records: Sequence[list[JSONDocument]],
     mappings: Sequence[JSONDocument],
-    resolver: ChapterVoicePreloader,
+    resolver: DialogueMatcher,
     generated_lines: set[str],
     *,
     audio_source_policy: str,

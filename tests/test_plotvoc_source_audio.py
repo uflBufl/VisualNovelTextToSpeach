@@ -10,10 +10,10 @@ from vntts_artifacts.story_index import write_story_index_document
 from vntts_artifacts.voice_manifest import write_voice_manifest
 
 from vntts.authoring.queue_builder import plan_generation_queue
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.games.reverse1999.importer import Reverse1999GameImporter
 from vntts.reading.content.dialogue_store import PreparedDialogueStore
 from vntts.reading.content.story_index import inspect_story_index, open_reading_catalog
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.source_audio_semantics import (
     reset_stale_source_audio_semantics,
     source_audio_semantics_need_migration,
@@ -103,8 +103,8 @@ class PlotVocSourceAudioTests(unittest.TestCase):
                 }
             )
             write_story_index_document(story.path, story.metadata, rows)
-            preloader = ChapterVoicePreloader.load_optional(story.path)
-            line = preloader.line_for_id(rows[2]["line_id"])
+            matcher = DialogueMatcher.load_optional(story.path)
+            line = matcher.line_for_id(rows[2]["line_id"])
             self.assertTrue(line.has_original_speech)
             self.assertEqual(line.source_audio_id, "610018168")
 
@@ -121,12 +121,12 @@ class PlotVocSourceAudioTests(unittest.TestCase):
                     )
                     rows[2]["story_audio_cues"] = damaged
                     write_story_index_document(story.path, story.metadata, rows)
-                    preloader = ChapterVoicePreloader.load_optional(story.path)
+                    matcher = DialogueMatcher.load_optional(story.path)
                     self.assertTrue(
-                        preloader.line_for_id(rows[1]["line_id"]).has_original_speech
+                        matcher.line_for_id(rows[1]["line_id"]).has_original_speech
                     )
                     self.assertFalse(
-                        preloader.line_for_id(rows[2]["line_id"]).has_original_speech
+                        matcher.line_for_id(rows[2]["line_id"]).has_original_speech
                     )
 
     def test_invalid_wait_preserves_untimed_main_story_in_memory_and_sqlite(self):
@@ -160,13 +160,13 @@ class PlotVocSourceAudioTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             story = plotvoc_story(Path(directory))
             original = story.path.read_bytes()
-            preloader = ChapterVoicePreloader.load_optional(story.path)
-            line = preloader.line_for_id("reverse1999:100631:59")
+            matcher = DialogueMatcher.load_optional(story.path)
+            line = matcher.line_for_id("reverse1999:100631:59")
             self.assertTrue(line.has_original_speech)
             self.assertFalse(line.has_full_source_audio)
             self.assertEqual(line.source_audio_id, "610018168")
             self.assertFalse(
-                preloader.line_for_id("reverse1999:100631:53").has_original_speech
+                matcher.line_for_id("reverse1999:100631:53").has_original_speech
             )
             self.assertEqual(story.path.read_bytes(), original)
 
@@ -184,7 +184,7 @@ class PlotVocSourceAudioTests(unittest.TestCase):
     def test_timed_main_plotvoc_ignores_old_generated_archive_authority(self):
         with TemporaryDirectory() as directory:
             story = plotvoc_story(Path(directory), timed=True)
-            current = ChapterVoicePreloader.load_optional(story.path)
+            current = DialogueMatcher.load_optional(story.path)
             original = current.line_for_id("reverse1999:100631:59")
             stale = replace(
                 original,
@@ -196,7 +196,7 @@ class PlotVocSourceAudioTests(unittest.TestCase):
                 source_audio_main_story=False,
             )
             store = PreparedDialogueStore(
-                (("reverse1999", ChapterVoicePreloader((stale,)).store),),
+                (("reverse1999", DialogueMatcher((stale,)).store),),
                 (current.store,),
             )
             self.assertTrue(store.line_for_id(stale.line_id).has_full_source_audio)
@@ -204,7 +204,7 @@ class PlotVocSourceAudioTests(unittest.TestCase):
     def test_stale_partial_recording_cannot_override_known_game_speech(self):
         with TemporaryDirectory() as directory:
             story = plotvoc_story(Path(directory))
-            current = ChapterVoicePreloader.load_optional(story.path)
+            current = DialogueMatcher.load_optional(story.path)
             original = current.line_for_id("reverse1999:100631:59")
             archived = replace(
                 original,
@@ -213,7 +213,7 @@ class PlotVocSourceAudioTests(unittest.TestCase):
                 source_audio_authoritative=True,
                 source_audio_duration_seconds=1.0,
             )
-            previous = ChapterVoicePreloader((archived,)).store
+            previous = DialogueMatcher((archived,)).store
             for sources, catalogs in (
                 ((("reverse1999", previous),), (current.store,)),
                 ((("reverse1999", previous), ("reverse1999", current.store)), ()),
@@ -244,7 +244,7 @@ class PlotVocSourceAudioTests(unittest.TestCase):
     def test_side_story_plotvoc_requires_asr_before_excluding_tts(self):
         with TemporaryDirectory() as directory:
             story = plotvoc_story(Path(directory), timed=True, kind="character_story")
-            line = ChapterVoicePreloader.load_optional(story.path).line_for_id(
+            line = DialogueMatcher.load_optional(story.path).line_for_id(
                 "reverse1999:100631:59"
             )
             self.assertEqual(line.source_audio_status, "available")
@@ -282,7 +282,7 @@ class PlotVocSourceAudioTests(unittest.TestCase):
             self.assertEqual(
                 story.records[2].document["source_audio_duration_seconds"], 7.253333
             )
-            line = ChapterVoicePreloader.load_optional(story.path).line_for_id(
+            line = DialogueMatcher.load_optional(story.path).line_for_id(
                 "reverse1999:100631:59"
             )
             self.assertTrue(line.has_full_source_audio)

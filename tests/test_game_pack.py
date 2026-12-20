@@ -19,10 +19,10 @@ from vntts_artifacts.story_index import (
 from vntts_artifacts.voice_manifest import write_voice_manifest
 
 from tests.story_fixtures import write_synthetic_game_pack
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.document_identity import sha256_file
 from vntts.game_pack import apply_game_pack, import_game_pack, main
 from vntts.generated_audio import GeneratedAudioLibrary
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.settings import AppSettings, load_app_settings
 from vntts.source_audio_semantics import (
     load_source_audio_semantic_evidence,
@@ -336,9 +336,9 @@ class GamePackImportTest(unittest.TestCase):
                     generated_audio_manifest="stale-generated.json",
                 )
             )
-            line = ChapterVoicePreloader.load_optional(
-                settings.story_index
-            ).resolve_exact("Ada", text)
+            line = DialogueMatcher.load_optional(settings.story_index).resolve_exact(
+                "Ada", text
+            )
             voice = CharacterVoiceRegistry.from_file(settings.voice_manifest).resolve(
                 "Ada"
             )

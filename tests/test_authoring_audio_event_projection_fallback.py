@@ -30,7 +30,6 @@ from vntts.authoring.bulk_generation import BulkGenerationError, load_generation
 from vntts.authoring.game_pack import _decision_records
 from vntts.authoring.workbench import AuthoringWorkbenchError
 from vntts.authoring.workspace_state import shared_workspace_state_reads
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.document_identity import sha256_file
 from vntts.generated_audio import (
     GeneratedAudioFallbackBackend,
@@ -38,6 +37,7 @@ from vntts.generated_audio import (
     LiveFallbackRoute,
 )
 from vntts.reading.dialogue import ChapterDialogue
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.speech.contracts import SpeechBackendCapabilities
 
 
@@ -276,7 +276,7 @@ class AudioEventProjectionFallbackTests(unittest.TestCase):
                 outcome_for_prepared(prepared, PlaybackStatus.COMPLETED, 0.0)
             )
             live.stop.return_value = False
-            resolver = ChapterVoicePreloader(
+            resolver = DialogueMatcher(
                 [
                     ChapterDialogue(
                         queue_item.line_id,

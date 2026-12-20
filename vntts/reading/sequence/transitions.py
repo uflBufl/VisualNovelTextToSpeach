@@ -81,16 +81,16 @@ class SequenceTransitions:
         ):
             return chapter_line_ids
         # A producer-declared continuation permits exact observation, never advance.
-        preloader = app.chapter_voice_preloader
+        matcher = app.dialogue_matcher
         owner = self._nav.continuation_owner
-        if owner is None or owner[0] is not plan or owner[1] is not preloader.store:
+        if owner is None or owner[0] is not plan or owner[1] is not matcher.store:
             continuations: dict[str, list[str]] = {}
             episode_starts: dict[str, str | None] = {}
             for event in plan.events.values():
                 if not event.is_speech or not event.line_id:
                     continue
                 if event.chapter not in episode_starts:
-                    line = preloader.line_for_id(event.line_id)
+                    line = matcher.line_for_id(event.line_id)
                     episode_starts[event.chapter] = (
                         line.episode_start_chapter
                         if line is not None and line.chapter == event.chapter
@@ -102,7 +102,7 @@ class SequenceTransitions:
             self._nav.continuation_line_ids = {
                 chapter: tuple(line_ids) for chapter, line_ids in continuations.items()
             }
-            self._nav.continuation_owner = (plan, preloader.store)
+            self._nav.continuation_owner = (plan, matcher.store)
         return (
             *chapter_line_ids,
             *self._nav.continuation_line_ids.get(current.chapter, ()),
@@ -189,7 +189,7 @@ class SequenceTransitions:
                 cursor.desynchronize("canonical-line-integrity-failed")
                 nav.publish_status()
                 return False
-            app.chapter_voice_preloader.select_line_id(line.line_id)
+            app.dialogue_matcher.select_line_id(line.line_id)
             return line, match_result
 
     def observe(
@@ -227,7 +227,7 @@ class SequenceTransitions:
                 assert event is not None and transition.current is not None
                 self._confirm_prefix_locked(event, transition.current)
                 return cursor.snapshot(), transition.current, "expected-owned-exact"
-            owner_preloader = app.chapter_voice_preloader
+            owner_matcher = app.dialogue_matcher
             previous_event_id = cursor.current_event_id
             confirming_dispatch = cursor.state == StoryCursorState.WAITING_TRANSITION
             initial = previous_event_id is None or cursor.state in {
@@ -274,7 +274,7 @@ class SequenceTransitions:
             )
             fully_observed_line_id = app.recognition.fully_observed_line_id()
             expected = transition.expected
-            preloader = app.recognition.snapshot_locked()
+            matcher = app.recognition.snapshot_locked()
             owner = app.recognition.owner_locked()
             lease.owner = owner
         try:
@@ -283,7 +283,7 @@ class SequenceTransitions:
                 line, match_result = app.recognition.resolve_initial_line(
                     character,
                     text,
-                    preloader=preloader,
+                    matcher=matcher,
                     line_ids=candidate_line_ids,
                     prefer_synthesis=False,
                 )
@@ -335,7 +335,7 @@ class SequenceTransitions:
                             prefix=not complete,
                         )
                 if observation_match is None:
-                    observation_match = preloader.resolve_observation_among(
+                    observation_match = matcher.resolve_observation_among(
                         character,
                         text,
                         candidate_line_ids,
@@ -346,7 +346,7 @@ class SequenceTransitions:
                 line, match_result = observation_match.line, observation_match.method
             chapter_line, chapter_match = (
                 resolve_complete_exact_line(
-                    preloader,
+                    matcher,
                     character,
                     text,
                     chapter_line_ids,
@@ -356,7 +356,7 @@ class SequenceTransitions:
                 else (None, str(match_result))
             )
             recovery_line, recovery_match = (
-                preloader.resolve_exact_among(
+                matcher.resolve_exact_among(
                     character, text, recovery_line_ids, update_context=False
                 )
                 if line is None and recovery_line_ids
@@ -369,9 +369,9 @@ class SequenceTransitions:
             if app.recognition.owner_locked() != owner:
                 lease.stale = True
                 return None
-            owner_preloader.current_match = preloader.current_match
-            owner_preloader.last_resolution_diagnostics = (
-                preloader.last_resolution_diagnostics
+            owner_matcher.current_match = matcher.current_match
+            owner_matcher.last_resolution_diagnostics = (
+                matcher.last_resolution_diagnostics
             )
             if initial:
                 snapshot = (
@@ -666,7 +666,7 @@ class SequenceTransitions:
         if line is not None and line.line_id is not None:
             return False
         generation = app.live_reader.active_generation if app.live_reader else 0
-        diagnostics = dict(app.chapter_voice_preloader.last_resolution_diagnostics)
+        diagnostics = dict(app.dialogue_matcher.last_resolution_diagnostics)
         diagnostics.pop("match_result", None)
         app.pipeline_event_handler(
             "sequence-candidate-miss",

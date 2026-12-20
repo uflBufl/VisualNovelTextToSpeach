@@ -5,7 +5,6 @@ from dataclasses import dataclass, replace
 from functools import partial
 
 from vntts.audio.events import plan_inline_audio_events
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.generated_audio import GeneratedAudioFallbackBackend
 from vntts.ocr.corrections import OCRCorrectionDictionary
@@ -19,6 +18,7 @@ from vntts.reading.dialogue import (
     story_position,
 )
 from vntts.reading.live import LiveDialogReader
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.transition import TransitionKind
 from vntts.settings import AppSettings
 from vntts.story_text_matching import compare_text, prepare_text
@@ -49,7 +49,7 @@ class Confirmation:
 
 @dataclass(frozen=True, kw_only=True)
 class StoryMatch:
-    preloader: ChapterVoicePreloader
+    matcher: DialogueMatcher
     settings: AppSettings
     reader: LiveDialogReader | None
     corrections: OCRCorrectionDictionary
@@ -116,7 +116,7 @@ class StoryMatch:
                 and not result.is_readable(self.settings.ocr_minimum_confidence)
                 and self.backend is not None
             ):
-                successor = self.preloader.resolve_successor_prefix(result.text)
+                successor = self.matcher.resolve_successor_prefix(result.text)
                 if (
                     successor is not None
                     and self.backend.reserve_generated_line_for_early_playback(
@@ -134,7 +134,7 @@ class StoryMatch:
                     match = "expected-prefix-speaker"
             equivalent_speech = next(
                 iter(
-                    self.preloader.equivalent_speech_candidates(
+                    self.matcher.equivalent_speech_candidates(
                         result.character, result.text
                     )
                 ),
@@ -181,7 +181,7 @@ class StoryMatch:
             line,
             equivalent_speech,
             rechecked_text,
-            self.preloader.last_resolution_diagnostics,
+            self.matcher.last_resolution_diagnostics,
         )
 
     def _match_complete_text(
@@ -193,14 +193,14 @@ class StoryMatch:
         confident: bool,
         confirming: bool,
     ) -> tuple[ChapterDialogue | None, str]:
-        line, match = self.preloader.resolve_complete_among(
+        line, match = self.matcher.resolve_complete_among(
             speaker,
             text,
             line_ids,
             update_context=False,
             prefer_synthesis=(
                 not self.sequence_active
-                and self.preloader.current_match is None
+                and self.matcher.current_match is None
                 and not confirming
             ),
             fully_observed_line_id=self.fully_observed_line_id,
@@ -212,15 +212,15 @@ class StoryMatch:
                 or (
                     match == "expected-incomplete"
                     and bool(speaker)
-                    and self.preloader.has_exact_observation(speaker, text)
+                    and self.matcher.has_exact_observation(speaker, text)
                 )
             )
             and confident
             and self.automatic
             and not self.has_plan
-            and self.preloader.current_match is not None
+            and self.matcher.current_match is not None
         ):
-            line, match = self.preloader.resolve_indexed_complete(
+            line, match = self.matcher.resolve_indexed_complete(
                 speaker,
                 text,
                 update_context=False,
@@ -234,7 +234,7 @@ class StoryMatch:
             return None, "ocr-uncertain"
         if line is None and confident and self.chapter_line_ids:
             chapter_line, chapter_match = resolve_complete_exact_line(
-                self.preloader,
+                self.matcher,
                 speaker,
                 text,
                 self.chapter_line_ids,
@@ -255,7 +255,7 @@ class StoryMatch:
         rechecked_text = None
         if self.confirmation.candidate_ids:
             candidate, candidate_match = resolve_complete_exact_line(
-                self.preloader,
+                self.matcher,
                 speaker,
                 result.text,
                 self.confirmation.candidate_ids,
@@ -280,7 +280,7 @@ class StoryMatch:
             and self.backend.library is not None
         ):
             prepared_line_match = confirm_prepared_line(
-                self.preloader,
+                self.matcher,
                 None,
                 speaker,
                 result.text,
@@ -296,7 +296,7 @@ class StoryMatch:
         ):
             confirm = partial(
                 confirm_prepared_line,
-                self.preloader,
+                self.matcher,
                 self.confirmation.current,
                 speaker,
                 backend=self.backend,
@@ -315,7 +315,7 @@ class StoryMatch:
                 and frame is not None
                 and frame.ocr_regions is not None
                 and self.settings.ocr_language.casefold() in {"en", "eng"}
-                and not self.preloader.store.exact_rows(result.text)
+                and not self.matcher.store.exact_rows(result.text)
             ):
                 # A moving overlay can break OCR even after the line finished typing.
                 # The second reading can only confirm the same bounded candidates.
@@ -344,13 +344,13 @@ class StoryMatch:
         allow_successor: bool,
     ) -> tuple[ChapterDialogue, str, OCRResult] | None:
         # Upscaling can turn moving highlights into confident extra words.
-        preloader, reader = self.preloader, self.reader
+        matcher, reader = self.matcher, self.reader
         settings, current_id = self.settings, self.fully_observed_line_id
         if frame.ocr_regions is None or not isinstance(reader, LiveDialogReader):
             return None
         target = None
         if current_id and reader.can_recheck_dialogue(current_id, result.text):
-            target = preloader.line_for_id(current_id)
+            target = matcher.line_for_id(current_id)
         elif allow_successor and speaker:
             # A noisy first read can otherwise reach live TTS before we learn
             # the line ID. A dispatched key owns only its immediate successor,
@@ -358,16 +358,14 @@ class StoryMatch:
             if reader.auto_advance is None or not reader.layout_navigation_allowed():
                 return None
             previous, dispatched, _ = story_ocr_anchor(
-                reader, preloader, allow_advance_origin=True
+                reader, matcher, allow_advance_origin=True
             )
             if previous is None or not dispatched:
                 return None
-            target = _unique_successor(
-                preloader.chapter_rows(previous.chapter), previous
-            )
+            target = _unique_successor(matcher.chapter_rows(previous.chapter), previous)
             if target is None or target.line_id not in line_ids:
                 return None
-            key = preloader.matching_shape(target).key
+            key = matcher.matching_shape(target).key
             if not key or f" {key} " not in f" {prepare_text(result.text).key} ":
                 return None
         if target is None or (
@@ -384,7 +382,7 @@ class StoryMatch:
         corrected, changes = self.corrections.correct_text(text)
         # Require a fresh complete match against all candidates. Prior completion
         # must not turn a prefix into permission to advance.
-        candidate, method = preloader.resolve_complete_among(
+        candidate, method = matcher.resolve_complete_among(
             speaker, corrected, line_ids, update_context=False
         )
         if candidate != target:
@@ -406,7 +404,7 @@ class StoryMatch:
 
 def story_ocr_anchor(
     reader: LiveDialogReader,
-    preloader: ChapterVoicePreloader,
+    matcher: DialogueMatcher,
     *,
     allow_advance_origin: bool,
 ) -> tuple[ChapterDialogue | None, bool, bool]:
@@ -420,7 +418,7 @@ def story_ocr_anchor(
         if chunk is None or not chunk.line_id:
             return None, False, False
         dispatched = reader.last_auto_advance_dispatched_generation == chunk.generation
-    line = preloader.line_for_id(chunk.line_id)
+    line = matcher.line_for_id(chunk.line_id)
     if line is None or (chunk.character, chunk.text) != (line.speaker, line.text):
         return None, False, False
     return line, dispatched, using_origin
@@ -441,19 +439,19 @@ def _unique_successor(
 
 
 def resolve_complete_exact_line(
-    preloader: ChapterVoicePreloader,
+    matcher: DialogueMatcher,
     character: str,
     text: str,
     line_ids: Sequence[str],
     *,
     fully_observed_line_id: str | None,
 ) -> tuple[ChapterDialogue | None, str]:
-    line, match = preloader.resolve_exact_among(
+    line, match = matcher.resolve_exact_among(
         character, text, line_ids, update_context=False
     )
     if line is None:
         return None, match
-    line, match = preloader.resolve_complete_among(
+    line, match = matcher.resolve_complete_among(
         character,
         text,
         line_ids,
@@ -466,7 +464,7 @@ def resolve_complete_exact_line(
 
 
 def confirm_prepared_line(
-    preloader: ChapterVoicePreloader,
+    matcher: DialogueMatcher,
     current: ChapterDialogue | None,
     speaker: str,
     text: str,
@@ -481,7 +479,7 @@ def confirm_prepared_line(
     assert library is not None
     anchor = sequence_line or current
     assert anchor is not None
-    rows = preloader.chapter_rows(anchor.chapter)
+    rows = matcher.chapter_rows(anchor.chapter)
     expected = [current] if include_current and current is not None else []
     successor = sequence_line
     if transition_dispatched and current is not None:
@@ -501,7 +499,7 @@ def confirm_prepared_line(
         and current.line_id == fully_observed_line_id
         and text == current.text
         and is_unattributed_speaker(current.speaker)
-        and (not speaker_key or speaker_key not in preloader.speaker_names)
+        and (not speaker_key or speaker_key not in matcher.speaker_names)
     ):
         # The same fully seen cue can also prefix its successor. A new
         # misreading of the nameplate must not restart the advance timer.
@@ -531,27 +529,27 @@ def confirm_prepared_line(
     )
     if not events and not speech:
         return None
-    context = preloader.current_match
+    context = matcher.current_match
     try:
         # Anchor comparisons to the active line while the next line settles.
         if current is not None:
-            preloader.select_line_id(current.line_id)
+            matcher.select_line_id(current.line_id)
         candidate, match = resolve_complete_exact_line(
-            preloader,
+            matcher,
             speaker,
             text,
             tuple(row.line_id for row in rows if row.line_id),
             fully_observed_line_id=fully_observed_line_id,
         )
     finally:
-        preloader.current_match = context
+        matcher.current_match = context
     if candidate is None and match != "expected-ambiguous":
         observed = prepare_text(text)
         edit_candidates = tuple(events)
         if match != "expected-incomplete":
             edit_candidates += speech
         for expected_line in edit_candidates:
-            canonical = preloader.matching_shape(expected_line)
+            canonical = matcher.matching_shape(expected_line)
             # Keep a majority of very short lines, even with a two-edit cap.
             limit = max(0, min(2, (canonical.alphanumeric_length - 1) // 2))
             evidence = compare_text(observed, canonical, limit=limit)
@@ -562,7 +560,7 @@ def confirm_prepared_line(
                     continue
                 competing = compare_text(
                     observed,
-                    preloader.matching_shape(row),
+                    matcher.matching_shape(row),
                     limit=evidence.distance + 1,
                 )
                 if competing.distance <= evidence.distance + 1:

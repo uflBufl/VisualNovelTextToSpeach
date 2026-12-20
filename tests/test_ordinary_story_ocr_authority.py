@@ -8,7 +8,6 @@ from PIL import Image
 
 from tests import test_story_ocr_authority as authority
 from tests.reading.test_live import AutoAdvanceFakeFrameHarness
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.dialog_capture import (
     CapturedDialogFrame,
     DialogFrameEquivalence,
@@ -23,6 +22,7 @@ from vntts.generated_audio import (
 )
 from vntts.ocr.regions import DialogRegion, OCRRegions
 from vntts.reading.live import RecognizedDialog
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.story_matching import confirm_prepared_line
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
@@ -52,7 +52,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
             "generated-audio-entry-ready",
         )
         controller.speech_backend = GeneratedAudioFallbackBackend(
-            None, library, controller.chapter_voice_preloader, audio_output=Mock()
+            None, library, controller.dialogue_matcher, audio_output=Mock()
         )
         if owner is not None:
             self.assertTrue(
@@ -82,9 +82,9 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
             sequence=2,
         )
         controller, harness, library = self.ordinary((previous, line))
-        preloader = controller.chapter_voice_preloader
-        preloader.select_line_id(previous.line_id)
-        owner = preloader.current_match
+        matcher = controller.dialogue_matcher
+        matcher.select_line_id(previous.line_id)
+        owner = matcher.current_match
         first = authority.observed("The eulogy b", ".y")
         second = authority.observed("The eulogy breaks in a", ".y")
         self.assertIs(controller.recognition.resolve_text(first), first)
@@ -106,7 +106,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                 background="second",
                 expected=("Narrator", second.text),
             )
-            self.assertEqual(preloader.current_match, owner)
+            self.assertEqual(matcher.current_match, owner)
             self.assertIsNone(harness.reader.fully_observed_dialog())
             self.assertEqual(len(harness.speech_executor.jobs), 1)
             chunk = harness.speech_executor.jobs[0][2][0]
@@ -169,7 +169,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                 controller, _, _ = self.ordinary(
                     rows, prepared=() if reason == "unavailable" else (target,)
                 )
-                controller.chapter_voice_preloader.select_line_id(previous.line_id)
+                controller.dialogue_matcher.select_line_id(previous.line_id)
                 if reason == "override":
                     controller.speech_backend.voice_override = lambda _: True
                 raw = authority.observed(
@@ -209,7 +209,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         for speaker in ("Isolde", "Narrator"):
             with self.subTest(speaker=speaker):
                 controller, harness, library = self.ordinary((previous, short, foreign))
-                controller.chapter_voice_preloader.select_line_id(previous.line_id)
+                controller.dialogue_matcher.select_line_id(previous.line_id)
                 controller.speech_backend.set_live_mode_active(True)
 
                 def recognize(frame):
@@ -274,7 +274,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         )
         short = replace(authority.story_line("I ...", "Isolde", "short"), sequence=109)
         controller, harness, _library = self.ordinary((previous, short), owner=previous)
-        controller.chapter_voice_preloader.select_line_id(previous.line_id)
+        controller.dialogue_matcher.select_line_id(previous.line_id)
         self.assertIsNotNone(harness.reader.current_canonical_chunk())
         self.assertIsNone(controller.recognition.fully_observed_line_id())
         resolution = controller.recognition.resolve_result(
@@ -505,7 +505,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         ):
             with self.subTest(expected=expected, rows=len(rows)):
                 controller, _, _ = self.ordinary(rows)
-                controller.chapter_voice_preloader.select_line_id(previous.line_id)
+                controller.dialogue_matcher.select_line_id(previous.line_id)
                 raw = replace(
                     authority.observed("*wh", "222", 90),
                     confidence=90,
@@ -524,7 +524,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         for confidence, expected in ((95, line), (26, None)):
             with self.subTest(speaker_confidence=confidence):
                 controller, _, _ = self.ordinary((previous, line), owner=previous)
-                controller.chapter_voice_preloader.select_line_id(previous.line_id)
+                controller.dialogue_matcher.select_line_id(previous.line_id)
                 raw = replace(
                     self.raw(line), character="222", speaker_confidence=confidence
                 )
@@ -835,7 +835,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                 )
                 library.has_rendered_audio_events.return_value = rendered
                 actual = confirm_prepared_line(
-                    controller.chapter_voice_preloader,
+                    controller.dialogue_matcher,
                     previous,
                     event.speaker,
                     "*wh1mper*",
@@ -937,7 +937,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
             authority.story_line("A different line.", "Narrator", "next"), sequence=2
         )
         controller, harness, _ = self.ordinary((line, following), owner=line)
-        controller.chapter_voice_preloader.select_line_id(line.line_id)
+        controller.dialogue_matcher.select_line_id(line.line_id)
         frame = CapturedDialogFrame(
             Image.new("RGB", (300, 100)),
             0,
@@ -954,7 +954,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
             changed = authority.observed(following.text, "y", 86)
             self.assertNotEqual(resolve(changed, frame=frame).line, line)
             band.assert_not_called()
-            controller.chapter_voice_preloader.select_line_id(line.line_id)
+            controller.dialogue_matcher.select_line_id(line.line_id)
             for text, score in (
                 ("Ah ... ugh", 98),
                 ("Different line", 97),
@@ -984,7 +984,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         )
         controller, harness, _ = self.ordinary((line, successor), owner=line)
         reader = harness.reader
-        controller.chapter_voice_preloader.select_line_id(line.line_id)
+        controller.dialogue_matcher.select_line_id(line.line_id)
         raw = replace(
             authority.observed(line.text + " | Oo 3 eo y", "Narrator", 87),
             confidence=87,
@@ -1103,7 +1103,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                 if case == "competing":
                     rows += (replace(line, line_id="other"),)
                 controller, harness, _ = self.ordinary(rows, owner=previous)
-                controller.chapter_voice_preloader.select_line_id(previous.line_id)
+                controller.dialogue_matcher.select_line_id(previous.line_id)
                 reader = harness.reader
                 if case != "no key":
                     reader.last_auto_advance_dispatched_generation = (
@@ -1174,10 +1174,10 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         reader._fully_observed_dialog = RecognizedDialog(
             line.speaker, line.text, line.line_id
         )
-        preloader = controller.chapter_voice_preloader
+        matcher = controller.dialogue_matcher
 
         def move_during_ocr(image, language):
-            preloader.select_line_id(successor.line_id)
+            matcher.select_line_id(successor.line_id)
             return line.text, 99
 
         with patch(
@@ -1186,7 +1186,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
             result = controller.recognition.resolve_result(raw, frame=frame)
         self.assertEqual(result.match_result, "stale-observation")
         self.assertIsNone(result.line)
-        self.assertEqual(preloader.current_match.sequence, successor.sequence)
+        self.assertEqual(matcher.current_match.sequence, successor.sequence)
 
     def test_reliable_name_cannot_confirm_another_speakers_current_text(self):
         previous = authority.story_line("Yes.", "Hedone", "previous")
@@ -1240,11 +1240,11 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         line = authority.story_line("Eurus ... Eurus ...", "Elma")
         foreign = replace(line, line_id="foreign", chapter="another-chapter")
         controller, _, _ = self.ordinary((previous, line, foreign), owner=previous)
-        controller.chapter_voice_preloader.select_line_id(foreign.line_id)
+        controller.dialogue_matcher.select_line_id(foreign.line_id)
         actual = self.recognize(controller, self.raw(line))
         self.assertEqual(actual.line_id, line.line_id)
         controller, _, _ = self.ordinary((previous, foreign), owner=previous)
-        controller.chapter_voice_preloader.select_line_id(foreign.line_id)
+        controller.dialogue_matcher.select_line_id(foreign.line_id)
         raw = self.raw(foreign)
         self.assertIs(controller.recognition.resolve_result(raw).ocr_result, raw)
 
@@ -1270,7 +1270,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                 )
                 reader = harness.reader
                 if state == "no-owner":
-                    controller.chapter_voice_preloader.select_line_id(line.line_id)
+                    controller.dialogue_matcher.select_line_id(line.line_id)
                 elif state == "old-run":
                     reader.run_id = "different-run"
                 elif state == "old-generation":
@@ -1287,16 +1287,14 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                         if state == "changed-source-text"
                         else replace(previous, speaker="Another speaker")
                     )
-                    controller.chapter_voice_preloader = ChapterVoicePreloader(
-                        (replacement, line)
-                    )
+                    controller.dialogue_matcher = DialogueMatcher((replacement, line))
                     controller.speech_backend.line_resolver = (
-                        controller.chapter_voice_preloader
+                        controller.dialogue_matcher
                     )
                 elif state == "missing-source":
-                    controller.chapter_voice_preloader = ChapterVoicePreloader((line,))
+                    controller.dialogue_matcher = DialogueMatcher((line,))
                     controller.speech_backend.line_resolver = (
-                        controller.chapter_voice_preloader
+                        controller.dialogue_matcher
                     )
                 raw = self.raw(line)
                 self.assertIs(

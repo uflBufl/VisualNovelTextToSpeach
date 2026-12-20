@@ -11,7 +11,6 @@ from vntts_artifacts.story_index import write_story_index_document
 from tests.audio.output_fixtures import FakeAudioOutput
 from tests.reading.test_live import AutoAdvanceFakeFrameHarness
 from tests.story_fixtures import write_synthetic_game_pack
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.current_voice import CurrentVoiceSnapshot
 from vntts.games import GameContentImportCancelled, GameContentImportError
@@ -19,6 +18,7 @@ from vntts.generated_audio import LiveTTSRoute, SourceAudioRoute
 from vntts.ocr.result import OCRResult
 from vntts.reading.content.discovery import discover_prepared_audio
 from vntts.reading.content.snapshot import PreparedAudioSnapshot
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
 from vntts.speech.contracts import SpeechBackendCapabilities
@@ -98,7 +98,7 @@ class ReadingCatalogTests(unittest.TestCase):
         scoped = self.snapshot.for_settings(
             AppSettings(game_window_title="Reverse: 1999")
         )
-        self.assertEqual(set(scoped.preloader.store.chapter_ids()), {"100630"})
+        self.assertEqual(set(scoped.matcher.store.chapter_ids()), {"100630"})
         self.assertFalse(
             self.snapshot.for_settings(
                 AppSettings(game_window_title="Other game")
@@ -106,7 +106,7 @@ class ReadingCatalogTests(unittest.TestCase):
         )
         explicit = self.snapshot.for_settings(AppSettings(story_index=str(self.source)))
         self.assertEqual(
-            tuple(explicit.preloader.dialogue), tuple(scoped.preloader.dialogue)
+            tuple(explicit.matcher.dialogue), tuple(scoped.matcher.dialogue)
         )
 
     def test_admitted_catalog_is_reused_until_explicit_reload(self):
@@ -125,27 +125,27 @@ class ReadingCatalogTests(unittest.TestCase):
         )
         self.assertIs(reused.catalogs[0], self.snapshot.catalogs[0])
         self.assertEqual(
-            reused.preloader.line_for_id("reverse1999:100630:7").text, self.original
+            reused.matcher.line_for_id("reverse1999:100630:7").text, self.original
         )
         updated = discover_prepared_audio(catalog_root=self.catalog_root, previous=None)
         self.assertEqual(
-            updated.preloader.line_for_id("reverse1999:100630:7").text,
+            updated.matcher.line_for_id("reverse1999:100630:7").text,
             "An updated primary original.",
         )
 
     def test_repeated_refresh_preserves_loaded_recognition_and_chapter(self):
         controller, _backend, _live = self.controller()
-        preloader = controller.chapter_voice_preloader
-        preloader.select_line_id("reverse1999:100630:6")
+        matcher = controller.dialogue_matcher
+        matcher.select_line_id("reverse1999:100630:6")
         for _ in range(3):
             with patch.object(
-                ChapterVoicePreloader,
+                DialogueMatcher,
                 "from_store",
                 side_effect=AssertionError("recognition rebuilt"),
             ):
                 controller._refresh_prepared_audio(force=True)
-            self.assertIs(controller.chapter_voice_preloader, preloader)
-            self.assertEqual(preloader.current_match.chapter, "100630")
+            self.assertIs(controller.dialogue_matcher, matcher)
+            self.assertEqual(matcher.current_match.chapter, "100630")
 
     def test_new_ready_audio_preserves_the_existing_dialogue_index(self):
         pack, *_ = write_synthetic_game_pack(self.root / "pack")
@@ -158,37 +158,35 @@ class ReadingCatalogTests(unittest.TestCase):
             (source,), catalogs=self.snapshot.catalogs
         )
         controller, _backend, _live = self.controller()
-        preloader = controller.chapter_voice_preloader
+        matcher = controller.dialogue_matcher
         self.snapshot = replace(
             self.snapshot, sources=(replace(source, library=copy(source.library)),)
         )
         with patch.object(
-            ChapterVoicePreloader,
+            DialogueMatcher,
             "from_store",
             side_effect=AssertionError("audio progress rebuilt recognition"),
         ):
             controller._refresh_prepared_audio(force=True)
-        self.assertIs(controller.chapter_voice_preloader, preloader)
+        self.assertIs(controller.dialogue_matcher, matcher)
 
     def test_settings_reload_cannot_discard_unchanged_automatic_catalog(self):
         controller, _backend, _live = self.controller()
-        preloader = controller.chapter_voice_preloader
-        preloader.select_line_id("reverse1999:100630:6")
-        controller.chapter_voice_preloader = ChapterVoicePreloader.load_optional(None)
+        matcher = controller.dialogue_matcher
+        matcher.select_line_id("reverse1999:100630:6")
+        controller.dialogue_matcher = DialogueMatcher.load_optional(None)
         with patch.object(
-            ChapterVoicePreloader,
+            DialogueMatcher,
             "from_store",
             side_effect=AssertionError("recognition rebuilt"),
         ):
             controller._refresh_prepared_audio(force=True)
-        self.assertIs(controller.chapter_voice_preloader, preloader)
-        self.assertIsNone(preloader.current_match)
-        self.assertTrue(
-            preloader.line_for_id("reverse1999:100630:7").has_original_speech
-        )
+        self.assertIs(controller.dialogue_matcher, matcher)
+        self.assertIsNone(matcher.current_match)
+        self.assertTrue(matcher.line_for_id("reverse1999:100630:7").has_original_speech)
 
     def test_main_story_original_is_ineligible_for_synthesis_before_timing(self):
-        line = self.snapshot.preloader.line_for_id("reverse1999:100630:7")
+        line = self.snapshot.matcher.line_for_id("reverse1999:100630:7")
         self.assertTrue(line.has_original_speech)
         self.assertFalse(line.has_full_source_audio)
         duplicate = replace(
@@ -198,11 +196,11 @@ class ReadingCatalogTests(unittest.TestCase):
             source_audio_main_story=False,
             source_audio_status="absent",
         )
-        preloader = ChapterVoicePreloader((line, duplicate))
-        resolved, _match = preloader.resolve_complete_among(
+        matcher = DialogueMatcher((line, duplicate))
+        resolved, _match = matcher.resolve_complete_among(
             "Narrator",
             line.text,
-            (row.line_id for row in preloader.dialogue),
+            (row.line_id for row in matcher.dialogue),
             prefer_synthesis=True,
         )
         self.assertIs(resolved, duplicate)
@@ -291,9 +289,7 @@ class ReadingCatalogTests(unittest.TestCase):
         self,
     ):
         controller, backend, live = self.controller()
-        original = controller.chapter_voice_preloader.line_for_id(
-            "reverse1999:100630:7"
-        )
+        original = controller.dialogue_matcher.line_for_id("reverse1999:100630:7")
         with patch.object(
             controller.reading_content,
             "prepare_original",
@@ -311,9 +307,7 @@ class ReadingCatalogTests(unittest.TestCase):
 
     def test_live_only_policy_still_preserves_untimed_main_story_originals(self):
         controller, backend, live = self.controller(policy="live-tts-only")
-        original = controller.chapter_voice_preloader.line_for_id(
-            "reverse1999:100630:7"
-        )
+        original = controller.dialogue_matcher.line_for_id("reverse1999:100630:7")
         measured = replace(
             original,
             source_audio_duration_seconds=2.0,
@@ -334,9 +328,7 @@ class ReadingCatalogTests(unittest.TestCase):
         controller, _backend, _live = self.controller()
         harness = AutoAdvanceFakeFrameHarness()
         controller.live_reader = harness.reader
-        original = controller.chapter_voice_preloader.line_for_id(
-            "reverse1999:100630:7"
-        )
+        original = controller.dialogue_matcher.line_for_id("reverse1999:100630:7")
         for stop in (True, False):
 
             def complete(*args):

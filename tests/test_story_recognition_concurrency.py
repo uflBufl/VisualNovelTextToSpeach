@@ -11,7 +11,6 @@ from PIL import Image
 from vntts_artifacts.generated_audio import text_sha256
 
 from tests.reading.test_live import AutoAdvanceFakeFrameHarness
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.ocr.corrections import OCRCorrectionDictionary
@@ -19,6 +18,7 @@ from vntts.ocr.result import OCRResult
 from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.live import RecognizedDialog
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.sequence.cursor import (
     LiveSequenceChapter,
     LiveSequenceEvent,
@@ -63,7 +63,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
     def controller(self, *, sequence=False):
         controller = AppController(
             AppSettings(capture_mode="window", live_sequence_mode="off"),
-            chapter_voice_preloader=ChapterVoicePreloader(
+            dialogue_matcher=DialogueMatcher(
                 (self.previous, self.target, self.foreign)
             ),
             status_handler=Mock(),
@@ -72,10 +72,9 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
         controller.automatic_prepared_reading = True
         controller.live_reader = AutoAdvanceFakeFrameHarness().reader
         controller.audio_routing.request_original = Mock()
-        controller._prime_observed_voice = Mock()
-        controller._prime_likely_chapter_voice = Mock()
+        controller.voice_warmup.observe = Mock()
         controller._offer_unknown_speaker_mapping = Mock(return_value=False)
-        controller.chapter_voice_preloader.select_line_id(self.previous.line_id)
+        controller.dialogue_matcher.select_line_id(self.previous.line_id)
         if sequence:
             controller.settings = controller.settings.updated(
                 live_sequence_mode="audio-manual"
@@ -133,12 +132,12 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
     def held_matching(self, method, operation):
         entered, release, finished = Event(), Event(), Event()
         result, errors = [], []
-        original = getattr(ChapterVoicePreloader, method)
+        original = getattr(DialogueMatcher, method)
 
-        def match(preloader, *args, **kwargs):
+        def match(matcher, *args, **kwargs):
             entered.set()
             release.wait()
-            return original(preloader, *args, **kwargs)
+            return original(matcher, *args, **kwargs)
 
         def run():
             try:
@@ -148,7 +147,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
             finally:
                 finished.set()
 
-        with patch.object(ChapterVoicePreloader, method, match):
+        with patch.object(DialogueMatcher, method, match):
             worker = Thread(target=run, daemon=True)
             worker.start()
             try:
@@ -193,16 +192,16 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
         self.assertEqual(
             controller.recognition.fully_observed_line_id(), self.previous.line_id
         )
-        preloader = controller.chapter_voice_preloader
+        matcher = controller.dialogue_matcher
         scopes = []
-        original = ChapterVoicePreloader.resolve_complete_among
+        original = DialogueMatcher.resolve_complete_among
 
         def resolve(owner, speaker, text, line_ids, **kwargs):
             line_ids = tuple(line_ids)
             scopes.append(line_ids)
             return original(owner, speaker, text, line_ids, **kwargs)
 
-        with patch.object(ChapterVoicePreloader, "resolve_complete_among", resolve):
+        with patch.object(DialogueMatcher, "resolve_complete_among", resolve):
             for text in ("Ahh! To", "Ahh! Tosca", "Ahh! Tosca ...! You're turning"):
                 with self.subTest(text=text):
                     raw = self.raw(text)
@@ -210,14 +209,14 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                     self.assertIs(resolution.ocr_result, raw)
                     self.assertEqual(resolution.match_result, "expected-incomplete")
                     self.assertIsNone(resolution.line)
-                    self.assertEqual(preloader.current_match.sequence, 11)
+                    self.assertEqual(matcher.current_match.sequence, 11)
             resolution = controller.recognition.resolve_result(self.raw())
 
         self.assertTrue(scopes)
         self.assertTrue(all(self.foreign.line_id not in scope for scope in scopes))
         self.assertIs(resolution.line, self.target)
         self.assertTrue(resolution.line.has_full_source_audio)
-        self.assertEqual(preloader.current_match.sequence, self.target.sequence)
+        self.assertEqual(matcher.current_match.sequence, self.target.sequence)
         controller.audio_routing.request_original.assert_called_once_with(self.target)
 
     def test_genuine_chapter_miss_still_discovers_another_chapter(self):
@@ -226,9 +225,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
             OCRResult("Other", self.foreign.text, 95, "fixture", 1),
         )
         self.assertIs(resolution.line, self.foreign)
-        self.assertEqual(
-            controller.chapter_voice_preloader.current_match.chapter, "other"
-        )
+        self.assertEqual(controller.dialogue_matcher.current_match.chapter, "other")
 
     def test_status_and_stop_finish_while_ordinary_or_sequence_matching_is_held(self):
         for path in ("ordinary", "sequence"):
@@ -248,15 +245,11 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                         )
 
                 with self.held_matching(method, operation) as results:
-                    before = controller.chapter_voice_preloader.current_match
+                    before = controller.dialogue_matcher.current_match
                     self.promptly(controller.get_live_sequence_status)
                     self.promptly(controller.stop_live)
-                    self.assertEqual(
-                        controller.chapter_voice_preloader.current_match, before
-                    )
-                self.assertEqual(
-                    controller.chapter_voice_preloader.current_match, before
-                )
+                    self.assertEqual(controller.dialogue_matcher.current_match, before)
+                self.assertEqual(controller.dialogue_matcher.current_match, before)
                 controller.audio_routing.request_original.assert_not_called()
                 if path == "ordinary":
                     self.assertEqual(results[0].match_result, "stale-observation")
@@ -270,10 +263,10 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
     def test_changed_reading_owner_rejects_late_ocr_without_context_or_diagnostics(
         self,
     ):
-        for change in ("restart", "preloader", "settings", "chapter", "resync"):
+        for change in ("restart", "matcher", "settings", "chapter", "resync"):
             with self.subTest(change=change):
                 controller = self.controller(sequence=change == "resync")
-                owner = controller.chapter_voice_preloader
+                owner = controller.dialogue_matcher
                 owner.last_resolution_diagnostics = {"owner": "before"}
                 with self.held_matching(
                     "resolve_complete_among",
@@ -285,9 +278,9 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                             if change == "restart":
                                 controller.live_reader.run_id = "restarted-reading"
                                 controller.live_reader.stop_event = Event()
-                            elif change == "preloader":
-                                controller.chapter_voice_preloader = (
-                                    ChapterVoicePreloader((self.foreign,))
+                            elif change == "matcher":
+                                controller.dialogue_matcher = DialogueMatcher(
+                                    (self.foreign,)
                                 )
                             elif change == "settings":
                                 controller.settings = controller.settings.updated(
@@ -301,7 +294,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                                 )
 
                     self.promptly(change_owner)
-                    selected = controller.chapter_voice_preloader.current_match
+                    selected = controller.dialogue_matcher.current_match
                     occurrence = (
                         controller.navigation.cursor.occurrence_id
                         if controller.navigation.cursor is not None
@@ -312,9 +305,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                     )
                 self.assertEqual(results[0].match_result, "stale-observation")
                 self.assertIsNone(results[0].line)
-                self.assertEqual(
-                    controller.chapter_voice_preloader.current_match, selected
-                )
+                self.assertEqual(controller.dialogue_matcher.current_match, selected)
                 self.assertEqual(owner.last_resolution_diagnostics, {"owner": "before"})
                 if occurrence is not None:
                     self.assertEqual(
@@ -335,7 +326,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
         self.assertFalse(results[0])
         self.assertEqual(controller.navigation.cursor.current_event_id, "previous")
         self.assertEqual(controller.navigation.cursor.occurrence_id, occurrence)
-        self.assertEqual(controller.chapter_voice_preloader.current_match.sequence, 11)
+        self.assertEqual(controller.dialogue_matcher.current_match.sequence, 11)
 
     def test_stop_or_resync_during_name_resolution_cannot_restart_sequence_matching(
         self,
@@ -343,7 +334,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
         for change in ("stop", "resync"):
             with self.subTest(change=change):
                 controller = self.controller(sequence=True)
-                before = controller.chapter_voice_preloader.current_match
+                before = controller.dialogue_matcher.current_match
                 with self.held_matching(
                     "resolve_unique_prefix_by_text",
                     lambda: controller._dialog_observed(
@@ -359,17 +350,13 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                             )
                         )
                     occurrence = controller.navigation.cursor.occurrence_id
-                    self.assertEqual(
-                        controller.chapter_voice_preloader.current_match, before
-                    )
+                    self.assertEqual(controller.dialogue_matcher.current_match, before)
                 self.assertFalse(results[0])
                 self.assertEqual(
                     controller.navigation.cursor.current_event_id, "previous"
                 )
                 self.assertEqual(controller.navigation.cursor.occurrence_id, occurrence)
-                self.assertEqual(
-                    controller.chapter_voice_preloader.current_match, before
-                )
+                self.assertEqual(controller.dialogue_matcher.current_match, before)
                 controller.audio_routing.request_original.assert_not_called()
 
     def test_stale_frame_resolution_cannot_start_fresh_name_resolution(self):
@@ -382,7 +369,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                 controller._publish_diagnostic = Mock()
                 controller._resolve_voice_label = Mock(return_value="Fixture voice")
                 controller.uncertain_frame_recorder = None
-                before = controller.chapter_voice_preloader.current_match
+                before = controller.dialogue_matcher.current_match
                 frame = CapturedDialogFrame(Image.new("RGB", (300, 100)), 0)
 
                 def recognize():
@@ -413,12 +400,10 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                             else None
                         )
                         self.assertEqual(
-                            controller.chapter_voice_preloader.current_match, before
+                            controller.dialogue_matcher.current_match, before
                         )
                 controller._publish_diagnostic.assert_not_called()
-                self.assertEqual(
-                    controller.chapter_voice_preloader.current_match, before
-                )
+                self.assertEqual(controller.dialogue_matcher.current_match, before)
                 if occurrence is not None:
                     self.assertEqual(
                         controller.navigation.cursor.current_event_id, "previous"
@@ -437,9 +422,9 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                 )
                 controller._publish_diagnostic = Mock()
                 controller._resolve_voice_label = Mock(return_value="Fixture voice")
-                preloader = controller.chapter_voice_preloader
-                before = preloader.current_match
-                preloader.last_resolution_diagnostics = {"owner": "before"}
+                matcher = controller.dialogue_matcher
+                before = matcher.current_match
+                matcher.last_resolution_diagnostics = {"owner": "before"}
                 if change == "stop":
                     controller.live_reader.ocr_future = Future()
 
@@ -448,7 +433,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                         self.promptly(lambda: self.assertTrue(controller.stop_live()))
                     elif change == "chapter":
                         with controller.navigation.lock:
-                            preloader.select_line_id(self.foreign.line_id)
+                            matcher.select_line_id(self.foreign.line_id)
                     else:
                         self.promptly(
                             lambda: self.assertTrue(
@@ -469,12 +454,12 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
 
                 if change == "chapter":
                     self.assertEqual(
-                        preloader.current_match.chapter, self.foreign.chapter
+                        matcher.current_match.chapter, self.foreign.chapter
                     )
                 else:
-                    self.assertEqual(preloader.current_match, before)
+                    self.assertEqual(matcher.current_match, before)
                 self.assertEqual(
-                    preloader.last_resolution_diagnostics, {"owner": "before"}
+                    matcher.last_resolution_diagnostics, {"owner": "before"}
                 )
                 controller._publish_diagnostic.assert_not_called()
                 controller.audio_routing.request_original.assert_not_called()
@@ -484,15 +469,15 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
         controller.voice_router = SimpleNamespace(registry=CharacterVoiceRegistry())
         controller._publish_diagnostic = Mock()
         controller._resolve_voice_label = Mock(return_value="Fixture voice")
-        old_preloader = ChapterVoicePreloader((self.previous,))
-        old_preloader.select_line_id(self.previous.line_id)
-        controller.chapter_voice_preloader = old_preloader
-        refreshed_preloader = ChapterVoicePreloader((self.previous, self.target))
-        refreshed_preloader.select_line_id(self.previous.line_id)
+        old_matcher = DialogueMatcher((self.previous,))
+        old_matcher.select_line_id(self.previous.line_id)
+        controller.dialogue_matcher = old_matcher
+        refreshed_matcher = DialogueMatcher((self.previous, self.target))
+        refreshed_matcher.select_line_id(self.previous.line_id)
 
         def refresh(**_kwargs):
             with controller.navigation.lock:
-                controller.chapter_voice_preloader = refreshed_preloader
+                controller.dialogue_matcher = refreshed_matcher
 
         frame = CapturedDialogFrame(
             Image.new("RGB", (300, 100)), 0, recognized_result=self.raw()
@@ -502,10 +487,8 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
 
         self.assertIsInstance(recognized, RecognizedDialog)
         self.assertEqual(recognized.line_id, self.target.line_id)
-        self.assertEqual(old_preloader.current_match.sequence, self.previous.sequence)
-        self.assertEqual(
-            refreshed_preloader.current_match.sequence, self.target.sequence
-        )
+        self.assertEqual(old_matcher.current_match.sequence, self.previous.sequence)
+        self.assertEqual(refreshed_matcher.current_match.sequence, self.target.sequence)
         controller.audio_routing.request_original.assert_called_once_with(self.target)
 
     def test_scope_bootstrap_matching_releases_status_and_stop_lock(self):
@@ -525,7 +508,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                 self.promptly(controller.get_live_sequence_status)
                 self.promptly(controller.stop_live)
         self.assertFalse(results[0])
-        self.assertEqual(controller.chapter_voice_preloader.current_match.sequence, 11)
+        self.assertEqual(controller.dialogue_matcher.current_match.sequence, 11)
         controller.dialog_handler.assert_not_called()
 
     def test_fresh_scope_bootstrap_can_match_after_reader_was_stopped(self):
@@ -544,7 +527,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
         controller.dialog_handler.assert_called_once_with(
             self.target.speaker, self.target.text
         )
-        self.assertEqual(controller.chapter_voice_preloader.current_match.sequence, 13)
+        self.assertEqual(controller.dialogue_matcher.current_match.sequence, 13)
 
     def test_scope_bootstrap_cannot_rebind_stale_ocr_after_stop_or_resync(self):
         for change in ("stop", "resync"):
@@ -556,9 +539,9 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                 )
                 controller.capture_target.is_focused.return_value = True
                 controller.uncertain_frame_recorder = None
-                preloader = controller.chapter_voice_preloader
-                preloader.last_resolution_diagnostics = {"owner": "before"}
-                before = preloader.current_match
+                matcher = controller.dialogue_matcher
+                matcher.last_resolution_diagnostics = {"owner": "before"}
+                before = matcher.current_match
 
                 def analyze(*_args, result_resolver, **_kwargs):
                     return Mock(), None, result_resolver(self.raw())
@@ -586,11 +569,11 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                             )
                         controller.dialog_handler.reset_mock()
                         occurrence = controller.navigation.cursor.occurrence_id
-                        self.assertEqual(preloader.current_match, before)
+                        self.assertEqual(matcher.current_match, before)
                 self.assertFalse(results[0])
-                self.assertEqual(preloader.current_match, before)
+                self.assertEqual(matcher.current_match, before)
                 self.assertEqual(
-                    preloader.last_resolution_diagnostics, {"owner": "before"}
+                    matcher.last_resolution_diagnostics, {"owner": "before"}
                 )
                 self.assertEqual(
                     controller.navigation.cursor.current_event_id, "previous"

@@ -150,13 +150,13 @@ class PreparedSequenceAdmissionTest(unittest.TestCase):
         hasattr(os, "mkfifo") and hasattr(os, "O_NONBLOCK"), "native FIFO"
     )
     def test_controller_default_factory_refuses_swaps_and_retries(self):
-        from vntts.chapter_voice_preload import ChapterVoicePreloader
         from vntts.controller import AppController
+        from vntts.reading.matching.matcher import DialogueMatcher
         from vntts.settings import AppSettings
 
         fixtures.write_plan(self.output, self.story, self.bundle)
-        preloader = ChapterVoicePreloader.load_optional(self.story)
-        self.assertIsNotNone(preloader)
+        matcher = DialogueMatcher.load_optional(self.story)
+        self.assertIsNotNone(matcher)
         settings = AppSettings(
             story_index=str(self.story),
             live_sequence_plan=str(self.output),
@@ -169,7 +169,7 @@ class PreparedSequenceAdmissionTest(unittest.TestCase):
                     controller = AppController(
                         settings,
                         tts_factory=Mock(),
-                        chapter_voice_preloader=preloader,
+                        dialogue_matcher=matcher,
                         status_handler=messages.append,
                     )
                     self.addCleanup(controller.shutdown)
@@ -182,7 +182,7 @@ class PreparedSequenceAdmissionTest(unittest.TestCase):
                 recovered = AppController(
                     settings,
                     tts_factory=Mock(),
-                    chapter_voice_preloader=preloader,
+                    dialogue_matcher=matcher,
                     status_handler=lambda *_args: None,
                 )
                 self.addCleanup(recovered.shutdown)

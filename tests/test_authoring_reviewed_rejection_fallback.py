@@ -40,13 +40,13 @@ from vntts.authoring.workspace_state import (
     load_stable_workspace_generation_state,
     shared_workspace_state_reads,
 )
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.generated_audio import (
     GeneratedAudioFallbackBackend,
     GeneratedAudioLibrary,
     LiveFallbackRoute,
 )
 from vntts.reading.dialogue import ChapterDialogue
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.speech.contracts import SpeechBackendCapabilities
 
 
@@ -126,7 +126,7 @@ class ReviewedRejectionFallbackTests(unittest.TestCase):
                 outcome_for_prepared(prepared, PlaybackStatus.COMPLETED, 0.0)
             )
             live.stop.return_value = False
-            resolver = ChapterVoicePreloader(
+            resolver = DialogueMatcher(
                 [
                     ChapterDialogue(
                         queue_item.line_id,

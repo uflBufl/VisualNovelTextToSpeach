@@ -11,10 +11,10 @@ from r1999extractor.source_audio_policy import MAIN_STORY_SOURCE_AUDIO_REASON
 from vntts_artifacts.story_index import write_story_index_document
 
 from tests.test_source_audio_semantics import publish_semantic_story, semantic_story
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.games.reverse1999.importer import Reverse1999GameImporter
 from vntts.pregeneration.jobs.setup import PregenerationJobStore
 from vntts.reading.content.story_index import inspect_story_index
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.source_audio_semantics import (
     SourceAudioSemanticEvidenceError,
     load_source_audio_semantic_evidence,
@@ -51,7 +51,7 @@ class MainStorySourceAudioPolicyTest(unittest.TestCase):
             (selection,) = inspect_story_index(path).selections
             self.assertEqual(selection.original_audio_lines, 0)
             self.assertEqual(selection.generation_lines, 1)
-            line = ChapterVoicePreloader.load_optional(path).line_for_id("novel:1")
+            line = DialogueMatcher.load_optional(path).line_for_id("novel:1")
             self.assertEqual(line.source_audio_status, "available")
             self.assertFalse(line.has_original_speech)
 
@@ -91,11 +91,9 @@ class MainStorySourceAudioPolicyTest(unittest.TestCase):
             content = inspect_story_index(story.path, provider_id="reverse1999")
             self.assertEqual(content.selections[0].original_audio_lines, 1)
             self.assertEqual(content.selections[0].generation_lines, 1)
-            preloader = ChapterVoicePreloader.load_optional(story.path)
-            self.assertTrue(preloader.line_for_id("test:0").has_full_source_audio)
-            self.assertFalse(
-                preloader.line_for_id("test:0:native").has_full_source_audio
-            )
+            matcher = DialogueMatcher.load_optional(story.path)
+            self.assertTrue(matcher.line_for_id("test:0").has_full_source_audio)
+            self.assertFalse(matcher.line_for_id("test:0:native").has_full_source_audio)
             job = PregenerationJobStore(root / "jobs").create_or_resume(
                 content, (content.selections[0].selection_id,)
             )
@@ -107,7 +105,7 @@ class MainStorySourceAudioPolicyTest(unittest.TestCase):
                 successor = importer.prepare_source_audio_semantics(job)
             asr.assert_not_called()
             timing.assert_not_called()
-            prepared = ChapterVoicePreloader.load_optional(successor.story_index)
+            prepared = DialogueMatcher.load_optional(successor.story_index)
             self.assertTrue(prepared.line_for_id("test:0").has_full_source_audio)
             self.assertEqual(story.path.read_bytes(), original)
             self.assertFalse(
@@ -181,8 +179,8 @@ class MainStorySourceAudioPolicyTest(unittest.TestCase):
             metadata = deepcopy(story.metadata)
             metadata.pop("source_audio_semantics")
             story = write_story_index_document(story.path, metadata, records)
-            preloader = ChapterVoicePreloader.load_optional(story.path)
-            self.assertFalse(preloader.line_for_id("test:0").has_full_source_audio)
+            matcher = DialogueMatcher.load_optional(story.path)
+            self.assertFalse(matcher.line_for_id("test:0").has_full_source_audio)
             self.assertFalse(
                 Reverse1999GameImporter._semantic_evidence_is_current(
                     story.path, story, {"test:0"}

@@ -32,7 +32,6 @@ from vntts.authoring.game_pack import (
 )
 from vntts.authoring.generation_manifest import approved_manifest_entries
 from vntts.authoring.workbench import AuthoringWorkbenchError, inspect_workspace
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.document_identity import sha256_file
 from vntts.generated_audio import (
@@ -41,6 +40,7 @@ from vntts.generated_audio import (
     GeneratedAudioLibrary,
 )
 from vntts.reading.dialogue import ChapterDialogue
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
 from vntts.speech.contracts import SpeechBackendCapabilities
@@ -245,7 +245,7 @@ class AudioEventOmissionTests(unittest.TestCase):
                 outcome_for_prepared(prepared, PlaybackStatus.COMPLETED, 0.0)
             )
             live.stop.return_value = False
-            resolver = ChapterVoicePreloader(
+            resolver = DialogueMatcher(
                 [
                     ChapterDialogue(
                         queue_item.line_id,
@@ -268,7 +268,7 @@ class AudioEventOmissionTests(unittest.TestCase):
             outcome = backend.play_route(route)
             controller = AppController(AppSettings())
             controller.speech_backend = backend
-            controller.chapter_voice_preloader = resolver
+            controller.dialogue_matcher = resolver
             controller.live_reader = Mock()
             controller.live_reader.wait_until_playable.return_value = True
             chunk = SpeechChunk(

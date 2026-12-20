@@ -10,7 +10,6 @@ from vntts_artifacts.generated_audio import text_sha256
 from tests.audio.output_fixtures import FakeAudioOutput
 from tests.test_plotvoc_source_audio import QUOTE, plotvoc_story
 from vntts.audio.playback import PreparedPlayback
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.generated_audio import (
     GeneratedAudioFallbackBackend,
@@ -22,6 +21,7 @@ from vntts.generated_audio import (
 )
 from vntts.ocr.result import OCRResult
 from vntts.reading.dialogue import ChapterDialogue
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 from vntts.settings import AppSettings
 from vntts.speech.contracts import SpeechBackendCapabilities
@@ -61,15 +61,15 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
         for timed in (False, True):
             with self.subTest(timed=timed), TemporaryDirectory() as directory:
                 story = plotvoc_story(Path(directory), timed=timed)
-                preloader = ChapterVoicePreloader.load_optional(story.path)
-                controller, live = self.controller(preloader.dialogue)
-                preloader = controller.chapter_voice_preloader
-                previous = preloader.select_line_id("reverse1999:100631:58")
-                owner = preloader.current_match
+                matcher = DialogueMatcher.load_optional(story.path)
+                controller, live = self.controller(matcher.dialogue)
+                matcher = controller.dialogue_matcher
+                previous = matcher.select_line_id("reverse1999:100631:58")
+                owner = matcher.current_match
                 tracker = IncrementalDialogTracker(
                     complete_dialogue_only=True,
                     early_dialogue_resolver=controller.recognition.resolve_early_dialogue,
-                    incomplete_dialogue_probe=preloader.is_unique_incomplete_prefix,
+                    incomplete_dialogue_probe=matcher.is_unique_incomplete_prefix,
                     clock=lambda: 0.0,
                 )
                 tracker.observe_identified(
@@ -83,7 +83,7 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
                     self.assertEqual(
                         tracker.observe(admitted.character, admitted.text), []
                     )
-                    self.assertEqual(preloader.current_match, owner)
+                    self.assertEqual(matcher.current_match, owner)
 
                 admitted, line = self.resolve(controller, QUOTE, "Narrator")
                 self.assertEqual(line.line_id, "reverse1999:100631:59")
@@ -112,10 +112,10 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
         for anchored in (False, True):
             with self.subTest(anchored=anchored):
                 controller, live = self.controller((previous, candidate))
-                preloader = controller.chapter_voice_preloader
+                matcher = controller.dialogue_matcher
                 if anchored:
-                    preloader.select_line_id(previous.line_id)
-                owner = preloader.current_match
+                    matcher.select_line_id(previous.line_id)
+                owner = matcher.current_match
                 library = controller.speech_backend.library
                 library.find_with_preflight.side_effect = None
                 library.find_with_preflight.return_value = (
@@ -129,7 +129,7 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
                     )
                 )
 
-                self.assertEqual(preloader.current_match, owner)
+                self.assertEqual(matcher.current_match, owner)
                 library.find_with_preflight.assert_called_once_with(
                     candidate.line_id, candidate.text_sha256
                 )
@@ -140,9 +140,9 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
     ):
         with TemporaryDirectory() as directory:
             story = plotvoc_story(Path(directory), timed=True)
-            preloader = ChapterVoicePreloader.load_optional(story.path)
-            controller, live = self.controller(preloader.dialogue)
-            controller.chapter_voice_preloader.select_line_id("reverse1999:100631:58")
+            matcher = DialogueMatcher.load_optional(story.path)
+            controller, live = self.controller(matcher.dialogue)
+            controller.dialogue_matcher.select_line_id("reverse1999:100631:58")
 
             admitted, line = self.resolve(controller, QUOTE, "Narrator")
 
@@ -160,7 +160,7 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
                 audio_source_policy="prefer-generated",
                 speaker_announcement_mode="off",
             ),
-            chapter_voice_preloader=ChapterVoicePreloader(rows),
+            dialogue_matcher=DialogueMatcher(rows),
         )
         controller.automatic_prepared_reading = True
         live = Mock()
@@ -193,7 +193,7 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
         backend = GeneratedAudioFallbackBackend(
             live,
             library,
-            controller.chapter_voice_preloader,
+            controller.dialogue_matcher,
             audio_source_policy="prefer-generated",
             audio_output=FakeAudioOutput(),
         )
@@ -253,7 +253,7 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
         self.assertIsInstance(route, GeneratedAudioRoute)
         self.assertIsNone(route.trace.line_id)
         self.assertIn(route.trace.audio_line_id, ("unvoiced-a", "unvoiced-b"))
-        self.assertIsNone(controller.chapter_voice_preloader.current_match)
+        self.assertIsNone(controller.dialogue_matcher.current_match)
         live.prepare_playback.assert_not_called()
 
     def test_unvoiced_duplicates_without_ready_audio_still_use_live_tts(self):
@@ -265,20 +265,20 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
 
         self.assertIsNone(line)
         self.assertIsInstance(self.route(controller, admitted, line), LiveTTSRoute)
-        self.assertIsNone(controller.chapter_voice_preloader.current_match)
+        self.assertIsNone(controller.dialogue_matcher.current_match)
         live.prepare_playback.assert_called_once_with("Ada", "Huh?")
 
     def test_known_chapter_original_keeps_its_identity(self):
         original = story_line("original", full=True)
         controller, live = self.controller((original, story_line("unvoiced")))
-        controller.chapter_voice_preloader.select_line_id(original.line_id)
+        controller.dialogue_matcher.select_line_id(original.line_id)
 
         admitted, line = self.resolve(controller)
 
         self.assertIs(line, original)
         self.assertIsInstance(self.route(controller, admitted, line), SourceAudioRoute)
         self.assertEqual(
-            controller.chapter_voice_preloader.current_match.chapter, original.chapter
+            controller.dialogue_matcher.current_match.chapter, original.chapter
         )
         live.prepare_playback.assert_not_called()
 
@@ -298,7 +298,7 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
                         story_line("unvoiced", other_text, chapter="known"), sequence=3
                     )
                     controller, live = self.controller((anchor, original, other))
-                    controller.chapter_voice_preloader.select_line_id(anchor.line_id)
+                    controller.dialogue_matcher.select_line_id(anchor.line_id)
 
                     admitted, line = self.resolve(controller, text, speaker)
 
@@ -316,20 +316,18 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
         original = story_line("original", chapter="known", full=True)
         unvoiced = story_line("unvoiced", chapter="known")
         controller, _live = self.controller((original, unvoiced))
-        controller.chapter_voice_preloader.select_line_id(original.line_id)
+        controller.dialogue_matcher.select_line_id(original.line_id)
 
         _admitted, line = self.resolve(controller)
 
         self.assertIsNone(line)
-        self.assertEqual(
-            controller.chapter_voice_preloader.current_match.chapter, "known"
-        )
+        self.assertEqual(controller.dialogue_matcher.current_match.chapter, "known")
 
     def test_known_chapter_enqueue_preserves_original_identity(self):
         original = story_line("original", chapter="known", full=True)
         unvoiced = story_line("unvoiced", "Huh!", chapter="known")
         controller, _live = self.controller((original, unvoiced))
-        controller.chapter_voice_preloader.select_line_id(original.line_id)
+        controller.dialogue_matcher.select_line_id(original.line_id)
         controller.live_reader = Mock(is_running=True)
         with (
             patch.object(
@@ -353,7 +351,7 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
         original = story_line("original", text, chapter="known", full=True)
         unvoiced = story_line("unvoiced", text + " Follow me.", chapter="known")
         controller, live = self.controller((original, unvoiced))
-        controller.chapter_voice_preloader.select_line_id(original.line_id)
+        controller.dialogue_matcher.select_line_id(original.line_id)
 
         self.assertIsNone(
             controller.recognition.resolve_early_dialogue(
@@ -369,13 +367,13 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
         controller, _live = self.controller(
             (anchor, story_line("original", full=True), unvoiced)
         )
-        controller.chapter_voice_preloader.select_line_id(anchor.line_id)
+        controller.dialogue_matcher.select_line_id(anchor.line_id)
 
         _admitted, line = self.resolve(controller)
 
         self.assertIs(line, unvoiced)
         self.assertEqual(
-            controller.chapter_voice_preloader.current_match.chapter, unvoiced.chapter
+            controller.dialogue_matcher.current_match.chapter, unvoiced.chapter
         )
 
     def test_generated_prefix_never_expands_to_full_original(self):
@@ -390,7 +388,7 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
             with self.subTest(rows=rows, anchor=anchor):
                 controller, live = self.controller(rows)
                 if anchor is not None:
-                    controller.chapter_voice_preloader.select_line_id(anchor.line_id)
+                    controller.dialogue_matcher.select_line_id(anchor.line_id)
                 line = controller.recognition.resolve_early_dialogue(
                     "Ada", "We should leave this place"
                 )

@@ -63,7 +63,6 @@ from vntts.audio.playback import (
     PlaybackStatus as PlaybackStatus,
 )
 from vntts.bounded_cache import BoundedCache
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.dialog import is_symbol_only_text
 from vntts.document_identity import canonical_document_sha256, is_lowercase_sha256
 from vntts.json_types import has_schema_version
@@ -96,6 +95,7 @@ from vntts.prepared_audio.projection import (
 )
 from vntts.reading.content.original_speech import SOURCE_AUDIO_COMPLETION_MARGIN_SECONDS
 from vntts.reading.dialogue import ChapterDialogue
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.settings import (
     audio_source_policies,
     default_audio_source_policy,
@@ -997,7 +997,7 @@ class GeneratedAudioFallbackBackend:
             return _VoiceRequirement.LIVE
         if line is None or not line.line_id or not line.text_sha256:
             if isinstance(
-                self.line_resolver, ChapterVoicePreloader
+                self.line_resolver, DialogueMatcher
             ) and self._allows_generated(character):
                 resolver = self.line_resolver.matching_snapshot()
                 for candidate in resolver.equivalent_speech_candidates(character, text):
@@ -1518,7 +1518,7 @@ class GeneratedAudioFallbackBackend:
         else:
             line = self.line_resolver.resolve_exact(character, text)
             result = "exact" if line is not None else "no-match"
-        if line is None and isinstance(self.line_resolver, ChapterVoicePreloader):
+        if line is None and isinstance(self.line_resolver, DialogueMatcher):
             original = self.line_resolver.resolve_unambiguous_original(character, text)
             if original is not None:
                 return original, "exact"
@@ -1527,7 +1527,7 @@ class GeneratedAudioFallbackBackend:
     def _resolve_without_advancing(
         self, character: str, text: str
     ) -> ChapterDialogue | None:
-        if isinstance(self.line_resolver, ChapterVoicePreloader):
+        if isinstance(self.line_resolver, DialogueMatcher):
             resolver = self.line_resolver.matching_snapshot()
             line, _result = resolver.resolve_exact_with_result(
                 character, text, update_context=False

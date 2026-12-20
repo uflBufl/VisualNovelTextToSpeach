@@ -6,12 +6,12 @@ from unittest.mock import Mock, patch
 
 from vntts_artifacts.story_index import write_story_index_document
 
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.content_revision import ContentRevision, source_signature
 from vntts.games import GameContentImportCancelled
 from vntts.reading.content.catalog import ReadingCatalog
 from vntts.reading.content.dialogue_projection import dialogue_from_story_index
 from vntts.reading.content.game import GameReadingContent
+from vntts.reading.matching.matcher import DialogueMatcher
 
 
 class GameReadingContentTest(unittest.TestCase):
@@ -118,7 +118,7 @@ class GameReadingContentTest(unittest.TestCase):
         statuses = []
         loading, release = Event(), Event()
         self.addCleanup(release.set)
-        prepared = ChapterVoicePreloader.load_optional(self.timed["1"])
+        prepared = DialogueMatcher.load_optional(self.timed["1"])
 
         def prepare(revision, chapter, cancellation, *, progress):
             progress("Measuring selected game speech...")
@@ -130,7 +130,7 @@ class GameReadingContentTest(unittest.TestCase):
             return prepared
 
         self.provider.prepare_reading_source_audio.side_effect = prepare
-        with patch.object(ChapterVoicePreloader, "load_optional", side_effect=load):
+        with patch.object(DialogueMatcher, "load_optional", side_effect=load):
             future = self.content.request_originals(
                 self.catalog, "1", Event(), statuses.append
             )
@@ -155,9 +155,7 @@ class GameReadingContentTest(unittest.TestCase):
                     return self.timed[chapter]
 
                 self.provider.prepare_reading_source_audio.side_effect = prepare
-                with patch.object(
-                    ChapterVoicePreloader, "load_optional", side_effect=error
-                ):
+                with patch.object(DialogueMatcher, "load_optional", side_effect=error):
                     future = self.content.request_originals(
                         self.catalog, chapter, Event(), statuses.append
                     )
@@ -240,7 +238,7 @@ class GameReadingContentTest(unittest.TestCase):
     def test_cancellation_while_loading_does_not_report_timing_ready(self):
         statuses = []
         parent = Event()
-        prepared = ChapterVoicePreloader.load_optional(self.timed["1"])
+        prepared = DialogueMatcher.load_optional(self.timed["1"])
 
         def prepare(revision, chapter, cancellation, *, progress):
             progress("Measuring selected game speech...")
@@ -251,7 +249,7 @@ class GameReadingContentTest(unittest.TestCase):
             return prepared
 
         self.provider.prepare_reading_source_audio.side_effect = prepare
-        with patch.object(ChapterVoicePreloader, "load_optional", side_effect=load):
+        with patch.object(DialogueMatcher, "load_optional", side_effect=load):
             future = self.content.request_originals(
                 self.catalog, "1", parent, statuses.append
             )

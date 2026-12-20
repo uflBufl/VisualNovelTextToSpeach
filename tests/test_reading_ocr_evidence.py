@@ -11,13 +11,13 @@ from PIL import Image
 from vntts_artifacts.generated_audio import text_sha256
 
 from vntts.capture.provenance import CaptureProvenance
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame, recognize_screenshot_result
 from vntts.ocr.corrections import OCRCorrectionDictionary
 from vntts.ocr.result import OCRResult
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.live import RecognizedDialog
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading_diagnostics import retain_ocr_resolution
 from vntts.settings import AppSettings
 from vntts.support_timeline_acquisition import TimelineAcquisition
@@ -140,7 +140,7 @@ class ReadingOCREvidenceTest(unittest.TestCase):
     def controller(self, rows):
         controller = AppController(
             AppSettings(audio_source_policy="prefer-generated"),
-            chapter_voice_preloader=ChapterVoicePreloader(rows),
+            dialogue_matcher=DialogueMatcher(rows),
         )
         controller.voice_router = SimpleNamespace(registry=CharacterVoiceRegistry())
         controller.uncertain_frame_recorder = None
@@ -250,13 +250,11 @@ class ReadingOCREvidenceTest(unittest.TestCase):
             return_value=line
         )
         prefix = replace(self.raw, text="Hello from the")
-        previous = controller.chapter_voice_preloader.last_resolution_diagnostics
+        previous = controller.dialogue_matcher.last_resolution_diagnostics
         resolution = controller.recognition.resolve_result(prefix)
         self.assertIs(resolution.ocr_result, prefix)
         self.assertEqual(resolution.match_result, "owned-prefix")
-        self.assertIs(
-            controller.chapter_voice_preloader.last_resolution_diagnostics, previous
-        )
+        self.assertIs(controller.dialogue_matcher.last_resolution_diagnostics, previous)
         self.assertIsNone(resolution.line)
         with patch.object(
             self.runtime, "record_ocr_resolution", side_effect=OSError("failed")

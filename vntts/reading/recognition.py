@@ -10,7 +10,6 @@ from time import monotonic
 from typing import TYPE_CHECKING
 
 from vntts.caption_layout import select_caption
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.dialog_capture import (
     CapturedDialogFrame,
     DialogFrameEquivalence,
@@ -28,6 +27,7 @@ from vntts.reading.dialogue import (
     StoryObservationMatch,
 )
 from vntts.reading.live import LiveDialogReader, RecognizedDialog
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.sequence.cursor import StoryCursorState
 from vntts.reading.story_matching import (
     Confirmation,
@@ -65,7 +65,7 @@ class StoryRecognition:
         return (
             id(app.settings),
             id(app.correction_dictionary),
-            app.chapter_voice_preloader.current_match,
+            app.dialogue_matcher.current_match,
             id(app.navigation.plan),
             id(cursor),
             None if cursor is None else cursor.current_event_id,
@@ -83,7 +83,7 @@ class StoryRecognition:
         )
 
     def owner_locked(self) -> tuple[object, ...]:
-        return self._session_locked(), id(self._app.chapter_voice_preloader)
+        return self._session_locked(), id(self._app.dialogue_matcher)
 
     def _refresh_lease(self) -> StoryObservationLease:
         app = self._app
@@ -99,14 +99,14 @@ class StoryRecognition:
         with app.navigation.lock:
             return StoryObservationLease(self.owner_locked(), stale=cancelled())
 
-    def snapshot_locked(self) -> ChapterVoicePreloader:
+    def snapshot_locked(self) -> DialogueMatcher:
         app = self._app
         reader = app.live_reader
         stop = reader.stop_event if isinstance(reader, LiveDialogReader) else None
         stopped = stop is not None and stop.is_set()
         shutdown = app.shutdown_requested
         observation_serial = self.serial
-        return app.chapter_voice_preloader.matching_snapshot(
+        return app.dialogue_matcher.matching_snapshot(
             cancelled=lambda: (
                 shutdown.is_set()
                 or self.serial != observation_serial
@@ -219,7 +219,7 @@ class StoryRecognition:
             app._resolve_voice_label,
             app.settings.ocr_language,
             app.correction_dictionary,
-            ellipsis_speaker_resolver=app.chapter_voice_preloader,
+            ellipsis_speaker_resolver=app.dialogue_matcher,
             result_resolver=resolve_result,
             raw_result_observer=observe_raw_result,
         )
@@ -293,17 +293,17 @@ class StoryRecognition:
         with app.navigation.lock:
             if self.lease_locked(lease).stale:
                 return StoryOCRResolution(result, "stale-observation")
-            preloader = app.chapter_voice_preloader
+            matcher = app.dialogue_matcher
             speaker, confidence = self._read_speaker(result)
             # Unlike "22?", "222" can be a real name. Only repair it when
             # the active story has an unknown speaker and no such numeric NPC.
             if (
                 "".join(result.character.split()) == "222"
-                and "222" not in preloader.speaker_names
-                and preloader.current_match is not None
+                and "222" not in matcher.speaker_names
+                and matcher.current_match is not None
                 and any(
                     is_unattributed_speaker(row.speaker)
-                    for row in preloader.chapter_rows(preloader.current_match.chapter)
+                    for row in matcher.chapter_rows(matcher.current_match.chapter)
                 )
             ):
                 result = replace(result, character="???")
@@ -322,7 +322,7 @@ class StoryRecognition:
                 return StoryOCRResolution(result, "ocr-uncertain")
             backend = app.speech_backend
             query = StoryMatch(
-                preloader=self.snapshot_locked(),
+                matcher=self.snapshot_locked(),
                 settings=app.settings,
                 reader=app.live_reader,
                 corrections=app.correction_dictionary,
@@ -352,9 +352,9 @@ class StoryRecognition:
             if self.lease_locked(lease).stale:
                 return StoryOCRResolution(result, "stale-observation")
             if resolution.diagnostics is not None:
-                preloader.last_resolution_diagnostics = resolution.diagnostics
+                matcher.last_resolution_diagnostics = resolution.diagnostics
             if resolution.line is not None and query.automatic:
-                preloader.select_line_id(resolution.line.line_id)
+                matcher.select_line_id(resolution.line.line_id)
             lease.owner = self.owner_locked()
         if resolution.line is not None:
             app.audio_routing.request_original(resolution.line)
@@ -386,7 +386,7 @@ class StoryRecognition:
     def _candidate_ids_locked(self) -> tuple[str, ...] | None:
         app = self._app
         plan, cursor = app.navigation.plan, app.navigation.cursor
-        preloader = app.chapter_voice_preloader
+        matcher = app.dialogue_matcher
         settings = app.settings
         if plan is not None and settings.live_sequence_mode != "off":
             events = (
@@ -402,11 +402,11 @@ class StoryRecognition:
                 for event in events
                 if event is not None and event.is_speech and event.line_id is not None
             )
-        if preloader.current_match is None:
+        if matcher.current_match is None:
             return None
         return tuple(
             row.line_id
-            for row in preloader.chapter_rows(preloader.current_match.chapter)
+            for row in matcher.chapter_rows(matcher.current_match.chapter)
             if row.line_id
         )
 
@@ -418,7 +418,7 @@ class StoryRecognition:
         transition: ReadingTransition,
     ) -> Confirmation | None:
         app = self._app
-        preloader = app.chapter_voice_preloader
+        matcher = app.dialogue_matcher
         settings = app.settings
         automatic = app.automatic_prepared_reading
         cursor = app.navigation.cursor
@@ -459,7 +459,7 @@ class StoryRecognition:
         if sequence_active or not isinstance(reader, LiveDialogReader):
             return Confirmation() if confident else None
         current, dispatched, using_origin = story_ocr_anchor(
-            reader, preloader, allow_advance_origin=automatic
+            reader, matcher, allow_advance_origin=automatic
         )
         if current is None:
             return Confirmation() if confident else None
@@ -473,7 +473,7 @@ class StoryRecognition:
         ):
             candidates = tuple(
                 row.line_id
-                for row in preloader.chapter_rows(current.chapter)
+                for row in matcher.chapter_rows(current.chapter)
                 if row.line_id
             )
         return Confirmation(
@@ -493,11 +493,11 @@ class StoryRecognition:
             else None
         )
         line = (
-            app.chapter_voice_preloader.line_for_id(observed.line_id)
+            app.dialogue_matcher.line_for_id(observed.line_id)
             if observed is not None and observed.line_id is not None
             else None
         )
-        current = app.chapter_voice_preloader.current_match
+        current = app.dialogue_matcher.current_match
         return (
             line.line_id
             if line is not None
@@ -528,7 +528,7 @@ class StoryRecognition:
             )
         with app.navigation.lock:
             owner = self.owner_locked()
-            preloader = self.snapshot_locked()
+            matcher = self.snapshot_locked()
             corrections = app.correction_dictionary
         fully_observed_line_id = self.fully_observed_line_id()
 
@@ -537,7 +537,7 @@ class StoryRecognition:
                 raise StoryMatchingCancelled
             speaker, _ = corrections.correct_text(speaker)
             corrected, _ = corrections.correct_text(text)
-            matched = preloader.resolve_observation_among(
+            matched = matcher.resolve_observation_among(
                 speaker,
                 corrected,
                 update_context=False,
@@ -548,7 +548,7 @@ class StoryRecognition:
                 # A fragment must pass the map matcher, including when the
                 # setting is disabled or the game is still typing a reply.
                 return StoryObservationMatch(None, "expected-no-match")
-            if not matched.complete and preloader.equivalent_speech_candidates(
+            if not matched.complete and matcher.equivalent_speech_candidates(
                 speaker or "Narrator", corrected
             ):
                 return StoryObservationMatch(
@@ -561,7 +561,7 @@ class StoryRecognition:
                 frame,
                 detection,
                 minimum_confidence,
-                story_matcher=match if preloader.has_dialogue else None,
+                story_matcher=match if matcher.has_dialogue else None,
             )
         except StoryMatchingCancelled:
             raise OCRPreviewCancelled("Story caption selection cancelled") from None
@@ -579,12 +579,12 @@ class StoryRecognition:
         character: str,
         text: str,
         *,
-        preloader: ChapterVoicePreloader,
+        matcher: DialogueMatcher,
         line_ids: Sequence[str] | None,
         prefer_synthesis: bool,
     ) -> tuple[ChapterDialogue | None, object]:
         """Resolve one complete startup line inside the configured sequence."""
-        match = preloader.resolve_observation_among(
+        match = matcher.resolve_observation_among(
             character,
             text,
             line_ids,
@@ -612,10 +612,10 @@ class StoryRecognition:
         if not isinstance(backend, GeneratedAudioFallbackBackend):
             return None
         # Unprepared story lines must still count: they may share this prefix.
-        line = app.chapter_voice_preloader.resolve_unique_prefix(
+        line = app.dialogue_matcher.resolve_unique_prefix(
             character,
             text,
-            prefer_synthesis=app.chapter_voice_preloader.current_match is None,
+            prefer_synthesis=app.dialogue_matcher.current_match is None,
         )
         if (
             line is None
@@ -625,7 +625,7 @@ class StoryRecognition:
                 app.navigation.plan is None or app.settings.live_sequence_mode == "off"
             )
         ):
-            line = app.chapter_voice_preloader.resolve_successor_prefix(text)
+            line = app.dialogue_matcher.resolve_successor_prefix(text)
             if line is not None and character != line.speaker:
                 return None
         if line is None or not backend.reserve_generated_line_for_early_playback(line):
@@ -650,11 +650,11 @@ class StoryRecognition:
             if app.navigation.transitions.expected_prefix_line_locked() is not None:
                 lease.owner = self.owner_locked()
                 return original
-            owner_preloader = app.chapter_voice_preloader
-            preloader = self.snapshot_locked()
+            owner_matcher = app.dialogue_matcher
+            matcher = self.snapshot_locked()
             owner = self.owner_locked()
         try:
-            canonical = self.canonical_from_story(preloader, original, text)
+            canonical = self.canonical_from_story(matcher, original, text)
         except StoryMatchingCancelled:
             lease.stale = True
             return original
@@ -662,21 +662,21 @@ class StoryRecognition:
             if self.owner_locked() != owner:
                 lease.stale = True
                 return original
-            owner_preloader.current_match = preloader.current_match
-            owner_preloader.last_resolution_diagnostics = (
-                preloader.last_resolution_diagnostics
+            owner_matcher.current_match = matcher.current_match
+            owner_matcher.last_resolution_diagnostics = (
+                matcher.last_resolution_diagnostics
             )
             lease.owner = self.owner_locked()
         return canonical
 
     def canonical_from_story(
         self,
-        preloader: ChapterVoicePreloader,
+        matcher: DialogueMatcher,
         original: str,
         text: str | None,
     ) -> str:
         app = self._app
-        canonicalize = getattr(preloader, "canonical_speaker", None)
+        canonicalize = getattr(matcher, "canonical_speaker", None)
         if callable(canonicalize):
             canonical = canonicalize(original)
             if isinstance(canonical, str) and normalize_character_name(
@@ -686,7 +686,7 @@ class StoryRecognition:
 
         if text:
             resolve_by_text = getattr(
-                preloader,
+                matcher,
                 "resolve_unique_prefix_by_text",
                 None,
             )

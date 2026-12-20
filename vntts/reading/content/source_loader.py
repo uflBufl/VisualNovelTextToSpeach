@@ -6,7 +6,6 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.current_voice import RecordedReferenceSources
 from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.generation_database import require_registered_output
@@ -16,6 +15,7 @@ from vntts.reading.content.discovery_cache import DiscoveryCache
 from vntts.reading.content.pack import read_pack
 from vntts.reading.content.recordings import PreparedAudioSource
 from vntts.reading.content.snapshot import PreparedAudioSnapshot
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.sequence.cursor import LiveSequencePlanError
 
 
@@ -72,7 +72,7 @@ class SourceLoader:
             and old.catalog_story_index == catalog_story_index
             and (not game or game == old.game_id)
             and (not content_hash or content_hash == old.content_sha256)
-            and self.cache.reusable(old.metadata_paths, old.preloader.store)
+            and self.cache.reusable(old.metadata_paths, old.matcher.store)
         ):
             self.sources[old.library.manifest_path] = old
             self.cache.admit(*old.metadata_paths)
@@ -156,7 +156,7 @@ class SourceLoader:
             and old.catalog_story_index == catalog_story_index
             and old.voice_manifest == voice_manifest
             and old.voice_manifest_sha256 == voice_manifest_sha256
-            and cache.reusable(old.metadata_paths, old.preloader.store)
+            and cache.reusable(old.metadata_paths, old.matcher.store)
             and (
                 live_sequence_plan is None
                 or pack_manifest is not None
@@ -173,10 +173,10 @@ class SourceLoader:
         if (
             old is not None
             and same_story
-            and cache.reusable_story(story, old.preloader.store)
+            and cache.reusable_story(story, old.matcher.store)
         ):
             actual_hash = old.story_sha256
-            preloader = old.preloader
+            matcher = old.matcher
             canonical_game = old.game_id
             game_name = old.game_name
             voice_roles = old.voice_roles
@@ -185,7 +185,7 @@ class SourceLoader:
             actual_hash = catalog.revision.source_sha256
             canonical_game = catalog.game_id
             game_name = catalog.game_name
-            preloader = ChapterVoicePreloader.from_store(catalog.store)
+            matcher = DialogueMatcher.from_store(catalog.store)
             voice_roles = {}
         if story_hash is not None and actual_hash != story_hash:
             raise ValueError("Prepared story checksum changed")
@@ -221,7 +221,7 @@ class SourceLoader:
         ):
             raise ValueError("Prepared progress queue identity changed")
         if any(
-            (line := preloader.line_for_id(entry.line_id)) is None
+            (line := matcher.line_for_id(entry.line_id)) is None
             or line.text_sha256 != entry.text_sha256
             for entry in library.index.entries
         ):
@@ -242,7 +242,7 @@ class SourceLoader:
             game_id=canonical_game or game or game_name,
             content_sha256=content_hash or str(actual_hash),
             story_index=story,
-            preloader=preloader,
+            matcher=matcher,
             library=library,
             game_name=game_name,
             pack_manifest=pack_manifest,

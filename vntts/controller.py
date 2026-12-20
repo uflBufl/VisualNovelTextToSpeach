@@ -37,9 +37,6 @@ from vntts.capture.window import (
     WindowGeometry,
     WindowInfo,
 )
-from vntts.chapter_voice_preload import (
-    ChapterVoicePreloader,
-)
 from vntts.controller_components import (
     DiagnosticsComponent,
     LiveSessionComponent,
@@ -146,6 +143,9 @@ from vntts.reading.live import (
     ScreenObservation,
     SilentDialogRoute,
 )
+from vntts.reading.matching.matcher import (
+    DialogueMatcher,
+)
 from vntts.reading.recognition import StoryRecognition
 from vntts.reading.sequence.contracts import SequencePlan
 from vntts.reading.sequence.cursor import (
@@ -171,6 +171,8 @@ from vntts.reading.status import (
     OUTPUT_CHANGED,
 )
 from vntts.reading.tracking import SpeechChunk
+from vntts.reading.voice_lookahead import DEFAULT_LOOKAHEAD_ROWS
+from vntts.reading.voice_warmup import VoiceWarmup
 from vntts.runtime_config import (
     LiveConfiguration,
     LiveTrackerOptions,
@@ -206,7 +208,6 @@ from vntts.voices import (
     is_narrator,
     is_unattributed_speaker,
     normalize_character_name,
-    synthesis_character,
 )
 
 AUTO_ADVANCE_DISPATCHED_STATUS = "Auto advance key sent; waiting for dialogue change"
@@ -454,7 +455,7 @@ class AppController:
     ocr_executor: _Executor | None
     speech_executor: _Executor | None
     playback_executor: _Executor | None
-    chapter_voice_preloader: ChapterVoicePreloader
+    dialogue_matcher: DialogueMatcher
     live_reader: LiveDialogReader | None
     speech_backend: SpeechBackend | GeneratedAudioFallbackBackend | None
     tts: VoiceEngine | _VoiceRouter | None
@@ -508,7 +509,8 @@ class AppController:
         ] = AdaptiveSpeechBackpressure,
         correction_store: OCRCorrectionStore | None = None,
         history: DialogueHistory | None = None,
-        chapter_voice_preloader: ChapterVoicePreloader | None = None,
+        dialogue_matcher: DialogueMatcher | None = None,
+        voice_lookahead_rows: int = DEFAULT_LOOKAHEAD_ROWS,
         generated_audio_backend_factory: Callable[
             ..., GeneratedAudioFallbackBackend
         ] = GeneratedAudioFallbackBackend,
@@ -534,7 +536,7 @@ class AppController:
         self.reading_content = reading_content or GameReadingContent()
         self.prepared_audio_snapshot: PreparedAudioSnapshot | None = None
         self.prepared_audio_inventory: PreparedAudioSnapshot | None = None
-        self.discovered_story_preloader: ChapterVoicePreloader | None = None
+        self.discovered_story_matcher: DialogueMatcher | None = None
         self.prepared_audio_library: GeneratedAudioLibrary | None = None
         self.current_voice_snapshot: CurrentVoiceSnapshot | None = None
         self.automatic_prepared_reading = False
@@ -570,9 +572,8 @@ class AppController:
         self.allow_unscoped_live_reading = False
         self.history = history or DialogueHistory()
         self.history_player = HistoryAudioPlayer()
-        self.chapter_voice_preloader = (
-            chapter_voice_preloader
-            or ChapterVoicePreloader.load_optional(self.settings.story_index)
+        self.dialogue_matcher = dialogue_matcher or DialogueMatcher.load_optional(
+            self.settings.story_index
         )
         self.live_speaker_corpus = None
         self.live_speaker_corpus_error = None
@@ -598,6 +599,7 @@ class AppController:
         self.error_handler = error_handler
         self.audio_diagnostics = ReadingAudioDiagnostics(self)
         self.audio_routing = ReadingAudioRouting(self)
+        self.voice_warmup = VoiceWarmup(self, lookahead_rows=voice_lookahead_rows)
         self.recognition = StoryRecognition(self)
         self.navigation = ReadingNavigation(self)
         self.navigation.load_plan()
@@ -653,19 +655,16 @@ class AppController:
         )
         self.game_focused = True
         self.diagnostic_lock = Lock()
-        self.voice_prime_lock = Lock()
         self.speaker_announcement_lock = Lock()
         self.last_visible_speaker_key = None
         self.unavailable_speaker_announcement_configuration: (
             tuple[object, ...] | None
         ) = None
-        self.primed_voice_keys: set[str] = set()
         self.reported_unknown_speakers: set[str] = set()
         self.pending_unknown_speakers: set[str] = set()
         self.narrator_fallback_speakers: set[str] = set()
         self.narrator_fallback_names: dict[str, str] = {}
         self.next_live_narrator_fallback_names: dict[str, str] = {}
-        self.voice_prime_futures: set[_ExecutorFuture] = set()
         self.shutdown_requested = Event()
         self.shutdown_complete = Event()
 
@@ -991,18 +990,16 @@ class AppController:
             **configuration["tracker_options"],
             "complete_dialogue_only": (
                 self.settings.audio_source_policy != "live-tts-only"
-                or self.chapter_voice_preloader.has_original_speech
+                or self.dialogue_matcher.has_original_speech
                 or self.navigation.audio_active()
                 or self.automatic_prepared_reading
             ),
         }
         if tracker_options["complete_dialogue_only"] and (
-            self.chapter_voice_preloader.has_dialogue or self.automatic_prepared_reading
+            self.dialogue_matcher.has_dialogue or self.automatic_prepared_reading
         ):
             tracker_options["incomplete_dialogue_probe"] = lambda character, text: (
-                self.chapter_voice_preloader.is_unique_incomplete_prefix(
-                    character, text
-                )
+                self.dialogue_matcher.is_unique_incomplete_prefix(character, text)
             )
         if (
             isinstance(self.speech_backend, GeneratedAudioFallbackBackend)
@@ -1048,15 +1045,15 @@ class AppController:
                 self.prepared_audio_snapshot = None
                 self.prepared_audio_inventory = None
                 self.reading_content.retain_catalogs(())
-                self.discovered_story_preloader = None
+                self.discovered_story_matcher = None
                 self.prepared_audio_library = None
                 self.current_voice_snapshot = None
                 self.automatic_prepared_reading = False
-                self.chapter_voice_preloader = ChapterVoicePreloader()
+                self.dialogue_matcher = DialogueMatcher()
                 backend = self.speech_backend
                 if isinstance(backend, GeneratedAudioFallbackBackend):
                     backend.library = None
-                    backend.line_resolver = self.chapter_voice_preloader
+                    backend.line_resolver = self.dialogue_matcher
                     backend.generated_reservations.clear()
             return
         previous = self.prepared_audio_snapshot
@@ -1101,26 +1098,26 @@ class AppController:
             inventory = self.prepared_audio_inventory
         same_dialogue = (
             previous is not None
-            and tuple((source.scope, source.preloader) for source in previous.sources)
-            == tuple((source.scope, source.preloader) for source in snapshot.sources)
+            and tuple((source.scope, source.matcher) for source in previous.sources)
+            == tuple((source.scope, source.matcher) for source in snapshot.sources)
             and previous.catalogs == snapshot.catalogs
         )
         if settings.live_sequence_plan:
-            preloader = self.chapter_voice_preloader
+            matcher = self.dialogue_matcher
             bound_store = snapshot.pack_story_store(settings)
-            if bound_store is not None and preloader.store is not bound_store:
-                preloader = ChapterVoicePreloader.from_store(bound_store)
+            if bound_store is not None and matcher.store is not bound_store:
+                matcher = DialogueMatcher.from_store(bound_store)
             elif (
                 bound_store is None
                 and previous is not None
-                and previous.pack_story_store(settings) is preloader.store
+                and previous.pack_story_store(settings) is matcher.store
             ):
                 # The sequence no longer has a verified story for its events.
-                preloader = ChapterVoicePreloader()
-        elif same_dialogue and self.discovered_story_preloader is not None:
-            preloader = self.discovered_story_preloader
+                matcher = DialogueMatcher()
+        elif same_dialogue and self.discovered_story_matcher is not None:
+            matcher = self.discovered_story_matcher
         else:
-            preloader = snapshot.preloader
+            matcher = snapshot.matcher
         same_routes = (
             previous is not None
             and previous.sources == snapshot.sources
@@ -1164,8 +1161,8 @@ class AppController:
             self.prepared_audio_snapshot = snapshot
             self.prepared_audio_inventory = inventory
             self.reading_content.retain_catalogs(snapshot.catalogs)
-            self.discovered_story_preloader = (
-                preloader if not settings.live_sequence_plan else None
+            self.discovered_story_matcher = (
+                matcher if not settings.live_sequence_plan else None
             )
             self.prepared_audio_library = library
             self.current_voice_snapshot = voices
@@ -1175,7 +1172,7 @@ class AppController:
                     voices.library, projection=projection
                 )
             if not settings.live_sequence_plan:
-                current = self.chapter_voice_preloader.current_match
+                current = self.dialogue_matcher.current_match
                 same_game = (
                     previous is not None
                     and previous.dialogue_scope == snapshot.dialogue_scope
@@ -1188,18 +1185,18 @@ class AppController:
                     current is not None
                     and same_game
                     and same_profile
-                    and current.chapter in preloader.store.chapter_ids()
+                    and current.chapter in matcher.store.chapter_ids()
                 ):
-                    preloader.current_match = current
+                    matcher.current_match = current
                 else:
-                    preloader.current_match = None
-            self.chapter_voice_preloader = preloader
+                    matcher.current_match = None
+            self.dialogue_matcher = matcher
             if isinstance(backend, GeneratedAudioFallbackBackend):
                 backend.generated_reservations.clear()
                 backend.library = (
                     None if settings.audio_source_policy == "live-tts-only" else library
                 )
-                backend.line_resolver = self.chapter_voice_preloader
+                backend.line_resolver = self.dialogue_matcher
 
     def refresh_corrections(self) -> None:
         store = OCRCorrectionStore.load(self.correction_store.path)
@@ -1512,7 +1509,7 @@ class AppController:
         # A heading shared by several chapters can still lead to an unambiguous
         # document. Only the title and body on screen can confirm which one.
         with self.navigation.lock:
-            matching = self.chapter_voice_preloader.matching_snapshot()
+            matching = self.dialogue_matcher.matching_snapshot()
         return tuple(
             dict.fromkeys(
                 doc
@@ -1650,8 +1647,8 @@ class AppController:
         ):
             return False
         with self.navigation.lock:
-            preloader = self.chapter_voice_preloader.matching_snapshot()
-        line, _ = preloader.resolve_indexed_complete(
+            matcher = self.dialogue_matcher.matching_snapshot()
+        line, _ = matcher.resolve_indexed_complete(
             result.character, result.text, update_context=False
         )
         return bool(
@@ -1662,7 +1659,7 @@ class AppController:
         return bool(
             (self.settings.read_map_content if enabled is None else enabled)
             and not self.navigation.audio_active()
-            and self.chapter_voice_preloader.map_text
+            and self.dialogue_matcher.map_text
         )
 
     def _map_frame(
@@ -1670,7 +1667,7 @@ class AppController:
     ) -> CapturedDialogFrame | None:
         if detection.anecdote or detection.dialogue_text_present:
             return None
-        index = self.chapter_voice_preloader.map_text
+        index = self.dialogue_matcher.map_text
         pending = frame.as_pending("map")
         reader = self.live_reader
         current = reader.open_document if isinstance(reader, LiveDialogReader) else None
@@ -1807,7 +1804,7 @@ class AppController:
         # A shared heading alone doesn't identify a chapter. Once the dots
         # are visible, rule out only alternatives known to start with a word.
         with self.navigation.lock:
-            matching = self.chapter_voice_preloader.matching_snapshot()
+            matching = self.dialogue_matcher.matching_snapshot()
         candidates = matching.equivalent_speech_candidates(
             completed.character, completed.text
         )
@@ -2094,9 +2091,12 @@ class AppController:
         if isinstance(route, tuple):
             line, match_result = route
             character, text = line.speaker, line.text
-        self._prime_observed_voice(character, text)
-        if match_result not in {"expected-owned-prefix", "expected-owned-exact"}:
-            self._prime_likely_chapter_voice(character, text)
+        self.voice_warmup.observe(
+            character,
+            text,
+            include_next=match_result
+            not in {"expected-owned-prefix", "expected-owned-exact"},
+        )
         self.dialog_handler(character or "Narrator", text)
         if match_result == "expected-owned-prefix":
             return CanonicalDialogRoute(character, text)
@@ -2179,71 +2179,6 @@ class AppController:
             )
         )
 
-    def _prime_observed_voice(self, character: str, text: str | None = None) -> bool:
-        if text and not self.audio_routing.needs_live_voice(character, text):
-            return False
-        prime = getattr(self.speech_backend, "prime", None)
-        if not callable(prime) or self.speech_executor is None:
-            return False
-        character = synthesis_character(character)
-        key = normalize_character_name(character) or "narrator"
-        registry = getattr(self.voice_router, "registry", None)
-        if (
-            key != "narrator"
-            and registry is not None
-            and registry.resolve(character) is None
-        ):
-            return False
-        try:
-            with self.voice_prime_lock:
-                if self.shutdown_requested.is_set():
-                    return False
-                if key in self.primed_voice_keys:
-                    return False
-                future = self.speech_executor.submit(prime, character)
-                self.primed_voice_keys.add(key)
-                self.voice_prime_futures.add(future)
-        except Exception as error:
-            self._report_voice_prime_error(character, error)
-            return False
-        future.add_done_callback(partial(self._voice_prime_finished, character))
-        return True
-
-    def _prime_likely_chapter_voice(self, character: str, text: str) -> bool:
-        if self.voice_router is None or not self.audio_routing.needs_live_voice(
-            character, text
-        ):
-            return False
-        registry = getattr(self.voice_router, "registry", None)
-        if registry is None:
-            return False
-        for recommendation in self.chapter_voice_preloader.recommend(character, text):
-            voice = registry.resolve(recommendation)
-            if voice is None:
-                continue
-            if self._prime_observed_voice(voice.character):
-                return True
-        return False
-
-    def _voice_prime_finished(self, character: str, future: _ExecutorFuture) -> None:
-        with self.voice_prime_lock:
-            self.voice_prime_futures.discard(future)
-        if future.cancelled():
-            return
-        try:
-            future.result()
-        except Exception as error:
-            self._report_voice_prime_error(character, error)
-
-    def _report_voice_prime_error(self, character: str, error: Exception) -> None:
-        logging.getLogger(__name__).warning(
-            "Optional live voice warm-up failed for %s; speech will prepare "
-            "the voice if needed: %s",
-            character,
-            error,
-            exc_info=error,
-        )
-
     def _enqueue_dialog(
         self,
         character: str,
@@ -2281,18 +2216,18 @@ class AppController:
         if routed_character is None:
             routed_character = canonical_character
         if self.automatic_prepared_reading:
-            preloader = self.chapter_voice_preloader
-            match = preloader.current_match
+            matcher = self.dialogue_matcher
+            match = matcher.current_match
             line_ids = (
                 tuple(
                     row.line_id
-                    for row in preloader.chapter_rows(match.chapter)
+                    for row in matcher.chapter_rows(match.chapter)
                     if row.line_id
                 )
                 if match
                 else None
             )
-            line, _method = preloader.resolve_complete_among(
+            line, _method = matcher.resolve_complete_among(
                 routed_character,
                 routed_text,
                 line_ids,
@@ -2482,8 +2417,8 @@ class AppController:
             return None
         hints = self.anecdote_script.hints
         with self.navigation.lock:
-            preloader = self.chapter_voice_preloader.matching_snapshot()
-        candidates = preloader.equivalent_speech_candidates(
+            matcher = self.dialogue_matcher.matching_snapshot()
+        candidates = matcher.equivalent_speech_candidates(
             completed.character, completed.text
         )
         actions = {hints[row.line_id] for row in candidates if row.line_id in hints}

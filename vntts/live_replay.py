@@ -30,7 +30,6 @@ from vntts_artifacts.generated_audio import (
 
 from vntts.audio.playback import PlaybackOutcome, PreparedPlayback, outcome_for_prepared
 from vntts.capture.window import WindowGeometry
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.cleanup import cleanup_on_exit
 from vntts.cleanup import temporary_directory as owned_temporary_directory
 from vntts.cli import cli_error, cli_messages
@@ -59,6 +58,7 @@ from vntts.ocr.result import OCRResult
 from vntts.path_safety import ensure_separate_output, open_regular_candidate
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.live import LiveDialogReader
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.sequence.cursor import (
     LiveSequenceEvent,
     LiveSequencePlan,
@@ -886,7 +886,7 @@ class LiveReplayRunner:
     def _create_audio_stack(
         self,
         generated_audio_index: GeneratedAudioIndex | None,
-        resolver: ChapterVoicePreloader,
+        resolver: DialogueMatcher,
     ) -> tuple[
         ReplayLiveSpeechBackend,
         GeneratedAudioLibrary | None,
@@ -919,7 +919,7 @@ class LiveReplayRunner:
         snapshots: _ReplaySnapshots,
     ) -> ReplayReport:
         frame_source = ReplayFrameSource(self.corpus.dialogue)
-        resolver = ChapterVoicePreloader.from_document(self.corpus.story_document)
+        resolver = DialogueMatcher.from_document(self.corpus.story_document)
         _live_backend, library, audio_output, router = self._create_audio_stack(
             generated_audio_index,
             resolver,
@@ -1155,7 +1155,7 @@ class LiveReplayRunner:
         self,
         generated_audio_index: GeneratedAudioIndex | None,
         plan: LiveSequencePlan,
-        resolver: ChapterVoicePreloader,
+        resolver: DialogueMatcher,
         story_index_path: Path,
         plan_path: Path,
         snapshots: _ReplaySnapshots,
@@ -1297,7 +1297,7 @@ class LiveReplayRunner:
                 RuntimeError(f"Replay unexpectedly requires a voice for {speaker}")
             ),
             error_handler=errors.append,
-            chapter_voice_preloader=resolver,
+            dialogue_matcher=resolver,
             route_trace_handler=record_route,
             pipeline_event_handler=pipeline.record,
             live_sequence_plan_factory=lambda _plan, _story: plan,
@@ -2244,7 +2244,7 @@ def _live_sequence_snapshot(
     *,
     snapshots: _ReplaySnapshots | None = None,
 ) -> Generator[
-    tuple[LiveSequencePlan, ChapterVoicePreloader, Path, Path] | None,
+    tuple[LiveSequencePlan, DialogueMatcher, Path, Path] | None,
     None,
     None,
 ]:
@@ -2281,7 +2281,7 @@ def _live_sequence_snapshot(
             raise ValueError(
                 f"Live replay sequence snapshot is invalid: {error}"
             ) from error
-        resolver = ChapterVoicePreloader.load_snapshot(story_path, story_payload)
+        resolver = DialogueMatcher.load_snapshot(story_path, story_payload)
         yield plan, resolver, snapshot_story, snapshot_plan
 
 

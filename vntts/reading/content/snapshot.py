@@ -10,13 +10,13 @@ from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
 
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.current_voice import CurrentVoiceSnapshot
 from vntts.dialogue_search import DialogueStore
 from vntts.generated_audio import GeneratedAudioEntryLike
 from vntts.reading.content.catalog import ReadingCatalog
 from vntts.reading.content.dialogue_store import PreparedDialogueStore
 from vntts.reading.content.recordings import DiscoveredAudioLibrary, PreparedAudioSource
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.settings import AppSettings
 
 type PathSignature = tuple[int, int, int, int, int, int, frozenset[str] | None] | None
@@ -135,12 +135,12 @@ class PreparedAudioSnapshot:
         return PreparedAudioSnapshot((), self.watched_paths)
 
     @cached_property
-    def preloader(self) -> ChapterVoicePreloader:
-        return ChapterVoicePreloader.from_store(
+    def matcher(self) -> DialogueMatcher:
+        return DialogueMatcher.from_store(
             PreparedDialogueStore(
                 tuple(
                     dict.fromkeys(
-                        (source.game_id, source.preloader.store)
+                        (source.game_id, source.matcher.store)
                         for source in self.sources
                     )
                 ),
@@ -163,7 +163,7 @@ class PreparedAudioSnapshot:
                 return (
                     entry.store
                     if isinstance(entry, ReadingCatalog)
-                    else entry.preloader.store
+                    else entry.matcher.store
                 )
         return None
 

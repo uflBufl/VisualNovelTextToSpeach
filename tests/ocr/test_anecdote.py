@@ -9,7 +9,6 @@ from unittest.mock import Mock
 from PIL import Image, ImageDraw
 
 from vntts.caption_layout import select_caption
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.dialog_capture import (
     CapturedDialogFrame,
     dialog_completion_cue_visible,
@@ -21,6 +20,7 @@ from vntts.ocr.anecdote import anecdote_paragraph
 from vntts.ocr.detection import ScreenTextDetector
 from vntts.ocr.regions import DialogRegion
 from vntts.reading.dialogue import ChapterDialogue
+from vntts.reading.matching.matcher import DialogueMatcher
 
 
 def sheet():
@@ -321,7 +321,7 @@ class AnecdoteTest(unittest.TestCase):
         selected = select_caption(self.frame(image), detected, 60)
         self.assertEqual(selected.layout_kind, "pending")
         self.assertFalse(selected.navigation_allowed)
-        source = ChapterVoicePreloader(
+        source = DialogueMatcher(
             (
                 ChapterDialogue(
                     "id", "chapter", 1, "Ada", "The last train has left.", "digest"
@@ -388,7 +388,7 @@ class AnecdoteTest(unittest.TestCase):
 
     def test_missing_ocr_row_or_unfinished_source_does_not_fall_back_to_dialogue(self):
         image = dialogue("#a3a09b")
-        source = ChapterVoicePreloader(
+        source = DialogueMatcher(
             (
                 ChapterDialogue(
                     "id", "chapter", 1, "Ada", "The last train has left.", "digest"

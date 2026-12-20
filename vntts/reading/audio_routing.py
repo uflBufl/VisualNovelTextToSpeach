@@ -24,7 +24,6 @@ from vntts.audio.playback import (
     prepare_voice_sequence,
     spoken_text_for_backend,
 )
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.dialog import is_symbol_only_text
 from vntts.games import GameContentImportCancelled, GameContentImportError
 from vntts.generated_audio import (
@@ -37,6 +36,7 @@ from vntts.reading.audio_diagnostics import diagnostic_route_metrics
 from vntts.reading.content.catalog import ReadingCatalog
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.live import LiveDialogReader
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.sequence.cursor import (
     LiveSequenceEvent,
     LiveSequencePlan,
@@ -138,7 +138,7 @@ class ReadingAudioRouting:
         if app.automatic_prepared_reading and isinstance(
             backend, GeneratedAudioFallbackBackend
         ):
-            candidates = app.chapter_voice_preloader.equivalent_speech_candidates(
+            candidates = app.dialogue_matcher.equivalent_speech_candidates(
                 chunk.character, chunk.text, line_id=chunk.line_id
             )
             return replace(
@@ -187,7 +187,7 @@ class ReadingAudioRouting:
             app.settings.speech_backend if live_backend is None else live_backend.name
         )
         app._refresh_prepared_audio(force=True, reuse_inventory=True)
-        has_original = app.chapter_voice_preloader.has_original_speech
+        has_original = app.dialogue_matcher.has_original_speech
         if policy == "live-tts-only" and not has_original:
             logging.getLogger(__name__).info("Using live TTS only (%s)", live_name)
             return None
@@ -209,7 +209,7 @@ class ReadingAudioRouting:
         generated_backend = app.generated_audio_backend_factory(
             live_backend,
             library,
-            app.chapter_voice_preloader,
+            app.dialogue_matcher,
             volume=app.settings.output_volume_percent / 100,
             speed=app.settings.speech_rate_percent / 100,
             audio_source_policy=policy,
@@ -233,18 +233,17 @@ class ReadingAudioRouting:
             if not app.settings.force_live_narrator:
                 return bool(entries)
             return any(
-                (line := app.chapter_voice_preloader.line_for_id(entry.line_id))
-                is not None
+                (line := app.dialogue_matcher.line_for_id(entry.line_id)) is not None
                 and not self.has_manual_voice_override(line.speaker)
                 for entry in entries
             )
-        preloader = app.chapter_voice_preloader
+        matcher = app.dialogue_matcher
         candidates = chain(
-            preloader.store.iter_original_rows(),
+            matcher.store.iter_original_rows(),
             (
                 line
                 for entry in entries
-                if (line := preloader.line_for_id(entry.line_id)) is not None
+                if (line := matcher.line_for_id(entry.line_id)) is not None
             ),
         )
         return any(
@@ -367,8 +366,8 @@ class ReadingAudioRouting:
         if line_id is None:
             return None
         with app.navigation.lock:
-            preloader = app.chapter_voice_preloader
-            line = preloader.line_for_id(line_id)
+            matcher = app.dialogue_matcher
+            line = matcher.line_for_id(line_id)
             if line is None or text not in {
                 line.text,
                 spoken_text_for_tts(line.text),
@@ -382,7 +381,7 @@ class ReadingAudioRouting:
                 and app.settings.story_index
             ):
                 cached = self._fish_settings_context
-                if cached is None or cached[:2] != (app.settings, preloader):
+                if cached is None or cached[:2] != (app.settings, matcher):
                     try:
                         loaded = app.live_sequence_plan_factory(
                             app.settings.live_sequence_plan, app.settings.story_index
@@ -390,11 +389,11 @@ class ReadingAudioRouting:
                         plan = loaded if isinstance(loaded, LiveSequencePlan) else None
                     except OSError, ValueError, LiveSequencePlanError:
                         plan = None
-                    self._fish_settings_context = app.settings, preloader, plan
+                    self._fish_settings_context = app.settings, matcher, plan
                 else:
                     plan = cached[2]
             if isinstance(plan, LiveSequencePlan):
-                return self._fish_context_for_line(plan, preloader, line)
+                return self._fish_context_for_line(plan, matcher, line)
             snapshot = app.prepared_audio_snapshot
             if snapshot is None:
                 return None
@@ -402,7 +401,7 @@ class ReadingAudioRouting:
                 source
                 for source in snapshot.sources
                 if source.context_plan is not None
-                and (candidate := source.preloader.line_for_id(line_id)) is not None
+                and (candidate := source.matcher.line_for_id(line_id)) is not None
                 and (candidate.speaker, candidate.text, candidate.text_sha256)
                 == (line.speaker, line.text, line.text_sha256)
             ]
@@ -416,7 +415,7 @@ class ReadingAudioRouting:
             if len({source.scope for source in sources}) != 1:
                 return None
             contexts = {
-                self._fish_context_for_line(source.context_plan, source.preloader, line)
+                self._fish_context_for_line(source.context_plan, source.matcher, line)
                 for source in sources
                 if source.context_plan is not None
             }
@@ -425,17 +424,17 @@ class ReadingAudioRouting:
     def _fish_context_for_line(
         self,
         plan: LiveSequencePlan,
-        preloader: ChapterVoicePreloader,
+        matcher: DialogueMatcher,
         line: ChapterDialogue,
     ) -> str | None:
-        key = id(plan), id(preloader)
+        key = id(plan), id(matcher)
         contexts = self._fish_context_cache.get(key)
         if contexts is None:
             rows = []
             for event in plan.events.values():
                 if not event.line_id or plan.event_for_line(event.line_id) != event:
                     continue
-                candidate = preloader.line_for_id(event.line_id)
+                candidate = matcher.line_for_id(event.line_id)
                 if (
                     candidate is not None
                     and candidate.chapter == event.chapter
@@ -473,7 +472,7 @@ class ReadingAudioRouting:
             return
         if not any(
             row.source_audio_main_story and not row.has_full_source_audio
-            for row in app.chapter_voice_preloader.chapter_rows(line.chapter)
+            for row in app.dialogue_matcher.chapter_rows(line.chapter)
         ):
             return
         catalog = self.catalog_for(line)

@@ -9,7 +9,6 @@ from PIL import Image, ImageDraw
 from vntts_artifacts.generated_audio import text_sha256
 
 from tests import test_controller_transition_observation
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.dialog_capture import (
     CapturedDialogFrame,
@@ -20,6 +19,7 @@ from vntts.ocr.corrections import OCRCorrectionDictionary
 from vntts.ocr.result import OCRResult
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.live import RecognizedDialog, SilentDialogRoute
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.tracking import IncrementalDialogTracker
 from vntts.settings import AppSettings
 from vntts.voices import CharacterVoiceRegistry
@@ -246,7 +246,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
     def test_canonical_speaker_resolution_supplies_validated_evidence(self):
         text = "The prepared story contains this complete sentence."
         line = ChapterDialogue("line", "chapter", 1, "Ada", text, text_sha256(text))
-        self.controller.chapter_voice_preloader = ChapterVoicePreloader((line,))
+        self.controller.dialogue_matcher = DialogueMatcher((line,))
         before, after = self.frame(), self.frame()
 
         first = self.recognize(before, OCRResult("Unreadable", text, 95, "balanced", 1))
@@ -260,7 +260,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
     def test_confident_story_dialogue_rescues_low_raw_speaker_for_evidence(self):
         text = "The prepared story contains this complete sentence."
         line = ChapterDialogue("line", "chapter", 1, "Ada", text, text_sha256(text))
-        self.controller.chapter_voice_preloader = ChapterVoicePreloader((line,))
+        self.controller.dialogue_matcher = DialogueMatcher((line,))
         before, after = self.frame(), self.frame()
         confident = OCRResult("Unreadable", text, 95, "balanced", 1)
         uncertain = replace(confident, confidence=50, dialogue_confidence=95)
@@ -275,7 +275,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
     def test_owned_prefix_evidence_keeps_the_actually_recognized_text(self):
         text = "The prepared story contains this complete sentence."
         line = ChapterDialogue("line", "chapter", 1, "Ada", text, text_sha256(text))
-        self.controller.chapter_voice_preloader = ChapterVoicePreloader((line,))
+        self.controller.dialogue_matcher = DialogueMatcher((line,))
         self.controller.navigation.transitions.expected_prefix_line_locked = Mock(
             return_value=line
         )
@@ -291,7 +291,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
     def test_canonical_resolution_retains_observed_body_separately(self):
         text = "The prepared story contains this complete sentence."
         line = ChapterDialogue("line", "chapter", 1, "Ada", text, text_sha256(text))
-        self.controller.chapter_voice_preloader = ChapterVoicePreloader((line,))
+        self.controller.dialogue_matcher = DialogueMatcher((line,))
         raw = text.replace("sentence", "sentenee")
 
         recognized = self.recognize(
@@ -434,7 +434,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
     def test_unrecognized_latest_replacing_source_during_ocr_stays_stale(self):
         anchor, source, latest = self.frame(), self.frame(), self.frame()
         result = OCRResult("Ada", "Visible dialogue.", 95, "balanced", 1)
-        self.controller.chapter_voice_preloader = ChapterVoicePreloader(
+        self.controller.dialogue_matcher = DialogueMatcher(
             (
                 ChapterDialogue(
                     "line",

@@ -13,7 +13,6 @@ from typing import TypeAlias
 
 from PIL import Image
 
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.cli import cli_error, cli_messages
 from vntts.dialog import is_symbol_only_text, symbol_text_key
 from vntts.dialog_capture import (
@@ -44,6 +43,7 @@ from vntts.live_replay_sequence_seal import (
 )
 from vntts.ocr.layout import detect_standalone_ellipsis_frame
 from vntts.reading.dialogue import ChapterDialogue
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.sequence.cursor import (
     LiveSequenceEvent,
     LiveSequencePlan,
@@ -207,7 +207,7 @@ def recover_live_replay_capture(
         _write_bytes(story_copy, story_payload)
         _write_bytes(plan_copy, plan_payload)
         try:
-            resolver = ChapterVoicePreloader.load_optional(story_copy)
+            resolver = DialogueMatcher.load_optional(story_copy)
             plan = LiveSequencePlan.load(plan_copy, story_copy)
         except Exception as error:
             raise LiveReplayCaptureRecoveryError(
@@ -388,7 +388,7 @@ def _load_observations(
     capture_path: Path,
     capture: JSONDocument,
     raw_dialogue: tuple[JSONDocument, ...],
-    resolver: ChapterVoicePreloader,
+    resolver: DialogueMatcher,
 ) -> tuple[tuple[_Observation, ...], str | None, bytes | None, list[JSONDocument]]:
     capture_binding = capture.get("capture")
     if not isinstance(capture_binding, dict):
@@ -447,7 +447,7 @@ def _load_ledger_observations(
     capture_root: Path,
     capture_binding: JSONDocument,
     binding: JSONDocument,
-    resolver: ChapterVoicePreloader,
+    resolver: DialogueMatcher,
 ) -> tuple[tuple[_Observation, ...], str, bytes, list[JSONDocument]]:
     _relative, payload = _read_contained(
         capture_root,
@@ -583,7 +583,7 @@ def _frame_visibility(payload: bytes) -> tuple[bool, int]:
 
 def _candidate_events(
     observations: Sequence[_Observation],
-    resolver: ChapterVoicePreloader,
+    resolver: DialogueMatcher,
     plan: LiveSequencePlan,
 ) -> tuple[Candidate, ...]:
     candidates: list[Candidate] = []
@@ -622,7 +622,7 @@ def _candidate_events(
 
 def _bounded_plan_match(
     observation: _Observation,
-    resolver: ChapterVoicePreloader,
+    resolver: DialogueMatcher,
     plan: LiveSequencePlan,
 ) -> tuple[LiveSequenceEvent, str] | None:
     if not observation.text or observation.status == "uncertain":
@@ -651,7 +651,7 @@ def _bounded_plan_match(
 def _longest_explicit_run(
     candidates: Sequence[Candidate],
     plan: LiveSequencePlan,
-    resolver: ChapterVoicePreloader,
+    resolver: DialogueMatcher,
     *,
     start_event_id: str | None = None,
 ) -> list[_MappedEvent]:
@@ -735,7 +735,7 @@ def _longest_explicit_run(
 
 def _frontier_bounded_match(
     observation: _Observation,
-    resolver: ChapterVoicePreloader,
+    resolver: DialogueMatcher,
     expected: LiveSequenceEvent | None,
 ) -> str | None:
     """Match weak OCR only to the one plan-authorized visible successor.
@@ -942,7 +942,7 @@ def _publish_recovered_corpus(
     report_payload: bytes,
     raw_observation_payload: bytes | None,
     selected: Sequence[_MappedEvent],
-    resolver: ChapterVoicePreloader,
+    resolver: DialogueMatcher,
     *,
     story_sha256: str,
     plan_sha256: str,
@@ -1064,7 +1064,7 @@ def _recovered_dialogue_record(
     index: int,
     item: _MappedEvent,
     frames: list[JSONDocument],
-    resolver: ChapterVoicePreloader,
+    resolver: DialogueMatcher,
 ) -> JSONDocument:
     if item.event.kind == "silent":
         return {

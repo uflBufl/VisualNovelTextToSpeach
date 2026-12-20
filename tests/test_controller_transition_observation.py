@@ -20,7 +20,6 @@ from vntts_artifacts.generated_audio import (
 from tests.audio.output_fixtures import FakeAudioOutput
 from tests.reading.test_live import AutoAdvanceFakeFrameHarness
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.generated_audio import (
@@ -36,6 +35,7 @@ from vntts.generated_audio import (
 from vntts.ocr.result import OCRResult
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.live import LiveDialogReader, RecognizedDialog
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.sequence.contracts import SequenceEventLease
 from vntts.reading.sequence.cursor import (
     LiveSequenceChapter,
@@ -97,11 +97,10 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 live_sequence_plan="plan.json",
                 live_sequence_mode="audio-auto",
             ),
-            chapter_voice_preloader=ChapterVoicePreloader(lines),
+            dialogue_matcher=DialogueMatcher(lines),
             live_sequence_plan_factory=Mock(return_value=plan),
         )
-        controller._prime_observed_voice = Mock()
-        controller._prime_likely_chapter_voice = Mock()
+        controller.voice_warmup.observe = Mock()
         controller._offer_unknown_speaker_mapping = Mock(return_value=False)
         return controller, lines
 
@@ -146,13 +145,13 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             replace(lines[1], text_sha256=None),
         ):
             with self.subTest(candidate=candidate):
-                preloader = ChapterVoicePreloader((lines[0], candidate))
-                controller.chapter_voice_preloader = preloader
-                preloader.select_line_id(lines[0].line_id)
-                previous = preloader.current_match
+                matcher = DialogueMatcher((lines[0], candidate))
+                controller.dialogue_matcher = matcher
+                matcher.select_line_id(lines[0].line_id)
+                previous = matcher.current_match
                 line = controller.navigation.canonical_line_locked("event-2")
                 self.assertEqual(line, candidate if candidate == lines[1] else None)
-                self.assertIs(preloader.current_match, previous)
+                self.assertIs(matcher.current_match, previous)
                 self.assertEqual(controller.navigation.cursor.snapshot(), visible)
 
     def test_queued_accepted_line_can_start_after_visible_cursor_moves(self):
@@ -342,7 +341,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         )
         self.accept(controller, lines[0])
         line, _match = resolve_complete_exact_line(
-            controller.chapter_voice_preloader.matching_snapshot(),
+            controller.dialogue_matcher.matching_snapshot(),
             "Ada",
             "Same words.",
             tuple(line.line_id for line in lines),
@@ -397,7 +396,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                     ),
                     replace(lines[4], chapter="unrelated"),
                 )
-                controller.chapter_voice_preloader = ChapterVoicePreloader(lines)
+                controller.dialogue_matcher = DialogueMatcher(lines)
                 plan = controller.navigation.plan
                 for index, line in enumerate(lines, 1):
                     event_id = f"event-{index}"
@@ -415,9 +414,9 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 controller._auto_advance_dialog = Mock()
                 controller.navigation.playback.schedule_prefetch = Mock()
                 with patch.object(
-                    controller.chapter_voice_preloader,
+                    controller.dialogue_matcher,
                     "line_for_id",
-                    wraps=controller.chapter_voice_preloader.line_for_id,
+                    wraps=controller.dialogue_matcher.line_for_id,
                 ) as lookup:
                     expected_ids = (
                         controller.navigation.transitions._chapter_line_ids_locked()
@@ -868,9 +867,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         )
         current = lines[1]
         successor = replace(lines[2], speaker=successor_speaker)
-        controller.chapter_voice_preloader = ChapterVoicePreloader(
-            (lines[0], current, successor)
-        )
+        controller.dialogue_matcher = DialogueMatcher((lines[0], current, successor))
         root = Path(self.enterContext(TemporaryDirectory()))
         entries = []
         for line in (current, successor):
@@ -894,7 +891,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         controller.speech_backend = GeneratedAudioFallbackBackend(
             None,
             GeneratedAudioLibrary(GeneratedAudioIndex.load(manifest)),
-            controller.chapter_voice_preloader,
+            controller.dialogue_matcher,
             audio_output=output,
         )
 
@@ -1088,7 +1085,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         previous, sleepy, effect, mixed, following = lines
         effect = replace(effect, speaker="???")
         mixed = replace(mixed, speaker="???")
-        controller.chapter_voice_preloader = ChapterVoicePreloader(
+        controller.dialogue_matcher = DialogueMatcher(
             (previous, sleepy, effect, mixed, following)
         )
         prepared = {
@@ -1114,7 +1111,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             else None
         )
         controller.speech_backend = GeneratedAudioFallbackBackend(
-            None, library, controller.chapter_voice_preloader, audio_output=Mock()
+            None, library, controller.dialogue_matcher, audio_output=Mock()
         )
         controller.settings = controller.settings.updated(
             capture_mode="window", auto_advance_enabled=True
@@ -1229,11 +1226,11 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                     backend = GeneratedAudioFallbackBackend(
                         None,
                         Mock(runtime_progress=False),
-                        controller.chapter_voice_preloader,
+                        controller.dialogue_matcher,
                         audio_output=Mock(),
                     )
                     result = confirm_prepared_line(
-                        controller.chapter_voice_preloader,
+                        controller.dialogue_matcher,
                         None if explicit_plan else lines[0],
                         "",
                         "St0p right there.",

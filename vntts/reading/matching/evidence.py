@@ -129,7 +129,7 @@ class Scores:
             level = 0
         elif dialogue_keys.normalized(
             item.observed
-        ) == self.query.source.normalized_shape(item.line):
+        ) == self.query.source.store.normalized_text(item.line):
             level = 1
         elif item.evidence.distance == 0:
             level = 2

@@ -7,7 +7,6 @@ from unittest.mock import Mock
 from tests.reading.sequence.test_cursor import plan_input, write_story
 from tests.story_fixtures import write_synthetic_game_pack
 from vntts.audio.playback import PreparedPlayback
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.generated_audio import (
     GeneratedAudioFallbackBackend,
@@ -16,6 +15,7 @@ from vntts.generated_audio import (
 )
 from vntts.reading.content.discovery import discover_prepared_audio
 from vntts.reading.content.snapshot import PreparedAudioSnapshot
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.sequence.cursor import write_live_sequence_plan
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
@@ -30,10 +30,10 @@ class FishReadingContextTests(unittest.TestCase):
         path = root / "live-sequence-plan.json"
         write_story(story)
         plan = write_live_sequence_plan(path, plan_input(), story)
-        preloader = ChapterVoicePreloader.load_optional(story)
+        matcher = DialogueMatcher.load_optional(story)
         controller = AppController(
             AppSettings(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
             status_handler=Mock(),
             error_handler=Mock(),
         )
@@ -49,15 +49,13 @@ class FishReadingContextTests(unittest.TestCase):
             materialize_prepared=lambda audio, **_kwargs: audio,
         )
         controller.speech_backend = backend
-        return controller, backend, path, plan, preloader
+        return controller, backend, path, plan, matcher
 
     def test_prefetch_and_visible_line_share_the_exact_context(self):
         with TemporaryDirectory() as temporary:
-            controller, backend, _path, plan, preloader = self.controller(
-                Path(temporary)
-            )
-            line = preloader.line_for_id("synthetic:chapter-1:3")
-            expected = fish_context_instructions(plan, preloader.dialogue)[line.line_id]
+            controller, backend, _path, plan, matcher = self.controller(Path(temporary))
+            line = matcher.line_for_id("synthetic:chapter-1:3")
+            expected = fish_context_instructions(plan, matcher.dialogue)[line.line_id]
             self.assertEqual(
                 controller.audio_routing.prepare_successor(backend, line), "prepared"
             )
@@ -72,8 +70,8 @@ class FishReadingContextTests(unittest.TestCase):
 
     def test_gguf_reading_skips_scene_lookup_for_both_precisions(self):
         with TemporaryDirectory() as temporary:
-            controller, backend, _, _, preloader = self.controller(Path(temporary))
-            line = preloader.line_for_id("synthetic:chapter-1:3")
+            controller, backend, _, _, matcher = self.controller(Path(temporary))
+            line = matcher.line_for_id("synthetic:chapter-1:3")
             controller.audio_routing.fish_context_instruction = Mock()
             for model in (MODEL_GGUF_IDENTITY, MODEL_GGUF_Q8_IDENTITY):
                 backend.model_name = model
@@ -88,10 +86,10 @@ class FishReadingContextTests(unittest.TestCase):
 
     def test_generic_and_partial_text_and_other_engines_stay_contextless(self):
         with TemporaryDirectory() as temporary:
-            controller, backend, _path, _plan, preloader = self.controller(
+            controller, backend, _path, _plan, matcher = self.controller(
                 Path(temporary)
             )
-            line = preloader.line_for_id("synthetic:chapter-1:1")
+            line = matcher.line_for_id("synthetic:chapter-1:1")
             for text, line_id, engine in (
                 (line.text, None, "fish-s2-pro"),
                 ("First", line.line_id, "fish-s2-pro"),
@@ -108,9 +106,7 @@ class FishReadingContextTests(unittest.TestCase):
 
     def test_context_works_with_sequence_playback_disabled_and_is_loaded_once(self):
         with TemporaryDirectory() as temporary:
-            controller, backend, path, plan, preloader = self.controller(
-                Path(temporary)
-            )
+            controller, backend, path, plan, matcher = self.controller(Path(temporary))
             controller.navigation.plan = None
             controller.settings = controller.settings.updated(
                 story_index=str(path.parent / "story-index.jsonl"),
@@ -118,7 +114,7 @@ class FishReadingContextTests(unittest.TestCase):
                 live_sequence_mode="off",
             )
             controller.live_sequence_plan_factory = Mock(return_value=plan)
-            line = preloader.line_for_id("synthetic:chapter-1:3")
+            line = matcher.line_for_id("synthetic:chapter-1:3")
             for _ in range(2):
                 controller.audio_routing.prepare_live_dialogue(
                     backend, line.speaker, line.text, line.line_id
@@ -129,15 +125,15 @@ class FishReadingContextTests(unittest.TestCase):
 
     def test_pending_and_explicit_fallback_use_the_same_context_callback(self):
         with TemporaryDirectory() as temporary:
-            controller, live, _path, plan, preloader = self.controller(Path(temporary))
-            line = preloader.line_for_id("synthetic:chapter-1:3")
-            expected = fish_context_instructions(plan, preloader.dialogue)[line.line_id]
+            controller, live, _path, plan, matcher = self.controller(Path(temporary))
+            line = matcher.line_for_id("synthetic:chapter-1:3")
+            expected = fish_context_instructions(plan, matcher.dialogue)[line.line_id]
             library = Mock(runtime_progress=True)
             library.find_audio_event_omission.return_value = None
             library.find_with_preflight.return_value = None, "not-found"
             library.find_live_fallback.return_value = None
             backend = GeneratedAudioFallbackBackend(
-                live, library, preloader, audio_output=Mock()
+                live, library, matcher, audio_output=Mock()
             )
             backend.prepare_live_dialogue = (
                 controller.audio_routing.prepare_live_dialogue
@@ -190,14 +186,12 @@ class FishReadingContextTests(unittest.TestCase):
 
     def test_discovered_context_requires_one_current_story_revision(self):
         with TemporaryDirectory() as temporary:
-            controller, backend, _path, plan, preloader = self.controller(
-                Path(temporary)
-            )
+            controller, backend, _path, plan, matcher = self.controller(Path(temporary))
             controller.navigation.plan = None
-            line = preloader.line_for_id("synthetic:chapter-1:3")
+            line = matcher.line_for_id("synthetic:chapter-1:3")
             source = SimpleNamespace(
                 context_plan=plan,
-                preloader=preloader,
+                matcher=matcher,
                 scope=("synthetic", "revision"),
                 content_sha256="revision",
             )

@@ -1,4 +1,5 @@
-from collections import Counter
+"""Match dialogue observations and track the selected occurrence in a story."""
+
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import ExitStack, nullcontext
 from copy import copy
@@ -46,40 +47,34 @@ if TYPE_CHECKING:
     from vntts.reading.map_text import MapTextIndex
 
 
-class ChapterVoicePreloader:
-    """Infer the current story chapter and rank voices likely to speak next."""
+class DialogueMatcher:
+    """Resolve dialogue against the current story position and indexed candidates."""
 
-    def __init__(
-        self, dialogue: Iterable[ChapterDialogue] = (), *, lookahead_rows: int = 80
-    ) -> None:
+    def __init__(self, dialogue: Iterable[ChapterDialogue] = ()) -> None:
         source = MemoryDialogueStore(dialogue)
         self.store: DialogueStore = source
         self.dialogue: Sequence[ChapterDialogue] = source.rows
         self._indexed_line_count: int | None = len(self.dialogue)
         self.last_resolution_diagnostics: ResolutionDiagnostics = {}
-        self.lookahead_rows = max(1, int(lookahead_rows))
         self._matching_shapes: BoundedCache[ChapterDialogue, MatchingText] = (
             BoundedCache(512)
         )
-        self._normalized_shapes: BoundedCache[ChapterDialogue, str] = BoundedCache(512)
         self.speaker_names = self.store.speakers()
         self.current_match: ChapterMatch | None = None
         self._matching_cancelled: Callable[[], bool] | None = None
 
     @classmethod
-    def from_store(
-        cls, store: DialogueStore, *, lookahead_rows: int = 80
-    ) -> "ChapterVoicePreloader":
-        preloader = cls(lookahead_rows=lookahead_rows)
-        preloader.store = store
-        preloader.dialogue = DialogueRows(store)
-        preloader._indexed_line_count = (
+    def from_store(cls, store: DialogueStore) -> "DialogueMatcher":
+        matcher = cls()
+        matcher.store = store
+        matcher.dialogue = DialogueRows(store)
+        matcher._indexed_line_count = (
             len(store)
             if isinstance(store, (IndexedDialogueStore, MemoryDialogueStore))
             else None
         )
-        preloader.speaker_names = store.speakers()
-        return preloader
+        matcher.speaker_names = store.speakers()
+        return matcher
 
     @cached_property
     def map_text(self) -> "MapTextIndex":
@@ -109,18 +104,9 @@ class ChapterVoicePreloader:
             self._matching_shapes.put(row, shape)
         return shape
 
-    def normalized_shape(self, row: ChapterDialogue) -> str:
-        if isinstance(self.store, MemoryDialogueStore):
-            return self.store.normalized_values[row]
-        value = self._normalized_shapes.get(row)
-        if value is None:
-            value = dialogue_keys.normalized(row.text)
-            self._normalized_shapes.put(row, value)
-        return value
-
     def matching_snapshot(
         self, *, cancelled: Callable[[], bool] | None = None
-    ) -> "ChapterVoicePreloader":
+    ) -> "DialogueMatcher":
         """Share indexed content, isolating query context and diagnostics."""
         snapshot = copy(self)
         snapshot.last_resolution_diagnostics = self.last_resolution_diagnostics.copy()
@@ -138,15 +124,11 @@ class ChapterVoicePreloader:
         )
 
     @classmethod
-    def from_document(
-        cls, document: Mapping[str, object], *, lookahead_rows: int = 80
-    ) -> ChapterVoicePreloader:
-        return cls(dialogue_from_document(document), lookahead_rows=lookahead_rows)
+    def from_document(cls, document: Mapping[str, object]) -> DialogueMatcher:
+        return cls(dialogue_from_document(document))
 
     @classmethod
-    def load_snapshot(
-        cls, path: str | Path, payload: bytes, *, lookahead_rows: int = 80
-    ) -> ChapterVoicePreloader:
+    def load_snapshot(cls, path: str | Path, payload: bytes) -> DialogueMatcher:
         """Load captured story bytes with their optional checksum-bound evidence."""
         with ExitStack() as stack:
             directory = stack.enter_context(
@@ -164,18 +146,16 @@ class ChapterVoicePreloader:
             except OSError:
                 # Unavailable optional evidence cannot authorise source audio.
                 pass
-            preloader = cls.load_optional(snapshot, lookahead_rows=lookahead_rows)
-            if isinstance(preloader.store, IndexedDialogueStore):
+            matcher = cls.load_optional(snapshot)
+            if isinstance(matcher.store, IndexedDialogueStore):
                 # Matching snapshots share the admitted file until its last SQL owner retires.
-                finalize(preloader.store.catalog, stack.pop_all().close)
-            return preloader
+                finalize(matcher.store.catalog, stack.pop_all().close)
+            return matcher
 
     @classmethod
-    def load_optional(
-        cls, path: str | Path | None = None, *, lookahead_rows: int = 80
-    ) -> ChapterVoicePreloader:
+    def load_optional(cls, path: str | Path | None = None) -> DialogueMatcher:
         if not path:
-            return cls(lookahead_rows=lookahead_rows)
+            return cls()
         from vntts.reading.content.story_cache import story_catalog_minimum_bytes
         from vntts.reading.content.story_index import open_reading_catalog
 
@@ -184,10 +164,8 @@ class ChapterVoicePreloader:
         except OSError:
             indexed = False
         if indexed:
-            return cls.from_store(
-                open_reading_catalog(path).store, lookahead_rows=lookahead_rows
-            )
-        return cls(load_optional_dialogue(path), lookahead_rows=lookahead_rows)
+            return cls.from_store(open_reading_catalog(path).store)
+        return cls(load_optional_dialogue(path))
 
     def resolve_exact(self, character: object, text: object) -> ChapterDialogue | None:
         """Resolve an OCR line without fuzzy text substitution."""
@@ -399,7 +377,7 @@ class ChapterVoicePreloader:
                 if (
                     dialogue_keys.exact(row.text)
                     if exact
-                    else self.normalized_shape(row)
+                    else self.store.normalized_text(row)
                 )
                 == observed
                 and (
@@ -717,92 +695,3 @@ class ChapterVoicePreloader:
         if best_score < minimum_similarity or best_score - second_score < margin:
             return original
         return self.speaker_names[best_key]
-
-    def recommend(
-        self, character: object, text: object, *, limit: int = 3
-    ) -> tuple[str, ...]:
-        if limit <= 0 or not self.has_dialogue:
-            return ()
-        # Voice warmup must not change the story scope used by OCR resolution.
-        match = self.current_match or self._match(character, text)
-        if match is None:
-            return ()
-
-        current_speaker = dialogue_keys.normalized(character)
-        chapter_rows = self.chapter_rows(match.chapter)
-        nearby = [
-            row for row in chapter_rows if story_position(row) >= story_position(match)
-        ][: self.lookahead_rows]
-        ranked = []
-        seen = {current_speaker, "narrator", ""}
-        for row in nearby:
-            key = dialogue_keys.normalized(row.speaker)
-            if key in seen:
-                continue
-            seen.add(key)
-            ranked.append(row.speaker)
-            if len(ranked) >= limit:
-                return tuple(ranked)
-
-        frequency = Counter(
-            row.speaker
-            for row in chapter_rows
-            if dialogue_keys.normalized(row.speaker) not in seen
-        )
-        ranked.extend(speaker for speaker, _count in frequency.most_common())
-        return tuple(ranked[:limit])
-
-    def live_voice_preflight_rows(self) -> tuple[ChapterDialogue, ...] | None:
-        """Return the current chapter lookahead, or ``None`` before it is known."""
-        if not self.has_dialogue:
-            return ()
-        if self.current_match is None:
-            return None
-        rows = self.chapter_rows(self.current_match.chapter)
-        return tuple(
-            row
-            for row in rows
-            if story_position(row) >= story_position(self.current_match)
-        )[: self.lookahead_rows]
-
-    def _match(self, character: object, text: object) -> ChapterMatch | None:
-        speaker = dialogue_keys.normalized(character)
-        normalized_text = dialogue_keys.normalized(text)
-        indexed = self.store.candidates(text)
-        candidates: Sequence[ChapterDialogue] = tuple(
-            row for row in indexed if dialogue_keys.normalized(row.speaker) == speaker
-        )
-        speaker_matched = bool(candidates)
-        if not candidates:
-            candidates = indexed
-
-        if len(normalized_text) < 8:
-            chapters = {row.chapter for row in candidates}
-            if speaker_matched and len(chapters) == 1:
-                row = next(iter(candidates))
-                return ChapterMatch(row.chapter, row.sequence, 0.5, row.story_order)
-            return None
-
-        best_row = None
-        best_score = 0.0
-        for row in candidates:
-            candidate_text = self.normalized_shape(row)
-            if not candidate_text:
-                continue
-            if normalized_text in candidate_text or candidate_text in normalized_text:
-                score = min(len(normalized_text), len(candidate_text)) / max(
-                    len(normalized_text), len(candidate_text)
-                )
-                score = max(score, 0.9)
-            else:
-                score = SequenceMatcher(None, normalized_text, candidate_text).ratio()
-            if score > best_score:
-                best_row = row
-                best_score = score
-
-        minimum = 0.62 if speaker_matched else 0.88
-        if best_row is None or best_score < minimum:
-            return None
-        return ChapterMatch(
-            best_row.chapter, best_row.sequence, best_score, best_row.story_order
-        )

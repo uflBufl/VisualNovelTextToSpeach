@@ -5,9 +5,9 @@ from dataclasses import replace
 from threading import Event
 from unittest.mock import patch
 
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.dialog import bounded_levenshtein
 from vntts.reading.dialogue import ChapterDialogue, ChapterMatch, StoryMatchingCancelled
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.story_text_matching import compare_text
 
 
@@ -27,10 +27,10 @@ class CompleteStoryMatchingTest(unittest.TestCase):
     def test_stopped_matching_query_aborts_before_the_next_candidate(self):
         first = dialogue("The first complete dialogue.", "first", sequence=1)
         second = dialogue("The next complete dialogue.", "second", sequence=2)
-        preloader = ChapterVoicePreloader((first, second))
-        preloader.select_line_id(first.line_id)
+        matcher = DialogueMatcher((first, second))
+        matcher.select_line_id(first.line_id)
         stopped = Event()
-        snapshot = preloader.matching_snapshot(cancelled=stopped.is_set)
+        snapshot = matcher.matching_snapshot(cancelled=stopped.is_set)
 
         def stop_during_comparison(*args, **kwargs):
             stopped.set()
@@ -45,18 +45,18 @@ class CompleteStoryMatchingTest(unittest.TestCase):
                     first.speaker, first.text, (first.line_id, second.line_id)
                 )
         self.assertEqual(compare.call_count, 1)
-        self.assertEqual(preloader.current_match.sequence, first.sequence)
-        self.assertEqual(preloader.last_resolution_diagnostics, {})
+        self.assertEqual(matcher.current_match.sequence, first.sequence)
+        self.assertEqual(matcher.last_resolution_diagnostics, {})
         self.assertEqual(snapshot.last_resolution_diagnostics, {})
 
     def test_cancellation_during_last_comparison_preserves_prior_diagnostics(self):
         first = dialogue("The first complete dialogue.", "first", sequence=1)
         second = dialogue("The next complete dialogue.", "second", sequence=2)
-        preloader = ChapterVoicePreloader((first, second))
-        preloader.resolve_complete_among(first.speaker, first.text, [first.line_id])
-        previous = preloader.last_resolution_diagnostics.copy()
+        matcher = DialogueMatcher((first, second))
+        matcher.resolve_complete_among(first.speaker, first.text, [first.line_id])
+        previous = matcher.last_resolution_diagnostics.copy()
         stopped = Event()
-        snapshot = preloader.matching_snapshot(cancelled=stopped.is_set)
+        snapshot = matcher.matching_snapshot(cancelled=stopped.is_set)
 
         def stop_after_comparison(*args, **kwargs):
             evidence = compare_text(*args, **kwargs)
@@ -74,50 +74,50 @@ class CompleteStoryMatchingTest(unittest.TestCase):
                 "Ada", "An unrelated sentence.", [second.line_id]
             )
         self.assertEqual(snapshot.last_resolution_diagnostics, previous)
-        self.assertEqual(snapshot.current_match, preloader.current_match)
+        self.assertEqual(snapshot.current_match, matcher.current_match)
 
     def test_matching_snapshot_shares_index_without_publishing_query_state(self):
         first = dialogue("The first complete dialogue.", "first", sequence=1)
         second = dialogue("The next complete dialogue.", "second", sequence=2)
-        preloader = ChapterVoicePreloader((first, second))
-        preloader.select_line_id(first.line_id)
-        preloader.last_resolution_diagnostics = {"match_result": "previous"}
-        snapshot = preloader.matching_snapshot()
-        self.assertIs(snapshot.store, preloader.store)
+        matcher = DialogueMatcher((first, second))
+        matcher.select_line_id(first.line_id)
+        matcher.last_resolution_diagnostics = {"match_result": "previous"}
+        snapshot = matcher.matching_snapshot()
+        self.assertIs(snapshot.store, matcher.store)
         self.assertIs(snapshot.line_for_id(second.line_id), second)
-        self.assertIs(snapshot.matching_shape(second), preloader.matching_shape(second))
-        self.assertIs(snapshot.dialogue, preloader.dialogue)
-        previous = preloader.current_match
+        self.assertIs(snapshot.matching_shape(second), matcher.matching_shape(second))
+        self.assertIs(snapshot.dialogue, matcher.dialogue)
+        previous = matcher.current_match
         selected, _ = snapshot.resolve_complete_among(
             second.speaker, second.text, (first.line_id, second.line_id)
         )
         self.assertIs(selected, second)
         self.assertEqual(snapshot.current_match.sequence, second.sequence)
-        self.assertIs(preloader.current_match, previous)
+        self.assertIs(matcher.current_match, previous)
         self.assertEqual(
-            preloader.last_resolution_diagnostics, {"match_result": "previous"}
+            matcher.last_resolution_diagnostics, {"match_result": "previous"}
         )
         snapshot.last_resolution_diagnostics["query-only"] = True
-        self.assertNotIn("query-only", preloader.last_resolution_diagnostics)
-        preloader.select_line_id(first.line_id)
+        self.assertNotIn("query-only", matcher.last_resolution_diagnostics)
+        matcher.select_line_id(first.line_id)
         self.assertEqual(snapshot.current_match.sequence, second.sequence)
 
     def assert_resolves(self, canonical, observed, *, speaker="Ada"):
         row = dialogue(canonical)
-        preloader = ChapterVoicePreloader([row])
-        selected, _ = preloader.resolve_complete_among(speaker, observed, [row.line_id])
+        matcher = DialogueMatcher([row])
+        selected, _ = matcher.resolve_complete_among(speaker, observed, [row.line_id])
         self.assertIs(selected, row)
 
     def assert_rejects(self, canonical, observed):
         row = dialogue(canonical)
-        preloader = ChapterVoicePreloader([row])
+        matcher = DialogueMatcher([row])
         previous = ChapterMatch("previous", 9, 1.0)
-        preloader.current_match = previous
-        selected, _result = preloader.resolve_complete_among(
+        matcher.current_match = previous
+        selected, _result = matcher.resolve_complete_among(
             "Ada", observed, [row.line_id]
         )
         self.assertIsNone(selected)
-        self.assertIs(preloader.current_match, previous)
+        self.assertIs(matcher.current_match, previous)
 
     def test_normalized_text_only_accepts_hyphenated_line_with_unknown_speaker(self):
         self.assert_resolves(
@@ -149,8 +149,8 @@ class CompleteStoryMatchingTest(unittest.TestCase):
     def test_short_word_typos_keep_candidate_ambiguity_for_all_words(self):
         first = dialogue("Cat.", "first")
         second = dialogue("Hat.", "second")
-        preloader = ChapterVoicePreloader([first, second])
-        selected, result = preloader.resolve_complete_among(
+        matcher = DialogueMatcher([first, second])
+        selected, result = matcher.resolve_complete_among(
             "Ada", "Bat.", [first.line_id, second.line_id]
         )
         self.assertIsNone(selected)
@@ -213,13 +213,13 @@ class CompleteStoryMatchingTest(unittest.TestCase):
     def test_punctuation_edits_do_not_remove_a_nearby_fuzzy_competitor(self):
         first = dialogue("The lantern glows.", "first")
         second = dialogue("The lantern glown.", "second")
-        preloader = ChapterVoicePreloader([first, second])
-        selected, result = preloader.resolve_complete_among(
+        matcher = DialogueMatcher([first, second])
+        selected, result = matcher.resolve_complete_among(
             "Ada", "The lan:tern glows.", [first.line_id, second.line_id]
         )
         self.assertIsNone(selected)
         self.assertEqual(result, "expected-ambiguous")
-        self.assertIsNone(preloader.current_match)
+        self.assertIsNone(matcher.current_match)
 
     def test_latin_diacritics_do_not_spend_the_edit_budget(self):
         for canonical, observed in (
@@ -241,9 +241,9 @@ class CompleteStoryMatchingTest(unittest.TestCase):
     def test_speaker_disambiguates_folded_candidates_without_using_position(self):
         first = dialogue("Café.", "first")
         second = dialogue("Cafè.", "second", speaker="Bea", sequence=100)
-        preloader = ChapterVoicePreloader([first, second])
+        matcher = DialogueMatcher([first, second])
         previous = ChapterMatch(first.chapter, first.sequence, 1.0)
-        preloader.current_match = previous
+        matcher.current_match = previous
         for speaker, expected in (
             ("Ada", first),
             ("Bea", second),
@@ -251,7 +251,7 @@ class CompleteStoryMatchingTest(unittest.TestCase):
             ("?", None),
         ):
             with self.subTest(speaker=speaker):
-                selected, result = preloader.resolve_complete_among(
+                selected, result = matcher.resolve_complete_among(
                     speaker,
                     "Cafe.",
                     [first.line_id, second.line_id],
@@ -264,15 +264,15 @@ class CompleteStoryMatchingTest(unittest.TestCase):
                     if expected
                     else "expected-ambiguous",
                 )
-                self.assertIs(preloader.current_match, previous)
+                self.assertIs(matcher.current_match, previous)
 
     def test_other_speaker_continuation_does_not_block_exact_short_dialogue(self):
         short = dialogue("Eurus.", "short", speaker="Hedone")
         long = dialogue("Eurus ... Eurus ...", "long", speaker="Elma")
-        preloader = ChapterVoicePreloader([short, long])
+        matcher = DialogueMatcher([short, long])
         for method in (
-            preloader.resolve_complete_among,
-            preloader.resolve_bounded_among,
+            matcher.resolve_complete_among,
+            matcher.resolve_bounded_among,
         ):
             for speaker in ("Hedone", "hedone"):
                 with self.subTest(method=method.__name__, speaker=speaker):
@@ -282,19 +282,19 @@ class CompleteStoryMatchingTest(unittest.TestCase):
                     self.assertIs(selected, short)
         for speaker in ("", "Unknown", "Elma"):
             with self.subTest(speaker=speaker):
-                selected, result = preloader.resolve_complete_among(
+                selected, result = matcher.resolve_complete_among(
                     speaker, short.text, [short.line_id, long.line_id]
                 )
                 self.assertIsNone(selected)
                 self.assertEqual(result, "expected-incomplete")
         same_speaker = replace(long, speaker=short.speaker)
         self.assertIsNone(
-            ChapterVoicePreloader([short, same_speaker]).resolve_complete_among(
+            DialogueMatcher([short, same_speaker]).resolve_complete_among(
                 short.speaker, short.text, [short.line_id, long.line_id]
             )[0]
         )
         self.assertIsNone(
-            preloader.resolve_bounded_among(
+            matcher.resolve_bounded_among(
                 short.speaker,
                 short.text,
                 [short.line_id, long.line_id],
@@ -340,7 +340,7 @@ class CompleteStoryMatchingTest(unittest.TestCase):
                         source_audio_completeness=short.source_audio_completeness,
                         source_audio_duration_seconds=0.5,
                     )
-                    resolver = ChapterVoicePreloader((long, short, following, previous))
+                    resolver = DialogueMatcher((long, short, following, previous))
                     resolver.select_line_id(anchor.line_id)
                     position = resolver.current_match
                     match = resolver.resolve_observation_among(
@@ -376,9 +376,7 @@ class CompleteStoryMatchingTest(unittest.TestCase):
             (previous, "ae Repeat."),
         ):
             with self.subTest(anchor=anchor, observed=observed):
-                resolver = ChapterVoicePreloader(
-                    (earlier, previous, short, middle, longer)
-                )
+                resolver = DialogueMatcher((earlier, previous, short, middle, longer))
                 if anchor is not None:
                     resolver.select_line_id(anchor.line_id)
                 position = resolver.current_match
@@ -399,7 +397,7 @@ class CompleteStoryMatchingTest(unittest.TestCase):
                 self.assertEqual(match.method, "expected-incomplete")
                 self.assertIs(resolver.current_match, position)
 
-        resolver = ChapterVoicePreloader((previous, short, longer))
+        resolver = DialogueMatcher((previous, short, longer))
         resolver.select_line_id(short.line_id)
         match = resolver.resolve_observation_among(
             "Ada",
@@ -415,7 +413,7 @@ class CompleteStoryMatchingTest(unittest.TestCase):
             "I know this is what you want.", "current", speaker="Isolde", sequence=108
         )
         successor = dialogue("I ...", "next", speaker="Isolde", sequence=109)
-        resolver = ChapterVoicePreloader((current, successor))
+        resolver = DialogueMatcher((current, successor))
         resolver.select_line_id(current.line_id)
         position = resolver.current_match
         for speaker in ("Isolde", ""):
@@ -469,7 +467,7 @@ class CompleteStoryMatchingTest(unittest.TestCase):
                     speaker=source_speaker,
                     sequence=108,
                 )
-                resolver = ChapterVoicePreloader((current,))
+                resolver = DialogueMatcher((current,))
                 resolver.select_line_id(current.line_id)
                 position = resolver.current_match
                 observed = current.text[:-3] + "."
@@ -494,7 +492,7 @@ class CompleteStoryMatchingTest(unittest.TestCase):
             "current",
             sequence=108,
         )
-        resolver = ChapterVoicePreloader((current,))
+        resolver = DialogueMatcher((current,))
         resolver.select_line_id(current.line_id)
         position = resolver.current_match
         match = resolver.resolve_observation_among(
@@ -512,7 +510,7 @@ class CompleteStoryMatchingTest(unittest.TestCase):
         current = dialogue("I know this is what you want.", "current", sequence=108)
         successor = dialogue("I ...", "next", sequence=109)
         foreign = replace(current, chapter="other", line_id="foreign")
-        resolver = ChapterVoicePreloader((current, successor, foreign))
+        resolver = DialogueMatcher((current, successor, foreign))
         resolver.select_line_id(current.line_id)
         position = resolver.current_match
         for observed_line_id in (successor.line_id, foreign.line_id, "absent"):
@@ -536,7 +534,7 @@ class CompleteStoryMatchingTest(unittest.TestCase):
             (successor, ChapterMatch("chapter", 108, 1.0, 999)),
         ):
             with self.subTest(candidate=candidate, position=position):
-                resolver = ChapterVoicePreloader((current, candidate))
+                resolver = DialogueMatcher((current, candidate))
                 resolver.select_line_id(current.line_id)
                 if position is not None:
                     resolver.current_match = position
@@ -555,7 +553,7 @@ class CompleteStoryMatchingTest(unittest.TestCase):
     def test_completion_evidence_keeps_current_line_and_inexact_successor_guards(self):
         current = dialogue("Repeat. This is the full message.", "current", sequence=108)
         successor = dialogue("Repeat.", "next", sequence=109)
-        resolver = ChapterVoicePreloader((current, successor))
+        resolver = DialogueMatcher((current, successor))
         resolver.select_line_id(current.line_id)
         position = resolver.current_match
         for observed in ("Repeot.", "ae Repeat.", "Repea"):
@@ -593,7 +591,7 @@ class CompleteStoryMatchingTest(unittest.TestCase):
         longer = dialogue("The gate is opem. Follow me.", "longer", sequence=4)
         for anchor in (None, longer):
             with self.subTest(anchor=anchor):
-                resolver = ChapterVoicePreloader((original, longer))
+                resolver = DialogueMatcher((original, longer))
                 if anchor is not None:
                     resolver.select_line_id(anchor.line_id)
                 position = resolver.current_match
@@ -620,15 +618,13 @@ class CompleteStoryMatchingTest(unittest.TestCase):
         second = dialogue("Hat.", "second", speaker="Bea")
         for speaker, expected in (("Ada", first), ("Bea", second), ("", None)):
             with self.subTest(speaker=speaker):
-                selected, _ = ChapterVoicePreloader(
-                    [first, second]
-                ).resolve_complete_among(
+                selected, _ = DialogueMatcher([first, second]).resolve_complete_among(
                     speaker, "Bat.", [first.line_id, second.line_id]
                 )
                 self.assertIs(selected, expected)
         same_speaker = replace(second, speaker=first.speaker)
         self.assertIsNone(
-            ChapterVoicePreloader([first, same_speaker]).resolve_complete_among(
+            DialogueMatcher([first, same_speaker]).resolve_complete_among(
                 first.speaker, "Bat.", [first.line_id, second.line_id]
             )[0]
         )
@@ -638,10 +634,10 @@ class CompleteStoryMatchingTest(unittest.TestCase):
         second = dialogue(
             "The lantern illuminated the bridge.", "second", speaker="Bea"
         )
-        preloader = ChapterVoicePreloader([first, second])
+        matcher = DialogueMatcher([first, second])
         for speaker, expected in (("Ada", first), ("Bea", second), ("", None)):
             with self.subTest(speaker=speaker):
-                match = preloader.resolve_observation_among(
+                match = matcher.resolve_observation_among(
                     speaker,
                     "The lantern illuminated",
                     [first.line_id, second.line_id],
@@ -653,8 +649,8 @@ class CompleteStoryMatchingTest(unittest.TestCase):
     def test_strict_match_has_priority_over_folded_equal_candidates(self):
         first = dialogue("Café.", "first")
         second = dialogue("Cafe.", "second")
-        preloader = ChapterVoicePreloader([first, second])
-        selected, result = preloader.resolve_complete_among(
+        matcher = DialogueMatcher([first, second])
+        selected, result = matcher.resolve_complete_among(
             "Ada", second.text, [first.line_id, second.line_id]
         )
         self.assertIs(selected, second)
@@ -663,10 +659,10 @@ class CompleteStoryMatchingTest(unittest.TestCase):
     def test_strict_text_only_match_beats_normalized_match_with_the_ocr_speaker(self):
         strict = dialogue("Yes!", "strict")
         normalized = dialogue("Yes?", "normalized", speaker="Bea")
-        preloader = ChapterVoicePreloader([strict, normalized])
+        matcher = DialogueMatcher([strict, normalized])
         for resolver in (
-            preloader.resolve_exact_among,
-            preloader.resolve_complete_among,
+            matcher.resolve_exact_among,
+            matcher.resolve_complete_among,
         ):
             with self.subTest(resolver=resolver.__name__):
                 selected, result = resolver(
@@ -678,8 +674,8 @@ class CompleteStoryMatchingTest(unittest.TestCase):
     def test_exact_word_is_complete_despite_a_longer_word_with_the_same_opening(self):
         short = dialogue("Cat.", "short")
         long = dialogue("Caterpillar.", "long")
-        preloader = ChapterVoicePreloader([short, long])
-        selected, result = preloader.resolve_complete_among(
+        matcher = DialogueMatcher([short, long])
+        selected, result = matcher.resolve_complete_among(
             "Ada", short.text, [short.line_id, long.line_id]
         )
         self.assertIs(selected, short)
@@ -693,8 +689,8 @@ class CompleteStoryMatchingTest(unittest.TestCase):
             with self.subTest(short=short_text):
                 short = dialogue(short_text, "short")
                 long = dialogue(long_text, "long")
-                preloader = ChapterVoicePreloader([short, long])
-                selected, result = preloader.resolve_complete_among(
+                matcher = DialogueMatcher([short, long])
+                selected, result = matcher.resolve_complete_among(
                     "Ada", "Cafe.", [short.line_id, long.line_id]
                 )
                 self.assertIsNone(selected)
@@ -703,8 +699,8 @@ class CompleteStoryMatchingTest(unittest.TestCase):
     def test_folded_fuzzy_competitors_keep_the_two_edit_margin(self):
         first = dialogue("Café.", "first")
         second = dialogue("Côté.", "second")
-        preloader = ChapterVoicePreloader([first, second])
-        selected, result = preloader.resolve_complete_among(
+        matcher = DialogueMatcher([first, second])
+        selected, result = matcher.resolve_complete_among(
             "Ada", "Cufe.", [first.line_id, second.line_id]
         )
         self.assertIsNone(selected)
@@ -726,28 +722,28 @@ class CompleteStoryMatchingTest(unittest.TestCase):
     def test_folded_matching_keeps_allowed_scope_identity_and_context(self):
         row = dialogue("Café.")
         missing_hash = replace(dialogue("Cafè.", "missing"), text_sha256=None)
-        preloader = ChapterVoicePreloader([row, missing_hash])
+        matcher = DialogueMatcher([row, missing_hash])
         previous = ChapterMatch("previous", 7, 1.0)
-        preloader.current_match = previous
+        matcher.current_match = previous
         for allowed in ([], ["absent"], [missing_hash.line_id]):
             with self.subTest(allowed=allowed):
-                selected, _ = preloader.resolve_complete_among("Ada", "Cafe.", allowed)
+                selected, _ = matcher.resolve_complete_among("Ada", "Cafe.", allowed)
                 self.assertIsNone(selected)
-                self.assertIs(preloader.current_match, previous)
-        selected, result = preloader.resolve_complete_among(
+                self.assertIs(matcher.current_match, previous)
+        selected, result = matcher.resolve_complete_among(
             "Ada", "Cafe.", [row.line_id, missing_hash.line_id], update_context=False
         )
         self.assertIs(selected, row)
         self.assertEqual(result, "expected-complete-diacritic-fold")
-        self.assertIs(preloader.current_match, previous)
-        preloader.resolve_complete_among("Ada", "Cafe.", [row.line_id])
-        self.assertEqual(preloader.current_match.chapter, row.chapter)
+        self.assertIs(matcher.current_match, previous)
+        matcher.resolve_complete_among("Ada", "Cafe.", [row.line_id])
+        self.assertEqual(matcher.current_match.chapter, row.chapter)
 
     def assert_exact_competitor_wins(self, canonical, observed):
         self.assert_resolves(canonical, observed)
         original = dialogue(canonical, "original")
         competitor = dialogue(observed, "competitor")
-        resolver = ChapterVoicePreloader((original, competitor))
+        resolver = DialogueMatcher((original, competitor))
         selected, method = resolver.resolve_complete_among(
             "Ada", observed, (original.line_id, competitor.line_id)
         )
@@ -823,20 +819,20 @@ class CompleteStoryMatchingTest(unittest.TestCase):
     def test_exact_shorter_line_is_ambiguous_with_longer_completion(self):
         short = dialogue("The lantern illuminated the forgotten passage.", "short")
         long = dialogue(short.text[:-1] + " beside our home.", "long")
-        preloader = ChapterVoicePreloader([short, long])
-        selected, _result = preloader.resolve_complete_among(
+        matcher = DialogueMatcher([short, long])
+        selected, _result = matcher.resolve_complete_among(
             "Ada", short.text, [short.line_id, long.line_id]
         )
         self.assertIsNone(selected)
-        self.assertIsNone(preloader.current_match)
+        self.assertIsNone(matcher.current_match)
 
     def test_exact_match_has_priority_over_neighboring_fuzzy_line(self):
         exact = dialogue(
             "The lantern illuminated the forgotten passage beside our home."
         )
         neighbor = dialogue(exact.text.replace("lantern", "lantarn"), "neighbor")
-        preloader = ChapterVoicePreloader([exact, neighbor])
-        selected, _result = preloader.resolve_complete_among(
+        matcher = DialogueMatcher([exact, neighbor])
+        selected, _result = matcher.resolve_complete_among(
             "Ada", exact.text, [exact.line_id, neighbor.line_id]
         )
         self.assertIs(selected, exact)
@@ -855,10 +851,10 @@ class CompleteStoryMatchingTest(unittest.TestCase):
         ):
             with self.subTest(observed=observed, competitor=competitor):
                 other = dialogue(competitor + tail, "other")
-                preloader = ChapterVoicePreloader((other, best))
+                matcher = DialogueMatcher((other, best))
                 previous = ChapterMatch("previous", 9, 1.0)
-                preloader.current_match = previous
-                selected, method = preloader.resolve_complete_among(
+                matcher.current_match = previous
+                selected, method = matcher.resolve_complete_among(
                     "Ada", observed + tail, (other.line_id, best.line_id)
                 )
                 if accept:
@@ -866,13 +862,13 @@ class CompleteStoryMatchingTest(unittest.TestCase):
                 else:
                     self.assertIsNone(selected)
                     self.assertEqual(method, "expected-ambiguous")
-                    self.assertIs(preloader.current_match, previous)
+                    self.assertIs(matcher.current_match, previous)
 
     def test_exact_speaker_can_disambiguate_duplicate_complete_text(self):
         first = dialogue("The lantern illuminated the forgotten passage.", "first")
         second = dialogue(first.text, "second", speaker="Bea")
-        preloader = ChapterVoicePreloader([first, second])
-        selected, _result = preloader.resolve_complete_among(
+        matcher = DialogueMatcher([first, second])
+        selected, _result = matcher.resolve_complete_among(
             "Ada", first.text, [first.line_id, second.line_id]
         )
         self.assertIs(selected, first)
@@ -880,31 +876,31 @@ class CompleteStoryMatchingTest(unittest.TestCase):
     def test_duplicate_text_only_matches_remain_ambiguous_despite_context(self):
         first = dialogue("The stack-finally arrangement will hold.", "first")
         second = dialogue(first.text, "second", speaker="Bea", sequence=100)
-        preloader = ChapterVoicePreloader([first, second])
+        matcher = DialogueMatcher([first, second])
         previous = ChapterMatch(first.chapter, first.sequence, 1.0)
-        preloader.current_match = previous
-        selected, _result = preloader.resolve_complete_among(
+        matcher.current_match = previous
+        selected, _result = matcher.resolve_complete_among(
             "Unknown",
             first.text.replace("stack-finally", "stack finally"),
             [first.line_id, second.line_id],
         )
         self.assertIsNone(selected)
-        self.assertIs(preloader.current_match, previous)
+        self.assertIs(matcher.current_match, previous)
 
     def test_only_explicit_ids_with_checksum_identity_are_eligible(self):
         canonical = "The lantern illuminated the forgotten passage beside our home."
         outside = dialogue(canonical, "outside")
         missing_hash = replace(dialogue(canonical, "missing-hash"), text_sha256=None)
         missing_id = replace(dialogue(canonical), line_id=None)
-        preloader = ChapterVoicePreloader([outside, missing_hash, missing_id])
+        matcher = DialogueMatcher([outside, missing_hash, missing_id])
         for allowed in ([], ["absent"], [missing_hash.line_id], [None]):
             with self.subTest(allowed=allowed):
-                selected, _result = preloader.resolve_complete_among(
+                selected, _result = matcher.resolve_complete_among(
                     "Ada", canonical, allowed
                 )
                 self.assertIsNone(selected)
-                self.assertIsNone(preloader.current_match)
-        selected, _result = preloader.resolve_complete_among(
+                self.assertIsNone(matcher.current_match)
+        selected, _result = matcher.resolve_complete_among(
             "Ada", canonical, [outside.line_id, outside.line_id, "absent"]
         )
         self.assertIs(selected, outside)
@@ -914,8 +910,8 @@ class CompleteStoryMatchingTest(unittest.TestCase):
             "The lantern illuminated the forgotten passage beside our home."
         )
         outside = dialogue(allowed.text.replace("lantern", "lantarn"), "outside")
-        preloader = ChapterVoicePreloader([allowed, outside])
-        selected, _result = preloader.resolve_complete_among(
+        matcher = DialogueMatcher([allowed, outside])
+        selected, _result = matcher.resolve_complete_among(
             "Ada", outside.text, [allowed.line_id]
         )
         self.assertIs(selected, allowed)
@@ -929,20 +925,20 @@ class CompleteStoryMatchingTest(unittest.TestCase):
             ("Ada", canonical.replace("arrangement", "arrangament")),
         ):
             with self.subTest(speaker=speaker, observed=observed):
-                preloader = ChapterVoicePreloader([row])
+                matcher = DialogueMatcher([row])
                 previous = ChapterMatch("previous", 3, 1.0)
-                preloader.current_match = previous
-                selected, _result = preloader.resolve_complete_among(
+                matcher.current_match = previous
+                selected, _result = matcher.resolve_complete_among(
                     speaker, observed, [row.line_id], update_context=False
                 )
                 self.assertIs(selected, row)
-                self.assertIs(preloader.current_match, previous)
-                selected, _result = preloader.resolve_complete_among(
+                self.assertIs(matcher.current_match, previous)
+                selected, _result = matcher.resolve_complete_among(
                     speaker, observed, [row.line_id]
                 )
                 self.assertIs(selected, row)
                 self.assertEqual(
-                    preloader.current_match,
+                    matcher.current_match,
                     ChapterMatch(row.chapter, row.sequence, 1.0, row.story_order),
                 )
 

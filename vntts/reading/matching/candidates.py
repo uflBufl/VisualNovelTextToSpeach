@@ -18,7 +18,7 @@ from vntts.story_text_matching import (
 )
 
 if TYPE_CHECKING:
-    from vntts.chapter_voice_preload import ChapterVoicePreloader
+    from vntts.reading.matching.matcher import DialogueMatcher
 
 
 @dataclass(frozen=True)
@@ -29,9 +29,7 @@ class Candidates:
     named_original: str = ""
 
     @classmethod
-    def from_ids(
-        cls, source: ChapterVoicePreloader, ids: Iterable[object]
-    ) -> "Candidates":
+    def from_ids(cls, source: DialogueMatcher, ids: Iterable[object]) -> "Candidates":
         allowed = dict.fromkeys(str(value) for value in ids if value)
         rows = tuple(
             row

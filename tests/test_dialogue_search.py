@@ -8,7 +8,6 @@ from unittest.mock import patch
 
 from vntts_artifacts.story_index import write_story_index_document
 
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.dialogue_search import (
     IndexedDialogueStore,
     MemoryDialogueStore,
@@ -18,6 +17,7 @@ from vntts.reading.content.dialogue_store import PreparedDialogueStore
 from vntts.reading.content.story_index import open_reading_catalog
 from vntts.reading.content.story_source import cached_story_index_document
 from vntts.reading.matching.candidates import indexed_candidates
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.matching.query import Observation
 from vntts.story_catalog import StoryCatalogError
 from vntts.story_text_matching import compare_text, edit_budget, prepare_text
@@ -47,7 +47,7 @@ class IndexedDialogueSearchTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.addCleanup(cached_story_index_document.cache_clear)
 
-    def preloader(self, rows):
+    def matcher(self, rows):
         path = self.root / "story-index.jsonl"
         write_story_index_document(
             path,
@@ -77,13 +77,13 @@ class IndexedDialogueSearchTests(unittest.TestCase):
             catalog = open_reading_catalog(path)
         self.assertIsInstance(catalog.store, IndexedDialogueStore)
         self.addCleanup(catalog.store.catalog.close)
-        return ChapterVoicePreloader.from_store(catalog.store)
+        return DialogueMatcher.from_store(catalog.store)
 
-    def assert_same_resolution(self, preloader, speaker, text, **options):
-        indexed = preloader.matching_snapshot()
-        exhaustive = preloader.matching_snapshot()
+    def assert_same_resolution(self, matcher, speaker, text, **options):
+        indexed = matcher.matching_snapshot()
+        exhaustive = matcher.matching_snapshot()
         expected = exhaustive.resolve_observation_among(
-            speaker, text, preloader.store.catalog.line_ids(), **options
+            speaker, text, matcher.store.catalog.line_ids(), **options
         )
         actual = indexed.resolve_observation_among(speaker, text, None, **options)
         self.assertEqual(actual, expected)
@@ -91,16 +91,16 @@ class IndexedDialogueSearchTests(unittest.TestCase):
         return actual
 
     def test_warm_match_uses_admitted_catalog_without_source_polling(self):
-        preloader = self.preloader(
+        matcher = self.matcher(
             [
                 record(f"line:{i}", f"This is a distinct complete sentence number {i}.")
                 for i in range(28)
             ]
         )
-        rows = preloader.chapter_rows("chapter")
-        preloader.select_line_id(rows[0].line_id)
+        rows = matcher.chapter_rows("chapter")
+        matcher.select_line_id(rows[0].line_id)
         ids = [row.line_id for row in rows]
-        snapshot = preloader.matching_snapshot()
+        snapshot = matcher.matching_snapshot()
         expected = snapshot.resolve_complete_among(
             rows[0].speaker, rows[0].text, ids, update_context=False
         )
@@ -115,7 +115,7 @@ class IndexedDialogueSearchTests(unittest.TestCase):
                 side_effect=AssertionError("evidence polled"),
             ),
             patch.object(
-                preloader.store.catalog,
+                matcher.store.catalog,
                 "dialogues",
                 side_effect=AssertionError("cached rows rehydrated"),
             ),
@@ -124,12 +124,12 @@ class IndexedDialogueSearchTests(unittest.TestCase):
                 rows[0].speaker, rows[0].text, ids, update_context=False
             )
         self.assertEqual(actual, expected)
-        preloader.store.catalog.close()
+        matcher.store.catalog.close()
         with self.assertRaisesRegex(StoryCatalogError, "closed"):
-            preloader.line_for_id(rows[0].line_id)
+            matcher.line_for_id(rows[0].line_id)
 
     def test_merged_chapter_reuses_rows_until_catalog_closes(self):
-        indexed = self.preloader([record("a", "Hello."), record("b", "Goodbye.")]).store
+        indexed = self.matcher([record("a", "Hello."), record("b", "Goodbye.")]).store
         rows = indexed.chapter_rows("chapter")
         archive = MemoryDialogueStore(rows)
         store = PreparedDialogueStore((("game", archive),), (indexed,))
@@ -155,7 +155,7 @@ class IndexedDialogueSearchTests(unittest.TestCase):
                 read()
 
     def test_mixed_lane_raw_prefix_does_not_hide_original_crop_recovery(self):
-        preloader = self.preloader(
+        matcher = self.matcher(
             (
                 record(
                     "synth", "Regulus Welcome home. Stay awhile.", speaker="Someone"
@@ -163,11 +163,11 @@ class IndexedDialogueSearchTests(unittest.TestCase):
                 record("original", "Welcome home.", speaker="Regulus", original=True),
             )
         )
-        self.assertTrue(preloader.line_for_id("original").has_original_speech)
+        self.assertTrue(matcher.line_for_id("original").has_original_speech)
         for allow_prefix in (False, True):
             with self.subTest(allow_prefix=allow_prefix):
                 match = self.assert_same_resolution(
-                    preloader,
+                    matcher,
                     "Regulus",
                     "Regulus Welcome home.",
                     allow_prefix=allow_prefix,
@@ -179,13 +179,13 @@ class IndexedDialogueSearchTests(unittest.TestCase):
                     self.assertTrue(match.complete)
 
     def test_recovered_crop_prefix_is_incomplete_until_full_coverage(self):
-        preloader = self.preloader(
+        matcher = self.matcher(
             (record("line", "The lantern illuminated the forgotten passage."),)
         )
         for allow_prefix in (False, True):
             with self.subTest(allow_prefix=allow_prefix):
                 match = self.assert_same_resolution(
-                    preloader,
+                    matcher,
                     "Ada",
                     "Ada The lantern illuminated",
                     allow_prefix=allow_prefix,
@@ -201,13 +201,13 @@ class IndexedDialogueSearchTests(unittest.TestCase):
 
     def test_full_and_crop_typos_preserve_semantic_resolution(self):
         text = "The lantern illuminated the forgotten passage."
-        preloader = self.preloader((record("line", text),))
+        matcher = self.matcher((record("line", text),))
         typo = text.replace("illuminated", "illumlnated")
         for observed in (text, typo, f"Ada {text}", f"Ada {typo}", f"{text} EXTRA"):
             for allow_prefix in (False, True):
                 with self.subTest(observed=observed, allow_prefix=allow_prefix):
                     match = self.assert_same_resolution(
-                        preloader,
+                        matcher,
                         "Ada",
                         observed,
                         allow_prefix=allow_prefix,
@@ -217,7 +217,7 @@ class IndexedDialogueSearchTests(unittest.TestCase):
                     self.assertTrue(match.complete)
 
     def test_short_common_and_symbol_text_keep_all_competitors(self):
-        preloader = self.preloader(
+        matcher = self.matcher(
             (
                 record("ada", "Go."),
                 record("bea", "Go.", speaker="Bea", chapter="other"),
@@ -237,7 +237,7 @@ class IndexedDialogueSearchTests(unittest.TestCase):
                     speaker=speaker, text=text, allow_prefix=allow_prefix
                 ):
                     self.assert_same_resolution(
-                        preloader,
+                        matcher,
                         speaker,
                         text,
                         allow_prefix=allow_prefix,
@@ -245,7 +245,7 @@ class IndexedDialogueSearchTests(unittest.TestCase):
                     )
 
     def test_short_and_unicode_full_prefix_and_crop_resolution(self):
-        preloader = self.preloader(
+        matcher = self.matcher(
             (
                 record("short", "Go."),
                 record("latin", "Read the café notice beside the gate."),
@@ -278,7 +278,7 @@ class IndexedDialogueSearchTests(unittest.TestCase):
                         prefer_synthesis=prefer_synthesis,
                     ):
                         self.assert_same_resolution(
-                            preloader,
+                            matcher,
                             "Ada",
                             observed,
                             allow_prefix=allow_prefix,
@@ -287,21 +287,21 @@ class IndexedDialogueSearchTests(unittest.TestCase):
                         )
 
     def test_memory_candidate_queries_reuse_source_projections(self):
-        preloader = self.preloader(
+        matcher = self.matcher(
             (
                 record("latin", "Read the café notice beside the gate."),
                 record("cyrillic", "Старинный фонарь освещает забытый проход."),
                 record("original", "A different answer awaits us.", original=True),
             )
         )
-        memory = MemoryDialogueStore(preloader.store.iter_rows())
+        memory = MemoryDialogueStore(matcher.store.iter_rows())
         observations = (
             ("Read the cafe notice", {}),
             ("Старинный фонарь освещает", {"chapter": "chapter"}),
             ("A different answer awaits us", {"original": True, "prefix": False}),
         )
         expected = tuple(
-            preloader.store.candidates(observed, **options)
+            matcher.store.candidates(observed, **options)
             for observed, options in observations
         )
         with patch("vntts.dialogue_search.prepare_text", wraps=prepare_text) as prepare:
@@ -316,7 +316,7 @@ class IndexedDialogueSearchTests(unittest.TestCase):
         )
 
     def test_exact_synthesis_keeps_full_original_outside_observed_edit_budget(self):
-        preloader = self.preloader(
+        matcher = self.matcher(
             (
                 record("synth", "Go", speaker="Bea"),
                 record("original", "Gao", original=True),
@@ -329,17 +329,15 @@ class IndexedDialogueSearchTests(unittest.TestCase):
         self.assertGreater(evidence.distance, edit_budget(observed))
         self.assertLessEqual(evidence.distance, edit_budget(source))
         candidates = indexed_candidates(
-            Observation(source=preloader, text="Go", prefer_synthesis=True)
+            Observation(source=matcher, text="Go", prefer_synthesis=True)
         )
         self.assertIn("original", {row.line_id for row in candidates})
-        match = self.assert_same_resolution(
-            preloader, "Ada", "Go", prefer_synthesis=True
-        )
+        match = self.assert_same_resolution(matcher, "Ada", "Go", prefer_synthesis=True)
         self.assertEqual(match.line.line_id, "synth")
         self.assertTrue(match.complete)
 
     def test_numeric_and_negation_edits_use_the_common_metric(self):
-        preloader = self.preloader(
+        matcher = self.matcher(
             (
                 record("number", "The lantern needs -12 coins."),
                 record("decimal", "The lantern needs 1.2 coins."),
@@ -354,7 +352,7 @@ class IndexedDialogueSearchTests(unittest.TestCase):
             for observed in (text, f"Ada {text}"):
                 with self.subTest(observed=observed):
                     match = self.assert_same_resolution(
-                        preloader,
+                        matcher,
                         "Ada",
                         observed,
                         allow_prefix=True,
@@ -364,7 +362,7 @@ class IndexedDialogueSearchTests(unittest.TestCase):
                     self.assertTrue(match.complete)
 
     def test_real_marcus_ocr_recovers_the_same_indexed_line(self):
-        preloader = self.preloader(
+        matcher = self.matcher(
             (
                 record(
                     "reverse1999:100631:57",
@@ -375,7 +373,7 @@ class IndexedDialogueSearchTests(unittest.TestCase):
             )
         )
         match = self.assert_same_resolution(
-            preloader,
+            matcher,
             "Marcus",
             "Even if I die, [1l still turn Kakania completely against Isolde.",
             allow_prefix=True,
@@ -390,14 +388,14 @@ class IndexedDialogueSearchTests(unittest.TestCase):
             "An ancient map described the winding passage beneath the tower and "
             "the hidden chamber beyond its heavy iron gate."
         )
-        preloader = self.preloader(
+        matcher = self.matcher(
             (
                 record("synth", text),
                 record("original", text, speaker="Bea", chapter="other", original=True),
                 record("unrelated", "A different answer awaits us."),
             )
         )
-        rows = tuple(preloader.store.iter_rows())
+        rows = tuple(matcher.store.iter_rows())
         memory = MemoryDialogueStore(rows)
         for prefix in (False, True):
             base = text[:210] if prefix else text
@@ -422,11 +420,11 @@ class IndexedDialogueSearchTests(unittest.TestCase):
                         evidence.distance, edit_budget(prepare_text(text))
                     )
                 self.assertEqual(
-                    preloader.store.candidates(observed, prefix=prefix, distance=4), ()
+                    matcher.store.candidates(observed, prefix=prefix, distance=4), ()
                 )
                 self.assertEqual(
-                    preloader.store.candidates(observed, prefix=prefix, distance=8),
-                    preloader.store.candidates(observed, prefix=prefix),
+                    matcher.store.candidates(observed, prefix=prefix, distance=8),
+                    matcher.store.candidates(observed, prefix=prefix),
                 )
                 for chapter in (None, "chapter", "other"):
                     for original in (None, False, True):
@@ -435,7 +433,7 @@ class IndexedDialogueSearchTests(unittest.TestCase):
                         )
                         with self.subTest(operation=operation, **options):
                             expected = memory.candidates(observed, **options)
-                            actual = preloader.store.candidates(observed, **options)
+                            actual = matcher.store.candidates(observed, **options)
                             self.assertEqual(actual, expected)
                             witnesses = {
                                 row.line_id
@@ -449,7 +447,7 @@ class IndexedDialogueSearchTests(unittest.TestCase):
                             }
                             self.assertEqual({row.line_id for row in actual}, witnesses)
                 match = self.assert_same_resolution(
-                    preloader, "Ada", observed, allow_prefix=prefix
+                    matcher, "Ada", observed, allow_prefix=prefix
                 )
                 self.assertEqual(match.line.line_id, "synth")
                 self.assertEqual(match.complete, not prefix)
@@ -462,21 +460,19 @@ class IndexedDialogueSearchTests(unittest.TestCase):
     def test_full_coverage_outside_budget_keeps_the_valid_prefix(self):
         source = "z" + "a" * 36 + "bcd"
         observed = "z" + "a" * 35 + "d"
-        preloader = self.preloader((record("line", source),))
+        matcher = self.matcher((record("line", source),))
         evidence = compare_text(prepare_text(observed), prepare_text(source))
         self.assertTrue(evidence.complete)
         self.assertGreater(evidence.distance, edit_budget(prepare_text(source)))
         self.assertEqual(evidence.prefix_distance, 1)
-        match = self.assert_same_resolution(
-            preloader, "Ada", observed, allow_prefix=True
-        )
+        match = self.assert_same_resolution(matcher, "Ada", observed, allow_prefix=True)
         self.assertEqual(match.line.line_id, "line")
         self.assertTrue(match.prefix)
         self.assertFalse(match.complete)
 
     def test_original_and_synthesis_lanes_preserve_named_ownership(self):
         text = "The bridge will hold until morning."
-        preloader = self.preloader(
+        matcher = self.matcher(
             (
                 record("synth", text),
                 record("original", text, speaker="Bea", original=True),
@@ -491,7 +487,7 @@ class IndexedDialogueSearchTests(unittest.TestCase):
                         prefer_synthesis=prefer_synthesis,
                     ):
                         match = self.assert_same_resolution(
-                            preloader,
+                            matcher,
                             speaker,
                             text,
                             allow_prefix=allow_prefix,
@@ -503,22 +499,22 @@ class IndexedDialogueSearchTests(unittest.TestCase):
 
     def test_current_owner_and_full_observation_keep_context_guards(self):
         text = "Welcome home."
-        preloader = self.preloader(
+        matcher = self.matcher(
             (
                 record("current", text),
                 record("successor", "A separate message follows."),
                 record("foreign", f"{text} Stay awhile.", chapter="foreign"),
             )
         )
-        preloader.select_line_id("current")
+        matcher.select_line_id("current")
         match = self.assert_same_resolution(
-            preloader, "Ada", text, fully_observed_line_id="current"
+            matcher, "Ada", text, fully_observed_line_id="current"
         )
         self.assertEqual(match.line.line_id, "current")
         for observed in ("Welcome hom", "elcome home."):
             with self.subTest(observed=observed):
                 self.assert_same_resolution(
-                    preloader,
+                    matcher,
                     "Ada",
                     observed,
                     allow_prefix=True,
@@ -536,10 +532,10 @@ class IndexedDialogueSearchTests(unittest.TestCase):
             "The lantern is not ready.",
             "The ticket needs -12 coins.",
         )
-        preloader = self.preloader(
+        matcher = self.matcher(
             tuple(record(f"line-{index}", text) for index, text in enumerate(texts))
         )
-        rows = tuple(preloader.store.iter_rows())
+        rows = tuple(matcher.store.iter_rows())
         observations = {"cafe", "你好", "Read the cafe notice beside the gate."}
         for text in texts:
             for base in (text, text[: max(1, len(text) // 2)]):
@@ -580,7 +576,7 @@ class IndexedDialogueSearchTests(unittest.TestCase):
                     ):
                         found = {
                             row.line_id
-                            for row in preloader.store.candidates(
+                            for row in matcher.store.candidates(
                                 observed, prefix=prefix, distance=distance
                             )
                         }

@@ -2,8 +2,8 @@ import unicodedata
 import unittest
 
 from tests.test_complete_story_matching import dialogue
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.reading.dialogue import ChapterMatch
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.tracking import IncrementalDialogTracker
 from vntts.story_text_matching import fold_latin_diacritics
 
@@ -46,7 +46,7 @@ class SharedLegacyResolverTest(unittest.TestCase):
                 "is_unique_incomplete_prefix",
             ):
                 with self.subTest(method=method, observed=observed):
-                    resolver = ChapterVoicePreloader(
+                    resolver = DialogueMatcher(
                         [dialogue(canonical, "first"), dialogue(alternative, "second")]
                     )
                     args = (
@@ -77,7 +77,7 @@ class SharedLegacyResolverTest(unittest.TestCase):
             ):
                 with self.subTest(method=method, observed=observed):
                     row = dialogue(canonical)
-                    resolver = ChapterVoicePreloader([row])
+                    resolver = DialogueMatcher([row])
                     args = (
                         (observed,) if method.endswith("by_text") else ("Ada", observed)
                     )
@@ -87,7 +87,7 @@ class SharedLegacyResolverTest(unittest.TestCase):
                     else:
                         self.assertIs(actual, row)
 
-        resolver = ChapterVoicePreloader([dialogue("The lantern isn't ready.")])
+        resolver = DialogueMatcher([dialogue("The lantern isn't ready.")])
         self.assertFalse(
             resolver.is_unique_incomplete_prefix("Ada", "The lantern isn’t ready!")
         )
@@ -109,7 +109,7 @@ class SharedLegacyResolverTest(unittest.TestCase):
             for method in ("resolve_exact_among", "resolve_exact_with_result"):
                 with self.subTest(method=method, observed=observed):
                     row = dialogue(canonical)
-                    resolver = ChapterVoicePreloader([row])
+                    resolver = DialogueMatcher([row])
                     previous = ChapterMatch("previous", 1, 1.0)
                     resolver.current_match = previous
                     args = (
@@ -129,7 +129,7 @@ class SharedLegacyResolverTest(unittest.TestCase):
             ("The lantern needs -5 coins", True),
         ):
             with self.subTest(observed=observed):
-                resolver = ChapterVoicePreloader([row])
+                resolver = DialogueMatcher([row])
 
                 tracker = IncrementalDialogTracker(
                     complete_dialogue_only=True,
@@ -146,7 +146,7 @@ class SharedLegacyResolverTest(unittest.TestCase):
 class CropEvidenceTest(unittest.TestCase):
     def test_crop_recovery_uses_noise_size_without_semantic_word_guards(self):
         row = dialogue("The quota is five.")
-        resolver = ChapterVoicePreloader([row])
+        resolver = DialogueMatcher([row])
         for observed in (
             "A very long unrelated sentence before The quota is five.",
             "The quota is five. with many more unrelated words after the dialogue",
@@ -172,7 +172,7 @@ class CropEvidenceTest(unittest.TestCase):
     def test_decorative_prefix_does_not_remove_a_growing_text_competitor(self):
         first = dialogue("The old woman raises a finger to her lips.", "first")
         second = dialogue("The old woman raises a finger to the sky.", "second")
-        resolver = ChapterVoicePreloader([first, second])
+        resolver = DialogueMatcher([first, second])
         for prefix in ("7 r RPA ", "not "):
             match = resolver.resolve_observation_among(
                 "Ada",
@@ -188,7 +188,7 @@ class CropSelectionTest(unittest.TestCase):
     def test_out_of_budget_candidate_cannot_disable_exact_crop_recovery(self):
         expected = dialogue("The cat stays home.", "expected")
         other = dialogue("UI The bct staxs home.", "other")
-        resolver = ChapterVoicePreloader([expected, other])
+        resolver = DialogueMatcher([expected, other])
         match = resolver.resolve_observation_among(
             "Ada",
             "UI The cat stays home.",

@@ -15,7 +15,6 @@ from tests.audio.output_fixtures import FakeAudioOutput
 from tests.bulk_generation_fixtures import audio_samples
 from tests.pregeneration.job_fixtures import fixture
 from tests.story_fixtures import write_verified_source_story
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.generated_audio import (
     GeneratedAudioFallbackBackend,
@@ -25,6 +24,7 @@ from vntts.generated_audio import (
     SourceAudioRoute,
 )
 from vntts.pregeneration.jobs.pack import OfflinePackPublisher
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.settings import AppSettings
 
 
@@ -72,7 +72,7 @@ class PublishedPackPlaybackTest(unittest.TestCase):
             backend = GeneratedAudioFallbackBackend(
                 live,
                 GeneratedAudioLibrary.load_optional(settings.generated_audio_manifest),
-                ChapterVoicePreloader.load_optional(settings.story_index),
+                DialogueMatcher.load_optional(settings.story_index),
                 audio_source_policy=settings.audio_source_policy,
                 audio_output=output,
             )

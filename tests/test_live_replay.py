@@ -21,7 +21,6 @@ from tests.ocr import test_adaptive as ocr_fixtures
 from tests.replay_fixtures import write_sequence_replay_corpus
 from tests.story_fixtures import write_verified_source_story
 from tests.symlink_support import symlink_or_skip
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.live_replay import (
     LiveReplayRunner,
@@ -39,6 +38,7 @@ from vntts.live_replay import (
     main,
 )
 from vntts.reading.live import LiveDialogReader
+from vntts.reading.matching.matcher import DialogueMatcher
 
 
 class LiveReplayTest(unittest.TestCase):
@@ -50,7 +50,7 @@ class LiveReplayTest(unittest.TestCase):
         self.assertEqual(marcus.expected_source, "game")
 
         document = corpus.story_document
-        resolver = ChapterVoicePreloader.from_document(document)
+        resolver = DialogueMatcher.from_document(document)
         line = resolver.resolve_exact(marcus.character, marcus.text)
         self.assertIsNotNone(line)
         self.assertEqual(line.line_id, marcus.line_id)
@@ -60,7 +60,7 @@ class LiveReplayTest(unittest.TestCase):
             row for row in document["dialogue"] if row["line_id"] == marcus.line_id
         )
         row.pop("source_audio_duration_sample_count")
-        resolver = ChapterVoicePreloader.from_document(document)
+        resolver = DialogueMatcher.from_document(document)
         line = resolver.resolve_exact(marcus.character, marcus.text)
         self.assertIsNotNone(line)
         self.assertFalse(line.has_full_source_audio)

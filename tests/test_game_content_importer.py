@@ -31,7 +31,6 @@ from tests.story_fixtures import (
 )
 from tests.symlink_support import symlink_or_skip
 from tests.voice_manifest_fixtures import write_player_candidate_manifest
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.content_revision import ContentRevision, source_signature
 from vntts.document_identity import canonical_document_sha256
 from vntts.games import GameContentImportCancelled, GameContentImportError
@@ -42,6 +41,7 @@ from vntts.games.reverse1999.importer import (
 )
 from vntts.pregeneration.jobs.setup import PregenerationJobStore
 from vntts.reading.content.story_index import inspect_story_index
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.source_audio_progress import SourceAudioProgress
 from vntts.source_audio_semantics import (
     BOUNDED_SEMANTIC_EVIDENCE_METHOD,
@@ -2644,9 +2644,7 @@ class ReadingSourceAudioMeasurementTest(unittest.TestCase):
             self.assertEqual(
                 {row.chapter for row in load_story_index_document(path).records}, {"1"}
             )
-        line = ChapterVoicePreloader.load_optional(measured).line_for_id(
-            "line:original"
-        )
+        line = DialogueMatcher.load_optional(measured).line_for_id("line:original")
         self.assertTrue(line.has_full_source_audio)
         self.assertEqual(line.source_audio_duration_seconds, 1.25)
         self.assertEqual(self.source.read_bytes(), original)
@@ -2698,7 +2696,7 @@ class ReadingSourceAudioMeasurementTest(unittest.TestCase):
 
         self.assertEqual(self.worker.call_count, 2)
         self.assertTrue(
-            ChapterVoicePreloader.load_optional(measured)
+            DialogueMatcher.load_optional(measured)
             .line_for_id("line:original")
             .has_full_source_audio
         )
@@ -2730,11 +2728,11 @@ class ReadingSourceAudioMeasurementTest(unittest.TestCase):
             self.revision, "main", None
         )
 
-        preloader = ChapterVoicePreloader.load_optional(measured)
-        self.assertTrue(preloader.line_for_id("line:main").has_full_source_audio)
-        self.assertIsNone(preloader.line_for_id("line:original"))
+        matcher = DialogueMatcher.load_optional(measured)
+        self.assertTrue(matcher.line_for_id("line:main").has_full_source_audio)
+        self.assertIsNone(matcher.line_for_id("line:original"))
         self.assertTrue(
-            ChapterVoicePreloader.load_optional(self.source)
+            DialogueMatcher.load_optional(self.source)
             .line_for_id("line:original")
             .has_full_source_audio
         )

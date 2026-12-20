@@ -13,15 +13,16 @@ from vntts_artifacts.story_index import (
     write_story_index,
 )
 
-import vntts.chapter_voice_preload as preload_module
 import vntts.path_safety as path_safety
+import vntts.reading.matching.matcher as matcher_module
 from tests.authoring_fixtures import tree_hashes
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
 from tests.story_fixtures import write_verified_source_story
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.reading import dialogue_keys
 from vntts.reading.dialogue import ChapterDialogue, ChapterMatch
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.tracking import IncrementalDialogTracker
+from vntts.reading.voice_lookahead import VoiceLookahead
 
 
 def dialogue_document():
@@ -117,7 +118,7 @@ class _EvidenceReadFailure:
             yield SimpleNamespace(read=read)
 
 
-class ChapterVoicePreloaderTest(unittest.TestCase):
+class DialogueMatcherTest(unittest.TestCase):
     def test_symbol_only_resolution_preserves_exact_identity_across_matchers(self):
         for canonical, observed in (
             ("!", "！"),
@@ -145,8 +146,8 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                 with self.subTest(
                     canonical=canonical, observed=observed, method=method
                 ):
-                    preloader = ChapterVoicePreloader((row,))
-                    resolver = getattr(preloader, method)
+                    matcher = DialogueMatcher((row,))
+                    resolver = getattr(matcher, method)
                     arguments = (
                         ()
                         if method == "resolve_exact_with_result"
@@ -158,7 +159,7 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                         result, "exact" if not arguments else "expected-exact"
                     )
                     self.assertEqual(selected.text, canonical)
-                    self.assertEqual(preloader.current_match, ChapterMatch("1", 1, 1.0))
+                    self.assertEqual(matcher.current_match, ChapterMatch("1", 1, 1.0))
 
     def test_symbol_only_resolution_never_uses_lexical_empty_or_fuzzy_equality(self):
         for canonical, observed in (
@@ -192,19 +193,19 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                 with self.subTest(
                     canonical=canonical, observed=observed, method=method
                 ):
-                    preloader = ChapterVoicePreloader((row,))
+                    matcher = DialogueMatcher((row,))
                     previous = ChapterMatch("previous", 9, 1.0)
-                    preloader.current_match = previous
+                    matcher.current_match = previous
                     arguments = (
                         ()
                         if method == "resolve_exact_with_result"
                         else ((row.line_id,),)
                     )
-                    selected, _result = getattr(preloader, method)(
+                    selected, _result = getattr(matcher, method)(
                         "Ada", observed, *arguments
                     )
                     self.assertIsNone(selected)
-                    self.assertIs(preloader.current_match, previous)
+                    self.assertIs(matcher.current_match, previous)
 
     def test_symbol_only_expected_resolution_keeps_ambiguity_and_context(self):
         rows = tuple(
@@ -217,15 +218,15 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
             "resolve_bounded_among",
         ):
             with self.subTest(method=method):
-                preloader = ChapterVoicePreloader(rows)
+                matcher = DialogueMatcher(rows)
                 previous = ChapterMatch("previous", 9, 1.0)
-                preloader.current_match = previous
-                resolver = getattr(preloader, method)
+                matcher.current_match = previous
+                resolver = getattr(matcher, method)
                 selected, result = resolver("Ada", "?!", [row.line_id for row in rows])
                 self.assertIsNone(selected)
                 if method != "resolve_bounded_among":
                     self.assertEqual(result, "expected-ambiguous")
-                self.assertIs(preloader.current_match, previous)
+                self.assertIs(matcher.current_match, previous)
                 if method != "resolve_bounded_among":
                     self.assertEqual(
                         resolver(
@@ -236,25 +237,23 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                         ),
                         (rows[-1], "expected-text-only"),
                     )
-                    self.assertIs(preloader.current_match, previous)
+                    self.assertIs(matcher.current_match, previous)
 
     def test_symbols_and_short_text_keep_distinct_matching_rules(self):
         row = ChapterDialogue("word", "1", 1, "Ada", "_word", "a" * 64)
-        preloader = ChapterVoicePreloader((row,))
+        matcher = DialogueMatcher((row,))
         for observed in ("", "!", "_", "_" * 25):
             with self.subTest(observed=observed):
                 self.assertIsNone(
-                    preloader.resolve_unique_prefix(
-                        "Ada", observed, minimum_characters=0
-                    )
+                    matcher.resolve_unique_prefix("Ada", observed, minimum_characters=0)
                 )
                 self.assertIsNone(
-                    preloader.resolve_unique_prefix_by_text(
+                    matcher.resolve_unique_prefix_by_text(
                         observed, minimum_characters=0
                     )
                 )
                 self.assertFalse(
-                    preloader.is_unique_incomplete_prefix(
+                    matcher.is_unique_incomplete_prefix(
                         "Ada", observed, minimum_characters=0
                     )
                 )
@@ -266,9 +265,9 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
         ):
             with self.subTest(canonical=canonical, observed=observed):
                 row = ChapterDialogue("word", "1", 1, "Ada", canonical, "a" * 64)
-                preloader = ChapterVoicePreloader((row,))
+                matcher = DialogueMatcher((row,))
                 self.assertIs(
-                    preloader.resolve_complete_among("Ada", observed, [row.line_id])[0],
+                    matcher.resolve_complete_among("Ada", observed, [row.line_id])[0],
                     row if accepted else None,
                 )
 
@@ -292,7 +291,7 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                 "episode_start_chapter": "opening",
             },
         ]
-        projected = ChapterVoicePreloader.from_document({"dialogue": entries})
+        projected = DialogueMatcher.from_document({"dialogue": entries})
         with TemporaryDirectory() as directory:
             path = Path(directory) / "story-index.jsonl"
             write_story_index(
@@ -308,7 +307,7 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                     for entry in entries
                 ],
             )
-            indexed = ChapterVoicePreloader.load_optional(path)
+            indexed = DialogueMatcher.load_optional(path)
             with (
                 patch(
                     "vntts.reading.content.story_cache.story_catalog_minimum_bytes", 0
@@ -318,14 +317,12 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                     return_value=Path(directory) / "cache.sqlite3",
                 ),
             ):
-                catalog = ChapterVoicePreloader.load_optional(path)
+                catalog = DialogueMatcher.load_optional(path)
                 with catalog.store.catalog:
                     self.assertEqual(tuple(catalog.dialogue), tuple(indexed.dialogue))
-        for preloader in (projected, indexed):
-            self.assertIsNone(
-                preloader.line_for_id("test:opening").episode_start_chapter
-            )
-            continuation = preloader.line_for_id("test:continuation")
+        for matcher in (projected, indexed):
+            self.assertIsNone(matcher.line_for_id("test:opening").episode_start_chapter)
+            continuation = matcher.line_for_id("test:continuation")
             self.assertEqual(continuation.chapter, "continuation")
             self.assertEqual(continuation.sequence, 7)
             self.assertEqual(continuation.episode_start_chapter, "opening")
@@ -349,7 +346,7 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                 (27, 26, "Bea", "Next dialogue."),
             )
         ]
-        projected = ChapterVoicePreloader.from_document({"dialogue": entries})
+        projected = DialogueMatcher.from_document({"dialogue": entries})
         with TemporaryDirectory() as directory:
             path = Path(directory) / "story-index.jsonl"
             write_story_index(
@@ -365,27 +362,34 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                     for entry in reversed(entries)
                 ],
             )
-            indexed = ChapterVoicePreloader.load_optional(path)
-        for preloader in (projected, indexed):
-            with self.subTest(loader=preloader):
-                preloader.select_line_id("test:111")
-                self.assertEqual(preloader.current_match.sequence, 111)
+            indexed = DialogueMatcher.load_optional(path)
+        for matcher in (projected, indexed):
+            with self.subTest(loader=matcher):
+                matcher.select_line_id("test:111")
+                self.assertEqual(matcher.current_match.sequence, 111)
                 self.assertEqual(
-                    [row.line_id for row in preloader.live_voice_preflight_rows()],
+                    [
+                        row.line_id
+                        for row in VoiceLookahead(
+                            matcher.store, matcher.current_match
+                        ).preflight_rows()
+                    ],
                     ["test:111", "test:26"],
                 )
                 self.assertEqual(
-                    preloader.recommend("Ada", "The inserted dialogue.", limit=1),
+                    VoiceLookahead(matcher.store, matcher.current_match).recommend(
+                        "Ada", "The inserted dialogue.", limit=1
+                    ),
                     ("Bea",),
                 )
                 self.assertEqual(
-                    [row.line_id for row in preloader.chapter_rows("1")],
+                    [row.line_id for row in matcher.chapter_rows("1")],
                     ["test:24", "test:111", "test:26"],
                 )
         self.assertEqual(projected.chapter_rows("1"), indexed.chapter_rows("1"))
 
     def test_duplicate_exact_dialogue_uses_story_distance(self):
-        preloader = ChapterVoicePreloader(
+        matcher = DialogueMatcher(
             [
                 ChapterDialogue(
                     "old", "1", 110, "Bea", "Repeated text.", "a" * 64, story_order=1
@@ -398,32 +402,34 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                 ),
             ]
         )
-        preloader.select_line_id("anchor")
-        self.assertEqual(
-            preloader.resolve_exact("Bea", "Repeated text.").line_id, "next"
-        )
+        matcher.select_line_id("anchor")
+        self.assertEqual(matcher.resolve_exact("Bea", "Repeated text.").line_id, "next")
 
     def test_ranks_upcoming_unique_speakers_after_matching_partial_dialogue(self):
-        preloader = ChapterVoicePreloader.from_document(dialogue_document())
+        matcher = DialogueMatcher.from_document(dialogue_document())
 
-        recommendations = preloader.recommend(
+        recommendations = VoiceLookahead(
+            matcher.store, matcher.current_match
+        ).recommend(
             "Kamuta",
             "These old ones are enough to carry",
         )
 
         self.assertEqual(recommendations, ("Fatutu", "Selone"))
-        self.assertIsNone(preloader.current_match)
+        self.assertIsNone(matcher.current_match)
 
     def test_retains_chapter_during_short_following_ocr_observation(self):
-        preloader = ChapterVoicePreloader.from_document(dialogue_document())
-        preloader.current_match = ChapterMatch("24006", 10, 1.0)
+        matcher = DialogueMatcher.from_document(dialogue_document())
+        matcher.current_match = ChapterMatch("24006", 10, 1.0)
 
-        recommendations = preloader.recommend("Narrator", "A")
+        recommendations = VoiceLookahead(
+            matcher.store, matcher.current_match
+        ).recommend("Narrator", "A")
 
         self.assertEqual(recommendations, ("Kamuta", "Fatutu", "Selone"))
 
     def test_warmup_stays_in_known_chapter_when_partial_text_matches_another(self):
-        preloader = ChapterVoicePreloader(
+        matcher = DialogueMatcher(
             (
                 ChapterDialogue(
                     "foreign",
@@ -449,19 +455,27 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                 ),
             )
         )
-        preloader.select_line_id("current")
-        context = preloader.current_match
+        matcher.select_line_id("current")
+        context = matcher.current_match
         for text in ("Thank yo", "Thank you eve", "Thank you ever so much, madam."):
             with self.subTest(text=text):
                 self.assertEqual(
-                    preloader.recommend("Narrator", text), ("Cornerstone", "Duvalle")
+                    VoiceLookahead(matcher.store, matcher.current_match).recommend(
+                        "Narrator", text
+                    ),
+                    ("Cornerstone", "Duvalle"),
                 )
-                self.assertIs(preloader.current_match, context)
+                self.assertIs(matcher.current_match, context)
 
     def test_does_not_guess_from_ambiguous_speaker_without_enough_text(self):
-        preloader = ChapterVoicePreloader.from_document(dialogue_document())
+        matcher = DialogueMatcher.from_document(dialogue_document())
 
-        self.assertEqual(preloader.recommend("Fatutu", "Hi"), ())
+        self.assertEqual(
+            VoiceLookahead(matcher.store, matcher.current_match).recommend(
+                "Fatutu", "Hi"
+            ),
+            (),
+        )
 
     def test_matching_reuses_indexed_text_normalization(self):
         first = ChapterDialogue("first", "1", 1, "Ada", "It's time to go.", "a" * 64)
@@ -469,15 +483,17 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
         with patch(
             "vntts.reading.dialogue_keys.normalized", wraps=dialogue_keys.normalized
         ) as normalize:
-            preloader = ChapterVoicePreloader((first, second))
-            line, result = preloader.resolve_exact_among(
+            matcher = DialogueMatcher((first, second))
+            line, result = matcher.resolve_exact_among(
                 "Ada", "It’s time to go", ("first", "second")
             )
-            recommendations = preloader.recommend("Ada", "It's time to")
+            recommendations = VoiceLookahead(
+                matcher.store, matcher.current_match
+            ).recommend("Ada", "It's time to")
 
         self.assertEqual((line, result), (first, "expected-normalized-exact"))
         self.assertEqual(recommendations, ("Bea",))
-        for row in preloader.dialogue:
+        for row in matcher.dialogue:
             self.assertEqual(
                 [call.args for call in normalize.call_args_list].count((row.text,)), 1
             )
@@ -485,25 +501,25 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
     def test_optional_loader_tolerates_missing_and_invalid_index(self):
         with TemporaryDirectory() as temporary_directory:
             path = Path(temporary_directory) / "dialogue.json"
-            self.assertEqual(ChapterVoicePreloader.load_optional(path).dialogue, ())
+            self.assertEqual(DialogueMatcher.load_optional(path).dialogue, ())
             path.write_text("not json", encoding="utf-8")
-            self.assertEqual(ChapterVoicePreloader.load_optional(path).dialogue, ())
+            self.assertEqual(DialogueMatcher.load_optional(path).dialogue, ())
             path.write_text(story_index_document(), encoding="utf-8")
-            self.assertEqual(len(ChapterVoicePreloader.load_optional(path).dialogue), 4)
+            self.assertEqual(len(DialogueMatcher.load_optional(path).dialogue), 4)
             records = [json.loads(row) for row in story_index_document().splitlines()]
             records[0]["collections"] = None
             path.write_text("\n".join(json.dumps(row) for row in records) + "\n")
-            preloader = ChapterVoicePreloader.load_optional(path)
-            self.assertEqual(len(preloader.dialogue), 4)
-            self.assertIsNone(preloader.story_title_for("24006", "test:0"))
+            matcher = DialogueMatcher.load_optional(path)
+            self.assertEqual(len(matcher.dialogue), 4)
+            self.assertIsNone(matcher.story_title_for("24006", "test:0"))
 
     def test_exact_resolution_returns_stable_line_identity_and_text_hash(self):
         with TemporaryDirectory() as temporary_directory:
             path = Path(temporary_directory) / "story.jsonl"
             path.write_text(story_index_document(), encoding="utf-8")
-            preloader = ChapterVoicePreloader.load_optional(path)
+            matcher = DialogueMatcher.load_optional(path)
 
-            line = preloader.resolve_exact(
+            line = matcher.resolve_exact(
                 "KAMUTA",
                 "These old ones are enough to carry everyone.",
             )
@@ -541,21 +557,21 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
         with TemporaryDirectory() as temporary_directory:
             path = Path(temporary_directory) / "story.jsonl"
             path.write_text("\n".join(json.dumps(row) for row in records) + "\n")
-            preloader = ChapterVoicePreloader.load_optional(path)
+            matcher = DialogueMatcher.load_optional(path)
 
-        self.assertEqual(preloader.story_title_for("24006", "test:0"), "First story")
-        self.assertEqual(preloader.story_title_for("24006", "test:1"), "Second story")
-        self.assertIsNone(preloader.story_title_for("24006"))
-        self.assertEqual(preloader.story_title_for("99001"), "Second story")
-        self.assertIsNone(preloader.story_title_for("missing"))
+        self.assertEqual(matcher.story_title_for("24006", "test:0"), "First story")
+        self.assertEqual(matcher.story_title_for("24006", "test:1"), "Second story")
+        self.assertIsNone(matcher.story_title_for("24006"))
+        self.assertEqual(matcher.story_title_for("99001"), "Second story")
+        self.assertIsNone(matcher.story_title_for("missing"))
 
     def test_normalized_exact_resolution_tolerates_punctuation_only_ocr_drift(self):
         with TemporaryDirectory() as temporary_directory:
             path = Path(temporary_directory) / "story.jsonl"
             path.write_text(story_index_document(), encoding="utf-8")
-            preloader = ChapterVoicePreloader.load_optional(path)
+            matcher = DialogueMatcher.load_optional(path)
 
-            line, result = preloader.resolve_exact_with_result(
+            line, result = matcher.resolve_exact_with_result(
                 "Kamuta",
                 "These old ones are enough to carry everyone",
             )
@@ -567,17 +583,17 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
         with TemporaryDirectory() as temporary_directory:
             path = Path(temporary_directory) / "story.jsonl"
             path.write_text(story_index_document(), encoding="utf-8")
-            preloader = ChapterVoicePreloader.load_optional(path)
+            matcher = DialogueMatcher.load_optional(path)
 
-            line = preloader.select_line_id("test:1")
+            line = matcher.select_line_id("test:1")
 
         self.assertEqual(line.line_id, "test:1")
-        self.assertEqual(preloader.current_match, ChapterMatch("24006", 20, 1.0))
-        self.assertIsNone(preloader.select_line_id("missing"))
+        self.assertEqual(matcher.current_match, ChapterMatch("24006", 20, 1.0))
+        self.assertIsNone(matcher.select_line_id("missing"))
 
     def test_expected_resolution_allows_one_text_only_nameplate_recovery(self):
         text = "Only the explicit branch candidate may match."
-        preloader = ChapterVoicePreloader.from_document(
+        matcher = DialogueMatcher.from_document(
             {
                 "dialogue": [
                     {
@@ -600,7 +616,7 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
             }
         )
 
-        line, result = preloader.resolve_exact_among(
+        line, result = matcher.resolve_exact_among(
             "corrupted nameplate",
             text,
             ("line-a", "line-b"),
@@ -608,7 +624,7 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
 
         self.assertEqual(line.line_id, "line-a")
         self.assertEqual(result, "expected-text-only")
-        self.assertEqual(preloader.current_match, ChapterMatch("1", 1, 1.0))
+        self.assertEqual(matcher.current_match, ChapterMatch("1", 1, 1.0))
 
     def test_exact_evidence_requires_full_identity_and_preserves_context(self):
         text = "Only the explicit branch candidate may match."
@@ -618,11 +634,9 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
             "missing-checksum", "1", 3, "Ada", text, None
         )
         missing_id = ChapterDialogue(None, "1", 4, "Ada", text, "a" * 64)
-        preloader = ChapterVoicePreloader(
-            (first, duplicate, missing_checksum, missing_id)
-        )
+        matcher = DialogueMatcher((first, duplicate, missing_checksum, missing_id))
         previous_match = ChapterMatch("other-chapter", 9, 1.0)
-        preloader.current_match = previous_match
+        matcher.current_match = previous_match
 
         for observed, candidates, expected in (
             (text, ("first",), (first, "expected-text-only")),
@@ -632,17 +646,17 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
             (text, ("missing-id",), (None, "expected-no-match")),
         ):
             with self.subTest(observed=observed, candidates=candidates):
-                result = preloader.resolve_exact_among(
+                result = matcher.resolve_exact_among(
                     "", observed, candidates, update_context=False
                 )
 
                 self.assertEqual(result, expected)
-                self.assertIs(preloader.current_match, previous_match)
+                self.assertIs(matcher.current_match, previous_match)
 
     def test_expected_resolution_rejects_ambiguous_repeated_text(self):
         text = "The same repeated line."
         digest = hashlib.sha256(text.encode()).hexdigest()
-        preloader = ChapterVoicePreloader.from_document(
+        matcher = DialogueMatcher.from_document(
             {
                 "dialogue": [
                     {
@@ -658,7 +672,7 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
             }
         )
 
-        line, result = preloader.resolve_exact_among(
+        line, result = matcher.resolve_exact_among(
             "Ada",
             text,
             ("line-1", "line-2"),
@@ -671,14 +685,14 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
         with TemporaryDirectory() as temporary_directory:
             path = Path(temporary_directory) / "story.jsonl"
             path.write_text(story_index_document(), encoding="utf-8")
-            preloader = ChapterVoicePreloader.load_optional(path)
+            matcher = DialogueMatcher.load_optional(path)
 
-            prefix, prefix_result = preloader.resolve_bounded_among(
+            prefix, prefix_result = matcher.resolve_bounded_among(
                 "Narrator",
                 "Kamuta These old ones are enough to carry",
                 ("test:0", "test:1"),
             )
-            drifted, drifted_result = preloader.resolve_bounded_among(
+            drifted, drifted_result = matcher.resolve_bounded_among(
                 "Fatutu",
                 "Besides, brother, you will dive in after hem!",
                 ("test:1", "test:2"),
@@ -696,10 +710,10 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
 
         text = "The expected dialogue starts here and continues."
         line = ChapterDialogue("line-1", "1", 1, "Ada", text, "a" * 64)
-        preloader = ChapterVoicePreloader((line,))
-        preloader.dialogue = IndexedOnly(preloader.dialogue)
+        matcher = DialogueMatcher((line,))
+        matcher.dialogue = IndexedOnly(matcher.dialogue)
 
-        selected, result = preloader.resolve_bounded_among(
+        selected, result = matcher.resolve_bounded_among(
             "Ada", "The expected dialogue starts", ("line-1",)
         )
 
@@ -726,14 +740,14 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                     "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
                 }
             )
-        preloader = ChapterVoicePreloader.from_document({"dialogue": rows})
+        matcher = DialogueMatcher.from_document({"dialogue": rows})
 
-        apostrophe, apostrophe_result = preloader.resolve_bounded_among(
+        apostrophe, apostrophe_result = matcher.resolve_bounded_among(
             "Hotelier",
             "You know, pragmatism, it’s all the r",
             ("line-1", "line-2"),
         )
-        noisy, noisy_result = preloader.resolve_bounded_among(
+        noisy, noisy_result = matcher.resolve_bounded_among(
             "Narrator",
             "r RPA The old woman raises a fin",
             ("line-1", "line-2"),
@@ -747,7 +761,7 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
     def test_bounded_resolution_recovers_unknown_nameplate_with_frame_noise(self):
         text = "Now now, what's all the fuss about?"
         following = "Mrs. Owen, this young witch is trying to check in."
-        preloader = ChapterVoicePreloader.from_document(
+        matcher = DialogueMatcher.from_document(
             {
                 "dialogue": [
                     {
@@ -770,7 +784,7 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
             }
         )
 
-        line, result = preloader.resolve_bounded_among(
+        line, result = matcher.resolve_bounded_among(
             "Narrator",
             "ae ? Now now, what's all the fuss about? bb ]",
             ("reverse1999:314601:52", "reverse1999:314601:53"),
@@ -796,9 +810,9 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                     "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
                 }
             )
-        preloader = ChapterVoicePreloader.from_document({"dialogue": rows})
+        matcher = DialogueMatcher.from_document({"dialogue": rows})
 
-        line, result = preloader.resolve_bounded_among(
+        line, result = matcher.resolve_bounded_among(
             "Narrator",
             "Rhiannon a on I, erhm ... i",
             ("line-1", "line-2", "line-3"),
@@ -823,9 +837,9 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                     "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
                 }
             )
-        preloader = ChapterVoicePreloader.from_document({"dialogue": rows})
+        matcher = DialogueMatcher.from_document({"dialogue": rows})
 
-        line, result = preloader.resolve_bounded_among(
+        line, result = matcher.resolve_bounded_among(
             "Narrator",
             "Mrs. Owen catches herself a momei",
             ("line-1", "line-2"),
@@ -837,7 +851,7 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
     def test_bounded_resolution_rejects_short_or_ambiguous_prefix(self):
         text = "The same repeated dialogue continues for a while."
         digest = hashlib.sha256(text.encode()).hexdigest()
-        preloader = ChapterVoicePreloader.from_document(
+        matcher = DialogueMatcher.from_document(
             {
                 "dialogue": [
                     {
@@ -853,16 +867,16 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
             }
         )
 
-        ambiguous, ambiguous_result = preloader.resolve_bounded_among(
+        ambiguous, ambiguous_result = matcher.resolve_bounded_among(
             "Ada", "The same repeated dialogue", ("line-1", "line-2")
         )
-        short, short_result = preloader.resolve_bounded_among("Ada", "The", ("line-1",))
+        short, short_result = matcher.resolve_bounded_among("Ada", "The", ("line-1",))
 
         self.assertIsNone(ambiguous)
         self.assertEqual(ambiguous_result, "expected-ambiguous")
         self.assertIsNone(short)
         self.assertEqual(short_result, "expected-no-match")
-        diagnostics = preloader.last_resolution_diagnostics
+        diagnostics = matcher.last_resolution_diagnostics
         self.assertEqual(
             diagnostics["normalized_text_sha256"],
             hashlib.sha256(b"the").hexdigest(),
@@ -889,9 +903,9 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                     "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
                 }
             )
-        preloader = ChapterVoicePreloader.from_document({"dialogue": rows})
+        matcher = DialogueMatcher.from_document({"dialogue": rows})
 
-        line, result = preloader.resolve_bounded_among(
+        line, result = matcher.resolve_bounded_among(
             "Narrator", "notelier You know", ("line-1", "line-2")
         )
 
@@ -935,8 +949,8 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                         1,
                     )
                 )
-                preloader = ChapterVoicePreloader(lines)
-                line, _result = preloader.resolve_bounded_among(
+                matcher = DialogueMatcher(lines)
+                line, _result = matcher.resolve_bounded_among(
                     "Cornerstone", observed, (row.line_id for row in lines)
                 )
                 self.assertIs(line, lines[0])
@@ -964,8 +978,8 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                         (("reply", "Me?"), ("competitor", competitor)), 1
                     )
                 )
-                preloader = ChapterVoicePreloader(lines)
-                line, _result = preloader.resolve_bounded_among(
+                matcher = DialogueMatcher(lines)
+                line, _result = matcher.resolve_bounded_among(
                     "Cornerstone", observation, (row.line_id for row in lines)
                 )
                 self.assertEqual(None if line is None else line.line_id, expected)
@@ -974,16 +988,16 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
         with TemporaryDirectory() as temporary_directory:
             path = Path(temporary_directory) / "story.jsonl"
             path.write_text(story_index_document(), encoding="utf-8")
-            preloader = ChapterVoicePreloader.load_optional(path)
+            matcher = DialogueMatcher.load_optional(path)
 
-            line = preloader.resolve_unique_prefix(
+            line = matcher.resolve_unique_prefix(
                 "Kamuta",
                 "These old ones are enough",
             )
 
         self.assertEqual(line.line_id, "test:0")
         self.assertEqual(line.text, "These old ones are enough to carry everyone.")
-        self.assertIsNone(preloader.current_match)
+        self.assertIsNone(matcher.current_match)
 
     def test_unique_prefix_checks_current_chapter_before_global_corpus(self):
         first = ChapterDialogue(
@@ -1002,15 +1016,15 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
             "The shared opening phrase ends differently.",
             "b" * 64,
         )
-        preloader = ChapterVoicePreloader((first, second))
-        preloader.current_match = ChapterMatch("chapter-2", 0, 1.0)
-        line = preloader.resolve_unique_prefix(
+        matcher = DialogueMatcher((first, second))
+        matcher.current_match = ChapterMatch("chapter-2", 0, 1.0)
+        line = matcher.resolve_unique_prefix(
             "Narrator",
             "The shared opening phrase",
         )
 
         self.assertEqual(line, second)
-        self.assertEqual(preloader.current_match.sequence, 0)
+        self.assertEqual(matcher.current_match.sequence, 0)
 
     def test_unique_prefix_keeps_global_fallback_outside_current_chapter(self):
         current = ChapterDialogue(
@@ -1029,10 +1043,10 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
             "The globally unique fallback line.",
             "b" * 64,
         )
-        preloader = ChapterVoicePreloader((current, fallback))
-        preloader.current_match = ChapterMatch("chapter-1", 0, 1.0)
+        matcher = DialogueMatcher((current, fallback))
+        matcher.current_match = ChapterMatch("chapter-1", 0, 1.0)
 
-        line = preloader.resolve_unique_prefix(
+        line = matcher.resolve_unique_prefix(
             "Narrator",
             "The globally unique fallback",
         )
@@ -1056,15 +1070,15 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
             "An unrelated line establishes the current chapter.",
             "a" * 64,
         )
-        preloader = ChapterVoicePreloader((narrator, hotelier))
-        preloader.current_match = ChapterMatch("chapter-1", 19, 1.0)
+        matcher = DialogueMatcher((narrator, hotelier))
+        matcher.current_match = ChapterMatch("chapter-1", 19, 1.0)
 
-        line = preloader.resolve_unique_prefix_by_text(
+        line = matcher.resolve_unique_prefix_by_text(
             "You know, we once had a guest who brought"
         )
 
         self.assertEqual(line, hotelier)
-        self.assertEqual(preloader.current_match.sequence, 19)
+        self.assertEqual(matcher.current_match.sequence, 19)
 
     def test_unique_text_prefix_rejects_ambiguous_current_chapter(self):
         first = ChapterDialogue(
@@ -1083,13 +1097,13 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
             "The shared long opening ends another way.",
             "b" * 64,
         )
-        preloader = ChapterVoicePreloader((first, second))
-        preloader.current_match = ChapterMatch("chapter-1", 0, 1.0)
+        matcher = DialogueMatcher((first, second))
+        matcher.current_match = ChapterMatch("chapter-1", 0, 1.0)
 
-        line = preloader.resolve_unique_prefix_by_text("The shared long opening")
+        line = matcher.resolve_unique_prefix_by_text("The shared long opening")
 
         self.assertIsNone(line)
-        self.assertEqual(preloader.current_match.sequence, 0)
+        self.assertEqual(matcher.current_match.sequence, 0)
 
     def test_unique_text_prefix_does_not_escape_established_chapter(self):
         current = ChapterDialogue(
@@ -1108,10 +1122,10 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
             "The globally unique dialogue belongs elsewhere.",
             "b" * 64,
         )
-        preloader = ChapterVoicePreloader((current, elsewhere))
-        preloader.current_match = ChapterMatch("chapter-1", 1, 1.0)
+        matcher = DialogueMatcher((current, elsewhere))
+        matcher.current_match = ChapterMatch("chapter-1", 1, 1.0)
 
-        line = preloader.resolve_unique_prefix_by_text(
+        line = matcher.resolve_unique_prefix_by_text(
             "The globally unique dialogue belongs"
         )
 
@@ -1131,10 +1145,10 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
         with TemporaryDirectory() as temporary_directory:
             path = Path(temporary_directory) / "story.jsonl"
             path.write_text(document + json.dumps(extra) + "\n", encoding="utf-8")
-            preloader = ChapterVoicePreloader.load_optional(path)
+            matcher = DialogueMatcher.load_optional(path)
 
-            short = preloader.resolve_unique_prefix("Kamuta", "These old")
-            ambiguous = preloader.resolve_unique_prefix(
+            short = matcher.resolve_unique_prefix("Kamuta", "These old")
+            ambiguous = matcher.resolve_unique_prefix(
                 "Kamuta",
                 "These old ones are enough to carry",
             )
@@ -1146,13 +1160,13 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
         with TemporaryDirectory() as temporary_directory:
             path = Path(temporary_directory) / "story.jsonl"
             path.write_text(story_index_document(), encoding="utf-8")
-            preloader = ChapterVoicePreloader.load_optional(path)
+            matcher = DialogueMatcher.load_optional(path)
 
-            partial = preloader.is_unique_incomplete_prefix(
+            partial = matcher.is_unique_incomplete_prefix(
                 "Kamuta",
                 "These old ones are enough",
             )
-            complete = preloader.is_unique_incomplete_prefix(
+            complete = matcher.is_unique_incomplete_prefix(
                 "Kamuta",
                 "These old ones are enough to carry everyone.",
             )
@@ -1179,19 +1193,19 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                     "Ms. Cornerstone and I have entered the main building.",
                     "b" * 64,
                 )
-                preloader = ChapterVoicePreloader((short, longer))
-                preloader.current_match = ChapterMatch("314002", 14, 1.0)
+                matcher = DialogueMatcher((short, longer))
+                matcher.current_match = ChapterMatch("314002", 14, 1.0)
                 self.assertFalse(
-                    preloader.is_unique_incomplete_prefix(
+                    matcher.is_unique_incomplete_prefix(
                         short.speaker,
                         short.text,
                     )
                 )
                 self.assertIsNone(
-                    preloader.resolve_unique_prefix(short.speaker, short.text)
+                    matcher.resolve_unique_prefix(short.speaker, short.text)
                 )
                 self.assertEqual(
-                    preloader.resolve_exact(short.speaker, short.text), short
+                    matcher.resolve_exact(short.speaker, short.text), short
                 )
 
                 now = [0.0]
@@ -1199,8 +1213,8 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                     stability_frames=2,
                     idle_flush_seconds=0.4,
                     complete_dialogue_only=True,
-                    incomplete_dialogue_probe=preloader.is_unique_incomplete_prefix,
-                    early_dialogue_resolver=preloader.resolve_unique_prefix,
+                    incomplete_dialogue_probe=matcher.is_unique_incomplete_prefix,
+                    early_dialogue_resolver=matcher.resolve_unique_prefix,
                     clock=lambda: now[0],
                 )
                 emitted = []
@@ -1236,12 +1250,10 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
             ((first, second), "unknown", False),
         ):
             with self.subTest(rows=len(rows), chapter=chapter):
-                preloader = ChapterVoicePreloader(rows)
-                preloader.current_match = ChapterMatch(chapter, 0, 1.0)
+                matcher = DialogueMatcher(rows)
+                matcher.current_match = ChapterMatch(chapter, 0, 1.0)
                 self.assertEqual(
-                    preloader.is_unique_incomplete_prefix(
-                        "Rossella", "Ms. Cornerstone"
-                    ),
+                    matcher.is_unique_incomplete_prefix("Rossella", "Ms. Cornerstone"),
                     expected,
                 )
 
@@ -1255,10 +1267,10 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                 "text": "Welcome.",
             }
         )
-        preloader = ChapterVoicePreloader.from_document(document)
+        matcher = DialogueMatcher.from_document(document)
 
-        self.assertEqual(preloader.canonical_speaker("Hoteller"), "Hotelier")
-        self.assertEqual(preloader.canonical_speaker("Ada"), "Ada")
+        self.assertEqual(matcher.canonical_speaker("Hoteller"), "Hotelier")
+        self.assertEqual(matcher.canonical_speaker("Ada"), "Ada")
 
     def test_canonical_speaker_rejects_ambiguous_nearby_names(self):
         document = {
@@ -1277,9 +1289,9 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                 },
             ]
         }
-        preloader = ChapterVoicePreloader.from_document(document)
+        matcher = DialogueMatcher.from_document(document)
 
-        self.assertEqual(preloader.canonical_speaker("Annabell"), "Annabell")
+        self.assertEqual(matcher.canonical_speaker("Annabell"), "Annabell")
 
     def test_legacy_document_maps_installed_source_audio(self):
         document = dialogue_document()
@@ -1292,9 +1304,9 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
             source_voice_id="legacy-7",
             display_seconds=1.0,
         )
-        preloader = ChapterVoicePreloader.from_document(document)
+        matcher = DialogueMatcher.from_document(document)
 
-        line = preloader.resolve_exact(
+        line = matcher.resolve_exact(
             "Kamuta",
             "These old ones are enough to carry everyone.",
         )
@@ -1327,12 +1339,12 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                     return_value=({}, (legacy_line,)),
                 ),
             ):
-                preloader = ChapterVoicePreloader.load_optional(path)
+                matcher = DialogueMatcher.load_optional(path)
 
-        self.assertEqual(preloader.dialogue[0].source_audio_status, "available")
-        self.assertEqual(preloader.dialogue[0].source_audio_id, "voice-7")
-        self.assertIsNone(preloader.dialogue[0].source_audio_duration_seconds)
-        self.assertFalse(preloader.dialogue[0].source_audio_authoritative)
+        self.assertEqual(matcher.dialogue[0].source_audio_status, "available")
+        self.assertEqual(matcher.dialogue[0].source_audio_id, "voice-7")
+        self.assertIsNone(matcher.dialogue[0].source_audio_duration_seconds)
+        self.assertFalse(matcher.dialogue[0].source_audio_authoritative)
 
     def test_lossless_loader_reuses_records_for_source_audio_extensions(self):
         records = [json.loads(row) for row in story_index_document().splitlines()]
@@ -1361,12 +1373,12 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                     "vntts.reading.content.original_speech.load_legacy_source_audio"
                 ) as reparse_extensions,
             ):
-                preloader = ChapterVoicePreloader.load_optional(path)
+                matcher = DialogueMatcher.load_optional(path)
 
         load_document.assert_called_once_with(path)
         load_legacy.assert_not_called()
         reparse_extensions.assert_not_called()
-        line = preloader.dialogue[0]
+        line = matcher.dialogue[0]
         self.assertEqual(line.line_id, "test:0")
         self.assertIsNone(line.source_audio_duration_seconds)
         self.assertEqual(line.source_audio_completeness, "unknown")
@@ -1378,7 +1390,7 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
             path = Path(temporary_directory) / "story-index.jsonl"
             write_verified_source_story(path)
 
-            line = ChapterVoicePreloader.load_optional(path).dialogue[0]
+            line = DialogueMatcher.load_optional(path).dialogue[0]
 
         self.assertEqual(line.source_audio_duration_seconds, 1.25)
         self.assertEqual(line.source_audio_completeness, "full")
@@ -1396,8 +1408,8 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                     for record in story.records
                 ]
             }
-            indexed = ChapterVoicePreloader.load_optional(path)
-            projected = ChapterVoicePreloader.from_document(document)
+            indexed = DialogueMatcher.load_optional(path)
+            projected = DialogueMatcher.from_document(document)
 
         self.assertEqual(projected.dialogue, indexed.dialogue)
         self.assertEqual(
@@ -1474,8 +1486,8 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                 document = records[0] | {
                     "dialogue": [records[1] | {"speaker_name": records[1]["speaker"]}]
                 }
-                indexed = ChapterVoicePreloader.load_optional(path).dialogue[0]
-                projected = ChapterVoicePreloader.from_document(document).dialogue[0]
+                indexed = DialogueMatcher.load_optional(path).dialogue[0]
+                projected = DialogueMatcher.from_document(document).dialogue[0]
 
                 self.assertEqual(
                     indexed.source_audio_duration_seconds, expected_duration
@@ -1505,10 +1517,10 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
             evidence = path.with_name("source-audio-semantic-evidence.json")
             path.write_bytes(b"unbound replacement")
             before = tree_hashes(root)
-            expected = ChapterVoicePreloader.load_snapshot(path, payload).dialogue
-            original_copy = preload_module.copy_regular_file
-            original_temporary = preload_module.temporary_directory
-            original_load = ChapterVoicePreloader.load_optional
+            expected = DialogueMatcher.load_snapshot(path, payload).dialogue
+            original_copy = matcher_module.copy_regular_file
+            original_temporary = matcher_module.temporary_directory
+            original_load = DialogueMatcher.load_optional
             directories, refused = [], []
 
             @contextmanager
@@ -1537,16 +1549,12 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                 )
                 return original_load(snapshot, **kwargs)
 
-            with patch.object(preload_module, "temporary_directory", temporary):
+            with patch.object(matcher_module, "temporary_directory", temporary):
                 with (
-                    patch.object(preload_module, "copy_regular_file", copy),
-                    patch.object(
-                        ChapterVoicePreloader, "load_optional", side_effect=load
-                    ),
+                    patch.object(matcher_module, "copy_regular_file", copy),
+                    patch.object(DialogueMatcher, "load_optional", side_effect=load),
                 ):
-                    fallback = ChapterVoicePreloader.load_snapshot(
-                        path, payload
-                    ).dialogue
+                    fallback = DialogueMatcher.load_snapshot(path, payload).dialogue
                 self.assertEqual(len(refused), 1)
                 self.assertFalse(fallback[0].source_audio_authoritative)
                 self.assertEqual(fallback[0].source_audio_completeness, "unknown")
@@ -1554,7 +1562,7 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                 self.assertFalse(refused[0].exists())
                 self.assertFalse(directories[-1].exists())
                 self.assertEqual(tree_hashes(root), before)
-                recovered = ChapterVoicePreloader.load_snapshot(path, payload).dialogue
+                recovered = DialogueMatcher.load_snapshot(path, payload).dialogue
             self.assertEqual(recovered, expected)
             self.assertEqual(len(directories), 2)
             self.assertTrue(all(not temporary.exists() for temporary in directories))
@@ -1568,11 +1576,11 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
             payload = path.read_bytes()
             evidence = path.with_name("source-audio-semantic-evidence.json")
             evidence_payload = evidence.read_bytes()
-            expected = ChapterVoicePreloader.load_snapshot(path, payload).dialogue
+            expected = DialogueMatcher.load_snapshot(path, payload).dialogue
             before = tree_hashes(root)
-            original_copy = preload_module.copy_regular_file
-            original_temporary = preload_module.temporary_directory
-            original_load = ChapterVoicePreloader.load_optional
+            original_copy = matcher_module.copy_regular_file
+            original_temporary = matcher_module.temporary_directory
+            original_load = DialogueMatcher.load_optional
             directories = []
 
             @contextmanager
@@ -1581,7 +1589,7 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                     directories.append(Path(name))
                     yield name
 
-            with patch.object(preload_module, "temporary_directory", temporary):
+            with patch.object(matcher_module, "temporary_directory", temporary):
                 failure = _EvidenceReadFailure(self, evidence)
                 staged = []
 
@@ -1599,14 +1607,10 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
 
                 with (
                     patch.object(path_safety, "open_regular_binary", failure.admitted),
-                    patch.object(preload_module, "copy_regular_file", copy),
-                    patch.object(
-                        ChapterVoicePreloader, "load_optional", side_effect=load
-                    ),
+                    patch.object(matcher_module, "copy_regular_file", copy),
+                    patch.object(DialogueMatcher, "load_optional", side_effect=load),
                 ):
-                    fallback = ChapterVoicePreloader.load_snapshot(
-                        path, payload
-                    ).dialogue
+                    fallback = DialogueMatcher.load_snapshot(path, payload).dialogue
                 self.assertEqual(len(failure.streams), 1)
                 self.assertEqual(failure.reads, [evidence_payload])
                 self.assertTrue(failure.streams[0].closed)
@@ -1614,7 +1618,7 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                 self.assertEqual(fallback[0].source_audio_completeness, "unknown")
                 self.assertFalse(directories[-1].exists())
                 self.assertEqual(tree_hashes(root), before)
-                recovered = ChapterVoicePreloader.load_snapshot(path, payload).dialogue
+                recovered = DialogueMatcher.load_snapshot(path, payload).dialogue
             self.assertEqual(recovered, expected)
             self.assertTrue(all(not temporary.exists() for temporary in directories))
             self.assertEqual(tree_hashes(root), before)
@@ -1625,18 +1629,18 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
             write_verified_source_story(path)
             payload = path.read_bytes()
             path.write_bytes(b"unbound replacement")
-            line = ChapterVoicePreloader.load_snapshot(path, payload).dialogue[0]
+            line = DialogueMatcher.load_snapshot(path, payload).dialogue[0]
             self.assertEqual(line.source_audio_duration_seconds, 1.25)
             self.assertEqual(line.source_audio_completeness, "full")
             self.assertTrue(line.source_audio_authoritative)
 
             evidence = path.with_name("source-audio-semantic-evidence.json")
             evidence.write_bytes(b"{}")
-            line = ChapterVoicePreloader.load_snapshot(path, payload).dialogue[0]
+            line = DialogueMatcher.load_snapshot(path, payload).dialogue[0]
             self.assertFalse(line.source_audio_authoritative)
             self.assertEqual(line.source_audio_completeness, "unknown")
             evidence.unlink()
-            line = ChapterVoicePreloader.load_snapshot(path, payload).dialogue[0]
+            line = DialogueMatcher.load_snapshot(path, payload).dialogue[0]
             self.assertFalse(line.source_audio_authoritative)
 
     def test_invalid_source_audio_completion_duration_is_ignored(self):
@@ -1650,7 +1654,7 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
             source_audio_duration_seconds=-1,
         )
 
-        line = ChapterVoicePreloader.from_document(document).resolve_exact(
+        line = DialogueMatcher.from_document(document).resolve_exact(
             "Kamuta",
             "These old ones are enough to carry everyone.",
         )
@@ -1677,7 +1681,7 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
             available_media_ids=[70],
         )
 
-        line = ChapterVoicePreloader.from_document(document).resolve_exact(
+        line = DialogueMatcher.from_document(document).resolve_exact(
             "Kamuta",
             "These old ones are enough to carry everyone.",
         )
@@ -1690,20 +1694,20 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
             "duration-too-short-for-displayed-text"
         )
         row["source_audio_wait_seconds"] = 3.0
-        partial = ChapterVoicePreloader.from_document(document).dialogue[0]
+        partial = DialogueMatcher.from_document(document).dialogue[0]
         self.assertEqual(partial.source_audio_completeness, "partial")
         self.assertEqual(partial.source_audio_duration_seconds, 3.0)
 
         row["text"] = "Yes."
         row["text_sha256"] = hashlib.sha256(row["text"].encode()).hexdigest()
-        plausible = ChapterVoicePreloader.from_document(document).dialogue[0]
+        plausible = DialogueMatcher.from_document(document).dialogue[0]
         self.assertEqual(plausible.source_audio_completeness, "unknown")
         self.assertFalse(plausible.source_audio_authoritative)
 
         row["text"] = line.text
         row["text_sha256"] = line.text_sha256
         row["source_audio_duration_media_sha256"] = "bad"
-        invalid = ChapterVoicePreloader.from_document(document).resolve_exact(
+        invalid = DialogueMatcher.from_document(document).resolve_exact(
             "Kamuta",
             "These old ones are enough to carry everyone.",
         )
@@ -1720,19 +1724,17 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
             entry["text_sha256"] = hashlib.sha256(
                 entry["text"].encode("utf-8")
             ).hexdigest()
-        preloader = ChapterVoicePreloader.from_document(document)
+        matcher = DialogueMatcher.from_document(document)
 
-        self.assertIsNone(
-            preloader.resolve_exact("Kamuta", "These old ones are enough")
-        )
-        line, result = preloader.resolve_exact_with_result(
+        self.assertIsNone(matcher.resolve_exact("Kamuta", "These old ones are enough"))
+        line, result = matcher.resolve_exact_with_result(
             "Kamuta",
             "These old ones are enough to carry everyone.",
         )
         self.assertIsNone(line)
         self.assertEqual(result, "ambiguous")
 
-        line, result = preloader.resolve_exact_with_result(
+        line, result = matcher.resolve_exact_with_result(
             "Kamuta",
             "This line is not indexed.",
         )
@@ -1763,15 +1765,11 @@ class SynthesisPreferenceTest(unittest.TestCase):
             self.row("original", "Huh?", chapter="3", full=True),
             self.row("other-speaker", "Huh?", speaker="Bob"),
         )
-        preloader = ChapterVoicePreloader(rows)
-        self.assertEqual(
-            preloader.equivalent_speech_candidates("Ada", "Huh?"), rows[:2]
-        )
-        self.assertIsNone(preloader.current_match)
-        self.assertEqual(
-            preloader.equivalent_speech_candidates("Bob", "Huh?"), rows[3:]
-        )
-        self.assertEqual(preloader.equivalent_speech_candidates("Unknown", "Huh?"), ())
+        matcher = DialogueMatcher(rows)
+        self.assertEqual(matcher.equivalent_speech_candidates("Ada", "Huh?"), rows[:2])
+        self.assertIsNone(matcher.current_match)
+        self.assertEqual(matcher.equivalent_speech_candidates("Bob", "Huh?"), rows[3:])
+        self.assertEqual(matcher.equivalent_speech_candidates("Unknown", "Huh?"), ())
 
     def test_equivalent_speech_never_groups_nearby_or_changed_protected_text(self):
         rows = (
@@ -1779,14 +1777,14 @@ class SynthesisPreferenceTest(unittest.TestCase):
             self.row("near", "We are there.", chapter="2"),
             self.row("dose", "Take 20 mg."),
         )
-        preloader = ChapterVoicePreloader(rows)
+        matcher = DialogueMatcher(rows)
         self.assertEqual(
-            preloader.equivalent_speech_candidates("Ada", rows[0].text), rows[:1]
+            matcher.equivalent_speech_candidates("Ada", rows[0].text), rows[:1]
         )
         for observed in ("We are her.", "We are here!", "Take 2 mg."):
             with self.subTest(observed=observed):
                 self.assertEqual(
-                    preloader.equivalent_speech_candidates("Ada", observed), ()
+                    matcher.equivalent_speech_candidates("Ada", observed), ()
                 )
 
     def test_equivalent_duplicate_prefixes_still_wait_for_full_text(self):
@@ -1795,11 +1793,9 @@ class SynthesisPreferenceTest(unittest.TestCase):
             self.row("second", "The gate is open.", chapter="2"),
             self.row("longer", "The gate is open. Follow me.", chapter="3"),
         )
-        preloader = ChapterVoicePreloader(rows)
-        self.assertEqual(
-            preloader.equivalent_speech_candidates("Ada", rows[0].text), ()
-        )
-        self.assertIsNone(preloader.current_match)
+        matcher = DialogueMatcher(rows)
+        self.assertEqual(matcher.equivalent_speech_candidates("Ada", rows[0].text), ())
+        self.assertIsNone(matcher.current_match)
 
     def test_complete_equivalent_speech_keeps_sentence_punctuation(self):
         rows = (
@@ -1812,19 +1808,19 @@ class SynthesisPreferenceTest(unittest.TestCase):
                 speaker="Narrator",
             ),
         )
-        preloader = ChapterVoicePreloader(rows)
-        preloader.resolve_observation_among("", rows[0].text, update_context=False)
-        diagnostics = preloader.last_resolution_diagnostics.copy()
+        matcher = DialogueMatcher(rows)
+        matcher.resolve_observation_among("", rows[0].text, update_context=False)
+        diagnostics = matcher.last_resolution_diagnostics.copy()
         self.assertEqual(diagnostics["match_result"], "expected-ambiguous")
         self.assertEqual(
-            preloader.equivalent_speech_candidates("Narrator", rows[0].text), rows[:2]
+            matcher.equivalent_speech_candidates("Narrator", rows[0].text), rows[:2]
         )
-        self.assertEqual(preloader.last_resolution_diagnostics, diagnostics)
-        self.assertIsNone(preloader.current_match)
+        self.assertEqual(matcher.last_resolution_diagnostics, diagnostics)
+        self.assertIsNone(matcher.current_match)
         for incomplete_or_changed in ("She closes her eyes", "She closes her eyes!"):
             with self.subTest(text=incomplete_or_changed):
                 self.assertEqual(
-                    preloader.equivalent_speech_candidates(
+                    matcher.equivalent_speech_candidates(
                         "Narrator", incomplete_or_changed
                     ),
                     (),
@@ -1837,30 +1833,26 @@ class SynthesisPreferenceTest(unittest.TestCase):
             self.row("longer", "The gate is open. Follow me.", chapter="3"),
             self.row("original", "The gate is open.", full=True),
         )
-        preloader = ChapterVoicePreloader(rows)
+        matcher = DialogueMatcher(rows)
         previous = ChapterMatch("previous", 7, 1.0)
-        preloader.current_match = previous
+        matcher.current_match = previous
         self.assertEqual(
-            preloader.equivalent_speech_candidates(
-                "Ada", rows[0].text, line_id="first"
-            ),
+            matcher.equivalent_speech_candidates("Ada", rows[0].text, line_id="first"),
             rows[:2],
         )
         for line_id in ("longer", "original", "missing"):
             with self.subTest(line_id=line_id):
                 self.assertEqual(
-                    preloader.equivalent_speech_candidates(
+                    matcher.equivalent_speech_candidates(
                         "Ada", rows[0].text, line_id=line_id
                     ),
                     (),
                 )
         self.assertEqual(
-            preloader.equivalent_speech_candidates(
-                "Bob", rows[0].text, line_id="first"
-            ),
+            matcher.equivalent_speech_candidates("Bob", rows[0].text, line_id="first"),
             (),
         )
-        self.assertIs(preloader.current_match, previous)
+        self.assertIs(matcher.current_match, previous)
 
     def test_equivalent_completeness_preserves_current_chapter_scope(self):
         rows = (
@@ -1868,24 +1860,22 @@ class SynthesisPreferenceTest(unittest.TestCase):
             self.row("second", "The gate is open.", chapter="2"),
             self.row("longer", "The gate is open. Follow me.", chapter="3"),
         )
-        preloader = ChapterVoicePreloader(rows)
-        preloader.resolve_observation_among(
+        matcher = DialogueMatcher(rows)
+        matcher.resolve_observation_among(
             "Ada", rows[0].text, (row.line_id for row in rows), update_context=False
         )
-        diagnostics = preloader.last_resolution_diagnostics.copy()
+        diagnostics = matcher.last_resolution_diagnostics.copy()
         self.assertEqual(diagnostics["match_result"], "expected-ambiguous")
         previous = ChapterMatch("1", 5, 1.0)
-        preloader.current_match = previous
+        matcher.current_match = previous
         self.assertEqual(
-            preloader.equivalent_speech_candidates("Ada", rows[0].text), rows[:2]
+            matcher.equivalent_speech_candidates("Ada", rows[0].text), rows[:2]
         )
-        self.assertIs(preloader.current_match, previous)
-        self.assertEqual(preloader.last_resolution_diagnostics, diagnostics)
-        preloader.current_match = ChapterMatch("3", 1, 1.0)
-        self.assertEqual(
-            preloader.equivalent_speech_candidates("Ada", rows[0].text), ()
-        )
-        self.assertEqual(preloader.last_resolution_diagnostics, diagnostics)
+        self.assertIs(matcher.current_match, previous)
+        self.assertEqual(matcher.last_resolution_diagnostics, diagnostics)
+        matcher.current_match = ChapterMatch("3", 1, 1.0)
+        self.assertEqual(matcher.equivalent_speech_candidates("Ada", rows[0].text), ())
+        self.assertEqual(matcher.last_resolution_diagnostics, diagnostics)
 
     def test_equivalent_original_continuations_do_not_block_synthesis(self):
         rows = (
@@ -1893,9 +1883,9 @@ class SynthesisPreferenceTest(unittest.TestCase):
             self.row("second", "The gate is open.", chapter="2"),
             self.row("original", "The gate is open. Follow me.", full=True),
         )
-        preloader = ChapterVoicePreloader(rows)
+        matcher = DialogueMatcher(rows)
         self.assertEqual(
-            preloader.equivalent_speech_candidates("Ada", rows[0].text), rows[:2]
+            matcher.equivalent_speech_candidates("Ada", rows[0].text), rows[:2]
         )
 
     def test_equivalent_symbol_text_keeps_exact_symbol_identity(self):
@@ -1904,12 +1894,10 @@ class SynthesisPreferenceTest(unittest.TestCase):
             self.row("second", "？ ！", chapter="2"),
             self.row("different", "!?", chapter="3"),
         )
-        preloader = ChapterVoicePreloader(rows)
-        self.assertEqual(
-            preloader.equivalent_speech_candidates("Ada", "？！"), rows[:2]
-        )
-        self.assertEqual(preloader.equivalent_speech_candidates("Ada", "?"), ())
-        self.assertIsNone(preloader.current_match)
+        matcher = DialogueMatcher(rows)
+        self.assertEqual(matcher.equivalent_speech_candidates("Ada", "？！"), rows[:2])
+        self.assertEqual(matcher.equivalent_speech_candidates("Ada", "?"), ())
+        self.assertIsNone(matcher.current_match)
 
     def test_full_original_duplicates_do_not_compete_with_synthesis(self):
         originals = (
@@ -1917,44 +1905,44 @@ class SynthesisPreferenceTest(unittest.TestCase):
             self.row("original-2", "Huh?", chapter="3", full=True),
         )
         eligible = self.row("eligible", "Huh?", chapter="2")
-        preloader = ChapterVoicePreloader((*originals, eligible))
-        ids = [row.line_id for row in preloader.dialogue]
+        matcher = DialogueMatcher((*originals, eligible))
+        ids = [row.line_id for row in matcher.dialogue]
         self.assertEqual(
-            preloader.resolve_complete_among("Ada", "Huh?", ids),
+            matcher.resolve_complete_among("Ada", "Huh?", ids),
             (None, "expected-ambiguous"),
         )
         self.assertEqual(
-            preloader.resolve_complete_among("Ada", "Huh?", ids, prefer_synthesis=True),
+            matcher.resolve_complete_among("Ada", "Huh?", ids, prefer_synthesis=True),
             (eligible, "expected-exact"),
         )
-        self.assertEqual(preloader.current_match.chapter, "2")
+        self.assertEqual(matcher.current_match.chapter, "2")
 
     def test_known_original_remains_trackable_without_updating_context(self):
         original = self.row("original", "This is already voiced.", full=True)
         eligible = self.row("eligible", "Other dialogue.")
-        preloader = ChapterVoicePreloader((original, eligible))
+        matcher = DialogueMatcher((original, eligible))
         previous = ChapterMatch("previous", 4, 1.0)
-        preloader.current_match = previous
-        match = preloader.resolve_observation_among(
+        matcher.current_match = previous
+        match = matcher.resolve_observation_among(
             "Ada",
             original.text,
-            (row.line_id for row in preloader.dialogue),
+            (row.line_id for row in matcher.dialogue),
             prefer_synthesis=True,
             update_context=False,
         )
         self.assertIs(match.line, original)
         self.assertTrue(match.complete)
         self.assertEqual(match.method, "expected-exact")
-        self.assertIs(preloader.current_match, previous)
+        self.assertIs(matcher.current_match, previous)
 
     def test_original_free_no_match_preserves_eligible_diagnostics(self):
         row = self.row("eligible", "The gate is open.")
-        preloader = ChapterVoicePreloader((row,))
-        baseline = preloader.resolve_observation_among(
+        matcher = DialogueMatcher((row,))
+        baseline = matcher.resolve_observation_among(
             "Ada", "Nothing like this source.", (row.line_id,)
         )
-        diagnostics = preloader.last_resolution_diagnostics.copy()
-        preferred = preloader.resolve_observation_among(
+        diagnostics = matcher.last_resolution_diagnostics.copy()
+        preferred = matcher.resolve_observation_among(
             "Ada",
             "Nothing like this source.",
             (row.line_id,),
@@ -1962,20 +1950,20 @@ class SynthesisPreferenceTest(unittest.TestCase):
         )
         self.assertEqual(baseline.method, "expected-no-match")
         self.assertEqual(preferred, baseline)
-        self.assertEqual(preloader.last_resolution_diagnostics, diagnostics)
+        self.assertEqual(matcher.last_resolution_diagnostics, diagnostics)
 
     def test_full_original_continuation_does_not_delay_complete_synthesis(self):
         eligible = self.row("eligible", "The gate is open.")
         original = self.row("original", "The gate is open. Follow me.", full=True)
-        preloader = ChapterVoicePreloader((eligible, original))
+        matcher = DialogueMatcher((eligible, original))
         self.assertEqual(
-            preloader.resolve_complete_among(
+            matcher.resolve_complete_among(
                 "Ada", eligible.text, ("eligible", "original")
             ),
             (None, "expected-incomplete"),
         )
         self.assertEqual(
-            preloader.resolve_complete_among(
+            matcher.resolve_complete_among(
                 "Ada",
                 eligible.text,
                 ("eligible", "original"),
@@ -1987,9 +1975,9 @@ class SynthesisPreferenceTest(unittest.TestCase):
     def test_incomplete_synthesis_does_not_fall_back_to_full_original(self):
         original = self.row("original", "The gate is open.", full=True)
         eligible = self.row("eligible", "The gate is open. Follow me.")
-        preloader = ChapterVoicePreloader((original, eligible))
+        matcher = DialogueMatcher((original, eligible))
         self.assertEqual(
-            preloader.resolve_complete_among(
+            matcher.resolve_complete_among(
                 "Ada",
                 original.text,
                 ("original", "eligible"),
@@ -1997,7 +1985,7 @@ class SynthesisPreferenceTest(unittest.TestCase):
             ),
             (None, "expected-incomplete"),
         )
-        self.assertIsNone(preloader.current_match)
+        self.assertIsNone(matcher.current_match)
 
     def test_eligible_and_original_only_ambiguity_remain_ambiguous(self):
         for eligible_count in (0, 2):
@@ -2006,9 +1994,9 @@ class SynthesisPreferenceTest(unittest.TestCase):
                     self.row(str(index), "Huh?", full=index >= eligible_count)
                     for index in range(eligible_count + 2)
                 )
-                preloader = ChapterVoicePreloader(rows)
+                matcher = DialogueMatcher(rows)
                 self.assertEqual(
-                    preloader.resolve_complete_among(
+                    matcher.resolve_complete_among(
                         "Ada",
                         "Huh?",
                         (row.line_id for row in rows),
@@ -2016,19 +2004,19 @@ class SynthesisPreferenceTest(unittest.TestCase):
                     ),
                     (None, "expected-ambiguous"),
                 )
-                self.assertIsNone(preloader.current_match)
+                self.assertIsNone(matcher.current_match)
 
     def test_named_original_prevents_different_speaker_text_only_rebinding(self):
         original = self.row("original", "Huh?", full=True)
         other = self.row("other", "Huh?", speaker="Bob")
-        preloader = ChapterVoicePreloader((original, other))
+        matcher = DialogueMatcher((original, other))
         self.assertEqual(
-            preloader.resolve_complete_among(
+            matcher.resolve_complete_among(
                 "Ada", "Huh?", ("original", "other"), prefer_synthesis=True
             ),
             (original, "expected-exact"),
         )
-        unnamed = preloader.resolve_observation_among(
+        unnamed = matcher.resolve_observation_among(
             "Ada",
             "Huh?",
             ("original", "other"),
@@ -2048,11 +2036,11 @@ class SynthesisPreferenceTest(unittest.TestCase):
                     for index in range(count)
                 )
                 other = self.row("other", "We are here.", speaker="Bob")
-                preloader = ChapterVoicePreloader((*originals, other))
-                line, method = preloader.resolve_complete_among(
+                matcher = DialogueMatcher((*originals, other))
+                line, method = matcher.resolve_complete_among(
                     "Ada",
                     other.text,
-                    (row.line_id for row in preloader.dialogue),
+                    (row.line_id for row in matcher.dialogue),
                     prefer_synthesis=True,
                 )
                 self.assertEqual(method, expected)
@@ -2062,17 +2050,17 @@ class SynthesisPreferenceTest(unittest.TestCase):
         text = "The gate is open. Follow me."
         original = self.row("original", text, full=True)
         elsewhere = self.row("elsewhere", text, chapter="2")
-        preloader = ChapterVoicePreloader((original, elsewhere))
+        matcher = DialogueMatcher((original, elsewhere))
         previous = ChapterMatch("1", 1, 1.0)
-        preloader.current_match = previous
+        matcher.current_match = previous
         self.assertIs(
-            preloader.resolve_unique_prefix(
+            matcher.resolve_unique_prefix(
                 "Ada",
                 "The gate is open. Follow",
             ),
             original,
         )
-        self.assertIs(preloader.current_match, previous)
+        self.assertIs(matcher.current_match, previous)
 
 
 if __name__ == "__main__":

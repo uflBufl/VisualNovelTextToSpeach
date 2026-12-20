@@ -20,7 +20,6 @@ from PIL import Image
 from vntts.caption_layout import select_caption
 from vntts.capture.screenshot import get_screenshot_directory
 from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.cleanup import cleanup_on_exit
 from vntts.cli import cli_error, cli_messages
 from vntts.dialog import is_symbol_only_text, symbol_text_key
@@ -41,6 +40,7 @@ from vntts.ocr.layout import detect_standalone_ellipsis_frame
 from vntts.ocr.regions import OCRRegions
 from vntts.path_safety import read_regular_bytes
 from vntts.profiles import GameProfileStore, resolve_capture_calibration
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.settings import load_app_settings
 
 LIVE_REPLAY_CAPTURE_VERSION = 1
@@ -766,7 +766,7 @@ def build_parser() -> argparse.ArgumentParser:
 def _load_capture_story(story_path: Path) -> tuple[StoryResolver, str]:
     payload = read_regular_bytes(story_path)
     digest = hashlib.sha256(payload).hexdigest()
-    resolver = ChapterVoicePreloader.load_snapshot(story_path, payload)
+    resolver = DialogueMatcher.load_snapshot(story_path, payload)
     if not resolver.has_dialogue:
         raise LiveReplayCaptureError("Story index has no usable dialogue")
     if sha256_file(story_path) != digest:

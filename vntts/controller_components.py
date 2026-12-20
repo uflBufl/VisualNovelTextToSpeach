@@ -31,7 +31,6 @@ from vntts.audio.system import system_output_available
 from vntts.capture.screenshot import ScreenCaptureError, get_screenshot_directory
 from vntts.capture.targets import WindowCaptureTarget
 from vntts.capture.window import WindowGeometry, WindowInfo
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.cleanup import cleanup_on_exit
 from vntts.diagnostics import DiagnosticSnapshot
 from vntts.dialog import is_empty
@@ -66,6 +65,7 @@ from vntts.ocr.worker import (
 )
 from vntts.reading.auto_advance_policy import auto_advance_control_state
 from vntts.reading.dialogue import ChapterDialogue, StoryMatchingCancelled
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.snapshot import read_live_snapshot
 from vntts.reading.speech import play_typed_text, raise_playback_failure
 from vntts.reading.tracking import IncrementalDialogTracker
@@ -643,7 +643,7 @@ class RuntimeLifecycleComponent:
                 )
             ):
                 continue
-            line = controller.chapter_voice_preloader.line_for_id(entry.line_id)
+            line = controller.dialogue_matcher.line_for_id(entry.line_id)
             if line is None:
                 return True
             if line.has_original_speech or (
@@ -830,7 +830,7 @@ class RuntimeLifecycleComponent:
             self._configure_sparse_ocr()
         with controller.speaker_announcement_lock:
             controller.last_visible_speaker_key = None
-        controller.chapter_voice_preloader = ChapterVoicePreloader.load_optional(
+        controller.dialogue_matcher = DialogueMatcher.load_optional(
             settings.story_index
         )
         controller.navigation.load_plan()
@@ -991,9 +991,7 @@ class RuntimeLifecycleComponent:
                         schedule.cancel, description="Scheduled read cancellation"
                     )
                 )
-            with controller.voice_prime_lock:
-                futures = tuple(controller.voice_prime_futures)
-            for future in reversed(futures):
+            for future in reversed(controller.voice_warmup.pending()):
                 cleanup.enter_context(
                     cleanup_on_exit(
                         future.cancel, description="Voice prime cancellation"
@@ -1125,7 +1123,7 @@ class PreparedLiveScope:
     """Keep the match private until its owner is ready to start reading."""
 
     _controller: AppController
-    _matching: ChapterVoicePreloader
+    _matching: DialogueMatcher
     _line: ChapterDialogue
     _request_refusal: Callable[[], str | None]
     _finish: Callable[..., None]
@@ -1138,9 +1136,9 @@ class PreparedLiveScope:
                 if refusal is not None:
                     self._finish(refusal)
                     return False
-                preloader = controller.chapter_voice_preloader
-                preloader.current_match = self._matching.current_match
-                preloader.last_resolution_diagnostics = (
+                matcher = controller.dialogue_matcher
+                matcher.current_match = self._matching.current_match
+                matcher.last_resolution_diagnostics = (
                     self._matching.last_resolution_diagnostics
                 )
                 controller.dialog_handler(self._line.speaker, self._line.text)
@@ -1238,7 +1236,7 @@ class LiveSessionComponent:
             refusal = self._scope_capture_refusal(
                 target,
                 settings,
-                preloader,
+                matcher,
                 window,
             )
             if refusal is not None:
@@ -1254,7 +1252,7 @@ class LiveSessionComponent:
         try:
             controller._refresh_prepared_audio(cancelled=cancelled)
             with controller.navigation.lock:
-                preloader = controller.chapter_voice_preloader
+                matcher = controller.dialogue_matcher
                 lease = controller.recognition.lease_locked()
             refusal = request_refusal()
             if refusal is not None:
@@ -1320,7 +1318,7 @@ class LiveSessionComponent:
             line, match_result = controller.recognition.resolve_initial_line(
                 character,
                 text,
-                preloader=matching,
+                matcher=matching,
                 line_ids=line_ids,
                 prefer_synthesis=prefer_synthesis,
             )
@@ -1395,7 +1393,7 @@ class LiveSessionComponent:
         self,
         target: object,
         settings: AppSettings,
-        preloader: ChapterVoicePreloader,
+        matcher: DialogueMatcher,
         window: object,
     ) -> str | None:
         controller = self.controller
@@ -1403,7 +1401,7 @@ class LiveSessionComponent:
         if (
             controller.capture_target is not target
             or controller.settings is not settings
-            or controller.chapter_voice_preloader is not preloader
+            or controller.dialogue_matcher is not matcher
         ):
             return "target-changed"
         if settings.capture_mode == "screen":
@@ -1421,7 +1419,7 @@ class LiveSessionComponent:
 
     def _record_scope_identification_diagnostics(
         self,
-        matching: ChapterVoicePreloader,
+        matching: DialogueMatcher,
         observed_character: str | None,
         character: str,
     ) -> None:
@@ -1461,7 +1459,7 @@ class LiveSessionComponent:
             controller.automatic_prepared_reading
             and not controller.navigation.audio_active()
         ):
-            controller.chapter_voice_preloader.current_match = None
+            controller.dialogue_matcher.current_match = None
         if not self._voice_preflight_allows_start():
             return False
         if controller.capture_target is not None:
@@ -1520,7 +1518,7 @@ class LiveSessionComponent:
     def _voice_preflight_allows_start(self) -> bool:
         controller = self.controller
         if (
-            not controller.chapter_voice_preloader.has_dialogue
+            not controller.dialogue_matcher.has_dialogue
             and not controller._revalidate_live_speaker_corpus()
         ):
             controller.status_handler(
@@ -1955,10 +1953,9 @@ class VoiceAssignmentComponent:
             or controller.settings.audio_source_policy == "live-tts-only"
         ) and controller.can_start_live_from_ocr():
             return ()
-        scope: tuple[ChapterDialogue | str, ...] | None = (
-            controller.chapter_voice_preloader.live_voice_preflight_rows()
-        )
-        if not controller.chapter_voice_preloader.has_dialogue:
+        lookahead = controller.voice_warmup.lookahead()
+        scope: tuple[ChapterDialogue | str, ...] | None = lookahead.preflight_rows()
+        if not lookahead.store.has_dialogue:
             if controller.live_speaker_corpus_error:
                 return None
             if controller.live_speaker_corpus is not None:
@@ -2186,7 +2183,7 @@ class DiagnosticsComponent:
         def guard() -> bool:
             return not controller.shutdown_requested.is_set()
 
-        previous_match = controller.chapter_voice_preloader.current_match
+        previous_match = controller.dialogue_matcher.current_match
         try:
             if not guard():
                 raise RuntimeError("OCR-to-speech test cancelled.")
@@ -2198,7 +2195,7 @@ class DiagnosticsComponent:
                     if prepare_live is None:
                         raise
                     controller.status_handler(str(error))
-                    controller.chapter_voice_preloader.current_match = previous_match
+                    controller.dialogue_matcher.current_match = previous_match
                     prepare_live()
                     backend = controller.speech_backend
                     if not isinstance(backend, GeneratedAudioFallbackBackend):

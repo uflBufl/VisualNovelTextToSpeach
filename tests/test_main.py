@@ -23,7 +23,6 @@ from vntts.audio.playback import PreparedPlayback, SilentPlayback
 from vntts.capture.native import CaptureError
 from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
 from vntts.capture.window import WindowInfo
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.diagnostics import DiagnosticSnapshot
 from vntts.generated_audio import (
     AudioRouteTrace,
@@ -77,6 +76,7 @@ from vntts.reading.live import (
     LiveDialogReader,
     SilentDialogRoute,
 )
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.sequence.contracts import SequenceEventLease
 from vntts.reading.sequence.cursor import (
     LiveSequenceChapter,
@@ -1144,7 +1144,7 @@ class MainTest(unittest.TestCase):
         text = "Go. The complete original dialogue takes time to appear."
         controller = AppController(
             AppSettings(audio_source_policy="live-tts-only"),
-            chapter_voice_preloader=ChapterVoicePreloader(
+            dialogue_matcher=DialogueMatcher(
                 [
                     ChapterDialogue(
                         "game:1",
@@ -1180,7 +1180,7 @@ class MainTest(unittest.TestCase):
         wrapper = GeneratedAudioFallbackBackend(
             live_backend,
             library,
-            controller.chapter_voice_preloader,
+            controller.dialogue_matcher,
             audio_output=Mock(),
         )
         wrapper.reserve_generated_line_for_early_playback = Mock(return_value=True)
@@ -1188,9 +1188,7 @@ class MainTest(unittest.TestCase):
         line = ChapterDialogue(
             "early", "chapter", 1, "Rhiannon", "The complete generated dialogue.", None
         )
-        controller.chapter_voice_preloader.resolve_unique_prefix = Mock(
-            return_value=line
-        )
+        controller.dialogue_matcher.resolve_unique_prefix = Mock(return_value=line)
 
         configuration = controller._get_live_configuration()
         resolver = configuration["tracker_options"]["early_dialogue_resolver"]
@@ -1199,7 +1197,7 @@ class MainTest(unittest.TestCase):
             resolver("Rhiannon", "The complete generated"),
             line,
         )
-        controller.chapter_voice_preloader.resolve_unique_prefix.assert_called_once_with(
+        controller.dialogue_matcher.resolve_unique_prefix.assert_called_once_with(
             "Rhiannon",
             "The complete generated",
             prefer_synthesis=True,
@@ -1219,15 +1217,13 @@ class MainTest(unittest.TestCase):
         wrapper = GeneratedAudioFallbackBackend(
             live_backend,
             Mock(),
-            controller.chapter_voice_preloader,
+            controller.dialogue_matcher,
             audio_output=Mock(),
         )
         line = ChapterDialogue(
             "early", "chapter", 1, "Rhiannon", "The complete generated dialogue.", None
         )
-        controller.chapter_voice_preloader.resolve_unique_prefix = Mock(
-            return_value=line
-        )
+        controller.dialogue_matcher.resolve_unique_prefix = Mock(return_value=line)
         wrapper.reserve_generated_line_for_early_playback = Mock(return_value=False)
         controller.speech_backend = wrapper
 
@@ -1239,10 +1235,8 @@ class MainTest(unittest.TestCase):
 
     def test_unique_story_text_recovers_ocr_lost_speaker_before_routing(self):
         controller = AppController(AppSettings(), tts_factory=Mock())
-        controller.chapter_voice_preloader.canonical_speaker = Mock(
-            return_value="Narrator"
-        )
-        controller.chapter_voice_preloader.resolve_unique_prefix_by_text = Mock(
+        controller.dialogue_matcher.canonical_speaker = Mock(return_value="Narrator")
+        controller.dialogue_matcher.resolve_unique_prefix_by_text = Mock(
             return_value=SimpleNamespace(speaker="Hotelier")
         )
 
@@ -1259,15 +1253,14 @@ class MainTest(unittest.TestCase):
         line = ChapterDialogue(
             "line-1", "chapter-1", 1, "Hotelier", full, text_sha256(full)
         )
-        preloader = ChapterVoicePreloader((line,))
+        matcher = DialogueMatcher((line,))
         controller = AppController(
             AppSettings(audio_source_policy="prefer-generated"),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
         )
         controller._offer_unknown_speaker_mapping = Mock(return_value=False)
-        controller._prime_observed_voice = Mock()
-        controller._prime_likely_chapter_voice = Mock()
+        controller.voice_warmup.observe = Mock()
         live_backend = Mock(
             name="live-test",
             capabilities=SpeechBackendCapabilities(True, False, True),
@@ -1281,7 +1274,7 @@ class MainTest(unittest.TestCase):
             "generated-audio-entry-ready",
         )
         backend = GeneratedAudioFallbackBackend(
-            live_backend, library, preloader, audio_output=Mock()
+            live_backend, library, matcher, audio_output=Mock()
         )
         controller.speech_backend = backend
         tracker = IncrementalDialogTracker(
@@ -1312,18 +1305,18 @@ class MainTest(unittest.TestCase):
         second = ChapterDialogue(
             "line-2", "chapter-1", 2, "Hotelier", second_text, text_sha256(second_text)
         )
-        preloader = ChapterVoicePreloader((first, second))
+        matcher = DialogueMatcher((first, second))
         controller = AppController(
             AppSettings(audio_source_policy="prefer-generated"),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
         )
         live_backend = Mock(
             name="live-test",
             capabilities=SpeechBackendCapabilities(True, False, True),
         )
         backend = GeneratedAudioFallbackBackend(
-            live_backend, Mock(), preloader, audio_output=Mock()
+            live_backend, Mock(), matcher, audio_output=Mock()
         )
         backend.reserve_generated_line_for_early_playback = Mock(
             side_effect=lambda line: line == first
@@ -1450,11 +1443,11 @@ class MainTest(unittest.TestCase):
         controller.shutdown()
 
     @staticmethod
-    def _prepared_discovery_factory(library, preloader=None):
+    def _prepared_discovery_factory(library, matcher=None):
         snapshot = Mock()
         snapshot.sources = (Mock(),) if library is not None else ()
         snapshot.catalogs = ()
-        snapshot.preloader = preloader or ChapterVoicePreloader()
+        snapshot.matcher = matcher or DialogueMatcher()
         snapshot.for_settings.return_value = snapshot
         snapshot.library_for.return_value = library
         return Mock(return_value=snapshot)
@@ -1520,7 +1513,7 @@ class MainTest(unittest.TestCase):
                     live_factory = Mock(
                         side_effect=AssertionError("Unrelated model loaded")
                     )
-                    preloader = ChapterVoicePreloader((line,))
+                    matcher = DialogueMatcher((line,))
                     controller = AppController(
                         AppSettings(
                             speech_backend=engine,
@@ -1531,9 +1524,9 @@ class MainTest(unittest.TestCase):
                         tts_factory=live_factory,
                         pocket_backend_factory=live_factory,
                         moss_backend_factory=live_factory,
-                        chapter_voice_preloader=preloader,
+                        dialogue_matcher=matcher,
                         prepared_audio_discovery_factory=self._prepared_discovery_factory(
-                            GeneratedAudioLibrary.load_optional(manifest), preloader
+                            GeneratedAudioLibrary.load_optional(manifest), matcher
                         ),
                         generated_audio_backend_factory=lambda *args, **options: (
                             GeneratedAudioFallbackBackend(
@@ -1586,7 +1579,7 @@ class MainTest(unittest.TestCase):
                     line = replace(
                         line, text="Changed.", text_sha256=text_sha256("Changed.")
                     )
-                preloader = ChapterVoicePreloader((line,))
+                matcher = DialogueMatcher((line,))
                 controller = AppController(
                     AppSettings(
                         story_index="bound-story.jsonl",
@@ -1598,9 +1591,9 @@ class MainTest(unittest.TestCase):
                         speech_rate_percent=150 if scenario == "speed" else 100,
                     ),
                     tts_factory=Mock(),
-                    chapter_voice_preloader=preloader,
+                    dialogue_matcher=matcher,
                     prepared_audio_discovery_factory=self._prepared_discovery_factory(
-                        GeneratedAudioLibrary.load_optional(manifest), preloader
+                        GeneratedAudioLibrary.load_optional(manifest), matcher
                     ),
                 )
                 live = StubTypedPlaybackBackend()
@@ -1666,7 +1659,7 @@ class MainTest(unittest.TestCase):
                 backend = GeneratedAudioFallbackBackend(
                     None,
                     None,
-                    controller.chapter_voice_preloader,
+                    controller.dialogue_matcher,
                     audio_output=FakeAudioOutput(),
                 )
                 backend.prepare_route = Mock(return_value=route)
@@ -1705,7 +1698,7 @@ class MainTest(unittest.TestCase):
                     audio_source_policy="prefer-generated",
                 ),
                 tts_factory=Mock(),
-                chapter_voice_preloader=ChapterVoicePreloader((line,)),
+                dialogue_matcher=DialogueMatcher((line,)),
                 generated_audio_backend_factory=lambda *args, **options: (
                     GeneratedAudioFallbackBackend(*args, audio_output=device, **options)
                 ),
@@ -1746,12 +1739,12 @@ class MainTest(unittest.TestCase):
                         audio_source_policy="prefer-generated",
                     ),
                     tts_factory=Mock(),
-                    chapter_voice_preloader=ChapterVoicePreloader((line,)),
+                    dialogue_matcher=DialogueMatcher((line,)),
                 )
                 backend = GeneratedAudioFallbackBackend(
                     None,
                     GeneratedAudioLibrary.load_optional(str(manifest)),
-                    controller.chapter_voice_preloader,
+                    controller.dialogue_matcher,
                     audio_output=FakeAudioOutput(),
                 )
                 backend.play_route = Mock(
@@ -1855,13 +1848,13 @@ class MainTest(unittest.TestCase):
 
                 runtime = RetainedWorkerRuntime("pocket-tts", backend_factory=create)
                 device = FakeAudioOutput()
-                preloader = ChapterVoicePreloader((line,))
+                matcher = DialogueMatcher((line,))
                 library = (
                     None
                     if scenario == "missing"
                     else GeneratedAudioLibrary.load_optional(manifest)
                 )
-                discovery_factory = self._prepared_discovery_factory(library, preloader)
+                discovery_factory = self._prepared_discovery_factory(library, matcher)
                 controller = AppController(
                     AppSettings(
                         speech_backend="pocket-tts",
@@ -1879,7 +1872,7 @@ class MainTest(unittest.TestCase):
                     ),
                     tts_factory=Mock(),
                     pocket_backend_factory=runtime,
-                    chapter_voice_preloader=preloader,
+                    dialogue_matcher=matcher,
                     model_asset_manager_factory=Mock(),
                     prepared_audio_discovery_factory=discovery_factory,
                     generated_audio_backend_factory=lambda *args, **options: (
@@ -3219,7 +3212,7 @@ class MainTest(unittest.TestCase):
                 self.assertEqual(status.guidance, "Sequence-first routing is off.")
 
     def test_sequence_shadow_observes_canonical_line_without_changing_speech(self):
-        preloader = ChapterVoicePreloader.from_document(
+        matcher = DialogueMatcher.from_document(
             {
                 "dialogue": [
                     {
@@ -3262,7 +3255,7 @@ class MainTest(unittest.TestCase):
                 live_sequence_mode="shadow",
             ),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
             live_sequence_plan_factory=Mock(return_value=plan),
             pipeline_event_handler=lambda *args, **kwargs: pipeline.append(
                 (args, kwargs)
@@ -3281,7 +3274,7 @@ class MainTest(unittest.TestCase):
         self.assertEqual(pipeline[-1][1]["line_id"], "reverse1999:1:1")
 
     def test_sequence_audio_manual_replaces_ocr_with_checksum_bound_line(self):
-        preloader = ChapterVoicePreloader.from_document(
+        matcher = DialogueMatcher.from_document(
             {
                 "dialogue": [
                     {
@@ -3325,7 +3318,7 @@ class MainTest(unittest.TestCase):
                 auto_advance_enabled=True,
             ),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
             live_sequence_plan_factory=Mock(return_value=plan),
             pipeline_event_handler=lambda *args, **kwargs: pipeline.append(
                 (args, kwargs)
@@ -3378,7 +3371,7 @@ class MainTest(unittest.TestCase):
         fallback = GeneratedAudioFallbackBackend(
             live_backend,
             None,
-            preloader,
+            matcher,
             audio_output=Mock(),
         )
 
@@ -3400,7 +3393,7 @@ class MainTest(unittest.TestCase):
             "Canonical words.",
             "0" * 64,
         )
-        preloader = ChapterVoicePreloader((line,))
+        matcher = DialogueMatcher((line,))
         event = LiveSequenceEvent(
             "event-1",
             "1",
@@ -3429,7 +3422,7 @@ class MainTest(unittest.TestCase):
                 live_sequence_mode="audio-manual",
             ),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
             live_sequence_plan_factory=Mock(return_value=plan),
         )
 
@@ -3469,7 +3462,7 @@ class MainTest(unittest.TestCase):
                 live_sequence_mode="audio-auto",
             ),
             tts_factory=Mock(),
-            chapter_voice_preloader=ChapterVoicePreloader(lines),
+            dialogue_matcher=DialogueMatcher(lines),
             live_sequence_plan_factory=Mock(return_value=plan),
             pipeline_event_handler=pipeline,
         )
@@ -3478,7 +3471,7 @@ class MainTest(unittest.TestCase):
     def test_uncertain_old_frame_preserves_valid_owned_prefix_but_cannot_route(self):
         controller, lines, _pipeline = self._sequence_controller()
         backend = GeneratedAudioFallbackBackend(
-            Mock(), Mock(), controller.chapter_voice_preloader, audio_output=Mock()
+            Mock(), Mock(), controller.dialogue_matcher, audio_output=Mock()
         )
         backend.reserve_generated_line_for_early_playback = Mock(return_value=True)
         controller.speech_backend = backend
@@ -4060,7 +4053,7 @@ class MainTest(unittest.TestCase):
             text="An indexed replacement.",
             text_sha256=text_sha256("An indexed replacement."),
         )
-        controller.chapter_voice_preloader = ChapterVoicePreloader((*lines, third))
+        controller.dialogue_matcher = DialogueMatcher((*lines, third))
         plan = controller.navigation.plan
         plan.events["event-111"] = replace(
             plan.events["event-2"],
@@ -4162,7 +4155,7 @@ class MainTest(unittest.TestCase):
             text="Unrelated words.",
             text_sha256=text_sha256("Unrelated words."),
         )
-        controller.chapter_voice_preloader = ChapterVoicePreloader((*lines, unrelated))
+        controller.dialogue_matcher = DialogueMatcher((*lines, unrelated))
         reader = Mock(
             active_generation=1,
             failed_auto_advance_generation=None,
@@ -4238,7 +4231,7 @@ class MainTest(unittest.TestCase):
                 live_sequence_mode="audio-auto",
             ),
             tts_factory=Mock(),
-            chapter_voice_preloader=ChapterVoicePreloader(lines),
+            dialogue_matcher=DialogueMatcher(lines),
             live_sequence_plan_factory=Mock(return_value=plan),
         )
         controller.live_reader = Mock(is_running=True, active_generation=1)
@@ -4593,7 +4586,7 @@ class MainTest(unittest.TestCase):
             text,
             text_sha256(text),
         )
-        preloader = ChapterVoicePreloader((line,))
+        matcher = DialogueMatcher((line,))
         plan = stub_live_sequence_plan(line)
         controller = AppController(
             AppSettings(
@@ -4602,7 +4595,7 @@ class MainTest(unittest.TestCase):
                 live_sequence_mode="audio-manual",
             ),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
             live_sequence_plan_factory=Mock(return_value=plan),
         )
         routed = controller._dialog_observed("Rhiannon", text)
@@ -4669,7 +4662,7 @@ class MainTest(unittest.TestCase):
                 (2, "Second canonical line that remains stable."),
             )
         ]
-        preloader = ChapterVoicePreloader.from_document({"dialogue": rows})
+        matcher = DialogueMatcher.from_document({"dialogue": rows})
         events = {
             "event-1": LiveSequenceEvent(
                 "event-1",
@@ -4715,7 +4708,7 @@ class MainTest(unittest.TestCase):
                 auto_advance_enabled=True,
             ),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
             live_sequence_plan_factory=Mock(return_value=plan),
             pipeline_event_handler=lambda *args, **kwargs: pipeline.append(
                 (args, kwargs)
@@ -4729,7 +4722,7 @@ class MainTest(unittest.TestCase):
         generated_backend = GeneratedAudioFallbackBackend(
             live_backend,
             Mock(),
-            preloader,
+            matcher,
             audio_output=Mock(),
         )
         generated_backend.reserve_generated_line_for_early_playback = Mock(
@@ -4778,7 +4771,7 @@ class MainTest(unittest.TestCase):
             ),
         )
         generated_backend.reserve_generated_line_for_early_playback.assert_called_once_with(
-            preloader.dialogue[1]
+            matcher.dialogue[1]
         )
         controller._offer_unknown_speaker_mapping.assert_not_called()
         controller.live_reader.confirm_pending_auto_advance.assert_called_once_with()
@@ -4880,7 +4873,7 @@ class MainTest(unittest.TestCase):
                 (80, "A later line prevents terminal-only inference."),
             )
         ]
-        preloader = ChapterVoicePreloader.from_document({"dialogue": rows})
+        matcher = DialogueMatcher.from_document({"dialogue": rows})
         events = {
             "event-77": LiveSequenceEvent(
                 "event-77",
@@ -4945,7 +4938,7 @@ class MainTest(unittest.TestCase):
                 auto_advance_enabled=True,
             ),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
             live_sequence_plan_factory=Mock(return_value=plan),
             pipeline_event_handler=lambda *args, **kwargs: pipeline.append(
                 (args, kwargs)
@@ -4979,7 +4972,7 @@ class MainTest(unittest.TestCase):
             }
             for sequence, text in ((77, "Before."), (79, "After."), (80, "Later."))
         ]
-        preloader = ChapterVoicePreloader.from_document({"dialogue": rows})
+        matcher = DialogueMatcher.from_document({"dialogue": rows})
         events = {
             "event-77": LiveSequenceEvent(
                 "event-77",
@@ -5041,7 +5034,7 @@ class MainTest(unittest.TestCase):
                 live_sequence_mode="audio-manual",
             ),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
             live_sequence_plan_factory=Mock(return_value=plan),
         )
         controller.navigation.cursor.anchor_event("event-77")
@@ -5066,7 +5059,7 @@ class MainTest(unittest.TestCase):
                 (2, "Hotelier", "This ..."),
             )
         ]
-        preloader = ChapterVoicePreloader.from_document({"dialogue": rows})
+        matcher = DialogueMatcher.from_document({"dialogue": rows})
         events = {
             "event-1": LiveSequenceEvent(
                 "event-1",
@@ -5111,7 +5104,7 @@ class MainTest(unittest.TestCase):
                 auto_advance_enabled=True,
             ),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
             live_sequence_plan_factory=Mock(return_value=plan),
         )
         controller.live_reader = Mock(active_generation=7)
@@ -5155,7 +5148,7 @@ class MainTest(unittest.TestCase):
                 (9, "Unrelated known line."),
             )
         ]
-        preloader = ChapterVoicePreloader.from_document({"dialogue": rows})
+        matcher = DialogueMatcher.from_document({"dialogue": rows})
         events = {
             f"event-{sequence}": LiveSequenceEvent(
                 f"event-{sequence}",
@@ -5193,7 +5186,7 @@ class MainTest(unittest.TestCase):
                 live_sequence_mode="audio-manual",
             ),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
             live_sequence_plan_factory=Mock(return_value=plan),
         )
 
@@ -5229,7 +5222,7 @@ class MainTest(unittest.TestCase):
                     "text_sha256": text_sha256(text),
                 }
             )
-        preloader = ChapterVoicePreloader.from_document({"dialogue": branch_rows})
+        matcher = DialogueMatcher.from_document({"dialogue": branch_rows})
         events = {
             "intro": LiveSequenceEvent(
                 "intro",
@@ -5292,7 +5285,7 @@ class MainTest(unittest.TestCase):
                 live_sequence_mode="audio-manual",
             ),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
             live_sequence_plan_factory=Mock(return_value=plan),
             pipeline_event_handler=lambda *args, **kwargs: pipeline.append(
                 (args, kwargs)
@@ -5331,7 +5324,7 @@ class MainTest(unittest.TestCase):
                 (3, "Hotelier", "Second canonical line."),
             )
         ]
-        preloader = ChapterVoicePreloader.from_document({"dialogue": rows})
+        matcher = DialogueMatcher.from_document({"dialogue": rows})
         events = {
             "event-1": LiveSequenceEvent(
                 "event-1",
@@ -5389,7 +5382,7 @@ class MainTest(unittest.TestCase):
                 live_sequence_mode="audio-manual",
             ),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
             live_sequence_plan_factory=Mock(return_value=plan),
         )
         first = controller._dialog_observed("Rhiannon", "First canonical line.")
@@ -5435,7 +5428,7 @@ class MainTest(unittest.TestCase):
                 (2, "Hotelier", "Second canonical line."),
             )
         ]
-        preloader = ChapterVoicePreloader.from_document({"dialogue": rows})
+        matcher = DialogueMatcher.from_document({"dialogue": rows})
         events = {
             "event-1": LiveSequenceEvent(
                 "event-1",
@@ -5479,7 +5472,7 @@ class MainTest(unittest.TestCase):
                 live_sequence_mode="audio-auto",
             ),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
             live_sequence_plan_factory=Mock(return_value=plan),
             pipeline_event_handler=lambda *args, **kwargs: pipeline.append(
                 (args, kwargs)
@@ -5493,7 +5486,7 @@ class MainTest(unittest.TestCase):
         backend = GeneratedAudioFallbackBackend(
             live_backend,
             Mock(),
-            preloader,
+            matcher,
             audio_output=Mock(),
         )
         backend.reserve_generated_line_for_early_playback = Mock(return_value=True)
@@ -5514,7 +5507,7 @@ class MainTest(unittest.TestCase):
         submitted = controller.speech_executor.submit.call_args.args
         self.assertEqual(submitted[0](*submitted[1:]), "reserved")
         backend.reserve_generated_line_for_early_playback.assert_called_once_with(
-            preloader.dialogue[1]
+            matcher.dialogue[1]
         )
         self.assertEqual(pipeline[-1][0][0], "sequence-successor-prefetch")
         self.assertEqual(pipeline[-1][1]["line_id"], "reverse1999:1:2")
@@ -5542,7 +5535,7 @@ class MainTest(unittest.TestCase):
         live_backend.materialize_prepared = Mock(return_value=materialized)
 
         outcome = controller.navigation.playback.prefetch_successor(
-            ("native",), backend, event_id, preloader.dialogue[1]
+            ("native",), backend, event_id, matcher.dialogue[1]
         )
 
         self.assertEqual(outcome, "prepared")
@@ -5559,7 +5552,7 @@ class MainTest(unittest.TestCase):
         live_backend.materialize_prepared.side_effect = lose_focus
         self.assertEqual(
             controller.navigation.playback.prefetch_successor(
-                ("native",), backend, event_id, preloader.dialogue[1]
+                ("native",), backend, event_id, matcher.dialogue[1]
             ),
             "stale",
         )
@@ -5589,7 +5582,7 @@ class MainTest(unittest.TestCase):
         backend = GeneratedAudioFallbackBackend(
             live_backend,
             None,
-            ChapterVoicePreloader((line,)),
+            DialogueMatcher((line,)),
             audio_source_policy="prefer-generated",
             audio_output=Mock(),
         )
@@ -5650,7 +5643,7 @@ class MainTest(unittest.TestCase):
                 (4, "Mrs. Owen", "Another later visible line."),
             )
         ]
-        preloader = ChapterVoicePreloader.from_document({"dialogue": rows})
+        matcher = DialogueMatcher.from_document({"dialogue": rows})
         events = {
             f"event-{sequence}": LiveSequenceEvent(
                 f"event-{sequence}",
@@ -5687,7 +5680,7 @@ class MainTest(unittest.TestCase):
                 auto_advance_enabled=True,
             ),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
             live_sequence_plan_factory=Mock(return_value=plan),
             pipeline_event_handler=lambda *args, **kwargs: pipeline.append(
                 (args, kwargs)
@@ -5696,7 +5689,7 @@ class MainTest(unittest.TestCase):
         backend = GeneratedAudioFallbackBackend(
             Mock(),
             Mock(),
-            preloader,
+            matcher,
             audio_output=Mock(),
         )
         backend.reserve_generated_line_for_early_playback = Mock(return_value=True)
@@ -5713,15 +5706,15 @@ class MainTest(unittest.TestCase):
         self.assertEqual(
             controller.navigation.transitions.ocr_purpose(), "expected-successor-prefix"
         )
-        preloader.resolve_bounded_among = Mock(
+        matcher.resolve_bounded_among = Mock(
             side_effect=AssertionError(
                 "Expected successor must bypass candidate search"
             )
         )
-        preloader.resolve_unique_prefix_by_text = Mock(
+        matcher.resolve_unique_prefix_by_text = Mock(
             side_effect=AssertionError("Expected successor must bypass story search")
         )
-        controller._prime_likely_chapter_voice = Mock()
+        controller.voice_warmup.lookahead = Mock()
         routed = controller._dialog_observed(None, "A")
 
         self.assertEqual(
@@ -5734,14 +5727,14 @@ class MainTest(unittest.TestCase):
         self.assertEqual(controller.navigation.cursor.current_event_id, "event-2")
         self.assertEqual(controller.navigation.prefix_confirmation_event_id, "event-2")
         backend.reserve_generated_line_for_early_playback.assert_called_once_with(
-            preloader.dialogue[1]
+            matcher.dialogue[1]
         )
         controller.live_reader.confirm_pending_auto_advance.assert_called_once_with()
         transition = next(
             event for event in pipeline if event[0][0] == "sequence-audio-auto"
         )
         self.assertEqual(transition[1]["match_result"], "expected-owned-prefix")
-        controller._prime_likely_chapter_voice.assert_not_called()
+        controller.voice_warmup.lookahead.assert_not_called()
         controller.navigation.cursor.begin_playback()
         controller.navigation.cursor.finish_playback()
         controller.navigation.terminal_routes[
@@ -5773,14 +5766,14 @@ class MainTest(unittest.TestCase):
                 backend = GeneratedAudioFallbackBackend(
                     Mock(),
                     Mock(),
-                    controller.chapter_voice_preloader,
+                    controller.dialogue_matcher,
                     audio_output=Mock(),
                 )
                 backend.reserve_generated_line_for_early_playback = Mock(
                     return_value=condition != "missing-audio"
                 )
                 controller.speech_backend = backend
-                controller._prime_likely_chapter_voice = Mock()
+                controller.voice_warmup.lookahead = Mock()
                 controller.live_reader = Mock(
                     active_generation=12, failed_auto_advance_generation=None
                 )
@@ -5836,7 +5829,7 @@ class MainTest(unittest.TestCase):
                         else CanonicalDialogRoute(lines[1].speaker, lines[1].text),
                     )
                     self.assertEqual(cursor.current_event_id, "event-2")
-                    controller._prime_likely_chapter_voice.assert_not_called()
+                    controller.voice_warmup.lookahead.assert_not_called()
                 else:
                     self.assertFalse(routed)
                     self.assertEqual(cursor.current_event_id, "event-1")
@@ -5844,7 +5837,7 @@ class MainTest(unittest.TestCase):
     def test_sequence_prefix_gate_reports_missing_generated_entry_without_raw_ocr(self):
         controller, _lines, pipeline = self._sequence_controller()
         backend = GeneratedAudioFallbackBackend(
-            Mock(), Mock(), controller.chapter_voice_preloader, audio_output=Mock()
+            Mock(), Mock(), controller.dialogue_matcher, audio_output=Mock()
         )
         backend.library.index.find.return_value = None
         controller.speech_backend = backend
@@ -5885,7 +5878,7 @@ class MainTest(unittest.TestCase):
                 backend = GeneratedAudioFallbackBackend(
                     Mock(),
                     Mock(),
-                    controller.chapter_voice_preloader,
+                    controller.dialogue_matcher,
                     audio_output=Mock(),
                 )
                 backend.reserve_generated_line_for_early_playback = Mock(
@@ -5940,7 +5933,7 @@ class MainTest(unittest.TestCase):
                 )
 
     def test_sequence_audio_manual_failed_playback_keeps_current_event_closed(self):
-        preloader = ChapterVoicePreloader.from_document(
+        matcher = DialogueMatcher.from_document(
             {
                 "dialogue": [
                     {
@@ -5982,7 +5975,7 @@ class MainTest(unittest.TestCase):
                 live_sequence_mode="audio-manual",
             ),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
             live_sequence_plan_factory=Mock(return_value=plan),
         )
         first = controller._dialog_observed("Rhiannon", "Known canonical line.")
@@ -6003,7 +5996,7 @@ class MainTest(unittest.TestCase):
         self,
     ):
         text = "Known canonical line."
-        preloader = ChapterVoicePreloader.from_document(
+        matcher = DialogueMatcher.from_document(
             {
                 "dialogue": [
                     {
@@ -6017,10 +6010,10 @@ class MainTest(unittest.TestCase):
                 ]
             }
         )
-        preloader = ChapterVoicePreloader(
+        matcher = DialogueMatcher(
             [
                 replace(row, story_title="The canonical story")
-                for row in preloader.dialogue
+                for row in matcher.dialogue
             ]
         )
         events = {
@@ -6065,7 +6058,7 @@ class MainTest(unittest.TestCase):
                 live_sequence_mode="audio-manual",
             ),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
             live_sequence_plan_factory=Mock(return_value=plan),
             dialog_handler=lambda *args: dialogs.append(args),
             status_handler=statuses.append,
@@ -6089,7 +6082,7 @@ class MainTest(unittest.TestCase):
         self.assertEqual(sequence_statuses[-1].event_id, "event-1")
         self.assertEqual(sequence_statuses[-1].speaker, "Rhiannon")
         self.assertEqual(sequence_statuses[-1].story_title, "The canonical story")
-        self.assertEqual(preloader.current_match.chapter, "1")
+        self.assertEqual(matcher.current_match.chapter, "1")
         self.assertEqual(dialogs[-1], ("Rhiannon", text))
         stopped_reader.clear_queue.assert_not_called()
 
@@ -6142,7 +6135,7 @@ class MainTest(unittest.TestCase):
 
     def test_explicit_selection_routes_repeated_text_by_canonical_line_id(self):
         repeated = "The same words appear twice."
-        preloader = ChapterVoicePreloader.from_document(
+        matcher = DialogueMatcher.from_document(
             {
                 "dialogue": [
                     {
@@ -6199,7 +6192,7 @@ class MainTest(unittest.TestCase):
                 live_sequence_mode="audio-manual",
             ),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
             live_sequence_plan_factory=Mock(return_value=plan),
         )
         reader = Mock(is_running=True)
@@ -6228,8 +6221,8 @@ class MainTest(unittest.TestCase):
             line_id="reverse1999:1:2",
         )
         self.assertEqual(controller.navigation.cursor.current_event_id, "event-2")
-        self.assertEqual(preloader.current_match.chapter, "1")
-        self.assertEqual(preloader.current_match.sequence, 2)
+        self.assertEqual(matcher.current_match.chapter, "1")
+        self.assertEqual(matcher.current_match.sequence, 2)
         self.assertEqual(
             [entry.text for entry in controller.history.snapshot()],
             [repeated],
@@ -6251,7 +6244,7 @@ class MainTest(unittest.TestCase):
                 (3, "Cora", "Actually visible third line."),
             )
         ]
-        preloader = ChapterVoicePreloader.from_document({"dialogue": rows})
+        matcher = DialogueMatcher.from_document({"dialogue": rows})
         events = {
             f"event-{sequence}": LiveSequenceEvent(
                 f"event-{sequence}",
@@ -6286,7 +6279,7 @@ class MainTest(unittest.TestCase):
                 live_sequence_mode="audio-manual",
             ),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
             live_sequence_plan_factory=Mock(return_value=plan),
         )
         first = controller._dialog_observed("Ada", "First line.")
@@ -6308,7 +6301,7 @@ class MainTest(unittest.TestCase):
 
     def test_controller_identifies_live_scope_without_speaking_or_history(self):
         dialogs = []
-        preloader = ChapterVoicePreloader.from_document(
+        matcher = DialogueMatcher.from_document(
             {
                 "dialogue": [
                     {
@@ -6326,7 +6319,7 @@ class MainTest(unittest.TestCase):
             AppSettings(),
             tts_factory=Mock(),
             dialog_handler=lambda character, text: dialogs.append((character, text)),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
         )
         controller.live_reader = Mock(is_running=False)
         controller.voice_router = Mock()
@@ -6343,8 +6336,8 @@ class MainTest(unittest.TestCase):
             identified = controller.identify_live_scope()
 
         self.assertTrue(identified)
-        self.assertEqual(preloader.current_match.chapter, "1")
-        self.assertEqual(preloader.current_match.sequence, 1)
+        self.assertEqual(matcher.current_match.chapter, "1")
+        self.assertEqual(matcher.current_match.sequence, 1)
         self.assertEqual(dialogs, [("Rhiannon", "A line visible in the game.")])
         self.assertEqual(controller.history.snapshot(), [])
         controller.voice_router.speak.assert_not_called()
@@ -6361,7 +6354,7 @@ class MainTest(unittest.TestCase):
             "You know, we once had a guest who insisted on bringing his Ceffyl "
             "Dŵr inside. That water horse nearly flooded the whole room!"
         )
-        preloader = ChapterVoicePreloader(
+        matcher = DialogueMatcher(
             (
                 ChapterDialogue(
                     "reverse1999:1:20",
@@ -6373,7 +6366,7 @@ class MainTest(unittest.TestCase):
                 ),
             )
         )
-        plan = stub_live_sequence_plan(*preloader.dialogue)
+        plan = stub_live_sequence_plan(*matcher.dialogue)
         dialogs = []
         controller = AppController(
             AppSettings(
@@ -6383,7 +6376,7 @@ class MainTest(unittest.TestCase):
             ),
             tts_factory=Mock(),
             dialog_handler=lambda character, text: dialogs.append((character, text)),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
             live_sequence_plan_factory=Mock(return_value=plan),
         )
         controller.live_reader = Mock(is_running=False)
@@ -6409,7 +6402,7 @@ class MainTest(unittest.TestCase):
 
     def test_controller_identifies_plan_line_with_nameplate_in_ocr_text(self):
         canonical = "Pardon?"
-        preloader = ChapterVoicePreloader(
+        matcher = DialogueMatcher(
             (
                 ChapterDialogue(
                     "reverse1999:1:20",
@@ -6421,7 +6414,7 @@ class MainTest(unittest.TestCase):
                 ),
             )
         )
-        plan = stub_live_sequence_plan(*preloader.dialogue)
+        plan = stub_live_sequence_plan(*matcher.dialogue)
         dialogs = []
         controller = AppController(
             AppSettings(
@@ -6431,7 +6424,7 @@ class MainTest(unittest.TestCase):
             ),
             tts_factory=Mock(),
             dialog_handler=lambda character, text: dialogs.append((character, text)),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
             live_sequence_plan_factory=Mock(return_value=plan),
         )
         controller.live_reader = Mock(is_running=False)
@@ -6454,7 +6447,7 @@ class MainTest(unittest.TestCase):
 
     def test_controller_identifies_pack_line_without_plan_despite_ocr_drift(self):
         canonical = "The water horse nearly flooded the whole room."
-        preloader = ChapterVoicePreloader(
+        matcher = DialogueMatcher(
             (
                 ChapterDialogue(
                     "reverse1999:1:21",
@@ -6469,7 +6462,7 @@ class MainTest(unittest.TestCase):
         controller = AppController(
             AppSettings(story_index="story.jsonl"),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
         )
         controller.live_reader = Mock(is_running=False)
         controller.voice_router = Mock()
@@ -6490,14 +6483,14 @@ class MainTest(unittest.TestCase):
             controller.live_scope_identification_match_result,
             "expected-bounded-similarity",
         )
-        self.assertEqual(preloader.current_match.chapter, "1")
+        self.assertEqual(matcher.current_match.chapter, "1")
 
     def test_controller_rejects_ambiguous_plan_bounded_startup_match(self):
         texts = (
             "Take the lantern into the western hall before midnight.",
             "Take the lantern into the eastern hall before midnight.",
         )
-        preloader = ChapterVoicePreloader(
+        matcher = DialogueMatcher(
             tuple(
                 ChapterDialogue(
                     f"reverse1999:1:{index}",
@@ -6510,7 +6503,7 @@ class MainTest(unittest.TestCase):
                 for index, text in enumerate(texts, start=1)
             )
         )
-        plan = stub_live_sequence_plan(*preloader.dialogue)
+        plan = stub_live_sequence_plan(*matcher.dialogue)
         controller = AppController(
             AppSettings(
                 story_index="story.jsonl",
@@ -6518,7 +6511,7 @@ class MainTest(unittest.TestCase):
                 live_sequence_mode="audio-auto",
             ),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
             live_sequence_plan_factory=Mock(return_value=plan),
         )
         controller.live_reader = Mock(is_running=False)
@@ -6540,12 +6533,12 @@ class MainTest(unittest.TestCase):
             controller.live_scope_identification_failure,
             "story-line-no-match",
         )
-        self.assertIsNone(preloader.current_match)
+        self.assertIsNone(matcher.current_match)
 
     def test_unsynchronized_sequence_miss_does_not_enqueue_empty_tts(self):
         canonical = "A complete canonical line that is still being rendered."
         pipeline = []
-        preloader = ChapterVoicePreloader(
+        matcher = DialogueMatcher(
             (
                 ChapterDialogue(
                     "reverse1999:1:1",
@@ -6557,7 +6550,7 @@ class MainTest(unittest.TestCase):
                 ),
             )
         )
-        plan = stub_live_sequence_plan(*preloader.dialogue)
+        plan = stub_live_sequence_plan(*matcher.dialogue)
         controller = AppController(
             AppSettings(
                 story_index="story.jsonl",
@@ -6565,7 +6558,7 @@ class MainTest(unittest.TestCase):
                 live_sequence_mode="audio-auto",
             ),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
             live_sequence_plan_factory=Mock(return_value=plan),
             pipeline_event_handler=lambda *args, **kwargs: pipeline.append(
                 (args, kwargs)
@@ -6604,7 +6597,7 @@ class MainTest(unittest.TestCase):
             canonical,
             text_sha256(canonical),
         )
-        preloader = ChapterVoicePreloader((line,))
+        matcher = DialogueMatcher((line,))
         controller = AppController(
             AppSettings(
                 story_index="story.jsonl",
@@ -6612,7 +6605,7 @@ class MainTest(unittest.TestCase):
                 live_sequence_mode="audio-auto",
             ),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
             live_sequence_plan_factory=Mock(return_value=stub_live_sequence_plan(line)),
         )
         controller.live_reader = Mock()
@@ -6637,7 +6630,7 @@ class MainTest(unittest.TestCase):
 
     def test_same_owner_pending_prefix_requests_bounded_ocr_rechecks(self):
         canonical = "You DO have shillings, don't you, miss?"
-        preloader = ChapterVoicePreloader(
+        matcher = DialogueMatcher(
             (
                 ChapterDialogue(
                     "reverse1999:1:36",
@@ -6649,7 +6642,7 @@ class MainTest(unittest.TestCase):
                 ),
             )
         )
-        plan = stub_live_sequence_plan(*preloader.dialogue)
+        plan = stub_live_sequence_plan(*matcher.dialogue)
         controller = AppController(
             AppSettings(
                 story_index="story.jsonl",
@@ -6657,7 +6650,7 @@ class MainTest(unittest.TestCase):
                 live_sequence_mode="audio-auto",
             ),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
             live_sequence_plan_factory=Mock(return_value=plan),
         )
         controller.navigation.cursor.anchor_event("event-1")
@@ -6669,7 +6662,7 @@ class MainTest(unittest.TestCase):
         self.assertFalse(controller.navigation.transitions.prefix_recheck_required())
 
     def test_controller_does_not_claim_scope_for_an_unmatched_dialog(self):
-        preloader = ChapterVoicePreloader.from_document(
+        matcher = DialogueMatcher.from_document(
             {
                 "dialogue": [
                     {
@@ -6686,7 +6679,7 @@ class MainTest(unittest.TestCase):
         controller = AppController(
             AppSettings(),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
         )
         controller.live_reader = Mock(is_running=False)
         controller.voice_router = Mock()
@@ -6700,7 +6693,7 @@ class MainTest(unittest.TestCase):
             identified = controller.identify_live_scope()
 
         self.assertFalse(identified)
-        self.assertIsNone(preloader.current_match)
+        self.assertIsNone(matcher.current_match)
         self.assertEqual(
             controller.live_scope_identification_match_result,
             "expected-no-match",
@@ -6717,7 +6710,7 @@ class MainTest(unittest.TestCase):
                 audio_source_policy="prefer-generated",
             ),
             tts_factory=Mock(),
-            chapter_voice_preloader=ChapterVoicePreloader(
+            dialogue_matcher=DialogueMatcher(
                 (
                     ChapterDialogue(
                         "line-1",
@@ -6774,7 +6767,7 @@ class MainTest(unittest.TestCase):
                             live_speaker_corpus=corpus,
                         ),
                         tts_factory=Mock(),
-                        chapter_voice_preloader=ChapterVoicePreloader((line,)),
+                        dialogue_matcher=DialogueMatcher((line,)),
                         live_sequence_plan_factory=Mock(
                             return_value=stub_live_sequence_plan(line)
                         ),
@@ -6785,7 +6778,7 @@ class MainTest(unittest.TestCase):
 
                     self.assertFalse(controller.can_start_live_from_ocr())
                     self.assertIsNone(controller.unresolved_live_speakers())
-                    controller.chapter_voice_preloader.select_line_id(line.line_id)
+                    controller.dialogue_matcher.select_line_id(line.line_id)
                     self.assertEqual(controller.unresolved_live_speakers(), ())
                     self.assertFalse(controller.start_live_from_ocr())
 
@@ -6906,7 +6899,7 @@ class MainTest(unittest.TestCase):
 
     def test_nearby_named_speaker_stays_unknown_at_backend_resolution_boundary(self):
         offered = []
-        preloader = ChapterVoicePreloader.from_document(
+        matcher = DialogueMatcher.from_document(
             {
                 "dialogue": [
                     {
@@ -6918,13 +6911,13 @@ class MainTest(unittest.TestCase):
                 ]
             }
         )
-        preloader.current_match = ChapterMatch("1", 1, 1.0)
+        matcher.current_match = ChapterMatch("1", 1, 1.0)
         controller = AppController(
             AppSettings(audio_source_policy="prefer-generated"),
             tts_factory=Mock(),
             dialog_handler=lambda _character, _text: None,
             unknown_speaker_handler=offered.append,
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
         )
         controller.voice_router = SimpleNamespace(
             registry=CharacterVoiceRegistry([CharacterVoice("Selone", "selone-voice")])
@@ -7024,7 +7017,7 @@ class MainTest(unittest.TestCase):
         self.assertEqual(offered, ["Hotelier", "Hotelier"])
 
     def test_live_voice_preflight_lists_only_named_speakers_needing_tts(self):
-        preloader = ChapterVoicePreloader.from_document(
+        matcher = DialogueMatcher.from_document(
             {
                 "dialogue": [
                     {
@@ -7083,12 +7076,12 @@ class MainTest(unittest.TestCase):
                     },
                 ]
             },
-            lookahead_rows=4,
         )
         controller = AppController(
             AppSettings(audio_source_policy="prefer-generated"),
+            voice_lookahead_rows=4,
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
         )
         controller.voice_router = Mock()
         controller.voice_router.registry.resolve.return_value = None
@@ -7098,14 +7091,14 @@ class MainTest(unittest.TestCase):
         )
 
         self.assertIsNone(controller.unresolved_live_speakers())
-        preloader.current_match = ChapterMatch("1", 5, 1.0)
+        matcher.current_match = ChapterMatch("1", 5, 1.0)
         self.assertEqual(
             controller.unresolved_live_speakers(),
             ("Selone", "Hotelier"),
         )
 
     def test_live_voice_preflight_accepts_an_authorized_exact_audio_route(self):
-        preloader = ChapterVoicePreloader.from_document(
+        matcher = DialogueMatcher.from_document(
             {
                 "dialogue": [
                     {
@@ -7117,11 +7110,11 @@ class MainTest(unittest.TestCase):
                 ]
             }
         )
-        preloader.current_match = ChapterMatch("1", 1, 1.0)
+        matcher.current_match = ChapterMatch("1", 1, 1.0)
         controller = AppController(
             AppSettings(audio_source_policy="prefer-generated"),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
         )
         controller.voice_router = Mock()
         controller.voice_router.registry.assignments = {}
@@ -7136,7 +7129,7 @@ class MainTest(unittest.TestCase):
         )
 
     def test_live_narrator_approval_never_blocks_a_later_session(self):
-        preloader = ChapterVoicePreloader.from_document(
+        matcher = DialogueMatcher.from_document(
             {
                 "dialogue": [
                     {
@@ -7148,11 +7141,11 @@ class MainTest(unittest.TestCase):
                 ]
             }
         )
-        preloader.current_match = ChapterMatch("1", 1, 1.0)
+        matcher.current_match = ChapterMatch("1", 1, 1.0)
         controller = AppController(
             AppSettings(audio_source_policy="prefer-generated"),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
         )
         controller.voice_router = Mock()
         controller.voice_router.registry.assignments = {}
@@ -7183,7 +7176,7 @@ class MainTest(unittest.TestCase):
         self.assertFalse(controller._offer_unknown_speaker_mapping("Selone", "Line"))
 
     def test_paused_narrator_choice_survives_the_resumed_live_start(self):
-        preloader = ChapterVoicePreloader.from_document(
+        matcher = DialogueMatcher.from_document(
             {
                 "dialogue": [
                     {
@@ -7195,11 +7188,11 @@ class MainTest(unittest.TestCase):
                 ]
             }
         )
-        preloader.current_match = ChapterMatch("1", 1, 1.0)
+        matcher.current_match = ChapterMatch("1", 1, 1.0)
         controller = AppController(
             AppSettings(audio_source_policy="prefer-generated"),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
         )
         controller.voice_router = Mock()
         controller.voice_router.registry.assignments = {}
@@ -7341,7 +7334,7 @@ class MainTest(unittest.TestCase):
         self.assertIn("configured speaker corpus is invalid", statuses[-1])
 
     def test_story_scope_takes_precedence_over_an_invalid_explicit_corpus(self):
-        preloader = ChapterVoicePreloader.from_document(
+        matcher = DialogueMatcher.from_document(
             {
                 "dialogue": [
                     {
@@ -7353,11 +7346,11 @@ class MainTest(unittest.TestCase):
                 ]
             }
         )
-        preloader.current_match = ChapterMatch("1", 1, 1.0)
+        matcher.current_match = ChapterMatch("1", 1, 1.0)
         controller = AppController(
             AppSettings(live_speaker_corpus="missing-speakers.json"),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
         )
         controller.voice_router = Mock()
         controller.voice_router.registry.assignments = {}
@@ -7371,7 +7364,7 @@ class MainTest(unittest.TestCase):
 
     def test_direct_live_toggle_requires_scope_but_not_voice_approval(self):
         statuses = []
-        preloader = ChapterVoicePreloader.from_document(
+        matcher = DialogueMatcher.from_document(
             {
                 "dialogue": [
                     {
@@ -7387,7 +7380,7 @@ class MainTest(unittest.TestCase):
             AppSettings(audio_source_policy="prefer-generated"),
             tts_factory=Mock(),
             status_handler=statuses.append,
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
         )
         controller.voice_router = Mock()
         controller.voice_router.registry.assignments = {}
@@ -7400,13 +7393,13 @@ class MainTest(unittest.TestCase):
         self.assertIn("read the current dialog once", statuses[-1])
         controller.live_reader.toggle.assert_not_called()
 
-        preloader.current_match = ChapterMatch("1", 1, 1.0)
+        matcher.current_match = ChapterMatch("1", 1, 1.0)
         self.assertTrue(controller.toggle_live())
         controller.live_reader.toggle.assert_called_once_with()
 
     def test_live_tts_only_starts_without_identifying_loaded_story_scope(self):
         offered = []
-        preloader = ChapterVoicePreloader.from_document(
+        matcher = DialogueMatcher.from_document(
             {
                 "dialogue": [
                     {
@@ -7422,7 +7415,7 @@ class MainTest(unittest.TestCase):
             AppSettings(audio_source_policy="live-tts-only", story_index="story.jsonl"),
             tts_factory=Mock(),
             unknown_speaker_handler=offered.append,
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
         )
         controller.voice_router = Mock()
         controller.voice_router.registry.assignments = {}
@@ -7435,16 +7428,16 @@ class MainTest(unittest.TestCase):
         self.assertTrue(controller.toggle_live())
 
         controller.live_reader.toggle.assert_called_once_with()
-        self.assertIsNone(preloader.current_match)
+        self.assertIsNone(matcher.current_match)
         self.assertTrue(controller._dialog_observed("Selone", "Line"))
         self.assertEqual(offered, [])
         controller.speech_backend = StubTypedPlaybackBackend()
         controller.audio_routing.prepare_chunk(SpeechChunk(1, "Selone", "Line"))
         self.assertEqual(offered, ["Selone"])
-        self.assertIsNone(preloader.current_match)
+        self.assertIsNone(matcher.current_match)
         controller.navigation.audio_active = Mock(return_value=True)
         self.assertIsNone(controller.unresolved_live_speakers())
-        preloader.current_match = ChapterMatch("1", 1, 1.0)
+        matcher.current_match = ChapterMatch("1", 1, 1.0)
         self.assertEqual(controller.unresolved_live_speakers(), ("Selone",))
 
     def test_direct_live_toggle_does_not_require_staged_voice_approval(self):
@@ -7642,7 +7635,7 @@ class MainTest(unittest.TestCase):
         live.capabilities = SpeechBackendCapabilities(True, True, False)
         controller = AppController(AppSettings(), tts_factory=Mock())
         controller.speech_backend = GeneratedAudioFallbackBackend(
-            live, None, ChapterVoicePreloader([line]), audio_output=FakeAudioOutput()
+            live, None, DialogueMatcher([line]), audio_output=FakeAudioOutput()
         )
 
         controller.diagnostics._test_audio_route("Ada", line.text, None)
@@ -8059,8 +8052,9 @@ class MainTest(unittest.TestCase):
         )
         future.add_done_callback.assert_called_once()
         callback = future.add_done_callback.call_args.args[0]
-        self.assertEqual(callback.func, controller._voice_prime_finished)
-        self.assertEqual(callback.args, ("Kamuta",))
+        self.assertEqual(controller.voice_warmup.pending(), (future,))
+        callback(future)
+        self.assertEqual(controller.voice_warmup.pending(), ())
 
     def test_voice_prime_submission_failure_does_not_mark_voice_as_primed(self):
         controller = AppController(AppSettings(), tts_factory=Mock())
@@ -8070,27 +8064,38 @@ class MainTest(unittest.TestCase):
         future = Mock()
         controller.speech_executor.submit.side_effect = (failure, future)
 
-        with self.assertLogs("vntts.controller", level="WARNING") as logs:
-            self.assertFalse(controller._prime_observed_voice("Kamuta"))
+        with self.assertLogs("vntts.reading.voice_warmup", level="WARNING") as logs:
+            self.assertFalse(controller.voice_warmup.observe("Kamuta", "A live line."))
         self.assertIs(logs.records[0].exc_info[1], failure)
         self.assertIn("Kamuta", logs.output[0])
-        self.assertEqual(controller.primed_voice_keys, set())
-        self.assertEqual(controller.voice_prime_futures, set())
+        self.assertEqual(controller.voice_warmup.pending(), ())
         controller.speech_backend.prime.assert_not_called()
 
-        self.assertTrue(controller._prime_observed_voice("Kamuta"))
-        self.assertFalse(controller._prime_observed_voice("Kamuta"))
-        self.assertEqual(controller.primed_voice_keys, {"kamuta"})
-        self.assertEqual(controller.voice_prime_futures, {future})
+        self.assertTrue(controller.voice_warmup.observe("Kamuta", "A live line."))
+        self.assertFalse(controller.voice_warmup.observe("Kamuta", "A live line."))
         self.assertEqual(controller.speech_executor.submit.call_count, 2)
         future.add_done_callback.assert_called_once()
         callback = future.add_done_callback.call_args.args[0]
-        self.assertEqual(callback.func, controller._voice_prime_finished)
-        self.assertEqual(callback.args, ("Kamuta",))
+        self.assertEqual(controller.voice_warmup.pending(), (future,))
+        callback(future)
+        self.assertEqual(controller.voice_warmup.pending(), ())
 
     def test_controller_primes_one_likely_chapter_voice_per_observation(self):
-        preloader = Mock()
-        preloader.recommend.return_value = ("Fatutu", "Selone")
+        matcher = DialogueMatcher(
+            (
+                ChapterDialogue(
+                    "first",
+                    "chapter",
+                    1,
+                    "Kamuta",
+                    "These old ones are enough",
+                    "a" * 64,
+                ),
+                ChapterDialogue("second", "chapter", 2, "Fatutu", "Next.", "b" * 64),
+                ChapterDialogue("third", "chapter", 3, "Selone", "Later.", "c" * 64),
+            )
+        )
+        matcher.select_line_id("first")
         registry = CharacterVoiceRegistry(
             [
                 CharacterVoice("Fatutu", "fatutu"),
@@ -8100,7 +8105,7 @@ class MainTest(unittest.TestCase):
         controller = AppController(
             AppSettings(),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
         )
         controller.voice_router = Mock(registry=registry)
         controller.speech_backend = Mock()
@@ -8110,9 +8115,7 @@ class MainTest(unittest.TestCase):
 
         controller._dialog_observed("Kamuta", "These old ones are enough")
 
-        preloader.recommend.assert_called_once_with(
-            "Kamuta", "These old ones are enough"
-        )
+        self.assertEqual(matcher.current_match.sequence, 1)
         controller.speech_executor.submit.assert_called_once_with(
             controller.speech_backend.prime,
             "Fatutu",
@@ -8136,7 +8139,8 @@ class MainTest(unittest.TestCase):
         controller.speech_backend = backend
         controller.voice_router = backend
         controller.speech_executor = executor
-        controller.voice_prime_futures.add(future)
+        executor.submit.return_value = future
+        self.assertTrue(controller.voice_warmup.observe("Narrator", "A live line."))
 
         controller.shutdown()
 
@@ -8149,7 +8153,7 @@ class MainTest(unittest.TestCase):
 
     def test_unverified_unknown_source_audio_uses_live_fallback(self):
         text = "An unattributed source line."
-        preloader = ChapterVoicePreloader(
+        matcher = DialogueMatcher(
             [
                 ChapterDialogue(
                     "game:unknown:1",
@@ -8170,7 +8174,7 @@ class MainTest(unittest.TestCase):
                 force_live_narrator=True,
             ),
             tts_factory=Mock(),
-            chapter_voice_preloader=preloader,
+            dialogue_matcher=matcher,
         )
         live_backend = Mock()
         live_backend.name = "pocket-tts"
@@ -8212,7 +8216,7 @@ class MainTest(unittest.TestCase):
             "line", "chapter", 1, "Narrator", "Hello.", text_sha256("Hello.")
         )
         discovery_factory = self._prepared_discovery_factory(
-            Mock(), ChapterVoicePreloader((line,))
+            Mock(), DialogueMatcher((line,))
         )
         backend_factory = Mock()
         controller = AppController(
@@ -8241,7 +8245,7 @@ class MainTest(unittest.TestCase):
         controller.speech_backend = Mock()
         controller.speech_executor = Mock()
 
-        self.assertFalse(controller._prime_observed_voice("Unknown NPC"))
+        self.assertFalse(controller.voice_warmup.observe("Unknown NPC", "A live line."))
 
         controller.speech_executor.submit.assert_not_called()
 
@@ -8251,7 +8255,7 @@ class MainTest(unittest.TestCase):
         controller.speech_backend = Mock()
         controller.speech_executor = Mock()
 
-        self.assertTrue(controller._prime_observed_voice("???"))
+        self.assertTrue(controller.voice_warmup.observe("???", "A live line."))
 
         controller.speech_executor.submit.assert_called_once_with(
             controller.speech_backend.prime, "Narrator"
@@ -8675,12 +8679,12 @@ class MainTest(unittest.TestCase):
                     side_effect=AssertionError("Silent text must not materialize")
                 )
                 row = ChapterDialogue("symbol", "1", 1, "Ada", "?!", text_sha256("?!"))
-                controller.chapter_voice_preloader = ChapterVoicePreloader((row,))
+                controller.dialogue_matcher = DialogueMatcher((row,))
                 controller.speech_backend = (
                     GeneratedAudioFallbackBackend(
                         backend,
                         None,
-                        controller.chapter_voice_preloader,
+                        controller.dialogue_matcher,
                         audio_source_policy="live-tts-only",
                         audio_output=Mock(),
                     )
@@ -8734,7 +8738,7 @@ class MainTest(unittest.TestCase):
     def test_canonical_symbols_complete_and_seal_sequence_once_without_pcm(self):
         controller, lines, _pipeline = self._sequence_controller()
         row = replace(lines[0], text="?!", text_sha256=text_sha256("?!"))
-        controller.chapter_voice_preloader = ChapterVoicePreloader((row, lines[1]))
+        controller.dialogue_matcher = DialogueMatcher((row, lines[1]))
         backend = RecordingAnnouncementBackend()
         controller.speech_backend = backend
         controller.live_reader = Mock(active_generation=1)
@@ -8866,7 +8870,7 @@ class MainTest(unittest.TestCase):
                         wrapper = GeneratedAudioFallbackBackend(
                             lease,
                             None,
-                            controller.chapter_voice_preloader,
+                            controller.dialogue_matcher,
                             audio_source_policy="live-tts-only",
                             audio_output=Mock(),
                         )

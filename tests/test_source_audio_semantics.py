@@ -135,13 +135,13 @@ class SourceAudioSemanticEvidenceTest(unittest.TestCase):
                 self.assertEqual(source_audio_coverage(entry), "partial")
 
     def test_bounded_evidence_reaches_game_route_for_real_asr_mismatches(self):
-        from vntts.chapter_voice_preload import ChapterVoicePreloader
         from vntts.generated_audio import (
             GeneratedAudioFallbackBackend,
             GeneratedAudioRoute,
             PreparedGeneratedAudio,
             SourceAudioRoute,
         )
+        from vntts.reading.matching.matcher import DialogueMatcher
 
         cases = (
             (
@@ -294,8 +294,8 @@ class SourceAudioSemanticEvidenceTest(unittest.TestCase):
                     source_audio_semantic_evidence_entry_id=entry["entry_id"],
                 )
                 story, _ = publish_semantic_story(story, evidence, [record])
-                preloader = ChapterVoicePreloader.load_optional(story.path)
-                line = preloader.line_for_id("test:0")
+                matcher = DialogueMatcher.load_optional(story.path)
+                line = matcher.line_for_id("test:0")
                 self.assertEqual(line.source_audio_completeness, coverage)
                 generated = PreparedGeneratedAudio(
                     line.line_id, line.text_sha256, np.zeros(2, dtype=np.float32), 24000
@@ -307,7 +307,7 @@ class SourceAudioSemanticEvidenceTest(unittest.TestCase):
                     "generated-audio-entry-ready",
                 )
                 backend = GeneratedAudioFallbackBackend(
-                    None, library, preloader, audio_output=FakeAudioOutput()
+                    None, library, matcher, audio_output=FakeAudioOutput()
                 )
                 backend.set_live_mode_active(True)
                 self.assertIsInstance(

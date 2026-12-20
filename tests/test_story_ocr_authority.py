@@ -11,7 +11,6 @@ from vntts_artifacts.generated_audio import text_sha256
 
 from tests.ocr.native_fixtures import requires_native_tesseract
 from tests.reading.test_live import AutoAdvanceFakeFrameHarness
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.dialog_capture import (
     CapturedDialogFrame,
@@ -29,6 +28,7 @@ from vntts.ocr.result import OCRResult
 from vntts.ocr.worker import PersistentOCR
 from vntts.reading.dialogue import ChapterDialogue, ChapterMatch
 from vntts.reading.live import RecognizedDialog
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.sequence.cursor import StoryCursorState
 from vntts.reading.snapshot import read_live_snapshot
 from vntts.reading.tracking import SpeechChunk
@@ -84,7 +84,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                 self.assertIsNone(actual.line_id)
                 self.assertTrue(actual.exact_match)
                 self.assertFalse(actual.allow_unheard_replacement)
-                self.assertIsNone(controller.chapter_voice_preloader.current_match)
+                self.assertIsNone(controller.dialogue_matcher.current_match)
 
     def test_hansel_letter_digit_confusion_keeps_original_speech(self):
         canonical = "Even if I die, I'll still turn Kakania completely against Isolde."
@@ -105,14 +105,14 @@ class StoryOCRAuthorityTest(unittest.TestCase):
             with self.subTest(known_chapter=known_chapter):
                 controller = self.controller((previous, target))
                 if known_chapter:
-                    controller.chapter_voice_preloader.select_line_id(previous.line_id)
+                    controller.dialogue_matcher.select_line_id(previous.line_id)
                 live = Mock()
                 live.name = "live-test"
                 live.capabilities = SpeechBackendCapabilities(True, False, True)
                 backend = GeneratedAudioFallbackBackend(
                     live,
                     None,
-                    controller.chapter_voice_preloader,
+                    controller.dialogue_matcher,
                     audio_source_policy="prefer-game-audio",
                     audio_output=Mock(),
                 )
@@ -171,14 +171,14 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                     story_line(continuation, speaker, "longer"), sequence=8
                 )
                 controller = self.controller((previous, short, following, longer))
-                controller.chapter_voice_preloader.select_line_id(previous.line_id)
+                controller.dialogue_matcher.select_line_id(previous.line_id)
                 live = Mock()
                 live.name = "live-test"
                 live.capabilities = SpeechBackendCapabilities(True, False, True)
                 backend = GeneratedAudioFallbackBackend(
                     live,
                     None,
-                    controller.chapter_voice_preloader,
+                    controller.dialogue_matcher,
                     audio_source_policy="prefer-game-audio",
                     audio_output=Mock(),
                 )
@@ -257,7 +257,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
     def controller(self, rows):
         controller = AppController(
             AppSettings(audio_source_policy="prefer-generated"),
-            chapter_voice_preloader=ChapterVoicePreloader(rows),
+            dialogue_matcher=DialogueMatcher(rows),
         )
         controller.voice_router = SimpleNamespace(registry=CharacterVoiceRegistry())
         controller.uncertain_frame_recorder = None
@@ -268,7 +268,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
 
     def resolve_initial(self, controller, character, text):
         with controller.navigation.lock:
-            preloader = controller.chapter_voice_preloader.matching_snapshot()
+            matcher = controller.dialogue_matcher.matching_snapshot()
             line_ids = controller.recognition.initial_line_ids_locked()
             prefer_synthesis = (
                 controller.navigation.plan is None
@@ -277,7 +277,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
         return controller.recognition.resolve_initial_line(
             character,
             text,
-            preloader=preloader,
+            matcher=matcher,
             line_ids=line_ids,
             prefer_synthesis=prefer_synthesis,
         )
@@ -341,7 +341,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                     self.assertTrue(resolved.is_readable())
                     self.assertTrue(resolved.source_text_confirmed)
                     self.assertEqual(resolution.match_result, "expected-text-only")
-                    self.assertIsNone(controller.chapter_voice_preloader.current_match)
+                    self.assertIsNone(controller.dialogue_matcher.current_match)
                     with patch(
                         "vntts.dialog_capture.recognize_dialog_image_result",
                         return_value=raw,
@@ -657,15 +657,13 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                         if state == "changed-source-text"
                         else replace(line, speaker="Another speaker")
                     )
-                    controller.chapter_voice_preloader = ChapterVoicePreloader(
-                        (replacement,)
-                    )
+                    controller.dialogue_matcher = DialogueMatcher((replacement,))
                 elif state == "missing-source":
-                    controller.chapter_voice_preloader = ChapterVoicePreloader(())
+                    controller.dialogue_matcher = DialogueMatcher(())
                 elif state == "unanchored-sequence":
                     self.anchor(controller, line, state=StoryCursorState.UNSYNCHRONIZED)
                 if state == "no-owner":
-                    controller.chapter_voice_preloader.select_line_id(line.line_id)
+                    controller.dialogue_matcher.select_line_id(line.line_id)
                 self.assertIs(
                     controller.recognition.resolve_result(raw).ocr_result, raw
                 )
@@ -728,7 +726,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
         backend = GeneratedAudioFallbackBackend(
             live,
             library,
-            controller.chapter_voice_preloader,
+            controller.dialogue_matcher,
             audio_output=Mock(),
         )
         route = backend.prepare_route(*actual)
@@ -768,7 +766,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                 self.assertEqual(resolved.speaker_confidence, 26)
                 self.assertIs(resolved.speaker_image, raw.speaker_image)
                 self.assertIn(noise, resolved.speaker_note)
-                self.assertIsNone(controller.chapter_voice_preloader.current_match)
+                self.assertIsNone(controller.dialogue_matcher.current_match)
                 with patch(
                     "vntts.dialog_capture.recognize_dialog_image_result",
                     return_value=raw,
@@ -816,9 +814,9 @@ class StoryOCRAuthorityTest(unittest.TestCase):
             "302002",
         )
         controller = self.controller((foreign, previous, line))
-        preloader = controller.chapter_voice_preloader
-        self.assertIs(preloader.select_line_id(previous.line_id), previous)
-        anchor = preloader.current_match
+        matcher = controller.dialogue_matcher
+        self.assertIs(matcher.select_line_id(previous.line_id), previous)
+        anchor = matcher.current_match
 
         for prefix in ("Thank yo", "Thank you eve", "Thank you ever so much, m"):
             with self.subTest(prefix=prefix):
@@ -835,8 +833,8 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                 self.assertIsInstance(actual, tuple)
                 self.assertTrue(controller._dialog_observed(*actual))
                 if prefix in {"Thank yo", "Thank you eve"}:
-                    self.assertIs(preloader.current_match, anchor)
-                self.assertEqual(preloader.current_match.chapter, line.chapter)
+                    self.assertIs(matcher.current_match, anchor)
+                self.assertEqual(matcher.current_match.chapter, line.chapter)
 
         raw = replace(
             observed(line.text, "Narrator", dialogue_confidence=96), confidence=96
@@ -952,7 +950,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                 resolved = controller.recognition.resolve_result(raw).ocr_result
                 self.assertEqual((resolved.character, resolved.text), (speaker, text))
                 self.assertEqual(resolved.confidence, raw.dialogue_confidence)
-                self.assertIsNone(controller.chapter_voice_preloader.current_match)
+                self.assertIsNone(controller.dialogue_matcher.current_match)
                 self.assert_generated_route(
                     controller, line, (resolved.character, resolved.text)
                 )
@@ -974,7 +972,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                     (resolved.character, resolved.text), (line.speaker, line.text)
                 )
                 self.assertEqual(resolved.confidence, raw.dialogue_confidence)
-                self.assertIsNone(controller.chapter_voice_preloader.current_match)
+                self.assertIsNone(controller.dialogue_matcher.current_match)
                 self.assert_generated_route(
                     controller, line, (resolved.character, resolved.text)
                 )
@@ -1014,7 +1012,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                 )
                 initial, _ = self.resolve_initial(controller, raw.character, raw.text)
                 self.assertIs(initial, line)
-                bounded, _ = controller.chapter_voice_preloader.resolve_bounded_among(
+                bounded, _ = controller.dialogue_matcher.resolve_bounded_among(
                     raw.character, raw.text, (line.line_id,)
                 )
                 self.assertIs(bounded, line)
@@ -1033,7 +1031,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                 )
                 initial, _ = self.resolve_initial(controller, raw.character, raw.text)
                 self.assertIsNone(initial)
-                self.assertIsNone(controller.chapter_voice_preloader.current_match)
+                self.assertIsNone(controller.dialogue_matcher.current_match)
 
     def test_ocr_token_split_before_unchanged_number_keeps_generated_identity(self):
         for text, ocr_text in (
@@ -1079,16 +1077,14 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                     self.assertIs(resolved, raw)
                 initial, _ = self.resolve_initial(controller, raw.character, raw.text)
                 self.assertIs(initial, line if accepted else None)
-                bounded, _ = controller.chapter_voice_preloader.resolve_bounded_among(
+                bounded, _ = controller.dialogue_matcher.resolve_bounded_among(
                     raw.character, raw.text, (line.line_id,)
                 )
                 self.assertIs(bounded, line if accepted else None)
                 if accepted:
-                    self.assertIsNotNone(
-                        controller.chapter_voice_preloader.current_match
-                    )
+                    self.assertIsNotNone(controller.dialogue_matcher.current_match)
                 else:
-                    self.assertIsNone(controller.chapter_voice_preloader.current_match)
+                    self.assertIsNone(controller.dialogue_matcher.current_match)
 
     def test_startup_cannot_select_an_exact_line_outside_the_sequence_plan(self):
         allowed = story_line("The lantern needs 12 coins.", "Cornerstone")
@@ -1104,7 +1100,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
         )
         line, _ = self.resolve_initial(controller, forbidden.speaker, forbidden.text)
         self.assertIsNone(line)
-        self.assertIsNone(controller.chapter_voice_preloader.current_match)
+        self.assertIsNone(controller.dialogue_matcher.current_match)
 
     def test_ambiguous_unmatched_partial_or_uncertain_text_keeps_original_gate(self):
         text = "The clerk's suspicious gaze slides past Cornerstone."
@@ -1179,7 +1175,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                 )
                 self.assertEqual(resolved.speaker_confidence, raw.speaker_confidence)
                 self.assertEqual(resolved.confidence, raw.dialogue_confidence)
-                self.assertIsNone(controller.chapter_voice_preloader.current_match)
+                self.assertIsNone(controller.dialogue_matcher.current_match)
 
     def test_complete_ocr_typo_after_early_audio_continues_once(self):
         # 34's substitution was documented live; 97's was reproduced from a
@@ -1201,11 +1197,11 @@ class StoryOCRAuthorityTest(unittest.TestCase):
             with self.subTest(canonical=canonical):
                 line = story_line(canonical, "Cornerstone")
                 controller = self.controller((line,))
-                preloader = controller.chapter_voice_preloader
+                matcher = controller.dialogue_matcher
                 harness = AutoAdvanceFakeFrameHarness(
                     tracker_options={
                         "complete_dialogue_only": True,
-                        "early_dialogue_resolver": preloader.resolve_unique_prefix,
+                        "early_dialogue_resolver": matcher.resolve_unique_prefix,
                     },
                 )
 
@@ -1319,7 +1315,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                 self.assertEqual(
                     (resolved.character, resolved.text), (first.speaker, text)
                 )
-                self.assertIsNone(controller.chapter_voice_preloader.current_match)
+                self.assertIsNone(controller.dialogue_matcher.current_match)
                 self.assertEqual(
                     controller.navigation.cursor.state, StoryCursorState.LOCKED
                 )
@@ -1339,7 +1335,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                 )
                 controller = self.controller((line, other))
                 previous = ChapterMatch(line.chapter, 0, 1.0)
-                controller.chapter_voice_preloader.current_match = previous
+                controller.dialogue_matcher.current_match = previous
                 snapshots = []
                 raw = observed(ocr_text)
                 with (
@@ -1360,9 +1356,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                 self.assertEqual((result.character, result.text), (line.speaker, text))
                 self.assertEqual(snapshots[0].speaker_confidence, 26)
                 self.assertTrue(snapshots[0].speaker_note)
-                self.assertIs(
-                    controller.chapter_voice_preloader.current_match, previous
-                )
+                self.assertIs(controller.dialogue_matcher.current_match, previous)
 
 
 if __name__ == "__main__":

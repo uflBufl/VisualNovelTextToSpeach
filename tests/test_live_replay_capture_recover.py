@@ -12,7 +12,6 @@ from vntts_artifacts.live_sequence import write_live_sequence_plan
 
 import vntts.live_replay_capture_recover as recovery
 from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.directory_publication import AtomicPublicationError
 from vntts.live_replay_capture import (
@@ -28,6 +27,7 @@ from vntts.live_replay_sequence_seal import (
     seal_sequence_replay,
 )
 from vntts.ocr.layout import detect_standalone_ellipsis_frame
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.sequence.cursor import LiveSequencePlan
 
 
@@ -84,7 +84,7 @@ class LiveReplayCaptureRecoverTest(unittest.TestCase):
         return CapturedDialogFrame(image, 0.0)
 
     def capture(self, root, story, observations):
-        resolver = ChapterVoicePreloader.load_optional(story)
+        resolver = DialogueMatcher.load_optional(story)
         session = LiveReplayCaptureSession(
             root / "raw",
             story_resolver=resolver,
@@ -152,7 +152,7 @@ class LiveReplayCaptureRecoverTest(unittest.TestCase):
                     },
                 ],
             )
-            resolver = ChapterVoicePreloader.load_optional(story)
+            resolver = DialogueMatcher.load_optional(story)
             session = LiveReplayCaptureSession(
                 root / "raw",
                 story_resolver=resolver,
@@ -299,7 +299,7 @@ class LiveReplayCaptureRecoverTest(unittest.TestCase):
                     }
                 ],
             )
-            resolver = ChapterVoicePreloader.load_optional(story)
+            resolver = DialogueMatcher.load_optional(story)
             plan = LiveSequencePlan.load(plan_path, story)
             observation = recovery._Observation(
                 1, (), "Ada", "?", "story:1", "legacy-dialogue", True, 100

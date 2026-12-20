@@ -16,7 +16,6 @@ from vntts_artifacts.live_sequence import write_live_sequence_plan
 from tests.bulk_generation_fixtures import SyntheticRenderer, queue_item, write_queue
 from tests.symlink_support import symlink_or_skip
 from vntts.authoring.bulk_generation import run_bulk_generation
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.directory_publication import AtomicPublicationError
 from vntts.live_replay import LiveReplayRunner, load_live_replay_corpus
@@ -30,6 +29,7 @@ from vntts.live_replay_sequence_seal import (
     build_parser,
     seal_sequence_replay,
 )
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.sequence.cursor import LiveSequencePlan
 
 
@@ -64,7 +64,7 @@ class LiveReplaySequenceSealTest(unittest.TestCase):
                 generated.state,
                 staging,
                 [{"line_id": item["line_id"]}],
-                ChapterVoicePreloader.load_optional(story),
+                DialogueMatcher.load_optional(story),
             )
             self.assertEqual(line_ids, {item["line_id"]})
             payload = (staging / binding["path"]).read_bytes()
@@ -151,7 +151,7 @@ class LiveReplaySequenceSealTest(unittest.TestCase):
         return CapturedDialogFrame(image, 0.0)
 
     def capture(self, root, story, observations):
-        resolver = ChapterVoicePreloader.load_optional(story)
+        resolver = DialogueMatcher.load_optional(story)
         capture = root / "raw-capture"
         session = LiveReplayCaptureSession(
             capture,
@@ -440,7 +440,7 @@ class LiveReplaySequenceSealTest(unittest.TestCase):
                     },
                 ],
             )
-            resolver = ChapterVoicePreloader.load_optional(story)
+            resolver = DialogueMatcher.load_optional(story)
             plan = LiveSequencePlan.load(plan_path, story)
             first = {"character": "Ada", "text": "?"}
             mappings = _map_dialogue(

@@ -3,8 +3,8 @@ from dataclasses import replace
 
 from vntts_artifacts.generated_audio import text_sha256
 
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.reading.dialogue import ChapterDialogue
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 
 
@@ -140,12 +140,12 @@ class IdentifiedDialogTransitionsTest(unittest.TestCase):
         )
         opening = "Their beloved guide has closed h"
         for candidate in (line, competitor):
-            single = ChapterVoicePreloader((candidate,))
+            single = DialogueMatcher((candidate,))
             self.assertEqual(single.resolve_unique_prefix("Bea", opening), candidate)
-        preloader = ChapterVoicePreloader((line, competitor))
+        matcher = DialogueMatcher((line, competitor))
         tracker = IncrementalDialogTracker(
             complete_dialogue_only=True,
-            early_dialogue_resolver=preloader.resolve_unique_prefix,
+            early_dialogue_resolver=matcher.resolve_unique_prefix,
             clock=lambda: 0,
         )
         tracker.observe("Bea", opening)

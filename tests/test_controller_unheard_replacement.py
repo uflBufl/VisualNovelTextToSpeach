@@ -7,7 +7,6 @@ from vntts_artifacts.generated_audio import text_sha256
 
 from vntts.audio.control import AudioDeviceChangedError, PcmAdmissionRejected
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.generated_audio import (
@@ -22,6 +21,7 @@ from vntts.ocr.result import OCRResult
 from vntts.reading.audio_routing import PreparedLiveChunkRoutes
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.live import RecognizedDialog
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
 from vntts.voices import CharacterVoiceRegistry
@@ -41,8 +41,8 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
         line = ChapterDialogue(
             "line", "chapter", 1, "Ada", "Hello.", text_sha256("Hello.")
         )
-        resolver = ChapterVoicePreloader((line,))
-        controller.chapter_voice_preloader = resolver
+        resolver = DialogueMatcher((line,))
+        controller.dialogue_matcher = resolver
         diagnostics = resolver.last_resolution_diagnostics.copy()
 
         result = controller.audio_diagnostics.build_trace(
@@ -158,7 +158,7 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
         ):
             with self.subTest(ready=ready, observed=observed_text):
                 controller = self.controller()
-                controller.chapter_voice_preloader = ChapterVoicePreloader((line,))
+                controller.dialogue_matcher = DialogueMatcher((line,))
                 controller.voice_router = SimpleNamespace(
                     registry=CharacterVoiceRegistry()
                 )

@@ -240,7 +240,7 @@ class LiveConfigurationTest(unittest.TestCase):
             voice_library=Mock(),
             correction_store=Mock(),
             history=Mock(),
-            chapter_voice_preloader=Mock(),
+            dialogue_matcher=Mock(),
             model_asset_manager_factory=Mock(),
         )
         self.assertEqual(controller.capture_interval_ms, 200)

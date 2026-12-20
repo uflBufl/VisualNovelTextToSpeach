@@ -8,7 +8,6 @@ from time import monotonic
 from typing import TYPE_CHECKING, Protocol
 
 from vntts.audio.playback import PreparedPlayback, SilentPlayback
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.generated_audio import (
     AudioEventOmissionRoute,
     AudioRouteTrace,
@@ -23,6 +22,7 @@ from vntts.generated_audio import (
     SourceAudioRoute,
 )
 from vntts.reading.dialogue import ChapterDialogue
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.tracking import SpeechChunk
 from vntts.speech.backends.streaming import PreparedStreamingSpeech
 from vntts.voices import normalize_character_name
@@ -273,12 +273,12 @@ class ReadingAudioDiagnostics:
     def _resolve_trace_line(
         self, chunk: SpeechChunk
     ) -> tuple[ChapterDialogue | None, str]:
-        preloader = self._app.chapter_voice_preloader
-        if isinstance(preloader, ChapterVoicePreloader):
-            return preloader.matching_snapshot().resolve_exact_with_result(
+        matcher = self._app.dialogue_matcher
+        if isinstance(matcher, DialogueMatcher):
+            return matcher.matching_snapshot().resolve_exact_with_result(
                 chunk.character, chunk.text, update_context=False
             )
-        resolve = getattr(preloader, "resolve_exact_with_result", None)
+        resolve = getattr(matcher, "resolve_exact_with_result", None)
         if callable(resolve):
             resolved = resolve(chunk.character, chunk.text)
             if (
@@ -288,7 +288,7 @@ class ReadingAudioDiagnostics:
                 and isinstance(resolved[1], str)
             ):
                 return resolved[0], resolved[1]
-        line = preloader.resolve_exact(
+        line = matcher.resolve_exact(
             chunk.character,
             chunk.text,
         )

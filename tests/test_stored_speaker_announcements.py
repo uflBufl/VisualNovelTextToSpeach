@@ -7,11 +7,11 @@ from unittest.mock import Mock, patch
 from tests.bulk_generation_fixtures import SyntheticRenderer, queue_item, write_queue
 from vntts import generation_database
 from vntts.authoring.cli_generation import create_generation_parser, run_generation
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.current_voice import CurrentVoiceSnapshot
 from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.reading.content.recordings import DiscoveredAudioLibrary, PreparedAudioSource
 from vntts.reading.dialogue import ChapterDialogue
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.settings import AppSettings
 from vntts.speech.synthesis import SynthesisCompletion
 
@@ -151,7 +151,7 @@ class StoredSpeakerAnnouncementsTest(unittest.TestCase):
             "game",
             "content",
             self.root / "story",
-            ChapterVoicePreloader([line]),
+            DialogueMatcher([line]),
             library,
         )
         identity = entry.line_id, entry.text_sha256

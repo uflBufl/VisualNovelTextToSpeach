@@ -10,12 +10,12 @@ from vntts.reading.dialogue import ChapterDialogue, story_position
 from vntts.story_text_matching import MatchingText, prepare_text
 
 if TYPE_CHECKING:
-    from vntts.chapter_voice_preload import ChapterVoicePreloader
+    from vntts.reading.matching.matcher import DialogueMatcher
 
 
 @dataclass(frozen=True, kw_only=True)
 class Observation:
-    source: ChapterVoicePreloader
+    source: DialogueMatcher
     text: object
     character: object = ""
     line_ids: Iterable[object] | None = None

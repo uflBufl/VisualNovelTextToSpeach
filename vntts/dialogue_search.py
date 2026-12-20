@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from functools import cached_property
 from typing import TYPE_CHECKING, overload
 
 from rapidfuzz.distance import Levenshtein
@@ -73,7 +74,19 @@ class DialogueStore:
         raise NotImplementedError
 
     def chapter_rows(self, chapter: str) -> tuple[ChapterDialogue, ...]:
+        """Return dialogue ordered by story_position, preserving ties."""
         raise NotImplementedError
+
+    @cached_property
+    def _normalized_cache(self) -> BoundedCache[ChapterDialogue, str]:
+        return BoundedCache(512)
+
+    def normalized_text(self, row: ChapterDialogue) -> str:
+        value = self._normalized_cache.get(row)
+        if value is None:
+            value = dialogue_keys.normalized(row.text)
+            self._normalized_cache.put(row, value)
+        return value
 
     def speakers(self) -> Mapping[str, str]:
         raise NotImplementedError
@@ -141,7 +154,7 @@ class MemoryDialogueStore(DialogueStore):
         self._speakers: dict[str, str] = {}
         self._exact: dict[tuple[bool, str], list[ChapterDialogue]] = {}
         self._normalized: dict[str, list[ChapterDialogue]] = {}
-        self.normalized_values: dict[ChapterDialogue, str] = {}
+        self._normalized_values: dict[ChapterDialogue, str] = {}
         self._projections: dict[ChapterDialogue, str] = {}
         chapters: dict[str, list[ChapterDialogue]] = {}
         for row in self.rows:
@@ -153,7 +166,7 @@ class MemoryDialogueStore(DialogueStore):
                 (is_symbol_only_text(row.text), dialogue_keys.exact(row.text)), []
             ).append(row)
             normalized = dialogue_keys.normalized(row.text)
-            self.normalized_values[row] = normalized
+            self._normalized_values[row] = normalized
             self._normalized.setdefault(normalized, []).append(row)
             self._projections[row] = dialogue_keys.projection(row.text)
         self._chapters = {
@@ -177,6 +190,9 @@ class MemoryDialogueStore(DialogueStore):
 
     def chapter_rows(self, chapter: str) -> tuple[ChapterDialogue, ...]:
         return self._chapters.get(chapter, ())
+
+    def normalized_text(self, row: ChapterDialogue) -> str:
+        return self._normalized_values[row]
 
     def speakers(self) -> Mapping[str, str]:
         return self._speakers

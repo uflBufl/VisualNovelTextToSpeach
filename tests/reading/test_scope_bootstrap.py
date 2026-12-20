@@ -7,10 +7,10 @@ from vntts_artifacts.hashing import text_sha256
 
 from tests.capture.native_fixtures import native_frame
 from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.ocr.result import OCRResult
 from vntts.reading.dialogue import ChapterDialogue
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.snapshot import read_live_snapshot
 from vntts.settings import AppSettings
 
@@ -27,7 +27,7 @@ class LiveScopeBootstrapTest(unittest.TestCase):
         )
         self.controller = AppController(
             AppSettings(capture_mode="window"),
-            chapter_voice_preloader=ChapterVoicePreloader((self.line,)),
+            dialogue_matcher=DialogueMatcher((self.line,)),
             dialog_handler=Mock(),
             status_handler=Mock(),
         )
@@ -70,7 +70,7 @@ class LiveScopeBootstrapTest(unittest.TestCase):
                 )
             )
         if outcome != "matched":
-            self.assertIsNone(self.controller.chapter_voice_preloader.current_match)
+            self.assertIsNone(self.controller.dialogue_matcher.current_match)
 
     def test_absent_focus_does_not_capture_despite_cached_focus(self):
         self.controller.game_focused = True
@@ -101,7 +101,7 @@ class LiveScopeBootstrapTest(unittest.TestCase):
         self.assertTrue(prepared.accept())
         self.assert_outcome("matched")
         self.assertEqual(
-            controller.chapter_voice_preloader.current_match.chapter, self.line.chapter
+            controller.dialogue_matcher.current_match.chapter, self.line.chapter
         )
         self.assertFalse(prepared.accept())
         controller.dialog_handler.assert_called_once_with(
@@ -153,7 +153,7 @@ class LiveScopeBootstrapTest(unittest.TestCase):
         controller.prepared_audio_snapshot = Mock(sources=(), catalogs=())
         controller.prepared_audio_snapshot.changed.return_value = True
         old, new = (
-            Mock(sources=(), catalogs=(), preloader=ChapterVoicePreloader((self.line,)))
+            Mock(sources=(), catalogs=(), matcher=DialogueMatcher((self.line,)))
             for _ in range(2)
         )
         old.for_settings.return_value = old
@@ -171,7 +171,7 @@ class LiveScopeBootstrapTest(unittest.TestCase):
                 controller.prepare_live_scope(cancellation=self.cancellation)
             )
         self.assertIs(controller.prepared_audio_snapshot, new)
-        self.assertIs(controller.chapter_voice_preloader, new.preloader)
+        self.assertIs(controller.dialogue_matcher, new.matcher)
         self.assertTrue(restarted[0].accept())
         self.read.assert_called_once()
         self.assert_outcome("matched")
@@ -268,21 +268,19 @@ class LiveScopeBootstrapTest(unittest.TestCase):
             return self.line.speaker, self.line.text
 
         self.read.side_effect = read
-        with patch.object(
-            self.controller.recognition, "resolve_initial_line"
-        ) as matcher:
+        with patch.object(self.controller.recognition, "resolve_initial_line") as probe:
             self.assertFalse(self.identify())
-        matcher.assert_not_called()
+        probe.assert_not_called()
         self.assert_outcome("focus-lost")
 
     def test_focus_lost_during_match_restores_previous_story_context(self):
         resolve = self.controller.recognition.resolve_initial_line
 
-        def match(character, text, *, preloader, line_ids, prefer_synthesis):
+        def match(character, text, *, matcher, line_ids, prefer_synthesis):
             result = resolve(
                 character,
                 text,
-                preloader=preloader,
+                matcher=matcher,
                 line_ids=line_ids,
                 prefer_synthesis=prefer_synthesis,
             )
@@ -355,9 +353,7 @@ class LiveScopeBootstrapTest(unittest.TestCase):
                 "vntts.reading.snapshot.analyze_dialog_snapshot",
                 return_value=(Mock(), None, result),
             ),
-            patch.object(
-                self.controller.recognition, "resolve_initial_line"
-            ) as matcher,
+            patch.object(self.controller.recognition, "resolve_initial_line") as probe,
         ):
             self.assertFalse(self.identify())
 
@@ -371,14 +367,14 @@ class LiveScopeBootstrapTest(unittest.TestCase):
             "OCR uncertain: 25% (requires 60%). Waiting for readable text. Check the reading areas if the text moved."
         )
         self.assertNotIn(self.line.text, repr(self.controller.status_handler.call_args))
-        matcher.assert_not_called()
+        probe.assert_not_called()
         self.assert_outcome("ocr-uncertain")
         self.assertNotIn(self.line.text, repr(self.events.call_args))
 
     def test_stale_uncertain_snapshot_has_no_uncertainty_side_effects(self):
         controller = self.controller
         settings = controller.settings
-        preloader = controller.chapter_voice_preloader
+        matcher = controller.dialogue_matcher
         window = self.target.last_window
         serial = controller.observation_serial
         result = OCRResult(self.line.speaker, self.line.text, 25, "test", 1)
@@ -418,11 +414,11 @@ class LiveScopeBootstrapTest(unittest.TestCase):
                 0,
             ),
             (
-                "preloader",
+                "matcher",
                 lambda: setattr(
                     controller,
-                    "chapter_voice_preloader",
-                    ChapterVoicePreloader((self.line,)),
+                    "dialogue_matcher",
+                    DialogueMatcher((self.line,)),
                 ),
                 "target-changed",
                 0,
@@ -439,7 +435,7 @@ class LiveScopeBootstrapTest(unittest.TestCase):
                 self.cancellation.clear()
                 controller.capture_target = self.target
                 controller.settings = settings
-                controller.chapter_voice_preloader = preloader
+                controller.dialogue_matcher = matcher
                 controller.recognition.serial = serial
                 controller.dialog_handler.reset_mock()
                 controller.status_handler.reset_mock()
@@ -456,14 +452,14 @@ class LiveScopeBootstrapTest(unittest.TestCase):
                 self.read.side_effect = read
                 with patch.object(
                     controller.recognition, "resolve_initial_line"
-                ) as matcher:
+                ) as probe:
                     self.assertFalse(self.identify())
 
                 self.assertEqual(
                     controller.observation_serial, serial + serial_increment
                 )
                 controller.live_reader.invalidate_observation.assert_not_called()
-                matcher.assert_not_called()
+                probe.assert_not_called()
                 self.assert_outcome(outcome)
                 if name != "token":
                     self.assertEqual(

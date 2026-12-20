@@ -11,7 +11,6 @@ import numpy as np
 
 from tests.audio.output_fixtures import FakeAudioOutput
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.generated_audio import (
     AudioRouteTrace,
@@ -24,6 +23,7 @@ from vntts.generated_audio import (
 )
 from vntts.reading.audio_routing import PreparedLiveChunkRoutes
 from vntts.reading.dialogue import ChapterDialogue
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
 from vntts.speaker_announcements import MOSS_ANNOUNCEMENT_INSTRUCTION
@@ -43,7 +43,7 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
                 source_audio_status="available",
                 source_audio_main_story=True,
             )
-        resolver = ChapterVoicePreloader([self.line])
+        resolver = DialogueMatcher([self.line])
         library = SimpleNamespace(
             runtime_progress=False,
             find_with_preflight=Mock(
@@ -110,7 +110,7 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
 
     def test_ambiguous_equivalent_audio_skips_priming_without_reserving(self):
         backend = self.create_backend()
-        backend.line_resolver = ChapterVoicePreloader(
+        backend.line_resolver = DialogueMatcher(
             (self.line, replace(self.line, line_id="copy", chapter="other"))
         )
         backend.library.reserve = Mock()
@@ -133,7 +133,7 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
             lock.__enter__.assert_not_called()
 
     def test_probe_never_temporarily_writes_the_live_cursor(self):
-        class ReadOnlyCursor(ChapterVoicePreloader):
+        class ReadOnlyCursor(DialogueMatcher):
             def __setattr__(self, name, value):
                 if name == "current_match" and name in self.__dict__:
                     raise AssertionError(
@@ -172,15 +172,14 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
         controller.voice_router = SimpleNamespace(
             registry=backend.live_backend.registry
         )
-        controller.chapter_voice_preloader = Mock()
         with ThreadPoolExecutor(max_workers=1) as executor:
             controller.speech_executor = executor
-            self.assertFalse(controller._prime_observed_voice("Ada", "Hello."))
-            self.assertFalse(controller._prime_likely_chapter_voice("Ada", "Hello."))
-            backend.live_backend.prime.assert_not_called()
-            controller.chapter_voice_preloader.recommend.assert_not_called()
+            with patch.object(controller.voice_warmup, "lookahead") as lookahead:
+                self.assertFalse(controller.voice_warmup.observe("Ada", "Hello."))
+                backend.live_backend.prime.assert_not_called()
+                lookahead.assert_not_called()
             backend.library.find_with_preflight.return_value = (None, "missing")
-            self.assertTrue(controller._prime_observed_voice("Ada", "Hello."))
+            self.assertTrue(controller.voice_warmup.observe("Ada", "Hello."))
         backend.live_backend.prime.assert_called_once_with("Ada")
 
     def announcement_controller(self):
@@ -429,14 +428,14 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
         future = Future()
         controller.speech_executor = Mock()
         controller.speech_executor.submit.return_value = future
-        self.assertTrue(controller._prime_observed_voice("Ada", "Unmatched prefix"))
+        self.assertTrue(controller.voice_warmup.observe("Ada", "Unmatched prefix"))
         failure = TTSConfigurationError("Pocket cloning unavailable")
-        with self.assertLogs("vntts.controller", level="WARNING") as logs:
+        with self.assertLogs("vntts.reading.voice_warmup", level="WARNING") as logs:
             future.set_exception(failure)
-        self.assertEqual(controller.voice_prime_futures, set())
+        self.assertEqual(controller.voice_warmup.pending(), ())
         self.assertIn("Ada", logs.output[0])
         self.assertIs(logs.records[0].exc_info[1], failure)
-        self.assertFalse(controller._prime_observed_voice("Ada", "Unmatched prefix"))
+        self.assertFalse(controller.voice_warmup.observe("Ada", "Unmatched prefix"))
         controller.speech_executor.submit.assert_called_once()
 
         dialogue = PreparedPlayback(object(), None, None, None, "generated")
@@ -476,13 +475,13 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
                 future = Future()
                 controller.speech_executor = Mock()
                 controller.speech_executor.submit.return_value = future
-                self.assertTrue(controller._prime_observed_voice("Ada", "Unmatched"))
-                with self.assertNoLogs("vntts.controller", level="WARNING"):
+                self.assertTrue(controller.voice_warmup.observe("Ada", "Unmatched"))
+                with self.assertNoLogs("vntts.reading.voice_warmup", level="WARNING"):
                     if cancel:
                         future.cancel()
                     else:
                         future.set_result(True)
-                self.assertEqual(controller.voice_prime_futures, set())
+                self.assertEqual(controller.voice_warmup.pending(), ())
                 self.assertEqual(self.errors, [])
 
     def test_live_narrator_configuration_or_runtime_change_allows_retry(self):

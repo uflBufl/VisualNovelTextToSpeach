@@ -38,7 +38,6 @@ from vntts.audio.playback import (
     outcome_for_prepared,
     prepare_voice_sequence,
 )
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.document_identity import canonical_document_sha256
@@ -64,6 +63,7 @@ from vntts.generated_audio import (
 from vntts.ocr.result import OCRResult
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.live import RecognizedDialog
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.tracking import IncrementalDialogTracker
 from vntts.settings import AppSettings
 from vntts.speech.contracts import SpeechBackendCapabilities
@@ -1132,19 +1132,19 @@ for module in sys.modules:
                     target = self.create_resolver(
                         speaker="Elma", text=canonical
                     ).dialogue[0]
-                    preloader = ChapterVoicePreloader((previous, target))
+                    matcher = DialogueMatcher((previous, target))
                     if known_chapter:
-                        preloader.select_line_id(previous.line_id)
+                        matcher.select_line_id(previous.line_id)
                     live = self.create_live_backend()
                     live.prepare_playback.side_effect = RuntimeError(
                         "Live Pocket must not be used for this prepared line"
                     )
                     backend = GeneratedAudioFallbackBackend(
-                        live, library, preloader, audio_output=FakeAudioOutput()
+                        live, library, matcher, audio_output=FakeAudioOutput()
                     )
                     controller = AppController(
                         AppSettings(speaker_announcement_mode="off"),
-                        chapter_voice_preloader=preloader,
+                        dialogue_matcher=matcher,
                     )
                     controller.speech_backend = backend
                     controller.voice_router = Mock(registry=CharacterVoiceRegistry())
@@ -1381,7 +1381,7 @@ for module in sys.modules:
         source_audio_completeness="full",
         source_audio_authoritative=False,
     ):
-        return ChapterVoicePreloader(
+        return DialogueMatcher(
             [
                 ChapterDialogue(
                     "game:1",
@@ -2571,7 +2571,7 @@ for module in sys.modules:
                     backend = GeneratedAudioFallbackBackend(
                         live,
                         None,
-                        ChapterVoicePreloader([line]),
+                        DialogueMatcher([line]),
                         audio_source_policy="live-tts-only",
                         audio_output=FakeAudioOutput(),
                     )
@@ -2609,7 +2609,7 @@ for module in sys.modules:
                 backend = GeneratedAudioFallbackBackend(
                     live,
                     None,
-                    ChapterVoicePreloader(rows),
+                    DialogueMatcher(rows),
                     audio_source_policy="live-tts-only",
                     audio_output=FakeAudioOutput(),
                 )
@@ -2713,7 +2713,7 @@ for module in sys.modules:
             current = ChapterDialogue(
                 "current", "current-chapter", 1, "Ada", "Hello.", text_sha256("Hello.")
             )
-            ambiguous = ChapterVoicePreloader(
+            ambiguous = DialogueMatcher(
                 (current, replace(current, line_id="game:1", chapter="archive"))
             )
             preflight = GeneratedAudioFallbackBackend(
@@ -2721,7 +2721,7 @@ for module in sys.modules:
             )
             self.assertTrue(preflight.has_resolved_route_in_live_mode("Ada", "Hello."))
             self.assertIsNone(ambiguous.current_match)
-            resolver = ChapterVoicePreloader((current,))
+            resolver = DialogueMatcher((current,))
             for line_id in (None, current.line_id):
                 with self.subTest(line_id=line_id):
                     output = FakeAudioOutput()
@@ -2786,7 +2786,7 @@ for module in sys.modules:
     def test_complete_ambiguous_narration_reuses_foreign_audio_without_ownership(self):
         text = "She closes her eyes."
         donor = self.create_resolver(speaker="Narrator", text=text).dialogue[0]
-        resolver = ChapterVoicePreloader(
+        resolver = DialogueMatcher(
             (
                 replace(donor, line_id="current", chapter="Hansel"),
                 donor,
@@ -2834,7 +2834,7 @@ for module in sys.modules:
 
     def test_explicit_line_id_routes_repeated_text_without_resolution_ambiguity(self):
         repeated = "The same words appear twice."
-        resolver = ChapterVoicePreloader(
+        resolver = DialogueMatcher(
             [
                 ChapterDialogue(
                     f"game:{sequence}",
@@ -2884,7 +2884,7 @@ for module in sys.modules:
         )
         live = self.create_live_backend()
         backend = GeneratedAudioFallbackBackend(
-            live, None, ChapterVoicePreloader([line]), audio_output=FakeAudioOutput()
+            live, None, DialogueMatcher([line]), audio_output=FakeAudioOutput()
         )
         backend.set_live_mode_active(True)
         backend.voice_override = lambda _character: True

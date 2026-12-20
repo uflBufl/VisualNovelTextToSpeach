@@ -8,7 +8,6 @@ from PIL import Image
 from tests.reading.test_live import QueuedExecutor
 from tests.reading.test_map_text import line, row
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController, create_dialog_read_scheduler
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.generated_audio import GeneratedAudioFallbackBackend
@@ -16,6 +15,7 @@ from vntts.ocr.detection import ScreenTextDetection
 from vntts.ocr.regions import DialogRegion
 from vntts.reading.areas import CaptureCalibration
 from vntts.reading.live import LiveDialogReader
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.settings import AppSettings
 
 
@@ -61,12 +61,12 @@ class MapPlaybackTest(unittest.TestCase):
             "Only if we leave the dock immediately.",
             speaker="Ada",
         )
-        self.controller.chapter_voice_preloader = ChapterVoicePreloader(
+        self.controller.dialogue_matcher = DialogueMatcher(
             (*self.note, self.pilot, self.next)
         )
         self.enterContext(
             patch.object(
-                self.controller.chapter_voice_preloader.store,
+                self.controller.dialogue_matcher.store,
                 "map_panel_labels",
                 return_value=(
                     ("On the pier", "Read the log"),

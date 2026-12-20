@@ -12,7 +12,6 @@ from vntts.audio.observer import observe_playback_start, playback_started_contex
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.capture.targets import WindowCaptureTarget
 from vntts.capture.window import WindowGeometry, WindowInfo, WindowNotFoundError
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.controller import AppController
 from vntts.controller_components import (
     LiveSessionComponent,
@@ -24,6 +23,7 @@ from vntts.generated_audio import GeneratedAudioFallbackBackend, GeneratedAudioL
 from vntts.ocr.corrections import OCRCorrectionStore
 from vntts.reading.audio_routing import ReadingAudioRouting
 from vntts.reading.dialogue import ChapterDialogue
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.settings import AppSettings
 from vntts.speech.backends.coqui.backend import XTTSVoiceRouterBackend
 from vntts.speech.backends.moss.cpp_installation import MossCppInstallRequired
@@ -369,7 +369,7 @@ class ControllerComponentsTest(unittest.TestCase):
             speech_backend=routed,
             automatic_prepared_reading=True,
             settings=AppSettings(force_live_narrator=True, warm_up_voices=False),
-            chapter_voice_preloader=SimpleNamespace(line_for_id=lines.get),
+            dialogue_matcher=SimpleNamespace(line_for_id=lines.get),
             _warmup_progress=Mock(),
             status_handler=Mock(),
         )
@@ -452,7 +452,7 @@ class ControllerComponentsTest(unittest.TestCase):
             speech_backend=routed,
             automatic_prepared_reading=not source_only,
             settings=AppSettings(speaker_announcement_mode=mode, warm_up_voices=False),
-            chapter_voice_preloader=ChapterVoicePreloader((line,)),
+            dialogue_matcher=DialogueMatcher((line,)),
             _warmup_progress=Mock(),
             status_handler=Mock(),
             shutdown_requested=Event(),
@@ -640,8 +640,8 @@ class ControllerComponentsTest(unittest.TestCase):
             ]
         )
         controller.automatic_prepared_reading = True
-        controller.chapter_voice_preloader = Mock(current_match=None)
-        controller.chapter_voice_preloader.resolve_complete_among.return_value = (
+        controller.dialogue_matcher = Mock(current_match=None)
+        controller.dialogue_matcher.resolve_complete_among.return_value = (
             line,
             "exact",
         )
@@ -1040,7 +1040,7 @@ class RuntimeLifecycleTest(unittest.TestCase):
                     controller.speech_backend = GeneratedAudioFallbackBackend(
                         backend,
                         None,
-                        controller.chapter_voice_preloader,
+                        controller.dialogue_matcher,
                         audio_output=FakeAudioOutput(),
                         audio_source_policy="prefer-game-audio",
                     )

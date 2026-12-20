@@ -112,7 +112,7 @@ class ReadingNavigation:
             return None
         if plan.event_for_line(event.line_id) != event:
             return None
-        line = app.chapter_voice_preloader.line_for_id(event.line_id)
+        line = app.dialogue_matcher.line_for_id(event.line_id)
         if line is None or line.line_id != event.line_id or not line.text_sha256:
             return None
         if sha256(line.text.encode("utf-8")).hexdigest() != line.text_sha256:
@@ -320,7 +320,7 @@ class ReadingNavigation:
         line = (
             None
             if event is None or event.line_id is None
-            else app.chapter_voice_preloader.line_for_id(event.line_id)
+            else app.dialogue_matcher.line_for_id(event.line_id)
         )
         recovery_required = False
         if snapshot.state == StoryCursorState.UNSYNCHRONIZED:
@@ -408,9 +408,7 @@ class ReadingNavigation:
             expected_candidate_count=expected_candidate_count,
             indexed_current_event_id=recovery[1] if recovery is not None else None,
             story_title=(
-                app.chapter_voice_preloader.story_title_for(
-                    event.chapter, event.line_id
-                )
+                app.dialogue_matcher.story_title_for(event.chapter, event.line_id)
                 if event is not None
                 else None
             ),
@@ -446,7 +444,7 @@ class ReadingNavigation:
                 line = (
                     None
                     if event.line_id is None
-                    else app.chapter_voice_preloader.line_for_id(event.line_id)
+                    else app.dialogue_matcher.line_for_id(event.line_id)
                 )
                 speaker = line.speaker if line is not None else "Silent"
                 text = line.text if line is not None else "silent dialogue"
@@ -494,7 +492,7 @@ class ReadingNavigation:
             line = (
                 None
                 if event.line_id is None
-                else app.chapter_voice_preloader.line_for_id(event.line_id)
+                else app.dialogue_matcher.line_for_id(event.line_id)
             )
             speaker = line.speaker if line is not None else "Silent"
             text = line.text if line is not None else "silent dialogue"
@@ -560,7 +558,7 @@ class ReadingNavigation:
             self._clear_queue()
         cursor.anchor_event(event.event_id, reason)
         if line is not None:
-            app.chapter_voice_preloader.select_line_id(line.line_id)
+            app.dialogue_matcher.select_line_id(line.line_id)
         if line is None and not self.mark_silence_locked(event.event_id):
             return False
         if running:
@@ -777,7 +775,7 @@ class ReadingNavigation:
             self._clear_admission_locked()
             reader.clear_queue(reason="indexed-current-recovery")
             cursor.anchor_event(event_id, "explicit-indexed-current-read")
-            app.chapter_voice_preloader.select_line_id(line.line_id)
+            app.dialogue_matcher.select_line_id(line.line_id)
             accepted = self._enqueue_selected_line(line, manual_continuation=True)
             if accepted:
                 reader.bind_current_frame_route()
@@ -795,8 +793,7 @@ class ReadingNavigation:
         self, line: ChapterDialogue, *, manual_continuation: bool = False
     ) -> bool:
         app = self._app
-        app._prime_observed_voice(line.speaker, line.text)
-        app._prime_likely_chapter_voice(line.speaker, line.text)
+        app.voice_warmup.observe(line.speaker, line.text)
         app.dialog_handler(line.speaker, line.text)
         reader = app.live_reader
         if reader is None:

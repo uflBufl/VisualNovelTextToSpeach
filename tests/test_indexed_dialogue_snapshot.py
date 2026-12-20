@@ -6,11 +6,11 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from tests.story_fixtures import write_story_index, write_verified_source_story
-from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.dialogue_search import IndexedDialogueStore
 from vntts.document_identity import sha256_file
 from vntts.reading.content.story_index import open_reading_catalog
 from vntts.reading.content.story_source import cached_story_index_document
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.selected_story_snapshot import (
     _source_receipts,
     create_selected_story_snapshot,
@@ -38,14 +38,14 @@ class IndexedDialogueSnapshotTests(unittest.TestCase):
 
     def test_snapshot_source_lives_until_the_last_matching_clone_is_released(self):
         path = write_story_index(self.root / "source")
-        preloader = ChapterVoicePreloader.load_snapshot(path, path.read_bytes())
-        self.assertIsInstance(preloader.store, IndexedDialogueStore)
-        source = preloader.store.catalog.source_path
-        owner = weakref.ref(preloader.store.catalog)
+        matcher = DialogueMatcher.load_snapshot(path, path.read_bytes())
+        self.assertIsInstance(matcher.store, IndexedDialogueStore)
+        source = matcher.store.catalog.source_path
+        owner = weakref.ref(matcher.store.catalog)
         self.assertTrue(source.is_file())
         self.assertNotEqual(source, path)
-        clone = preloader.matching_snapshot()
-        del preloader
+        clone = matcher.matching_snapshot()
+        del matcher
         gc.collect()
         self.assertIsNotNone(owner())
         self.assertTrue(source.is_file())
@@ -65,14 +65,14 @@ class IndexedDialogueSnapshotTests(unittest.TestCase):
         write_verified_source_story(path)
         evidence = path.with_name("source-audio-semantic-evidence.json")
         payload = path.read_bytes()
-        captured = ChapterVoicePreloader.load_snapshot(path, payload)
+        captured = DialogueMatcher.load_snapshot(path, payload)
         self.assertIsInstance(captured.store, IndexedDialogueStore)
         copied_evidence = captured.store.catalog.source_path.with_name(evidence.name)
         self.assertEqual(copied_evidence.read_bytes(), evidence.read_bytes())
         self.assertTrue(captured.line_for_id("test:0").has_full_source_audio)
         evidence.unlink()
         self.assertTrue(captured.line_for_id("test:0").has_full_source_audio)
-        without_evidence = ChapterVoicePreloader.load_snapshot(path, payload)
+        without_evidence = DialogueMatcher.load_snapshot(path, payload)
         self.assertIsInstance(without_evidence.store, IndexedDialogueStore)
         self.assertFalse(without_evidence.line_for_id("test:0").has_full_source_audio)
 
@@ -80,14 +80,14 @@ class IndexedDialogueSnapshotTests(unittest.TestCase):
         self,
     ):
         path = write_story_index(self.root / "source")
-        preloader = ChapterVoicePreloader.load_optional(path)
-        self.assertIsInstance(preloader.store, IndexedDialogueStore)
-        self.assertTrue(preloader.line_for_id("reverse1999:1").has_full_source_audio)
-        before = preloader.line_for_id("reverse1999:2")
+        matcher = DialogueMatcher.load_optional(path)
+        self.assertIsInstance(matcher.store, IndexedDialogueStore)
+        self.assertTrue(matcher.line_for_id("reverse1999:1").has_full_source_audio)
+        before = matcher.line_for_id("reverse1999:2")
         write_story_index(path.parent, generated_text="The source has changed.")
-        self.assertEqual(preloader.line_for_id("reverse1999:2"), before)
-        self.assertTrue(preloader.line_for_id("reverse1999:1").has_full_source_audio)
-        refreshed = ChapterVoicePreloader.load_optional(path)
+        self.assertEqual(matcher.line_for_id("reverse1999:2"), before)
+        self.assertTrue(matcher.line_for_id("reverse1999:1").has_full_source_audio)
+        refreshed = DialogueMatcher.load_optional(path)
         self.assertEqual(
             refreshed.line_for_id("reverse1999:2").text, "The source has changed."
         )

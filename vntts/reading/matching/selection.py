@@ -133,7 +133,7 @@ def _full_method(query: Observation, best: Comparison) -> str:
     named = dialogue_keys.normalized(best.line.speaker) == query.speaker
     if dialogue_keys.exact(query.text) == dialogue_keys.exact(best.line.text):
         return "expected-exact" if named else "expected-text-only"
-    if query.normalized == query.source.normalized_shape(best.line):
+    if query.normalized == query.source.store.normalized_text(best.line):
         return "expected-normalized-exact" if named else "expected-normalized-text-only"
     if best.evidence.distance == 0:
         return "expected-complete-diacritic-fold"

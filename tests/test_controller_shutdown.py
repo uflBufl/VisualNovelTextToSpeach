@@ -203,7 +203,9 @@ class ControllerShutdownTest(unittest.TestCase):
                 controller.speech_executor = executor = Mock()
                 failed, other = Mock(), Mock()
                 failed.cancel.side_effect = primary
-                controller.voice_prime_futures = {failed, other}
+                executor.submit.side_effect = (failed, other)
+                self.assertTrue(controller.voice_warmup.observe("Ada", "Hello."))
+                self.assertTrue(controller.voice_warmup.observe("Bea", "Goodbye."))
                 schedule.cancel.side_effect = OSError("schedule")
                 backend.set_live_mode_active.side_effect = OSError("mode")
 
@@ -304,7 +306,7 @@ class ControllerShutdownTest(unittest.TestCase):
 
         self.assertFalse(controller._enqueue_dialog("Ada", "line"))
         self.assertFalse(controller._dialog_observed(None, ""))
-        self.assertFalse(controller._prime_observed_voice("Narrator"))
+        self.assertFalse(controller.voice_warmup.observe("Narrator", "A live line."))
 
         canonical.assert_not_called()
         history.add.assert_not_called()
