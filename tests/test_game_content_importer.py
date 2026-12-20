@@ -31,6 +31,7 @@ from tests.story_fixtures import (
 )
 from tests.symlink_support import symlink_or_skip
 from tests.voice_manifest_fixtures import write_player_candidate_manifest
+from vntts.character_portraits import character_portraits
 from vntts.content_revision import ContentRevision, source_signature
 from vntts.document_identity import canonical_document_sha256
 from vntts.games import GameContentImportCancelled, GameContentImportError
@@ -1602,6 +1603,75 @@ class Reverse1999GameImporterTest(unittest.TestCase):
         self.assertEqual(importer._previous_installation(), (resources, configs, audio))
         metadata = load_story_index_document(content.story_index).metadata
         self.assertEqual(metadata["map_content_version"], 2)
+
+    def test_import_publishes_portraits_for_the_final_story_before_voice_selection(
+        self,
+    ):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        importer = Reverse1999GameImporter(output_root=root)
+        story = write_content(root / "reverse1999")
+        directory = story.parent / "portraits"
+        directory.mkdir()
+        face = directory / "story-27.png"
+        face.write_bytes(b"portrait")
+
+        def publish(index, *, progress=None):
+            if progress:
+                progress({"processed": 1, "total": 1, "state": "publishing"})
+            atomic_write_json(
+                directory / "characters.json",
+                {
+                    "schema": "r1999.story-portraits",
+                    "schema_version": 1,
+                    "story_index_sha256": sha256_file(index),
+                    "characters": {"Rhiannon": face.name},
+                    "portraits": {face.name: sha256_file(face)},
+                },
+            )
+
+        publish(story)
+        initial = sha256_file(story)
+        observed = []
+        with (
+            patch.object(importer, "_run"),
+            patch(
+                "vntts.games.reverse1999.map_content._load_tables",
+                return_value=({}, {}),
+            ),
+            patch(
+                "r1999extractor.story_portraits.prepare_story_portraits",
+                side_effect=publish,
+            ) as prepare,
+        ):
+            _, content = importer._replace_story_catalog(
+                (), None, observed.append, roots=(root, root, root)
+            )
+            self.assertNotEqual(initial, content.catalog_story_index_sha256)
+            self.assertIsNone(character_portraits(story, initial))
+            self.assertEqual(
+                character_portraits(story, content.catalog_story_index_sha256),
+                {"rhiannon": (str(face), sha256_file(face))},
+            )
+            self.assertIn(
+                SourceAudioProgress("portraits", 1, 1, "publishing"), observed
+            )
+            importer._replace_story_catalog((), None, None, roots=(root, root, root))
+            prepare.assert_called_once_with(story, progress=ANY)
+
+    def test_portrait_refresh_is_optional_but_honors_import_cancellation(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        importer = Reverse1999GameImporter(output_root=root)
+        story = write_content(root / "reverse1999")
+        cancelled = Event()
+        with patch(
+            "r1999extractor.story_portraits.prepare_story_portraits",
+            side_effect=OSError("missing optional artwork"),
+        ) as prepare:
+            importer._refresh_story_portraits(story, cancelled, None)
+            cancelled.set()
+            prepare.side_effect = lambda index, progress: progress({})
+            with self.assertRaises(GameContentImportCancelled):
+                importer._refresh_story_portraits(story, cancelled, None)
 
     def test_explicit_and_automatic_imports_remember_validated_roots(self):
         self.enterContext(

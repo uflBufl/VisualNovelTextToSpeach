@@ -97,6 +97,10 @@ from vntts.voices import (
 )
 
 if TYPE_CHECKING:
+    from r1999extractor.source_audio_progress import (
+        SourceAudioProgress as ExtractorProgress,
+    )
+
     from vntts.games.reverse1999.voice_inventory import GameVoiceReferenceSession
     from vntts.pregeneration.jobs.setup import PregenerationJob
     from vntts.pregeneration.jobs.voices import VoiceCatalog
@@ -442,7 +446,7 @@ class Reverse1999GameImporter:
                     from r1999extractor.reverse1999_config import Reverse1999ConfigError
 
                     try:
-                        include_map_content(story_index, roots[1])
+                        revised = include_map_content(story_index, roots[1])
                     except (
                         Reverse1999ConfigError,
                         OSError,
@@ -453,6 +457,8 @@ class Reverse1999GameImporter:
                         raise GameContentImportError(
                             f"Unable to import map text: {error}"
                         ) from error
+                if revised:
+                    self._refresh_story_portraits(story_index, cancel_event, progress)
             self._index_reference_durations(story_index.parent, cancel_event, progress)
             catalog_progress(0, 0)
             with self._stage("story-catalog-validation"):
@@ -485,6 +491,34 @@ class Reverse1999GameImporter:
         except OSError as error:
             self._record("story-backup-cleanup", reason=str(error))
         return story_index, result
+
+    def _refresh_story_portraits(
+        self,
+        story_index: Path,
+        cancel_event: Cancellation | None,
+        progress: Callable[[SourceAudioProgress], None] | None,
+    ) -> None:
+        # Bootstrap bound the character map to the pre-enrichment index. The
+        # final index can also introduce speakers, so rebuild before voice planning.
+        from r1999extractor.story_portraits import (
+            StoryPortraitError,
+            prepare_story_portraits,
+        )
+
+        def advance(event: ExtractorProgress) -> None:
+            self._raise_if_cancelled(cancel_event, message="Game import was cancelled")
+            if progress is not None:
+                progress(
+                    SourceAudioProgress(
+                        "portraits", event["processed"], event["total"], event["state"]
+                    )
+                )
+
+        try:
+            prepare_story_portraits(story_index, progress=advance)
+        except (OSError, ValueError, StoryPortraitError) as error:
+            # Missing optional art must not block reading or voice generation.
+            self._record("story-portraits-error", reason=str(error))
 
     def _index_reference_durations(
         self,

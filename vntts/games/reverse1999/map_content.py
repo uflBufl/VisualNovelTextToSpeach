@@ -422,8 +422,8 @@ def _encode(row: Row) -> bytes:
     ).encode()
 
 
-def include_map_content(index: Path, configs: Path) -> None:
-    """Extend a fresh managed index before its normal validation and publication."""
+def include_map_content(index: Path, configs: Path) -> bool:
+    """Extend a fresh managed index and report whether its revision changed."""
     with open_regular_binary(index) as stream:
         metadata = json.loads(stream.readline())
         if (
@@ -432,7 +432,7 @@ def include_map_content(index: Path, configs: Path) -> None:
             or metadata.get("language") != "en"
             or metadata.get("map_content_version")
         ):
-            return
+            return False
         language, tables = _load_tables(configs)
         parents = {
             c["collection_id"]: _Parent(
@@ -543,3 +543,4 @@ def include_map_content(index: Path, configs: Path) -> None:
             output.write(raw)
         for row in additions:
             output.write(_encode(row))
+    return True
