@@ -18,14 +18,11 @@ from vntts.dialog_capture import (
     analyze_dialog_snapshot,
     read_dialog,
 )
-from vntts.generated_audio import (
-    GeneratedAudioFallbackBackend,
-    GeneratedAudioRoute,
-    PreparedGeneratedAudio,
-    SourceAudioRoute,
-)
+from vntts.generated_audio import PreparedGeneratedAudio
 from vntts.ocr.result import OCRResult
 from vntts.ocr.worker import PersistentOCR
+from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
+from vntts.reading.audio_routes import GeneratedAudioRoute, SourceAudioRoute
 from vntts.reading.dialogue import ChapterDialogue, ChapterMatch
 from vntts.reading.live import RecognizedDialog
 from vntts.reading.matching.matcher import DialogueMatcher

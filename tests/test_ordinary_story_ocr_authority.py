@@ -13,14 +13,14 @@ from vntts.dialog_capture import (
     DialogFrameEquivalence,
     OCRUncertainError,
 )
-from vntts.generated_audio import (
+from vntts.generated_audio import PreparedGeneratedAudio
+from vntts.ocr.regions import DialogRegion, OCRRegions
+from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
+from vntts.reading.audio_routes import (
     AudioEventOmissionRoute,
-    GeneratedAudioFallbackBackend,
     GeneratedAudioRoute,
-    PreparedGeneratedAudio,
     SourceAudioRoute,
 )
-from vntts.ocr.regions import DialogRegion, OCRRegions
 from vntts.reading.live import RecognizedDialog
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.story_matching import confirm_prepared_line

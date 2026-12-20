@@ -23,7 +23,7 @@ from vntts.voices import (
 
 def speech_runtime_label(backend: object | None) -> str:
     """Describe reported compute placement without guessing from settings."""
-    from vntts.generated_audio import GeneratedAudioFallbackBackend
+    from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 
     if isinstance(backend, GeneratedAudioFallbackBackend):
         backend = backend.live_backend

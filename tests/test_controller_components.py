@@ -19,8 +19,9 @@ from vntts.controller_components import (
 )
 from vntts.game_audio_decoder import DecoderSetupCancelled
 from vntts.games.reverse1999.voices import LiveGameVoiceReferences
-from vntts.generated_audio import GeneratedAudioFallbackBackend, GeneratedAudioLibrary
+from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.ocr.corrections import OCRCorrectionStore
+from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_routing import ReadingAudioRouting
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.matching.matcher import DialogueMatcher
@@ -1054,5 +1055,7 @@ class RuntimeLifecycleTest(unittest.TestCase):
                     backend.set_speed.assert_called_once_with(1.25)
                     backend.set_generation_profile.assert_called_once_with("fast")
                 if route.startswith("generated"):
-                    self.assertEqual(controller.speech_backend.volume, 0.35)
+                    self.assertEqual(
+                        controller.speech_backend.playback_owner.volume, 0.35
+                    )
                     self.assertEqual(controller.speech_backend.speed, 1.25)

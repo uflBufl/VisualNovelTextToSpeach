@@ -28,13 +28,9 @@ from tests.pregeneration.job_fixtures import (  # noqa: E402
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from tests.voice_manifest_fixtures import write_manifest  # noqa: E402
 from vntts.app import TrayApplication  # noqa: E402
+from vntts.audio.playback import PlaybackStatus  # noqa: E402
 from vntts.controller import AppController  # noqa: E402
 from vntts.games.reverse1999.importer import ImporterAvailability  # noqa: E402
-from vntts.generated_audio import (  # noqa: E402
-    GeneratedAudioFallbackBackend,
-    GeneratedAudioRoute,
-    PlaybackStatus,
-)
 from vntts.huggingface_assets import SnapshotSize  # noqa: E402
 from vntts.ocr.regions import DialogRegion  # noqa: E402
 from vntts.onboarding_ui import OnboardingWizard  # noqa: E402
@@ -51,6 +47,8 @@ from vntts.pregeneration.jobs.voices import (  # noqa: E402
 from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog  # noqa: E402
 from vntts.prepared_audio.store import PreparedAudioStore
 from vntts.reading.areas import ReadingAreas  # noqa: E402
+from vntts.reading.audio_backend import GeneratedAudioFallbackBackend  # noqa: E402
+from vntts.reading.audio_routes import GeneratedAudioRoute  # noqa: E402
 from vntts.reading.content.discovery import discover_prepared_audio  # noqa: E402
 from vntts.reading.content.story_index import inspect_story_index  # noqa: E402
 from vntts.settings import AppSettings, load_app_settings  # noqa: E402

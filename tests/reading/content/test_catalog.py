@@ -14,8 +14,8 @@ from tests.story_fixtures import write_synthetic_game_pack
 from vntts.controller import AppController
 from vntts.current_voice import CurrentVoiceSnapshot
 from vntts.games import GameContentImportCancelled, GameContentImportError
-from vntts.generated_audio import LiveTTSRoute, SourceAudioRoute
 from vntts.ocr.result import OCRResult
+from vntts.reading.audio_routes import LiveTTSRoute, SourceAudioRoute
 from vntts.reading.content.discovery import discover_prepared_audio
 from vntts.reading.content.snapshot import PreparedAudioSnapshot
 from vntts.reading.matching.matcher import DialogueMatcher
@@ -88,7 +88,7 @@ class ReadingCatalogTests(unittest.TestCase):
         live.name = "live-test"
         live.capabilities = SpeechBackendCapabilities(False, False, True)
         backend = controller.audio_routing.create_backend(live)
-        backend.audio_output = FakeAudioOutput()
+        backend.playback_owner.audio_output = FakeAudioOutput()
         controller.speech_backend = backend
         backend.set_live_mode_active(True)
         return controller, backend, live

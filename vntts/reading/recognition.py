@@ -16,10 +16,10 @@ from vntts.dialog_capture import (
     OCRUncertainError,
     recognize_live_frame,
 )
-from vntts.generated_audio import GeneratedAudioFallbackBackend
 from vntts.ocr.detection import ScreenTextDetection
 from vntts.ocr.result import OCRResult
 from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.dialogue import (
     EXACT_STORY_MATCHES,
     ChapterDialogue,

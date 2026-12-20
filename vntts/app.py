@@ -106,7 +106,6 @@ from vntts.durable_settings import (
     remembered_game_content,
 )
 from vntts.fatal_crashes import configure_fatal_crash_log
-from vntts.generated_audio import AudioRouteTrace
 from vntts.history import DialogueHistory
 from vntts.history_ui import DialogueHistoryDialog
 from vntts.hotkey_ui import HotkeyRecorder, hotkey_display_text
@@ -128,6 +127,7 @@ from vntts.player_session import PlayerSessionOwner
 from vntts.profiles import GameProfileStore, resolve_capture_calibration
 from vntts.profiles_ui import GameProfilesDialog
 from vntts.readiness_ui import ReadinessDialog
+from vntts.reading.audio_routes import AudioRouteTrace
 from vntts.reading.auto_advance_policy import (
     auto_advance_control_state,
 )

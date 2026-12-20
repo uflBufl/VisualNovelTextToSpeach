@@ -16,12 +16,9 @@ from vntts.current_voice import CurrentVoiceSnapshot
 from vntts.dialogue_search import MemoryDialogueStore
 from vntts.game_pack import apply_game_pack
 from vntts.games.reverse1999.voices import LiveGameVoiceReferences
-from vntts.generated_audio import (
-    GeneratedAudioFallbackBackend,
-    GeneratedAudioRoute,
-    LiveTTSRoute,
-)
 from vntts.ocr.result import OCRResult
+from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
+from vntts.reading.audio_routes import GeneratedAudioRoute, LiveTTSRoute
 from vntts.reading.content.catalog import ReadingCatalog
 from vntts.reading.content.discovery import discover_prepared_audio
 from vntts.reading.content.snapshot import PreparedAudioSnapshot
@@ -120,7 +117,7 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         self.controller.prepared_audio_snapshot = PreparedAudioSnapshot(
             catalogs=(catalog,)
         )
-        self.backend.live_backend = pocket
+        self.backend.playback_owner.live_backend = pocket
         self.backend.line_resolver = self.controller.dialogue_matcher
         self.backend.library = None
         for backend in (self.backend, pocket):

@@ -12,14 +12,13 @@ import numpy as np
 from tests.audio.output_fixtures import FakeAudioOutput
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.controller import AppController
-from vntts.generated_audio import (
+from vntts.generated_audio import GeneratedAudioLibrary, PreparedGeneratedAudio
+from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
+from vntts.reading.audio_routes import (
     AudioRouteTrace,
-    GeneratedAudioFallbackBackend,
-    GeneratedAudioLibrary,
     GeneratedAudioRoute,
     LiveTTSRoute,
     PendingGeneratedAudioRoute,
-    PreparedGeneratedAudio,
 )
 from vntts.reading.audio_routing import PreparedLiveChunkRoutes
 from vntts.reading.dialogue import ChapterDialogue
@@ -205,7 +204,7 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
                     name, CharacterVoiceRegistry(), defer_startup=True
                 )
                 self.addCleanup(worker.shutdown)
-                controller.speech_backend.live_backend = worker
+                controller.speech_backend.playback_owner.live_backend = worker
                 route, speaker = controller._prepare_speaker_announcement(
                     SpeechChunk(1, "Poacher I", "Stay here.", ordinal=1),
                     PreparedPlayback(object(), None, None, None, "generated"),
@@ -302,14 +301,16 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
             chunk, route, routes.announced_speaker
         )
         self.assertIs(interrupted.status, PlaybackStatus.INTERRUPTED)
-        self.assertFalse(backend.audio_output.plays)
+        self.assertFalse(backend.playback_owner.audio_output.plays)
         controller.live_reader.is_playback_current.return_value = True
         outcome = controller._play_speaker_announcement(
             chunk, route, routes.announced_speaker
         )
         self.assertIs(outcome.status, PlaybackStatus.COMPLETED)
         self.assertEqual(outcome.audio_source, route.trace.effective_source)
-        np.testing.assert_array_equal(backend.audio_output.plays[0][0], name.samples)
+        np.testing.assert_array_equal(
+            backend.playback_owner.audio_output.plays[0][0], name.samples
+        )
         self.assertEqual(controller.history.snapshot(), [])
         self.assertEqual(
             controller._prepare_speaker_announcement(chunk, dialogue), (None, None)
@@ -499,8 +500,8 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
                 )
                 live = controller.speech_backend.live_backend
                 if change == "backend":
-                    controller.speech_backend.live_backend = SimpleNamespace(
-                        **vars(live)
+                    controller.speech_backend.playback_owner.live_backend = (
+                        SimpleNamespace(**vars(live))
                     )
                 elif change == "registry":
                     live.registry = CharacterVoiceRegistry(

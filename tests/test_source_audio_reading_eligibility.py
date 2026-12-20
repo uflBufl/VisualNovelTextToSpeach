@@ -11,15 +11,14 @@ from tests.audio.output_fixtures import FakeAudioOutput
 from tests.test_plotvoc_source_audio import QUOTE, plotvoc_story
 from vntts.audio.playback import PreparedPlayback
 from vntts.controller import AppController
-from vntts.generated_audio import (
-    GeneratedAudioFallbackBackend,
-    GeneratedAudioReference,
+from vntts.generated_audio import GeneratedAudioReference, PreparedGeneratedAudio
+from vntts.ocr.result import OCRResult
+from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
+from vntts.reading.audio_routes import (
     GeneratedAudioRoute,
     LiveTTSRoute,
-    PreparedGeneratedAudio,
     SourceAudioRoute,
 )
-from vntts.ocr.result import OCRResult
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk

@@ -33,6 +33,7 @@ from vntts.audio.control import (
     pcm_admission_context,
 )
 from vntts.audio.playback import (
+    PlaybackStatus,
     PreparedPlayback,
     SilentPlayback,
     outcome_for_prepared,
@@ -42,25 +43,26 @@ from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.document_identity import canonical_document_sha256
 from vntts.generated_audio import (
-    AudioEventOmissionRoute,
-    AudioRouteTrace,
-    GeneratedAudioFallbackBackend,
     GeneratedAudioLibrary,
     GeneratedAudioReference,
-    GeneratedAudioRoute,
-    LiveFallbackRoute,
-    LiveTTSRoute,
-    PendingGeneratedAudioRoute,
-    PlaybackStatus,
     PreparedGeneratedAudio,
-    PreparedSourceAudioPassThrough,
-    SourceAudioRoute,
     _audio_event_omission_index,
     _live_fallback_index,
     _narrator_fallback_role,
     recorded_voice_identity,
 )
 from vntts.ocr.result import OCRResult
+from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
+from vntts.reading.audio_routes import (
+    AudioEventOmissionRoute,
+    AudioRouteTrace,
+    GeneratedAudioRoute,
+    LiveFallbackRoute,
+    LiveTTSRoute,
+    PendingGeneratedAudioRoute,
+    PreparedSourceAudioPassThrough,
+    SourceAudioRoute,
+)
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.live import RecognizedDialog
 from vntts.reading.matching.matcher import DialogueMatcher
@@ -1629,6 +1631,36 @@ for module in sys.modules:
             outcome = backend.play_route(pending, playback_guard=guard)
 
         self.assertEqual(outcome.status, PlaybackStatus.INTERRUPTED)
+
+    def test_stop_during_omission_notification_interrupts_only_the_pending_line(self):
+        with TemporaryDirectory() as directory:
+            manifest = Path(directory) / "generated-audio.json"
+            write_generated_audio_manifest(
+                manifest, {"vntts.runtime.progress": True}, []
+            )
+            backend = GeneratedAudioFallbackBackend(
+                self.create_live_backend(),
+                GeneratedAudioLibrary.load_optional(manifest),
+                self.create_resolver(),
+                audio_output=FakeAudioOutput(),
+            )
+            pending = backend.prepare_route("Ada", "Hello.")
+            self.assertIsInstance(pending, PendingGeneratedAudioRoute)
+            self.publish_omission(manifest)
+            notifications = []
+
+            def stop_when_ready(message):
+                notifications.append(message)
+                if len(notifications) == 2:
+                    self.assertTrue(backend.stop())
+
+            backend.progress_wait_status = stop_when_ready
+            stopped = backend.play_route(pending, playback_guard=lambda: True)
+            self.assertEqual(stopped.status, PlaybackStatus.INTERRUPTED)
+            self.assertFalse(backend.playback_owner.playback_active)
+            retry = backend.play_route(pending, playback_guard=lambda: True)
+            self.assertEqual(retry.status, PlaybackStatus.COMPLETED)
+            self.assertEqual(retry.audio_source, "audio-event-omission")
 
     def test_ready_pending_route_waits_for_resume_or_cancellation(self):
         from vntts.audio.control import PlaybackPause, playback_pause_context
@@ -3402,7 +3434,7 @@ for module in sys.modules:
                             side_effect=lead,
                         ),
                         patch(
-                            "vntts.generated_audio.match_output_sample_rate",
+                            "vntts.reading.route_playback.match_output_sample_rate",
                             side_effect=prepare,
                         ),
                     ):

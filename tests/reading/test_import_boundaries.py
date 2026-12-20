@@ -9,6 +9,39 @@ from tempfile import TemporaryDirectory
 
 
 class ReadingImportTest(unittest.TestCase):
+    def test_recording_library_does_not_load_reading_or_playback_policy(self):
+        self.run_probe("""
+from vntts.generated_audio import GeneratedAudioLibrary
+
+for name in ("vntts.reading.audio_backend", "vntts.reading.route_playback",
+             "vntts.reading.matching.matcher"):
+    if name in sys.modules:
+        raise AssertionError(f"Opening the recording library loaded {name}")
+""")
+
+    def test_route_playback_does_not_load_source_selection_or_recording_library(self):
+        self.run_probe("""
+from time import monotonic
+from tests.audio.output_fixtures import FakeAudioOutput
+from vntts.audio.playback import PlaybackStatus
+from vntts.reading.audio_routes import AudioRouteTrace, PreparedSourceAudioPassThrough, SourceAudioRoute
+from vntts.reading.route_playback import AudioRoutePlaybackOwner
+
+player = AudioRoutePlaybackOwner(
+    None, audio_output=FakeAudioOutput(), playback_latency="low", clock=monotonic
+)
+route = SourceAudioRoute(
+    PreparedSourceAudioPassThrough("line", None),
+    AudioRouteTrace(None, "game", "exact", None, None, "line", "source-audio-declared-available"),
+)
+assert player.play_route(route).status is PlaybackStatus.PASSTHROUGH_UNOBSERVED
+
+for name in ("vntts.reading.audio_backend", "vntts.reading.matching.matcher",
+             "vntts.generated_audio"):
+    if name in sys.modules:
+        raise AssertionError(f"Loading route playback loaded {name}")
+""")
+
     def test_story_inputs_load_without_the_sqlite_catalog_or_chapter_matcher(self):
         self.run_probe("""
 from vntts.reading import dialogue, dialogue_keys

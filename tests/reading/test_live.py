@@ -8,18 +8,14 @@ from queue import Queue
 from threading import Event, Lock, Thread
 from time import monotonic
 from types import SimpleNamespace
-from unittest.mock import Mock, call, patch
+from unittest.mock import DEFAULT, Mock, call, patch
 
 from vntts.capture.screenshot import ScreenCaptureError
 from vntts.dialog import ocr_texts_equivalent
 from vntts.dialog_capture import OCRError
-from vntts.generated_audio import (
-    AudioRouteTrace,
-    GeneratedAudioReference,
-    GeneratedAudioRoute,
-    PreparedGeneratedAudio,
-)
+from vntts.generated_audio import GeneratedAudioReference, PreparedGeneratedAudio
 from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.reading.audio_routes import AudioRouteTrace, GeneratedAudioRoute
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.live import (
     AdaptiveCapturePolicy,
@@ -3873,6 +3869,101 @@ class LiveDialogReaderTest(unittest.TestCase):
                         reader.release_waiters()
                         worker.join(1)
 
+    def test_pending_generated_playback_rechecks_visibility_at_dispatch(self):
+        from vntts_artifacts.generated_audio import text_sha256
+
+        from tests.audio.output_fixtures import FakeAudioOutput
+        from vntts.controller import AppController
+        from vntts.generated_audio import GeneratedAudioLibrary
+        from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
+        from vntts.reading.audio_routes import PendingGeneratedAudioRoute
+        from vntts.reading.matching.matcher import DialogueMatcher
+        from vntts.settings import AppSettings
+
+        for change_before_dispatch in (True, False):
+            with self.subTest(change_before_dispatch=change_before_dispatch):
+                controller = AppController(AppSettings(), status_handler=Mock())
+                output = FakeAudioOutput()
+                text = "Complete prepared line."
+                line = ChapterDialogue(
+                    "game:1", "chapter", 1, "Alice", text, text_sha256(text)
+                )
+                matcher = DialogueMatcher((line,))
+                library = Mock(spec=GeneratedAudioLibrary, runtime_progress=True)
+                library.find_audio_event_omission.return_value = None
+                library.find_live_fallback.return_value = None
+                library.progress_description.return_value = None
+                library.find_with_preflight.return_value = None, "not-found"
+                backend = GeneratedAudioFallbackBackend(
+                    None,
+                    library,
+                    matcher,
+                    audio_output=output,
+                    audio_source_policy="prefer-generated",
+                )
+                controller.speech_backend = backend
+                reader = self.create_reader(
+                    play_prepared=controller._play_live_chunk,
+                    first_pcm_on_prepare=False,
+                )
+                controller.live_reader = reader
+                reader._set_generation(1)
+                chunk = reader._admit_chunk(
+                    SpeechChunk(1, line.speaker, line.text, line_id=line.line_id)
+                )
+                self.assertIsNotNone(chunk)
+                route = backend.prepare_route(
+                    chunk.character, chunk.text, line_id=chunk.line_id
+                )
+                self.assertIsInstance(route, PendingGeneratedAudioRoute)
+
+                def publish(_timeout):
+                    if library.find_with_preflight.return_value[0] is not None:
+                        return True
+                    library.find_with_preflight.return_value = (
+                        PreparedGeneratedAudio(
+                            route.line_id, route.text_sha256, [0.2] * 240, 24_000
+                        ),
+                        "ready",
+                    )
+                    return False
+
+                accepted_after_change = []
+
+                def change_visible_generation(*_args, **_kwargs):
+                    reader._set_generation(2)
+                    accepted_after_change.append(reader.is_playback_current(chunk))
+                    return DEFAULT
+
+                output_method = "query_devices" if change_before_dispatch else "wait"
+                with (
+                    patch.object(
+                        output,
+                        output_method,
+                        wraps=getattr(output, output_method),
+                        side_effect=change_visible_generation,
+                    ),
+                    patch.object(
+                        backend.playback_owner.progress_wait_stop,
+                        "wait",
+                        side_effect=publish,
+                    ) as pending_wait,
+                ):
+                    reader._play_if_current(chunk, route)
+
+                pending_wait.assert_called_once()
+                reader.report_error.assert_not_called()
+                self.assertEqual(accepted_after_change, [True])
+                self.assertEqual(reader.active_generation, 2)
+                if change_before_dispatch:
+                    self.assertEqual(output.plays, [])
+                    self.assertIsNone(reader.last_completed_chunk)
+                    self.assertNotIn(chunk.generation, reader.sealed_generations)
+                else:
+                    self.assertEqual(len(output.plays), 1)
+                    self.assertIs(reader.last_completed_chunk, chunk)
+                    self.assertIn(chunk.generation, reader.sealed_generations)
+
     def test_generated_completion_starts_after_announcement_and_source_lead(self):
         from itertools import product
 
@@ -3883,8 +3974,8 @@ class LiveDialogReaderTest(unittest.TestCase):
             PreparedPlayback,
         )
         from vntts.controller import AppController
-        from vntts.generated_audio import (
-            GeneratedAudioFallbackBackend,
+        from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
+        from vntts.reading.audio_routes import (
             LiveFallbackRoute,
             LiveTTSRoute,
             PendingGeneratedAudioRoute,

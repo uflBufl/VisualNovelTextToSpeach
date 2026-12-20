@@ -135,12 +135,9 @@ class SourceAudioSemanticEvidenceTest(unittest.TestCase):
                 self.assertEqual(source_audio_coverage(entry), "partial")
 
     def test_bounded_evidence_reaches_game_route_for_real_asr_mismatches(self):
-        from vntts.generated_audio import (
-            GeneratedAudioFallbackBackend,
-            GeneratedAudioRoute,
-            PreparedGeneratedAudio,
-            SourceAudioRoute,
-        )
+        from vntts.generated_audio import PreparedGeneratedAudio
+        from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
+        from vntts.reading.audio_routes import GeneratedAudioRoute, SourceAudioRoute
         from vntts.reading.matching.matcher import DialogueMatcher
 
         cases = (

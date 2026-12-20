@@ -7,8 +7,8 @@ from time import monotonic
 from typing import TYPE_CHECKING
 
 from vntts.dialog import is_symbol_only_text
-from vntts.generated_audio import GeneratedAudioFallbackBackend
 from vntts.reading import dialogue_keys
+from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.dialogue import (
     ChapterDialogue,
     StoryMatchingCancelled,

@@ -45,15 +45,7 @@ from vntts.dialog_capture import (
     fingerprint_dialog_frame,
 )
 from vntts.games.reverse1999.layout import prefer_scene_text
-from vntts.generated_audio import (
-    AudioEventOmissionRoute,
-    GeneratedAudioFallbackBackend,
-    GeneratedAudioLibrary,
-    LiveSpeechRequired,
-    PendingGeneratedAudioRoute,
-    RouteDecision,
-    _narrator_fallback_role,
-)
+from vntts.generated_audio import GeneratedAudioLibrary, _narrator_fallback_role
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
 from vntts.ocr.sparse import cached_sparse_ocr_model
@@ -62,6 +54,13 @@ from vntts.ocr.worker import (
     close_ocr_worker,
     configure_sparse_ocr,
     open_ocr_worker,
+)
+from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
+from vntts.reading.audio_routes import (
+    AudioEventOmissionRoute,
+    LiveSpeechRequired,
+    PendingGeneratedAudioRoute,
+    RouteDecision,
 )
 from vntts.reading.auto_advance_policy import auto_advance_control_state
 from vntts.reading.dialogue import ChapterDialogue, StoryMatchingCancelled

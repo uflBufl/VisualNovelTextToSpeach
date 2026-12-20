@@ -34,11 +34,9 @@ from vntts.authoring.generation_manifest import approved_manifest_entries
 from vntts.authoring.workbench import AuthoringWorkbenchError, inspect_workspace
 from vntts.controller import AppController
 from vntts.document_identity import sha256_file
-from vntts.generated_audio import (
-    AudioEventOmissionRoute,
-    GeneratedAudioFallbackBackend,
-    GeneratedAudioLibrary,
-)
+from vntts.generated_audio import GeneratedAudioLibrary
+from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
+from vntts.reading.audio_routes import AudioEventOmissionRoute
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.tracking import SpeechChunk

@@ -94,10 +94,6 @@ from vntts.diagnostics import DiagnosticSnapshot  # noqa: E402
 from vntts.dialog_capture import CapturedDialogFrame  # noqa: E402
 from vntts.game_narrator_ui import GameNarratorDialog  # noqa: E402
 from vntts.game_pack import apply_game_pack, import_game_pack  # noqa: E402
-from vntts.generated_audio import (  # noqa: E402
-    AudioRouteTrace,
-    PreparedSourceAudioPassThrough,
-)
 from vntts.history import DialogueHistory  # noqa: E402
 from vntts.hotkey_ui import HotkeyRecorder  # noqa: E402
 from vntts.ocr.corrections import OCRCorrectionStore  # noqa: E402
@@ -127,6 +123,10 @@ from vntts.pregeneration.ui.dialog import OfflineAudioPreparationDialog  # noqa:
 from vntts.pregeneration.ui.failures import PreparationFailuresPanel  # noqa: E402
 from vntts.profiles import GameProfileStore  # noqa: E402
 from vntts.reading.areas import ReadingAreas  # noqa: E402
+from vntts.reading.audio_routes import (  # noqa: E402
+    AudioRouteTrace,
+    PreparedSourceAudioPassThrough,
+)
 from vntts.reading.content.story_content import GameContent  # noqa: E402
 from vntts.reading.live import LiveDialogReader, ScreenObservation  # noqa: E402
 from vntts.reading.sequence.status import (

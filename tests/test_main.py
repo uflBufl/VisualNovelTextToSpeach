@@ -19,24 +19,20 @@ from vntts_artifacts.hashing import text_sha256
 from tests.capture.native_fixtures import native_frame
 from tests.pocket_model_fixtures import pocket_model_readiness
 from vntts.audio.control import AudioDeviceChangedError
-from vntts.audio.playback import PreparedPlayback, SilentPlayback
+from vntts.audio.playback import (
+    PlaybackOutcome,
+    PlaybackStatus,
+    PreparedPlayback,
+    SilentPlayback,
+)
 from vntts.capture.native import CaptureError
 from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
 from vntts.capture.window import WindowInfo
 from vntts.diagnostics import DiagnosticSnapshot
 from vntts.generated_audio import (
-    AudioRouteTrace,
-    GeneratedAudioFallbackBackend,
     GeneratedAudioLibrary,
-    GeneratedAudioRoute,
     LiveFallbackDecision,
-    LiveFallbackRoute,
-    LiveTTSRoute,
-    PlaybackOutcome,
-    PlaybackStatus,
     PreparedGeneratedAudio,
-    PreparedSourceAudioPassThrough,
-    SourceAudioRoute,
 )
 from vntts.main import (
     AppController,
@@ -68,6 +64,15 @@ from vntts.main import (
 from vntts.ocr.layout import detect_standalone_ellipsis_frame
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
+from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
+from vntts.reading.audio_routes import (
+    AudioRouteTrace,
+    GeneratedAudioRoute,
+    LiveFallbackRoute,
+    LiveTTSRoute,
+    PreparedSourceAudioPassThrough,
+    SourceAudioRoute,
+)
 from vntts.reading.audio_routing import PreparedLiveChunkRoutes
 from vntts.reading.dialogue import ChapterDialogue, ChapterMatch
 from vntts.reading.live import (
@@ -1631,7 +1636,7 @@ class MainTest(unittest.TestCase):
 
     def test_setup_requires_an_audible_ready_route(self):
         from tests.audio.output_fixtures import FakeAudioOutput
-        from vntts.generated_audio import (
+        from vntts.reading.audio_routes import (
             AudioEventOmissionRoute,
             PendingGeneratedAudioRoute,
         )

@@ -6,11 +6,11 @@ from functools import partial
 
 from vntts.audio.events import plan_inline_audio_events
 from vntts.dialog_capture import CapturedDialogFrame
-from vntts.generated_audio import GeneratedAudioFallbackBackend
 from vntts.ocr.corrections import OCRCorrectionDictionary
 from vntts.ocr.result import OCRResult
 from vntts.ocr.worker import recognize_dialogue_band, recognize_native_dialogue
 from vntts.reading import dialogue_keys
+from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.dialogue import (
     EXACT_STORY_MATCHES,
     ChapterDialogue,

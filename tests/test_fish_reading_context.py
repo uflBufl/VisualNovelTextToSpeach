@@ -8,11 +8,9 @@ from tests.reading.sequence.test_cursor import plan_input, write_story
 from tests.story_fixtures import write_synthetic_game_pack
 from vntts.audio.playback import PreparedPlayback
 from vntts.controller import AppController
-from vntts.generated_audio import (
-    GeneratedAudioFallbackBackend,
-    LiveFallbackDecision,
-    PendingGeneratedAudioRoute,
-)
+from vntts.generated_audio import LiveFallbackDecision
+from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
+from vntts.reading.audio_routes import PendingGeneratedAudioRoute
 from vntts.reading.content.discovery import discover_prepared_audio
 from vntts.reading.content.snapshot import PreparedAudioSnapshot
 from vntts.reading.matching.matcher import DialogueMatcher

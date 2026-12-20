@@ -15,15 +15,12 @@ from tests.audio.output_fixtures import FakeAudioOutput
 from tests.bulk_generation_fixtures import audio_samples
 from tests.pregeneration.job_fixtures import fixture
 from tests.story_fixtures import write_verified_source_story
+from vntts.audio.playback import PlaybackStatus
 from vntts.controller import AppController
-from vntts.generated_audio import (
-    GeneratedAudioFallbackBackend,
-    GeneratedAudioLibrary,
-    GeneratedAudioRoute,
-    PlaybackStatus,
-    SourceAudioRoute,
-)
+from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.pregeneration.jobs.pack import OfflinePackPublisher
+from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
+from vntts.reading.audio_routes import GeneratedAudioRoute, SourceAudioRoute
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.settings import AppSettings
 

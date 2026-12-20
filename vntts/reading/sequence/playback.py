@@ -7,7 +7,8 @@ from time import monotonic
 from typing import TYPE_CHECKING
 
 from vntts.audio.control import AudioDeviceChangedError
-from vntts.generated_audio import GeneratedAudioFallbackBackend, PlaybackOutcome
+from vntts.audio.playback import PlaybackOutcome
+from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_routing import live_materializer
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.live import LiveDialogReader

@@ -26,16 +26,16 @@ from vntts.current_voice import CurrentVoiceSnapshot
 from vntts.dialogue_search import MemoryDialogueStore
 from vntts.document_identity import canonical_document_sha256, sha256_file
 from vntts.game_pack import apply_game_pack
-from vntts.generated_audio import (
-    AudioEventOmissionRoute,
-    GeneratedAudioFallbackBackend,
-    GeneratedAudioLibrary,
-    GeneratedAudioRoute,
-    LiveTTSRoute,
-)
+from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.path_safety import read_regular_bytes
 from vntts.pregeneration.jobs.setup import PregenerationJobStore
 from vntts.prepared_audio.store import PreparedAudioStore
+from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
+from vntts.reading.audio_routes import (
+    AudioEventOmissionRoute,
+    GeneratedAudioRoute,
+    LiveTTSRoute,
+)
 from vntts.reading.content.catalog import ReadingCatalog
 from vntts.reading.content.discovery import discover_prepared_audio
 from vntts.reading.content.snapshot import PreparedAudioSnapshot

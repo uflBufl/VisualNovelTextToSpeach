@@ -26,13 +26,13 @@ from vntts.audio.playback import (
 )
 from vntts.dialog import is_symbol_only_text
 from vntts.games import GameContentImportCancelled, GameContentImportError
-from vntts.generated_audio import (
-    GeneratedAudioFallbackBackend,
+from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
+from vntts.reading.audio_diagnostics import diagnostic_route_metrics
+from vntts.reading.audio_routes import (
     GeneratedAudioRoute,
     LiveFallbackRoute,
     LiveTTSRoute,
 )
-from vntts.reading.audio_diagnostics import diagnostic_route_metrics
 from vntts.reading.content.catalog import ReadingCatalog
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.live import LiveDialogReader

@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from vntts.generated_audio import GeneratedAudioFallbackBackend
+from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.settings import AppSettings
 from vntts.speech.presentation import (
     compact_runtime_label,
@@ -335,8 +335,7 @@ class SpeechPresentationTest(unittest.TestCase):
     def test_compute_reports_actual_runtime_and_never_guesses_from_settings(self):
         backend = SimpleNamespace(runtime_status="GPU: RTX 2070 SUPER; auxiliary: CPU")
         self.assertIn("GPU: RTX 2070 SUPER", speech_runtime_label(backend))
-        wrapped = object.__new__(GeneratedAudioFallbackBackend)
-        wrapped.live_backend = backend
+        wrapped = Mock(spec=GeneratedAudioFallbackBackend, live_backend=backend)
         self.assertEqual(speech_runtime_label(wrapped), speech_runtime_label(backend))
         backend.runtime_status = None
         backend.device = "cuda"

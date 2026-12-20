@@ -10,10 +10,10 @@ from tests.reading.test_map_text import line, row
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus
 from vntts.controller import AppController, create_dialog_read_scheduler
 from vntts.dialog_capture import CapturedDialogFrame
-from vntts.generated_audio import GeneratedAudioFallbackBackend
 from vntts.ocr.detection import ScreenTextDetection
 from vntts.ocr.regions import DialogRegion
 from vntts.reading.areas import CaptureCalibration
+from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.settings import AppSettings

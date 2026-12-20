@@ -17,13 +17,13 @@ from vntts.controller import (
     create_dialog_read_scheduler,
 )
 from vntts.diagnostics import DiagnosticSnapshot
-from vntts.generated_audio import (
+from vntts.generated_audio import PreparedGeneratedAudio
+from vntts.ocr.result import OCRResult
+from vntts.reading.audio_routes import (
     AudioRouteTrace,
     GeneratedAudioRoute,
     LiveTTSRoute,
-    PreparedGeneratedAudio,
 )
-from vntts.ocr.result import OCRResult
 from vntts.reading.audio_routing import PreparedLiveChunkRoutes
 from vntts.reading.live import LiveDialogReader
 from vntts.settings import AppSettings

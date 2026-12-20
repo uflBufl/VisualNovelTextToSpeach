@@ -9,15 +9,15 @@ from vntts.audio.control import AudioDeviceChangedError, PcmAdmissionRejected
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame
-from vntts.generated_audio import (
+from vntts.ocr.result import OCRResult
+from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
+from vntts.reading.audio_routes import (
     AudioRouteTrace,
-    GeneratedAudioFallbackBackend,
     GeneratedAudioRoute,
     LiveTTSRoute,
     PendingGeneratedAudioRoute,
     SourceAudioRoute,
 )
-from vntts.ocr.result import OCRResult
 from vntts.reading.audio_routing import PreparedLiveChunkRoutes
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.live import RecognizedDialog

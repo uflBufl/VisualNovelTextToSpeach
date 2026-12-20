@@ -3302,7 +3302,7 @@ class LiveDialogReader:
 
     def _play_current_chunk(self, chunk: SpeechChunk, prepared: object) -> None:
         from vntts.audio.playback import PreparedPlayback
-        from vntts.generated_audio import (
+        from vntts.reading.audio_routes import (
             GeneratedAudioRoute,
             LiveFallbackRoute,
             LiveTTSRoute,

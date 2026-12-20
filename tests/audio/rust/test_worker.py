@@ -440,11 +440,9 @@ class RustAudioProtocolTest(unittest.TestCase):
         from queue import Queue
 
         from vntts.controller import AppController
-        from vntts.generated_audio import (
-            GeneratedAudioFallbackBackend,
-            GeneratedAudioRoute,
-            PreparedGeneratedAudio,
-        )
+        from vntts.generated_audio import PreparedGeneratedAudio
+        from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
+        from vntts.reading.audio_routes import GeneratedAudioRoute
         from vntts.reading.live import LiveDialogReader
         from vntts.reading.tracking import SpeechChunk
         from vntts.settings import AppSettings

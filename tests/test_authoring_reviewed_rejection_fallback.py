@@ -40,11 +40,9 @@ from vntts.authoring.workspace_state import (
     load_stable_workspace_generation_state,
     shared_workspace_state_reads,
 )
-from vntts.generated_audio import (
-    GeneratedAudioFallbackBackend,
-    GeneratedAudioLibrary,
-    LiveFallbackRoute,
-)
+from vntts.generated_audio import GeneratedAudioLibrary
+from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
+from vntts.reading.audio_routes import LiveFallbackRoute
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.speech.contracts import SpeechBackendCapabilities

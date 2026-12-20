@@ -8,15 +8,15 @@ from time import monotonic
 from typing import TYPE_CHECKING, Protocol
 
 from vntts.audio.playback import PreparedPlayback, SilentPlayback
-from vntts.generated_audio import (
+from vntts.generated_audio import PreparedGeneratedAudio
+from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
+from vntts.reading.audio_routes import (
     AudioEventOmissionRoute,
     AudioRouteTrace,
-    GeneratedAudioFallbackBackend,
     GeneratedAudioRoute,
     LiveFallbackRoute,
     LiveTTSRoute,
     PendingGeneratedAudioRoute,
-    PreparedGeneratedAudio,
     PreparedSourceAudioPassThrough,
     RouteDecision,
     SourceAudioRoute,

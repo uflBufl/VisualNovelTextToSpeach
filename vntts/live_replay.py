@@ -28,7 +28,12 @@ from vntts_artifacts.generated_audio import (
     GeneratedAudioManifestError,
 )
 
-from vntts.audio.playback import PlaybackOutcome, PreparedPlayback, outcome_for_prepared
+from vntts.audio.playback import (
+    PlaybackOutcome,
+    PlaybackStatus,
+    PreparedPlayback,
+    outcome_for_prepared,
+)
 from vntts.capture.window import WindowGeometry
 from vntts.cleanup import cleanup_on_exit
 from vntts.cleanup import temporary_directory as owned_temporary_directory
@@ -43,19 +48,14 @@ from vntts.dialog_capture import (
     recognize_live_frame,
 )
 from vntts.document_identity import is_lowercase_sha256
-from vntts.generated_audio import (
-    AudioRouteTrace,
-    GeneratedAudioFallbackBackend,
-    GeneratedAudioLibrary,
-    PlaybackStatus,
-    RouteDecision,
-    SourceAudioRoute,
-)
+from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.json_types import decode_json
 from vntts.numeric_values import optional_finite_number
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
 from vntts.path_safety import ensure_separate_output, open_regular_candidate
+from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
+from vntts.reading.audio_routes import AudioRouteTrace, RouteDecision, SourceAudioRoute
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.matching.matcher import DialogueMatcher
