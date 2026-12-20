@@ -55,9 +55,9 @@ from vntts.ocr.result import OCRResult
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_routes import (
     AudioEventOmissionRoute,
-    AudioRouteTrace,
     GeneratedAudioRoute,
     LiveFallbackRoute,
+    LiveSpeechRequired,
     LiveTTSRoute,
     PendingGeneratedAudioRoute,
     PreparedSourceAudioPassThrough,
@@ -514,36 +514,60 @@ class GeneratedAudioTest(unittest.TestCase):
             live.prepare_playback.assert_not_called()
 
     def test_live_fallback_symbol_policy_uses_effective_projected_text(self):
+        for projected in ("?", "No!"):
+            with self.subTest(projected=projected), TemporaryDirectory() as directory:
+                library = self.create_live_fallback_library(
+                    Path(directory), text="?!", spoken_text=projected
+                )
+                live = self.create_live_backend()
+                backend = GeneratedAudioFallbackBackend(
+                    live,
+                    library,
+                    self.create_resolver(text="?!"),
+                    audio_output=FakeAudioOutput(),
+                )
+                audio = PreparedPlayback(
+                    "spoken", 21.0, 7.0, "fresh-generation", "live"
+                )
+                backend.prepare_live_dialogue = Mock(return_value=audio)
+
+                route = backend.prepare_route("Ada", "?!", line_id="game:1")
+
+                self.assertIsInstance(route, LiveFallbackRoute)
+                self.assertEqual(route.trace.line_id, "game:1")
+                live.prepare_playback.assert_not_called()
+                if projected == "?":
+                    self.assertIsInstance(route.prepared.payload, SilentPlayback)
+                    self.assertEqual(route.trace.effective_source, "silence")
+                    outcome = backend.play_route(route, playback_guard=lambda: True)
+                    self.assertEqual(outcome.audio_source, "silence")
+                    self.assertIsNone(outcome.first_audio_ms)
+                    backend.prepare_live_dialogue.assert_not_called()
+                    live.play_prepared.assert_not_called()
+                else:
+                    backend.prepare_live_dialogue.assert_called_once_with(
+                        live, "Narrator", "No!", "game:1"
+                    )
+                    self.assertEqual(route.trace.effective_source, "live-fallback")
+                    self.assertEqual(route.synthesis_ms, audio.synthesis_ms)
+                    self.assertEqual(route.first_audio_ms, audio.first_audio_ms)
+                    self.assertEqual(route.cache_source, audio.cache_source)
+
+    def test_authorized_silent_projection_still_requires_a_live_engine(self):
         with TemporaryDirectory() as directory:
-            library = self.create_live_fallback_library(Path(directory))
-            original = library.find_live_fallback("game:1", text_sha256("Hello."))
-            live = self.create_live_backend()
             backend = GeneratedAudioFallbackBackend(
-                live,
-                library,
-                self.create_resolver(),
+                None,
+                self.create_live_fallback_library(
+                    Path(directory), text="?!", spoken_text="?"
+                ),
+                self.create_resolver(text="?!"),
                 audio_output=FakeAudioOutput(),
             )
-            trace = AudioRouteTrace(
-                None, "live-fallback", "exact", None, None, "game:1", "test"
-            )
-            for projected in ("?", "No!"):
-                with self.subTest(projected=projected):
-                    decision = replace(
-                        original, schema_version=6, evidence={"spoken_text": projected}
-                    )
-                    route = backend._live_fallback_route(
-                        decision, text="?!", trace=trace
-                    )
-                    if projected == "?":
-                        self.assertIsInstance(route.prepared.payload, SilentPlayback)
-                        outcome = backend.play_route(route, playback_guard=lambda: True)
-                        self.assertEqual(outcome.audio_source, "silence")
-                        self.assertIsNone(outcome.first_audio_ms)
-                        live.prepare_playback.assert_not_called()
-                        live.play_prepared.assert_not_called()
-                    else:
-                        live.prepare_playback.assert_called_once_with("Narrator", "No!")
+            with self.assertRaises(LiveSpeechRequired) as error:
+                backend.prepare_route("Ada", "?!", line_id="game:1")
+
+        self.assertEqual(error.exception.trace.effective_source, "live-fallback")
+        self.assertEqual(error.exception.trace.line_id, "game:1")
 
     def test_symbol_silence_keeps_source_lead_and_dispatch_guard(self):
         backend = GeneratedAudioFallbackBackend(
@@ -1477,7 +1501,13 @@ for module in sys.modules:
         return backend
 
     def create_live_fallback_library(
-        self, root, *, model="pocket-tts", runtime_progress=False, text="Hello."
+        self,
+        root,
+        *,
+        model="pocket-tts",
+        runtime_progress=False,
+        text="Hello.",
+        spoken_text=None,
     ):
         manifest = root / "generated-audio.json"
         decision = {
@@ -1495,14 +1525,31 @@ for module in sys.modules:
             "previous_result_sha256": "b" * 64,
             "decided_at": "2026-08-18T12:00:00+00:00",
         }
-        decision["decision_sha256"] = hashlib.sha256(
-            json.dumps(
-                decision,
-                ensure_ascii=False,
-                separators=(",", ":"),
-                sort_keys=True,
-            ).encode("utf-8")
-        ).hexdigest()
+        if spoken_text is not None:
+            base_result = {"status": "generated", "review_status": "rejected"}
+            base_result_sha256 = canonical_document_sha256(base_result)
+            decision["schema_version"] = 6
+            decision["previous_result_sha256"] = base_result_sha256
+            decision["evidence"] = {
+                "schema": "vntts.authoring-audio-event-projection-live-fallback-evidence",
+                "schema_version": 1,
+                "batch_id": "a" * 64,
+                "base_workspace_id": "workspace:1",
+                "base_workspace_sha256": "b" * 64,
+                "base_state_sha256": "c" * 64,
+                "queue_sha256": "d" * 64,
+                "queue_id": "queue:1",
+                "base_result_sha256": base_result_sha256,
+                "base_result": base_result,
+                "plan_sha256": "e" * 64,
+                "spoken_text": spoken_text,
+                "spoken_text_sha256": hashlib.sha256(
+                    spoken_text.encode("utf-8")
+                ).hexdigest(),
+                "source_character": "Ada",
+                "synthesis_character": "Narrator",
+            }
+        decision["decision_sha256"] = canonical_document_sha256(decision)
         write_generated_audio_manifest(
             manifest,
             {
@@ -1944,59 +1991,11 @@ for module in sys.modules:
             root = Path(directory)
             text = "No! *gasp*"
             spoken_text = "No!"
-            base_result = {"status": "generated", "review_status": "rejected"}
-            base_result_sha256 = canonical_document_sha256(base_result)
-            evidence = {
-                "schema": "vntts.authoring-audio-event-projection-live-fallback-evidence",
-                "schema_version": 1,
-                "batch_id": "a" * 64,
-                "base_workspace_id": "workspace:1",
-                "base_workspace_sha256": "b" * 64,
-                "base_state_sha256": "c" * 64,
-                "queue_sha256": "d" * 64,
-                "queue_id": "queue:1",
-                "base_result_sha256": base_result_sha256,
-                "base_result": base_result,
-                "plan_sha256": "e" * 64,
-                "spoken_text": spoken_text,
-                "spoken_text_sha256": hashlib.sha256(
-                    spoken_text.encode("utf-8")
-                ).hexdigest(),
-                "source_character": "Ada",
-                "synthesis_character": "Narrator",
-            }
-            decision = {
-                "schema": "vntts.authoring-live-fallback-decision",
-                "schema_version": 6,
-                "reason": "generated_audio_rejected",
-                "provider": "pocket-tts",
-                "model": "pocket-tts",
-                "generation_profile": "default",
-                "queue_id": "queue:1",
-                "line_id": "game:1",
-                "text_sha256": text_sha256(text),
-                "speaker": "Ada",
-                "requested_voice_character": "Narrator",
-                "previous_result_sha256": base_result_sha256,
-                "decided_at": "2026-08-18T12:00:00+00:00",
-                "evidence": evidence,
-            }
-            decision["decision_sha256"] = canonical_document_sha256(decision)
-            manifest = root / "generated-audio.json"
-            write_generated_audio_manifest(
-                manifest,
-                {
-                    "vntts.authoring.live_fallback": {
-                        "schema_version": 1,
-                        "mode": "explicit",
-                        "entries": [decision],
-                    }
-                },
-                [],
-            )
             live = self.create_live_backend()
             live.name = "moss-tts"
-            library = GeneratedAudioLibrary.load_optional(manifest)
+            library = self.create_live_fallback_library(
+                root, text=text, spoken_text=spoken_text
+            )
             backend = GeneratedAudioFallbackBackend(
                 live,
                 library,

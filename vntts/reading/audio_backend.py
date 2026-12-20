@@ -519,88 +519,72 @@ class GeneratedAudioFallbackBackend:
             line.line_id if line is not None else None,
             check.state,
         )
-        if fallback is not None:
-            return self._live_fallback_route(
-                fallback,
-                text=text,
-                trace=trace,
-                source_audio_lead_seconds=cue.lead_seconds or 0.0,
-                source_audio_lead_deadline=cue.lead_deadline,
-            )
-        return self._live_tts_route(
+        return self._live_route(
             synthesis_character(character),
             text,
             trace,
+            fallback=fallback,
             source_audio_lead_seconds=cue.lead_seconds or 0.0,
             source_audio_lead_deadline=cue.lead_deadline,
         )
 
-    def _live_tts_route(
+    def _prepare_live_speech(
+        self,
+        character: str,
+        text: str,
+        trace: AudioRouteTrace,
+        fallback: LiveFallbackDecision | None,
+    ) -> PreparedPlayback:
+        backend = self.live_backend
+        if fallback is not None:
+            # An authorized voice requires its engine even for a silent projection.
+            if backend is None:
+                raise LiveSpeechRequired(trace)
+            character = fallback.requested_voice_character
+
+        if (
+            fallback is not None
+            and fallback.schema_version == LIVE_FALLBACK_AUDIO_EVENT_PROJECTION_VERSION
+        ):
+            # The approved text has already been projected for speech.
+            evidence = fallback.evidence
+            spoken = evidence.get("spoken_text") if evidence is not None else None
+            if not isinstance(spoken, str):
+                raise ValueError("Generated-audio event projection text is missing")
+            silent = prepare_silent_playback(spoken)
+        else:
+            spoken, silent = prepare_spoken_text(text, backend=backend)
+        if silent is not None:
+            return silent
+        if backend is None:
+            raise LiveSpeechRequired(trace)
+        if self.prepare_live_dialogue is not None:
+            return self.prepare_live_dialogue(backend, character, spoken, trace.line_id)
+        return backend.prepare_playback(character, spoken)
+
+    def _live_route(
         self,
         character: str,
         text: str,
         trace: AudioRouteTrace,
         *,
-        source_audio_lead_seconds: float = 0.0,
-        source_audio_lead_deadline: float | None = None,
-    ) -> LiveTTSRoute:
-        text, prepared = prepare_spoken_text(text, backend=self.live_backend)
-        if prepared is None:
-            if self.live_backend is None:
-                raise LiveSpeechRequired(trace)
-            prepared = (
-                self.prepare_live_dialogue(
-                    self.live_backend, character, text, trace.line_id
-                )
-                if self.prepare_live_dialogue is not None
-                else self.live_backend.prepare_playback(character, text)
-            )
-        return LiveTTSRoute(
-            prepared,
-            replace(trace, effective_source=prepared.audio_source),
-            prepared.synthesis_ms,
-            prepared.first_audio_ms,
-            prepared.cache_source,
-            source_audio_lead_seconds,
-            source_audio_lead_deadline,
-        )
-
-    def _live_fallback_route(
-        self,
-        decision: LiveFallbackDecision,
-        *,
-        text: str,
-        trace: AudioRouteTrace,
-        source_audio_lead_seconds: float = 0.0,
-        source_audio_lead_deadline: float | None = None,
-    ) -> LiveFallbackRoute:
-        if self.live_backend is None:
-            raise LiveSpeechRequired(trace)
-        if decision.schema_version == LIVE_FALLBACK_AUDIO_EVENT_PROJECTION_VERSION:
-            evidence = decision.evidence
-            spoken_text = evidence.get("spoken_text") if evidence is not None else None
-            if not isinstance(spoken_text, str):
-                raise ValueError("Generated-audio event projection text is missing")
-            text = spoken_text
-            prepared = prepare_silent_playback(text)
-        else:
-            text, prepared = prepare_spoken_text(text, backend=self.live_backend)
-        if prepared is None:
-            prepared = (
-                self.prepare_live_dialogue(
-                    self.live_backend,
-                    decision.requested_voice_character,
-                    text,
-                    trace.line_id,
-                )
-                if self.prepare_live_dialogue is not None
-                else self.live_backend.prepare_playback(
-                    decision.requested_voice_character, text
-                )
+        fallback: LiveFallbackDecision | None,
+        source_audio_lead_seconds: float,
+        source_audio_lead_deadline: float | None,
+    ) -> LiveTTSRoute | LiveFallbackRoute:
+        prepared = self._prepare_live_speech(character, text, trace, fallback)
+        metrics = prepared.synthesis_ms, prepared.first_audio_ms, prepared.cache_source
+        if fallback is None:
+            return LiveTTSRoute(
+                prepared,
+                replace(trace, effective_source=prepared.audio_source),
+                *metrics,
+                source_audio_lead_seconds,
+                source_audio_lead_deadline,
             )
         return LiveFallbackRoute(
             prepared,
-            decision,
+            fallback,
             replace(
                 trace,
                 effective_source=(
@@ -610,14 +594,12 @@ class GeneratedAudioFallbackBackend:
                 ),
                 fallback_reason=";".join(
                     part
-                    for part in (trace.fallback_reason, f"authorized:{decision.reason}")
+                    for part in (trace.fallback_reason, f"authorized:{fallback.reason}")
                     if part
                 ),
                 artifact_preflight_state="live-fallback-authorized",
             ),
-            prepared.synthesis_ms,
-            prepared.first_audio_ms,
-            prepared.cache_source,
+            *metrics,
             source_audio_lead_seconds,
             source_audio_lead_deadline,
         )
@@ -755,29 +737,23 @@ class GeneratedAudioFallbackBackend:
                 source_audio_lead_deadline=route.source_audio_lead_deadline,
             )
         live_fallback, mismatch = self._live_fallback(route.line_id, route.text_sha256)
+        trace = route.trace
         if live_fallback is None:
             if mismatch is None and state not in (_DUPLICATE_CUE, _NONDEFAULT_SPEED):
                 return None
             reason = mismatch or state
-            reasons = (route.trace.fallback_reason or "").split(";")
+            reasons = (trace.fallback_reason or "").split(";")
             reasons.append(reason)
-            return self._live_tts_route(
-                route.synthesis_character,
-                route.text,
-                replace(
-                    route.trace,
-                    fallback_reason=";".join(dict.fromkeys(filter(None, reasons))),
-                    artifact_preflight_state=state,
-                ),
-                source_audio_lead_seconds=remaining_source_audio_lead(
-                    route, self.clock
-                ),
-                source_audio_lead_deadline=route.source_audio_lead_deadline,
+            trace = replace(
+                trace,
+                fallback_reason=";".join(dict.fromkeys(filter(None, reasons))),
+                artifact_preflight_state=state,
             )
-        return self._live_fallback_route(
-            live_fallback,
-            text=route.text,
-            trace=route.trace,
+        return self._live_route(
+            route.synthesis_character,
+            route.text,
+            trace,
+            fallback=live_fallback,
             source_audio_lead_seconds=remaining_source_audio_lead(route, self.clock),
             source_audio_lead_deadline=route.source_audio_lead_deadline,
         )
