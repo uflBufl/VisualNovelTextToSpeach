@@ -16,7 +16,6 @@
 ## Stories generation performance
 
 - [ ] Run `uv run --no-project python -m scripts.profile_stories --send` on Windows with unfinished Stories dialogue. Inspect `measurements.json` on the resulting `stories-measurements-*` branch. Compare SQLite opens and closes with database and render times. Only retain a connection if an in-place restore can be detected even when file size, mtime and the SQLite header are unchanged. Verify with a replaced cancellation record.
-- [ ] Finish migrating audio-event and reference reviews to the captured queue parser. Keep the pre-publication checks and test changed inputs.
 
 ## Live Reading OCR
 

@@ -32,7 +32,6 @@ from vntts.authoring.authority import (
     write_json_document_no_replace,
 )
 from vntts.authoring.workspace_foundation import contained_regular_file
-from vntts.cleanup import temporary_directory
 from vntts.directory_publication import (
     AtomicPublicationError,
     rename_directory_no_replace,
@@ -100,7 +99,9 @@ def publish_source_audio_event_review(
             source_story_index, "source story index"
         )
         audio_snapshot = capture_authority_file(source_audio, "source event audio")
-        queue = _load_queue_snapshot(queue_snapshot.payload)
+        queue = VoiceGenerationQueue.from_bytes(
+            queue_snapshot.path, queue_snapshot.payload
+        )
     except (AuthoringAuthorityError, VoiceGenerationQueueError) as error:
         raise AudioEventReviewError(str(error)) from error
     item = next((value for value in queue.items if value.queue_id == queue_id), None)
@@ -371,7 +372,9 @@ def _validate_review_schema_and_queue_authority(
     if review.get("queue_sha256") != queue_snapshot.sha256:
         raise AudioEventReviewError("Audio-event review queue changed")
     try:
-        queue = _load_queue_snapshot(queue_snapshot.payload)
+        queue = VoiceGenerationQueue.from_bytes(
+            queue_snapshot.path, queue_snapshot.payload
+        )
     except VoiceGenerationQueueError as error:
         raise AudioEventReviewError(str(error)) from error
     return queue
@@ -614,13 +617,6 @@ def _required_single_tongue_click_plan(
             "Source audio-event review currently requires one exact Tsk tongue-click"
         )
     return plan
-
-
-def _load_queue_snapshot(payload: bytes) -> VoiceGenerationQueue:
-    with temporary_directory(prefix="vntts-audio-event-queue-") as directory:
-        path = Path(directory) / "queue.jsonl"
-        path.write_bytes(payload)
-        return VoiceGenerationQueue.load(path)
 
 
 def _contained_file(root: Path, relative: object, label: str) -> Path:

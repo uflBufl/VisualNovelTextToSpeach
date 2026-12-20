@@ -36,6 +36,7 @@ from vntts.authoring.bulk_generation import (
 from vntts.authoring.generation_state import (
     decode_generation_state_snapshot,
     load_generation_state_from_snapshot,
+    load_stable_generation_queue,
     read_generation_state_payload,
 )
 from vntts.authoring.listening import (
@@ -1685,6 +1686,10 @@ def publish_source_reference_evaluation(
             },
             items,
         )
+        try:
+            _, queue_sha256 = load_stable_generation_queue(queue_path)
+        except BulkGenerationError as error:
+            raise SourceReferenceReviewError(str(error)) from error
         comparison = {
             "schema": REFERENCE_EVALUATION_SCHEMA,
             "schema_version": REFERENCE_EVALUATION_VERSION,
@@ -1694,7 +1699,7 @@ def publish_source_reference_evaluation(
             "voice_manifest": manifest_path.name,
             "voice_manifest_sha256": _file_sha256(manifest_path),
             "queue": queue_path.name,
-            "queue_sha256": _file_sha256(queue_path),
+            "queue_sha256": queue_sha256,
             "variants": variants,
             "review_policy": (
                 "Source-match trials compare original and generated audio blindly. "
@@ -1704,7 +1709,6 @@ def publish_source_reference_evaluation(
         }
         atomic_write_json(staging / "comparison.json", comparison)
         load_voice_manifest(manifest_path)
-        VoiceGenerationQueue.load(queue_path)
         if _file_sha256(plan_path) != plan_sha256:
             raise SourceReferenceReviewError(
                 "Source-reference plan changed during evaluation publication"
@@ -1765,12 +1769,13 @@ def _load_evaluation_generation(
     manifest_sha256 = _sha256(
         comparison.get("voice_manifest_sha256"), "Evaluation manifest hash"
     )
-    if _file_sha256(queue_path) != queue_sha256:
+    queue_payload = read_regular_bytes(queue_path)
+    if hashlib.sha256(queue_payload).hexdigest() != queue_sha256:
         raise SourceReferenceReviewError("Evaluation queue changed")
     if _file_sha256(manifest_path) != manifest_sha256:
         raise SourceReferenceReviewError("Evaluation voice manifest changed")
     try:
-        queue = VoiceGenerationQueue.load(queue_path)
+        queue = VoiceGenerationQueue.from_bytes(queue_path, queue_payload)
         _manifest, voices = load_voice_manifest(manifest_path, allow_legacy=False)
         state_path = Path(state_path).expanduser().resolve()
         state_payload = read_generation_state_payload(state_path)

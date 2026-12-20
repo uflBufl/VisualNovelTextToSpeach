@@ -101,6 +101,29 @@ class FailureReferenceAuditTest(unittest.TestCase):
             self.assertIn("Unable to read reference WAV", candidate["analysis_error"])
             self.assertEqual(reference.read_bytes(), payload)
 
+    def test_repair_plan_uses_captured_queue_and_publication_detects_replacement(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace, _ = self.create_failed_workspace(root)
+            output = root / "audit"
+            original = audit_module.generation_queue_repair_plan
+
+            def replace_then_plan(state_path, queue, digest):
+                self.assertEqual(
+                    hashlib.sha256(queue.path.read_bytes()).hexdigest(), digest
+                )
+                queue.path.write_bytes(b"changed")
+                return original(state_path, queue, digest)
+
+            with (
+                patch.object(
+                    audit_module, "generation_queue_repair_plan", replace_then_plan
+                ),
+                self.assertRaisesRegex(FailureReferenceAuditError, "changed"),
+            ):
+                publish_failure_reference_audit(workspace, output)
+            self.assertFalse(output.exists())
+
     def test_audit_binds_case_candidates_and_private_key(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

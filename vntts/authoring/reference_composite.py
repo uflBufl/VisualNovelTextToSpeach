@@ -18,7 +18,6 @@ import numpy as np
 from durable_file import atomic_write_json
 from numpy.typing import NDArray
 from vntts_artifacts import (
-    VoiceGenerationQueue,
     VoiceGenerationQueueItem,
     expected_voice_generation_queue_id,
     write_voice_generation_queue,
@@ -153,9 +152,9 @@ def publish_composite_quality_review(
         raise ReferenceCompositeError(f"Composite quality output exists: {output}")
     inputs = _load_composite_review_inputs(composite_directory)
     try:
-        queue, queue_sha256 = load_stable_generation_queue(inputs.queue_path)
-        if queue_sha256 != inputs.queue_sha256:
-            raise ReferenceCompositeError("Composite evaluation queue changed")
+        queue, queue_sha256 = load_stable_generation_queue(
+            inputs.queue_path, expected_sha256=inputs.queue_sha256
+        )
         state_document, state_sha256, _state_payload = (
             load_generation_state_object_snapshot(
                 state_path,
@@ -251,7 +250,6 @@ def _load_composite_review_inputs(directory: Path) -> _CompositeReviewInputs:
         or evaluation.get("schema") != COMPOSITE_EVALUATION_SCHEMA
         or not has_schema_version(evaluation, COMPOSITE_EVALUATION_VERSION)
         or evaluation.get("source_composite_sha256") != ledger_sha256
-        or evaluation.get("queue_sha256") != _file_sha256(queue_path)
     ):
         raise ReferenceCompositeError("Composite evaluation identity is invalid")
     return _CompositeReviewInputs(
@@ -814,6 +812,10 @@ def _write_composite_evaluation_inputs(
     queue_path, queue_ids = _write_composite_queue(
         staging, character, voice_character, composite_sha256, ledger_sha256
     )
+    try:
+        _, queue_sha256 = load_stable_generation_queue(queue_path)
+    except BulkGenerationError as error:
+        raise ReferenceCompositeError(str(error)) from error
     atomic_write_json(
         staging / "evaluation.json",
         {
@@ -825,7 +827,7 @@ def _write_composite_evaluation_inputs(
             "voice_manifest": manifest_path.name,
             "voice_manifest_sha256": _file_sha256(manifest_path),
             "queue": queue_path.name,
-            "queue_sha256": _file_sha256(queue_path),
+            "queue_sha256": queue_sha256,
             "voice_character": voice_character,
             "fixed_queue_ids": queue_ids,
             "authority": (
@@ -835,7 +837,6 @@ def _write_composite_evaluation_inputs(
         },
     )
     load_voice_manifest(manifest_path, allow_legacy=False)
-    VoiceGenerationQueue.load(queue_path)
 
 
 def _write_composite_queue(

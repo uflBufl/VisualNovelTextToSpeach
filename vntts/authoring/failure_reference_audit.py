@@ -29,7 +29,7 @@ from vntts.advisory_lock import (
 )
 from vntts.authoring.authority import canonical_document_sha256
 from vntts.authoring.generation_failures import (
-    generation_failure_repair_plan,
+    generation_queue_repair_plan,
     normalized_failure_record,
 )
 from vntts.authoring.generation_state import (
@@ -120,6 +120,7 @@ class _AuditPublicationSource:
     manifest_path: Path
     snapshots: dict[str, bytes]
     queue: VoiceGenerationQueue
+    queue_sha256: str
     voices: Sequence[VoiceManifestEntry]
     plan_records: list[JsonDocument]
 
@@ -322,11 +323,12 @@ def _load_audit_publication_source(workspace: Path) -> _AuditPublicationSource:
             _read_state_bytes(path) if label == "state" else read_regular_bytes(path)
         )
     try:
-        queue = VoiceGenerationQueue.load(queue_path)
+        queue = VoiceGenerationQueue.from_bytes(queue_path, snapshots["queue"])
         _manifest, voices = load_voice_manifest(manifest_path, allow_legacy=False)
     except (VoiceGenerationQueueError, VoiceManifestError) as error:
         raise FailureReferenceAuditError(str(error)) from error
-    plan = generation_failure_repair_plan(state_path, queue_path)
+    queue_sha256 = hashlib.sha256(snapshots["queue"]).hexdigest()
+    plan = generation_queue_repair_plan(state_path, queue, queue_sha256)
     plan_records = _documents(
         plan.get("records"), "Failure repair plan records are invalid"
     )
@@ -338,6 +340,7 @@ def _load_audit_publication_source(workspace: Path) -> _AuditPublicationSource:
         manifest_path,
         snapshots,
         queue,
+        queue_sha256,
         voices,
         plan_records,
     )
@@ -634,7 +637,7 @@ def _audit_document(
         "workspace": str(source.directory),
         "workspace_id": source.configuration["workspace_id"],
         "workspace_sha256": hashlib.sha256(source.snapshots["workspace"]).hexdigest(),
-        "queue_sha256": hashlib.sha256(source.snapshots["queue"]).hexdigest(),
+        "queue_sha256": source.queue_sha256,
         "state_sha256": hashlib.sha256(source.snapshots["state"]).hexdigest(),
         "voice_manifest_sha256": hashlib.sha256(
             source.snapshots["voice_manifest"]
