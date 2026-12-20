@@ -18,6 +18,7 @@ from vntts_artifacts.voice_manifest import VoiceManifestError
 
 from vntts.authoring.bulk_generation import (
     BulkGenerationError,
+    FishBatchPrefetch,
     _state_items,
     fish_generation_text,
     is_spoken_queue_item,
@@ -426,11 +427,8 @@ class OfflineRecoveryWorker:
             if callable(session)
             else nullcontext()
         ) as prefetch:
-            deferred: list[str] = []
-            if prefetch is not None:
-                prefetch.deferred_retries = deferred
             return self._generate_and_recover(
-                generation_input, voice_plan, cancel_event, deferred
+                generation_input, voice_plan, cancel_event, prefetch
             )
 
     def _generate_and_recover(
@@ -438,7 +436,7 @@ class OfflineRecoveryWorker:
         generation_input: PregenerationInput,
         voice_plan: VoicePlan,
         cancel_event: Event | None,
-        deferred: list[str],
+        prefetch: FishBatchPrefetch | None,
     ) -> OfflineRecoveryResult:
         queue_ids, line_queue_ids, lengths = _ordered_generation_queue_ids(
             generation_input, voice_plan
@@ -460,6 +458,9 @@ class OfflineRecoveryWorker:
             else None
         )
         batch_size = fish.generation_batch_size if fish is not None else 1
+        deferred: list[str] = []
+        if prefetch is not None and batch_size > 1:
+            prefetch.deferred_retries = deferred
         projections = set(generation_input.audio_event_projection_queue_ids)
         opening = frozenset(queue_ids[:_FISH_OPENING_SIZE])
         positions = (
@@ -473,7 +474,11 @@ class OfflineRecoveryWorker:
 
         def priority_pending() -> bool:
             # Reading may be waiting for a line already in the current batch.
-            return requested_id() in pending
+            requested = requested_id()
+            if requested not in pending:
+                return False
+            # A request for the very next line benefits from starting it now.
+            return batch_size > 1 or requested != next(iter(pending))
 
         def ready_batch(priority: str | None) -> tuple[str, ...]:
             # Preserve the exact lanes for the renderer's provenance and
@@ -546,6 +551,19 @@ class OfflineRecoveryWorker:
                     next_batch = plan_batch(batch_size, start)
                     if len(next_batch) > 1:
                         fish.plan_fish_prefetch(next_batch, priority_pending)
+                elif batch_size == 1 and prefetch is not None and pending:
+                    # A seek can leave a rendered line waiting behind the urgent
+                    # one. Keep that slot until its turn instead of rendering twice.
+                    following = next(iter(pending))
+                    if (
+                        (prefetch.ready is None or prefetch.ready.queue_ids == batch)
+                        and queue_id not in statuses
+                        and following not in statuses
+                        and queue_id not in projections
+                        and following not in projections
+                    ):
+                        assert fish is not None
+                        fish.plan_fish_prefetch((following,), priority_pending)
                 current = self.generator.generate(
                     generation_input,
                     voice_plan,

@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 PROFILE_DIRECTORY = "VNTTS_STORIES_PROFILE_DIR"
+FISH_SCALAR_PREFETCH = "VNTTS_FISH_SCALAR_PREFETCH"
 _PHASES = (
     "total",
     "database-read",
@@ -23,9 +24,15 @@ _PHASES = (
     "wav-quality",
     "speech-content",
 )
-_FIELDS = {"selected_batches", "selected_items", "failed_runs"} | {
-    f"{name}_{suffix}" for name in _PHASES for suffix in ("count", "us")
-}
+_PREFETCH_PHASES = ("fish-prefetch-render", "fish-prefetch-hit", "fish-prefetch-wait")
+
+
+def _fields(phases: tuple[str, ...]) -> set[str]:
+    return {f"{name}_{suffix}" for name in phases for suffix in ("count", "us")}
+
+
+_BASE_FIELDS = {"selected_batches", "selected_items", "failed_runs"} | _fields(_PHASES)
+_FIELDS = _BASE_FIELDS | _fields(_PREFETCH_PHASES)
 
 
 def write_sample(
@@ -42,7 +49,7 @@ def write_sample(
         "selected_items": items,
         "failed_runs": int(failed),
     }
-    for name in _PHASES:
+    for name in _PHASES + _PREFETCH_PHASES:
         count, seconds = phases.get(name, (0, 0.0))
         sample[f"{name}_count"] = count
         sample[f"{name}_us"] = round(seconds * 1_000_000)
@@ -61,7 +68,8 @@ def read_metrics(path: Path) -> dict[str, int]:
     data = json.loads(path.read_bytes())
     if (
         not isinstance(data, dict)
-        or data.keys() != _FIELDS
+        # --retry can still send a complete report saved before overlap profiling.
+        or data.keys() not in (_FIELDS, _BASE_FIELDS)
         or any(type(value) is not int or value < 0 for value in data.values())
     ):
         raise ValueError("Invalid Stories measurements")

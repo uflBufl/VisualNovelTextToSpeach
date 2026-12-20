@@ -13,7 +13,11 @@ from tests.bulk_generation_fixtures import SyntheticRenderer, queue_item, write_
 from tests.test_generation_database import state
 from vntts import generation_database as db
 from vntts.authoring.bulk_generation import run_bulk_generation
-from vntts.generation_profile import PROFILE_DIRECTORY, write_sample
+from vntts.generation_profile import (
+    FISH_SCALAR_PREFETCH,
+    PROFILE_DIRECTORY,
+    write_sample,
+)
 
 
 class StoriesProfileTest(unittest.TestCase):
@@ -97,6 +101,52 @@ class StoriesProfileTest(unittest.TestCase):
             self.assertNotIn("env", run.call_args_list[0].kwargs)
             publish.assert_not_called()
         self.assertEqual(report.read_text(), "previous")
+
+    def test_overlap_only_affects_the_new_app_process_and_exports_numeric_phases(self):
+        def launch(_args, *, env=None, **_kwargs):
+            if env is not None:
+                write_sample(
+                    Path(env[PROFILE_DIRECTORY]),
+                    2,
+                    2,
+                    {
+                        "sqlite-open-write": (1, 0.01),
+                        "fish-prefetch-hit": (1, 0.0),
+                        "fish-prefetch-wait": (1, 0.125),
+                        "private": (1, 0.01),
+                    },
+                    failed=False,
+                )
+
+        with (
+            patch.dict(os.environ, {FISH_SCALAR_PREFETCH: "inherited"}),
+            patch.object(profile, "build"),
+            patch.object(profile.subprocess, "run", side_effect=launch) as run,
+            patch.object(profile, "publish") as publish,
+        ):
+            for args, value in ((["--overlap", "--send"], "1"), ([], "0")):
+                self.assertEqual(profile.main(args), 0)
+                self.assertEqual(
+                    run.call_args.kwargs["env"][FISH_SCALAR_PREFETCH], value
+                )
+                self.assertEqual(os.environ[FISH_SCALAR_PREFETCH], "inherited")
+            publish.assert_called_once()
+            report = publish.call_args.args[0]
+            metrics = json.loads(report.read_bytes())
+            self.assertEqual(metrics["fish-prefetch-hit_count"], 1)
+            self.assertEqual(metrics["fish-prefetch-wait_us"], 125000)
+            self.assertNotIn("private", metrics)
+            del metrics["fish-prefetch-hit_us"]
+            report.write_text(json.dumps(metrics))
+            with self.assertRaises(ValueError):
+                profile.read_metrics(report)
+            legacy = {
+                key: value
+                for key, value in metrics.items()
+                if not key.startswith("fish-")
+            }
+            report.write_text(json.dumps(legacy))
+            self.assertEqual(profile.read_metrics(report), legacy)
 
     def test_retry_rejects_modified_report_before_git(self):
         write_sample(self.samples, 1, 1, {"sqlite-open-write": (1, 0.1)}, failed=False)

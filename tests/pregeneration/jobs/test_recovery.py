@@ -28,6 +28,7 @@ from vntts.authoring.generation_lease import BulkGenerationError
 from vntts.authoring.speech_quality import SpeechQuality, SpeechSilenceValidationError
 from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.generation_database import measure_generation_phase, measure_generation_run
+from vntts.generation_profile import FISH_SCALAR_PREFETCH
 from vntts.pregeneration.contract import (
     OfflineGenerationCancelled,
     OfflineGenerationError,
@@ -685,7 +686,7 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
                     provider=renderer.name,
                     model=renderer.model_name,
                     include_queue_ids=queue_ids,
-                    batch_render=True,
+                    batch_render=self.generation_batch_size > 1,
                     fish_prefetch=session.fish_prefetch,
                     transcribe_fish_batch=session.transcribe_fish_batch,
                     approve_validated_audio=True,
@@ -699,6 +700,57 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
             source,
             replace(plan, synthesis_backend=renderer.name),
         )
+
+    @patch.dict(
+        os.environ, {FISH_SCALAR_PREFETCH: "1", "VNTTS_FISH_GGUF_BATCH_SIZE": "1"}
+    )
+    def test_single_line_fish_keeps_the_rendered_line_across_a_seek_and_retry(self):
+        with TemporaryDirectory() as directory:
+            items = [queue_item(name) for name in "abc"]
+            a, b, c = items
+            renderer = SyntheticRenderer(diagnostics_backend="fish-s2-pro")
+            renderer.model_name = MODEL_GGUF_IDENTITY
+            worker, source, plan = self._fish_session(directory, items, renderer)
+            plan = replace(plan, synthesis_model=renderer.model_name)
+            rendered = Event()
+            publications = []
+
+            def render(request):
+                if request.text == b["text"]:
+                    rendered.set()
+
+            def verify(_wav):
+                if not publications:
+                    self.assertTrue(rendered.wait(5))
+                    worker.prioritize_line(c["line_id"], c["text_sha256"])
+                state = generation_state.load_generation_state(
+                    runtime_generation_state_path(source), source.queue
+                )
+                publications.append(
+                    {
+                        key
+                        for key, row in state["items"].items()
+                        if row["status"] == "approved"
+                    }
+                )
+                if len(publications) == 1:
+                    return "Completely unrelated words"
+                return "Exact text"
+
+            renderer.inspect_state = render
+            with patch(
+                "vntts.pregeneration.jobs.generation._load_whisper", return_value=verify
+            ):
+                result = worker.generate_and_recover(source, plan)
+            self.assertEqual(result.generation.generated, len(items))
+            self.assertEqual(
+                [(r.text, r.seed) for r in renderer.requests],
+                [(a["text"], 0), (b["text"], 0), (a["text"], 1), (c["text"], 0)],
+            )
+            self.assertEqual(
+                publications,
+                [set(), set(), {a["queue_id"]}, {a["queue_id"], c["queue_id"]}],
+            )
 
     def test_fish_opening_prefetch_survives_reading_the_current_then_next_line(self):
         with TemporaryDirectory() as directory:

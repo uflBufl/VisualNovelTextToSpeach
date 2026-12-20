@@ -60,6 +60,7 @@ from vntts.generation_database import (
     require_registered_output,
 )
 from vntts.generation_database import state_path as generation_state_path
+from vntts.generation_profile import FISH_SCALAR_PREFETCH
 from vntts.pregeneration.contract import (
     OfflineGenerationCancelled,
     OfflineGenerationError,
@@ -485,7 +486,11 @@ class OfflineGenerationWorker:
                 session = self._backend_session
                 yield (
                     session.fish_prefetch
-                    if session is not None and session.batch_size > 1
+                    if session is not None
+                    and voice_plan.synthesis_backend == "fish-s2-pro"
+                    and (
+                        session.batch_size > 1 or os.getenv(FISH_SCALAR_PREFETCH) == "1"
+                    )
                     else None
                 )
         finally:
@@ -553,7 +558,7 @@ class OfflineGenerationWorker:
         self, queue_ids: tuple[str, ...], priority_pending: Callable[[], bool]
     ) -> None:
         session = self._backend_session
-        if session is not None:
+        if session is not None and not session._transcription_unavailable:
             session.fish_prefetch.next_queue_ids = queue_ids
             session.fish_prefetch.priority_pending = priority_pending
 

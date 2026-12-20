@@ -15,6 +15,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -404,29 +405,13 @@ class FishBatchPrefetch:
             self.prepare_transcription = None
 
 
-def can_batch_fish(
-    provider: str,
-    count: int,
-    *,
-    repair_policy: FailureRepairPolicy,
-    regenerate_existing: bool,
-    progress_callback: Callable[[JsonDocument], None] | None,
-) -> bool:
-    return (
-        provider == "fish-s2-pro"
-        and 1 < count <= FISH_MAX_BATCH_SIZE
-        and repair_policy.is_empty
-        and not regenerate_existing
-        and progress_callback is None
-    )
-
-
 @dataclass
 class _FishGenerationBatch:
-    render_batch: Callable[[Sequence[SynthesisRequest]], list[SynthesisResult]]
+    render_batch: Callable[[Sequence[SynthesisRequest]], list[SynthesisResult]] | None
     ready: dict[str, tuple[SynthesisRequest, SynthesisResult]]
     prefetch: FishBatchPrefetch | None
     upcoming: Sequence[VoiceGenerationQueueItem]
+    incoming: _PrefetchedFishBatch | None = None
     attempted: bool = False
     pending: Future[_PrefetchedFishBatch] | None = None
 
@@ -441,6 +426,7 @@ class _FishGenerationBatch:
         return None
 
     def render(self, requests: Sequence[SynthesisRequest]) -> list[SynthesisResult]:
+        assert self.render_batch is not None
         # Keep the planned queue IDs intact if memory pressure rises mid-run.
         if len(requests) > FISH_BASE_BATCH_SIZE and len(requests) > fish_batch_capacity(
             model_loaded=True
@@ -2176,10 +2162,10 @@ def _speech_check_text(text: str) -> str | None:
 
 
 def _prefetch_fish_batch(
-    run: _GenerationExecutionContext, batch: _FishGenerationBatch
+    run: _GenerationExecutionContext,
+    batch: _FishGenerationBatch,
+    current_key: str | None,
 ) -> None:
-    if not batch.upcoming or run.transcribe_fish_batch is None:
-        return
     assert batch.prefetch is not None
     if batch.prefetch.priority_pending and batch.prefetch.priority_pending():
         return
@@ -2191,7 +2177,10 @@ def _prefetch_fish_batch(
                 return
             if run.synthesis_cache_policy is SynthesisCachePolicy.USE:
                 key = _final_audio_key(run, request)
-                if key is not None and run.audio_store.get(key) is not None:
+                # This very take may be about to populate the shared store.
+                if key is not None and (
+                    key == current_key or run.audio_store.get(key) is not None
+                ):
                     return
             requests.append(request)
     except Exception as error:
@@ -2205,12 +2194,18 @@ def _prefetch_fish_batch(
     lanes = tuple(requests)
 
     def render() -> _PrefetchedFishBatch:
+        with measure_generation_phase("fish-prefetch-render"):
+            results = (
+                [run.render(lanes[0]).collect()]
+                if batch.render_batch is None
+                else batch.render(lanes)
+            )
         return _PrefetchedFishBatch(
-            queue_sha256, run.provenance_sha256, queue_ids, lanes, batch.render(lanes)
+            queue_sha256, run.provenance_sha256, queue_ids, lanes, results
         )
 
     batch.prefetch.prepare_speech_check(batch.upcoming)
-    batch.pending = run.render_prefetch.submit(render)
+    batch.pending = run.render_prefetch.submit(copy_context().run, render)
 
 
 def _render_fish_batch(
@@ -2237,11 +2232,7 @@ def _render_fish_batch(
             requests.append(following)
         if request.cancellation_requested():
             raise BulkGenerationError("Generation cancelled by user")
-        if len(items) == 1:
-            return None
-        prefetched = None
-        if batch.prefetch is not None:
-            prefetched, batch.prefetch.ready = batch.prefetch.ready, None
+        prefetched, batch.incoming = batch.incoming, None
         # A priority change, repair, cache hit or new binding can change the
         # lanes. Fish shares RNG state across them, so reuse only a full match.
         if (
@@ -2254,6 +2245,8 @@ def _render_fish_batch(
             with measure_generation_phase("fish-prefetch-hit"):
                 first, *rest = prefetched.results
         else:
+            if len(items) == 1:
+                return None
             if batch.prefetch is not None and run.transcribe_fish_batch is not None:
                 batch.prefetch.prepare_speech_check(items)
             first, *rest = batch.render(requests)
@@ -2315,7 +2308,7 @@ def _render_generation_attempt(
                     )
                 if attempt.rendered is None:
                     attempt.rendered = run.render(attempt.request).collect()
-                else:
+                elif fish_batch is not None and fish_batch.render_batch is not None:
                     # The other lanes affect the waveform, so it has no scalar key.
                     final_key = None
     return saved, prefetched_render, final_key
@@ -2370,6 +2363,7 @@ def _validate_generation_wav(
     attempt: _GenerationAttempt,
     saved: Path | None,
     *,
+    final_key: str | None,
     fish_batch: _FishGenerationBatch | None,
 ) -> tuple[AudioQuality, SpeechQuality, str]:
     assert attempt.rendered is not None
@@ -2400,15 +2394,22 @@ def _validate_generation_wav(
             text=plan.synthesis_text,
         )
         file_sha256 = hashlib.sha256(payload).hexdigest()
-    # Give a failed first lane the worker for its retry. Once its WAV passes,
-    # overlap the next batch with Whisper and the remaining lanes as usual.
-    if fish_batch is not None and fish_batch.ready and fish_batch.upcoming:
-        _prefetch_fish_batch(run, fish_batch)
-        fish_batch.upcoming = ()
     # A seek or the last line of a job can go straight to scalar synthesis.
     # The speech check follows the recording, regardless of how it was rendered.
     if run.transcribe_fish_batch is not None:
         expected = _speech_check_text(plan.item.text)
+        # Start only after WAV validation, when a transcript or other lanes
+        # can use the owner thread. A retry must not start a second prefetch.
+        if (
+            fish_batch is not None
+            and fish_batch.upcoming
+            and (
+                fish_batch.ready
+                or (fish_batch.render_batch is None and expected is not None)
+            )
+        ):
+            _prefetch_fish_batch(run, fish_batch, final_key)
+            fish_batch.upcoming = ()
         if expected is not None:
             with measure_generation_phase("speech-content"):
                 observed = run.transcribe_fish_batch(payload)
@@ -2492,6 +2493,7 @@ def _render_and_publish_generation_attempt(
         plan,
         attempt,
         saved,
+        final_key=final_key,
         fish_batch=fish_batch,
     )
     _write_active_phase(
@@ -2823,6 +2825,45 @@ def _prepare_speaker_announcements(run: _GenerationExecutionContext, mode: str) 
         )
 
 
+def _prepare_fish_batch(
+    run: _GenerationExecutionContext,
+    batch_render: bool,
+    prefetch: FishBatchPrefetch | None,
+    upcoming: Sequence[VoiceGenerationQueueItem],
+) -> _FishGenerationBatch | None:
+    if (
+        run.provider != "fish-s2-pro"
+        or not run.repair_policy.is_empty
+        or run.regenerate_existing
+        or run.progress_callback is not None
+    ):
+        return None
+    if batch_render and 1 < len(run.candidates) <= FISH_MAX_BATCH_SIZE:
+        render_batch = getattr(run.backend, "render_batch", None)
+        if callable(render_batch):
+            batch = _FishGenerationBatch(render_batch, {}, prefetch, upcoming)
+            if prefetch is not None:
+                batch.incoming, prefetch.ready = prefetch.ready, None
+            return batch
+    if (
+        batch_render
+        or len(run.candidates) != 1
+        or prefetch is None
+        or run.transcribe_fish_batch is None
+    ):
+        return None
+    # Take the scheduled result even on a cache hit, but leave it in the
+    # session if Reading jumped to a different line. No batch API is needed.
+    incoming = prefetch.ready
+    if incoming is not None:
+        if incoming.queue_ids != (run.candidates[0].queue_id,):
+            return None
+        prefetch.ready = None
+    if incoming is None and not upcoming:
+        return None
+    return _FishGenerationBatch(None, {}, prefetch, upcoming, incoming)
+
+
 def _execute_generation_candidates(
     run: _GenerationExecutionContext,
     *,
@@ -2843,17 +2884,7 @@ def _execute_generation_candidates(
         and run.text_transform is None
         and not run.regenerate_existing
     )
-    fish_batch = None
-    if batch_render and can_batch_fish(
-        run.provider,
-        len(candidates),
-        repair_policy=run.repair_policy,
-        regenerate_existing=run.regenerate_existing,
-        progress_callback=run.progress_callback,
-    ):
-        render_batch = getattr(run.backend, "render_batch", None)
-        if callable(render_batch):
-            fish_batch = _FishGenerationBatch(render_batch, {}, fish_prefetch, upcoming)
+    fish_batch = _prepare_fish_batch(run, batch_render, fish_prefetch, upcoming)
 
     for item_index, item in enumerate(candidates):
         plan = _prepare_generation_item(run, item)
@@ -2861,7 +2892,7 @@ def _execute_generation_candidates(
             skipped_existing += 1
             continue
         if (
-            fish_batch is None
+            (fish_batch is None or fish_batch.render_batch is None)
             and fish_prefetch is not None
             and run.transcribe_fish_batch is not None
         ):
@@ -3468,8 +3499,17 @@ def _run_generation_execution(
         )
         lease.assert_owned()
         interrupted_job = lease.interrupted_process
-        # Fish builds requests for the next group using its saved attempts.
-        next_ids = fish_prefetch.next_queue_ids if fish_prefetch is not None else ()
+        # No speech check means there is no work to overlap. Avoid even
+        # selecting the next line or fetching its attempts in that case.
+        if provider != "fish-s2-pro" or queue.metadata.get("language") != "en":
+            transcribe_fish_batch = None
+        next_ids = (
+            fish_prefetch.next_queue_ids
+            if fish_prefetch is not None and transcribe_fish_batch is not None
+            else ()
+        )
+        if not batch_render and len(next_ids) > 1:
+            next_ids = ()
         evidence_ids = None
         if (
             selected_queue_ids is not None
@@ -3584,12 +3624,7 @@ def _run_generation_execution(
                 evidence_directory=evidence_directory,
                 regenerate_existing=regenerate_existing,
                 approve_validated_audio=approve_validated_audio,
-                transcribe_fish_batch=(
-                    transcribe_fish_batch
-                    if provider == "fish-s2-pro"
-                    and queue.metadata.get("language") == "en"
-                    else None
-                ),
+                transcribe_fish_batch=transcribe_fish_batch,
                 progress_callback=progress_callback,
                 progress_observer=progress_observer,
             ),

@@ -3,8 +3,9 @@
 Run from the checkout with 'uv run --no-project python -m scripts.profile_stories
 --send'. In Stories, generate audio for unfinished lines, wait for the results
 and quit VNTTS from the tray. The normal generation saves recordings as usual.
-Only aggregate counts and microseconds are exported. Database and render times
-are included in total time. SQLite phases are included in database times.
+Only aggregate counts and microseconds are exported. Total time includes all
+phases. With --overlap, fish-prefetch-render measures the whole background render.
+Only the remaining wait (fish-prefetch-wait) blocks the next step.
 """
 
 import argparse
@@ -19,7 +20,11 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from scripts.build import ROOT, build
-from vntts.generation_profile import PROFILE_DIRECTORY, read_metrics
+from vntts.generation_profile import (
+    FISH_SCALAR_PREFETCH,
+    PROFILE_DIRECTORY,
+    read_metrics,
+)
 
 
 def collect(directory: Path) -> dict[str, int]:
@@ -35,7 +40,7 @@ def collect(directory: Path) -> dict[str, int]:
     return dict(totals)
 
 
-def measure() -> dict[str, int]:
+def measure(*, overlap: bool = False) -> dict[str, int]:
     build()
     subprocess.run(
         [
@@ -59,7 +64,11 @@ def measure() -> dict[str, int]:
             ["uv", "run", "--no-sync", "vntts-app"],
             cwd=ROOT,
             check=True,
-            env={**os.environ, PROFILE_DIRECTORY: directory},
+            env={
+                **os.environ,
+                PROFILE_DIRECTORY: directory,
+                FISH_SCALAR_PREFETCH: "1" if overlap else "0",
+            },
         )
         return collect(Path(directory))
 
@@ -132,11 +141,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="Send the saved report to origin without running VNTTS again.",
     )
+    parser.add_argument(
+        "--overlap",
+        action="store_true",
+        help="Let single-line Fish render the next line during English speech checks.",
+    )
     args = parser.parse_args(argv)
+    if args.retry and args.overlap:
+        parser.error("--overlap requires a new run")
     report = ROOT / "logs" / "stories-measurements.json"
     try:
         if not args.retry:
-            metrics = measure()
+            metrics = measure(overlap=args.overlap)
             report.parent.mkdir(exist_ok=True)
             report.write_text(
                 json.dumps(metrics, sort_keys=True, indent=2) + "\n", encoding="ascii"

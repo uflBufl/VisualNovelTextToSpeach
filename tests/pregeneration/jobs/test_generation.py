@@ -41,6 +41,11 @@ from vntts.authoring.cli_generation import (
 from vntts.authoring.generation_state import STATE_SCHEMA, STATE_VERSION
 from vntts.content_revision import source_signature
 from vntts.game_narrator import narrator_preview_plan
+from vntts.generation_profile import (
+    FISH_SCALAR_PREFETCH,
+    PROFILE_DIRECTORY,
+    read_metrics,
+)
 from vntts.pregeneration.contract import (
     OfflineGenerationCancelled,
     OfflineGenerationError,
@@ -54,7 +59,10 @@ from vntts.pregeneration.jobs.generation import (
     _static_ready_line_ids,
 )
 from vntts.pregeneration.jobs.queue import PregenerationInput
-from vntts.pregeneration.jobs.recovery import _saved_generation_state
+from vntts.pregeneration.jobs.recovery import (
+    OfflineRecoveryWorker,
+    _saved_generation_state,
+)
 from vntts.pregeneration.jobs.voices import VoicePlan
 from vntts.pregeneration.playback.audition import (
     VoiceAuditionError,
@@ -703,6 +711,84 @@ class OfflineGenerationSessionTest(unittest.TestCase):
         ):
             self.assertEqual(self.worker.generation_batch_size, 1)
             memory.assert_not_called()
+
+    def test_single_line_fish_overlaps_whisper_only_when_requested(self):
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled), TemporaryDirectory() as directory:
+                root = Path(directory)
+                source, plan, items, renderer, factory, generator = (
+                    self.retained_generation(root, "fish-s2-pro")
+                )
+                worker = OfflineRecoveryWorker(generator)
+                owner = get_ident()
+                rendering, checking = Event(), Event()
+                overlap = []
+                threads = []
+                checks = []
+
+                def render(request):
+                    threads.append(get_ident())
+                    if request.text == items[0]["text"]:
+                        worker.prioritize_line(
+                            items[1]["line_id"], items[1]["text_sha256"]
+                        )
+                    if enabled and request.text == items[1]["text"]:
+                        rendering.set()
+                        overlap.append(checking.wait(5))
+
+                def check(_wav):
+                    if enabled and not checks:
+                        checking.set()
+                        overlap.append(rendering.wait(5))
+                    checks.append(get_ident())
+                    return "Exact text"
+
+                renderer.inspect_state = render
+                renderer.synthesis_key = lambda request: request.text
+                renderer.render_batch = Mock(side_effect=AssertionError("scalar only"))
+                with (
+                    patch.dict(
+                        os.environ,
+                        {
+                            FISH_SCALAR_PREFETCH: "1" if enabled else "0",
+                            PROFILE_DIRECTORY: directory,
+                        },
+                    ),
+                    patch(
+                        "vntts.pregeneration.jobs.generation.fish_batch_capacity",
+                        return_value=1,
+                    ),
+                    patch(
+                        "vntts.pregeneration.jobs.generation._load_whisper",
+                        return_value=check,
+                    ),
+                ):
+                    result = worker.generate_and_recover(source, plan)
+                self.assertEqual(result.generation.generated, len(items))
+                self.assertEqual(
+                    [r.text for r in renderer.requests], [i["text"] for i in items]
+                )
+                self.assertEqual(overlap, [True, True] if enabled else [])
+                self.assertEqual(
+                    [t != owner for t in threads], [False, enabled, enabled]
+                )
+                self.assertEqual(checks, [owner] * len(items))
+                renderer.render_batch.assert_not_called()
+                factory.assert_called_once()
+                renderer.shutdown.assert_called_once()
+                (sample,) = root.glob("*.json")
+                metrics = read_metrics(sample)
+                self.assertEqual(
+                    metrics["fish-prefetch-render_count"], 2 if enabled else 0
+                )
+                self.assertEqual(
+                    metrics["fish-prefetch-hit_count"], 2 if enabled else 0
+                )
+                self.assertEqual(
+                    metrics["fish-prefetch-wait_count"], 2 if enabled else 0
+                )
+                self.assertEqual(metrics["speech-content_count"], len(items))
+                self.assertEqual(metrics["wav-store_count"], len(items))
 
     @patch("vntts.speech.backends.fish.batch.sys", SimpleNamespace(platform="darwin"))
     def test_fish_batch_capacity_is_stable_for_the_session_and_follows_memory(self):

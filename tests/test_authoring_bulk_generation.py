@@ -6110,6 +6110,122 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                     state["items"][key]["failure"]["kind"], "speech_content"
                 )
 
+    def test_fish_single_prefetch_respects_saved_wavs_and_populates_scalar_key(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            items = [
+                queue_item(name, text=f"Read {text}")
+                for name, text in zip("abcd", "abbc", strict=True)
+            ]
+            queue = write_queue(root / "queue.jsonl", items)
+            ids = tuple(item["queue_id"] for item in items)
+            renderer = SyntheticRenderer(diagnostics_backend="fish-s2-pro")
+            renderer.name = "fish-s2-pro"
+            renderer.synthesis_key = lambda request: request.text
+            prefetch = bulk_module.FishBatchPrefetch()
+            check = Mock(return_value="Read")
+
+            def generate(output, index, following=()):
+                prefetch.next_queue_ids = following
+                return run_bulk_generation(
+                    queue,
+                    root / output,
+                    renderer,
+                    provider=renderer.name,
+                    model=renderer.model_name,
+                    include_queue_ids=(ids[index],),
+                    synthesis_cache_policy=SynthesisCachePolicy.USE,
+                    fish_prefetch=prefetch,
+                    transcribe_fish_batch=check,
+                )
+
+            generate("warm", 3)
+            first = generate("fish", 0, ids[1:2])
+            self.assertEqual(
+                set(load_generation_state(first.state, queue)["items"]), {ids[0]}
+            )
+            self.assertIsNotNone(prefetch.ready)
+            # b and c share a key which b has not published yet.
+            generate("fish", 1, ids[2:3])
+            self.assertIsNone(prefetch.ready)
+            generate("fish", 2, ids[3:])
+            self.assertIsNone(prefetch.ready)
+            generate("fish", 3)
+            self.assertEqual(
+                [r.text for r in renderer.requests], ["Read c", "Read a", "Read b"]
+            )
+            self.assertEqual(check.call_count, 5)
+
+    def test_single_fish_prefetch_cannot_publish_or_consume_an_invalid_attempt(self):
+        for scenario in ("cancel", "error", "cancelled-render", "new-seed"):
+            with self.subTest(scenario=scenario), TemporaryDirectory() as directory:
+                root = Path(directory)
+                items = [queue_item(name) for name in "ab"]
+                queue = write_queue(root / "queue.jsonl", items)
+                ids = tuple(item["queue_id"] for item in items)
+                cancel = Event()
+                started = Event()
+                stopped = []
+
+                def render(request):
+                    if request.text == items[1]["text"] and not started.is_set():
+                        started.set()
+                        if scenario == "cancel":
+                            stopped.append(
+                                cancel.wait(5) and request.cancellation_requested()
+                            )
+                        if scenario == "error":
+                            raise RuntimeError("Renderer interrupted")
+
+                def check(_wav):
+                    if scenario == "cancel":
+                        self.assertTrue(started.wait(5))
+                        cancel.set()
+                    return "Exact text"
+
+                renderer = SyntheticRenderer(
+                    [SynthesisCompletion.COMPLETE, SynthesisCompletion.CANCELLED]
+                    if scenario == "cancelled-render"
+                    else None,
+                    inspect_state=render,
+                    diagnostics_backend="fish-s2-pro",
+                )
+                renderer.name = "fish-s2-pro"
+                prefetch = bulk_module.FishBatchPrefetch(next_queue_ids=ids[1:])
+                options = dict(
+                    provider=renderer.name,
+                    model=renderer.model_name,
+                    fish_prefetch=prefetch,
+                    transcribe_fish_batch=check,
+                    cancellation=cancel,
+                    retries=0,
+                )
+                result = run_bulk_generation(
+                    queue, root / "fish", renderer, include_queue_ids=ids[:1], **options
+                )
+                self.assertEqual(result.cancelled, scenario == "cancel")
+                self.assertTrue(started.is_set())
+                state = load_generation_state(result.state, queue)
+                self.assertNotIn(ids[1], state["items"])
+                self.assertEqual(prefetch.ready is not None, scenario == "new-seed")
+                if scenario == "cancel":
+                    self.assertEqual(stopped, [True])
+                    self.assertFalse(list((root / "fish").rglob("*.wav")))
+                    continue
+                prefetch.next_queue_ids = ()
+                seed = int(scenario == "new-seed")
+                result = run_bulk_generation(
+                    queue,
+                    root / "fish",
+                    renderer,
+                    include_queue_ids=ids[1:],
+                    seed=seed,
+                    **options,
+                )
+                state = load_generation_state(result.state, queue)
+                self.assertEqual(state["items"][ids[1]]["attempts"], 1)
+                self.assertEqual([r.seed for r in renderer.requests], [0, 0, seed])
+
     def test_fish_retries_first_lane_before_prefetch_but_joins_it_for_later_lanes(self):
         for failure in ("first-limited", "first-silence", "second-limited"):
             with self.subTest(failure=failure):

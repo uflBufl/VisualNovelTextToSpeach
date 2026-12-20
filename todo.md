@@ -15,7 +15,7 @@
 
 ## Stories generation performance
 
-- [ ] For single-line Fish generation, measure running the next synthesis while Whisper checks the current WAV. Keep one pending render at most, preserve cancellation, priority changes and retries, and publish only verified audio. Compare elapsed time on the same Windows story with `scripts.profile_stories` before enabling it.
+- [ ] Compare single-line Fish on the same Windows story using `scripts.profile_stories --send` with and without `--overlap`. Check total time, prefetch hits, saved WAV reuse, speech checks and published lines. Enable overlap by default on Windows only if it consistently saves time without changing results.
 
 ## Live Reading OCR
 
