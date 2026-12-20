@@ -4,6 +4,7 @@ import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Thread
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -170,6 +171,24 @@ class ReadingTrayTestCase(unittest.TestCase):
         tray.dashboard.embed_preparation(panel, show=False)
         return panel
 
+    def _queue_reading(self, tray):
+        pool = ManualThreadPool()
+        tray.reading_startup.runner.thread_pool = pool
+        return pool
+
+    def _finish_reading(self, pool):
+        self.assertEqual(len(pool.tasks), 1)
+        pool.run_next()
+        self.application.processEvents()
+        self.assertEqual(pool.tasks, [])
+
+    def _attach(self, tray, settings, *, start_live=False):
+        pool = self._queue_reading(tray)
+        with patch.object(tray, "schedule_hotkeys"):
+            tray.prepare_reading(reading_settings=settings, start_live=start_live)
+            self.assertTrue(tray.lifecycle.busy)
+            self._finish_reading(pool)
+
 
 class PreparationReadingLifecycleTest(ReadingTrayTestCase):
     def _read(self, tray, controller):
@@ -180,11 +199,7 @@ class PreparationReadingLifecycleTest(ReadingTrayTestCase):
             patch.object(tray, "schedule_hotkeys"),
         ):
             tray._read_prepared_story(True)
-            self.assertLessEqual(len(pool.tasks), 1)
-            if pool.tasks:
-                pool.run_next()
-                self.application.processEvents()
-        self.assertEqual(pool.tasks, [])
+            self._finish_reading(pool)
         start.assert_called_once_with(window_checked=True)
         controller.is_live_running = True
 
@@ -312,11 +327,7 @@ class PreparationReadingLifecycleTest(ReadingTrayTestCase):
         ):
             with self.subTest(stage=stage):
                 panel.workflow.stage = stage
-                self.assertTrue(
-                    tray.reading_startup.attach(
-                        panel.current_settings, start_live=False
-                    )
-                )
+                self._attach(tray, panel.current_settings)
                 self.assertIn(expected, panel.reading_status.text())
 
     def test_stories_model_switch_updates_ready_reader_and_pending_window_retry(self):
@@ -526,9 +537,7 @@ class PreparationReadingLifecycleTest(ReadingTrayTestCase):
         self._read(tray, controller)
         backend = controller.speech_backend
         backend.progress_line_observed("queued", "hash")
-        self.assertTrue(
-            tray.reading_startup.attach(panel.current_settings, start_live=False)
-        )
+        self._attach(tray, panel.current_settings)
         self.application.processEvents()
         self.assertEqual(panel.observations, [("queued", "hash")])
 
@@ -546,7 +555,7 @@ class PreparationReadingLifecycleTest(ReadingTrayTestCase):
         tray, controller, panel, saved = self._tray()
         first = panel.current_settings
         second = self._progress_settings("second", saved)
-        tray.reading_startup.attach(first, start_live=False)
+        self._attach(tray, first, start_live=False)
         old_wait = controller.speech_backend.progress_wait_request
         old_observe = controller.speech_backend.progress_line_observed
         old_observe("before", "hash")
@@ -557,7 +566,7 @@ class PreparationReadingLifecycleTest(ReadingTrayTestCase):
         old_observe("queued", "hash")
         for source in (second, first):
             panel.current_settings = source
-            tray.reading_startup.attach(source, start_live=False)
+            self._attach(tray, source, start_live=False)
             self.assertEqual(controller.settings, source)
             self.assertIsNone(panel.reading_position)
 
@@ -573,7 +582,7 @@ class PreparationReadingLifecycleTest(ReadingTrayTestCase):
         tray, controller, panel, saved = self._tray()
         tray.settings = saved.updated(live_sequence_mode="audio-auto")
         selected = panel.current_settings
-        tray.reading_startup.attach(selected, start_live=False)
+        self._attach(tray, selected, start_live=False)
         old_observe = controller.speech_backend.progress_line_observed
         old_observe("before", "hash")
         self.application.processEvents()
@@ -587,7 +596,7 @@ class PreparationReadingLifecycleTest(ReadingTrayTestCase):
         moved.rename(manifest)
         self.assertEqual(tray._runtime_settings(), ordinary)
 
-        tray.reading_startup.attach(selected, start_live=False)
+        self._attach(tray, selected, start_live=False)
         old_observe("late", "hash")
         controller.speech_backend.progress_line_observed("current", "hash")
         self.application.processEvents()
@@ -927,36 +936,80 @@ class PreparationReadingLifecycleTest(ReadingTrayTestCase):
                     )
 
     def test_stories_veto_restores_controls_after_start_finishes_during_quit(self):
-        tray, controller, panel, _saved = self._tray()
-        controller.is_ready = False
-        controller.start.return_value = True
-        pool = ManualThreadPool()
-        tray.reading_startup.runner.thread_pool = pool
-        panel.closeCancelled.connect(tray._preparation_close_cancelled)
-        with (
-            patch.object(panel, "reject") as close,
-            patch.object(tray, "toggle_live") as start,
-            patch.object(tray, "schedule_hotkeys") as schedule,
-        ):
-            tray._read_prepared_story(True)
-            tray.request_quit()
-            close.assert_called_once()
-            pool.run_next()
-            self.application.processEvents()
-            self.assertTrue(tray.lifecycle.ready)
-            self.assertFalse(tray.lifecycle.busy)
-            self.assertFalse(tray.lifecycle.controller_available)
-            schedule.assert_not_called()
-            panel.closeCancelled.emit()
-            self.assertTrue(tray.lifecycle.controller_available)
-            self.assertTrue(tray.dashboard.live_button.isEnabled())
-            schedule.assert_called_once_with()
-            start.assert_not_called()
+        for warm in (False, True):
+            with self.subTest(warm=warm):
+                tray, controller, panel, _saved = (
+                    self._warm_tray() if warm else self._tray()
+                )
+                controller.is_ready = warm
+                controller.start.return_value = True
+                pool = ManualThreadPool()
+                tray.reading_startup.runner.thread_pool = pool
+                panel.closeCancelled.connect(tray._preparation_close_cancelled)
+                with (
+                    patch.object(panel, "reject") as close,
+                    patch.object(tray, "toggle_live") as start,
+                    patch.object(tray, "schedule_hotkeys") as schedule,
+                ):
+                    tray._read_prepared_story(True)
+                    tray.request_quit()
+                    close.assert_called_once()
+                    pool.run_next()
+                    self.application.processEvents()
+                    self.assertTrue(tray.lifecycle.ready)
+                    self.assertFalse(tray.lifecycle.busy)
+                    self.assertFalse(tray.lifecycle.controller_available)
+                    schedule.assert_not_called()
+                    panel.closeCancelled.emit()
+                    self.assertTrue(tray.lifecycle.controller_available)
+                    self.assertTrue(tray.dashboard.live_button.isEnabled())
+                    schedule.assert_called_once_with()
+                    start.assert_not_called()
+
+    def _warm_tray(self):
+        tray, controller, panel, saved = self._tray()
+        controller.settings = saved.updated(
+            voice_manifest=panel.settings.voice_manifest
+        )
+        tray.set_ready(True)
+        return tray, controller, panel, controller.settings
+
+    def test_stop_revokes_warm_autostart_before_or_after_settings_commit(self):
+        for committed in (False, True):
+            with self.subTest(committed=committed):
+                tray, controller, panel, _saved = self._warm_tray()
+                start_pool = self._queue_reading(tray)
+                stop_pool = ManualThreadPool()
+                tray.live_stop_runner.thread_pool = stop_pool
+                with (
+                    patch.object(tray, "toggle_live") as start,
+                    patch.object(tray, "schedule_hotkeys"),
+                ):
+                    tray._read_prepared_story(True)
+                    self.assertTrue(tray.lifecycle.reading_start.reuse_runtime)
+                    if committed:
+                        worker = Thread(target=start_pool.run_next)
+                        worker.start()
+                        worker.join(timeout=3)
+                        self.assertFalse(worker.is_alive())
+                        self.assertEqual(controller.settings, panel.current_settings)
+                        self.assertTrue(tray.lifecycle.busy)
+                    self.assertTrue(tray.dashboard.live_button.isEnabled())
+                    self.assertEqual(tray.dashboard.live_button.text(), "Cancel")
+                    tray.dashboard.live_button.click()
+                    if not committed:
+                        start_pool.run_next()
+                    stop_pool.run_next()
+                    self.application.processEvents()
+                    self.assertFalse(tray.lifecycle.busy)
+                    self.assertTrue(tray.lifecycle.ready)
+                    start.assert_not_called()
+                    controller.toggle_live.assert_not_called()
 
     def test_warm_attachment_keeps_pending_fallback_voice_alive(self):
-        tray, controller, panel, _saved = self._tray()
+        tray, controller, panel, _saved = self._warm_tray()
         controller.tts.startup_pending = True
-        self.assertTrue(tray.reading_startup.attach(panel.settings, start_live=False))
+        self._attach(tray, panel.settings, start_live=False)
         controller.request_shutdown.assert_not_called()
         controller.tts.cancel_startup.assert_not_called()
         self.assertTrue(tray.lifecycle.controller_available)
@@ -965,7 +1018,7 @@ class PreparationReadingLifecycleTest(ReadingTrayTestCase):
         controller.request_shutdown.assert_called_once_with()
 
     def test_attachment_error_releases_reading_and_allows_retry(self):
-        tray, controller, panel, saved = self._tray()
+        tray, controller, panel, saved = self._warm_tray()
         tray.readiness_dialog = Mock()
         with (
             patch.object(
@@ -976,9 +1029,7 @@ class PreparationReadingLifecycleTest(ReadingTrayTestCase):
             patch.object(tray, "show_error") as error,
             patch.object(tray, "toggle_live") as start,
         ):
-            self.assertTrue(
-                tray.reading_startup.attach(panel.settings, start_live=True)
-            )
+            self._attach(tray, panel.settings, start_live=True)
             self.application.processEvents()
         start.assert_not_called()
         self.assertIn("reader still busy", error.call_args.args[0])
@@ -988,9 +1039,7 @@ class PreparationReadingLifecycleTest(ReadingTrayTestCase):
         tray.readiness_dialog.resume_checks.assert_called_once()
         tray.readiness_dialog = None
         with patch.object(tray, "toggle_live") as start:
-            self.assertTrue(
-                tray.reading_startup.attach(panel.settings, start_live=True)
-            )
+            self._attach(tray, panel.settings, start_live=True)
         start.assert_called_once_with(window_checked=True)
 
     def test_failed_handoff_keeps_previous_selected_source(self):

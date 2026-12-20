@@ -53,10 +53,17 @@ class ReadingControls(QObject):
             return f"{tray.last_controller_error} Select Check readiness to recover."
         return None
 
-    def state(self) -> RuntimeControlState:
-        return self._state(self.tray.controller.get_live_sequence_status())
+    def _sequence_status(self) -> LiveSequenceStatus | None:
+        # Loading the plan holds the navigation lock. Leave the last published
+        # status visible until the worker has released it.
+        if self.tray.reading_startup.runner.active:
+            return None
+        return self.tray.controller.get_live_sequence_status()
 
-    def _state(self, sequence: LiveSequenceStatus) -> RuntimeControlState:
+    def state(self) -> RuntimeControlState:
+        return self._state(self._sequence_status())
+
+    def _state(self, sequence: LiveSequenceStatus | None) -> RuntimeControlState:
         tray = self.tray
         retrying_window = tray.reading_startup.retry_settings is not None
         enabled = tray.lifecycle.controller_available
@@ -71,6 +78,12 @@ class ReadingControls(QObject):
             and tray.lifecycle.accepting_actions
             and not choosing_voice
             and (not tray.last_controller_error or retrying_window)
+        )
+        start = tray.lifecycle.reading_start
+        autostart = (
+            start is not None
+            and start.start_live
+            and tray.lifecycle.may_resume(start.generation)
         )
         snapshot = self._snapshot()
         live = getattr(tray.controller, "is_live_running", False)
@@ -124,7 +137,7 @@ class ReadingControls(QObject):
                 "stopping"
                 if tray.live_stop_runner.active
                 else "starting"
-                if tray.live_scope.pending
+                if tray.live_scope.pending or autostart
                 else None
             ),
             needs_readiness_check=bool(
@@ -300,7 +313,7 @@ class ReadingControls(QObject):
     def refresh(self) -> None:
         tray = self.tray
         tray._sync_recent_dialogue_source()
-        sequence = tray.controller.get_live_sequence_status()
+        sequence = self._sequence_status()
         state = self._state(sequence)
         preparation = tray.pregeneration_dialog
         preparing = preparation is not None and preparation.has_pending_work()
@@ -311,7 +324,8 @@ class ReadingControls(QObject):
         tray._update_speech_runtime(state, preparing)
         self._update_launchers(preparing)
         self._update_speech_identity()
-        self.set_sequence_status(sequence)
+        if sequence is not None:
+            self.set_sequence_status(sequence)
 
     def _update_speech_identity(self) -> None:
         tray = self.tray

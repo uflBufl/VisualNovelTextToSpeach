@@ -15,12 +15,10 @@ from vntts.capture.window import (
     WindowMinimizedError,
     WindowNotFoundError,
 )
-from vntts.reading.sequence.status import SequenceUnavailableReason
 from vntts.reading.ui.preparation import reading_pack_identity
 from vntts.settings import (
     AppSettings,
     capture_target_identity,
-    restart_required_setting_changes,
     user_preferences,
 )
 
@@ -45,13 +43,6 @@ def _same_target(first: AppSettings, second: AppSettings) -> bool:
     ) == capture_target_identity(second.capture_mode, second.game_window_title)
 
 
-def _can_reuse_runtime(loaded: AppSettings, requested: AppSettings) -> bool:
-    return (
-        loaded.live_sequence_mode == requested.live_sequence_mode
-        and not restart_required_setting_changes(loaded, requested)
-    )
-
-
 class ReadingStartupController(QObject):
     """Own the requested source and its retry until Reading takes over."""
 
@@ -63,11 +54,13 @@ class ReadingStartupController(QObject):
         self.runner = LatestTaskRunner(self)
         self.runner.finished.connect(self.finished)
         self.retry_settings: AppSettings | None = None
+        self._retry_start: ReadingStart | None = None
         self.window_hint: str | None = None
         self._window_failed.connect(self._window_error)
 
     def clear_retry(self) -> None:
         self.retry_settings = None
+        self._retry_start = None
         self.window_hint = None
 
     def retry_for_capture(self, candidate: AppSettings) -> AppSettings | None:
@@ -89,7 +82,9 @@ class ReadingStartupController(QObject):
 
     def report_window_error(self, hint: str, message: str) -> None:
         # Capture failures can be reported by the reader's worker thread.
-        self._window_failed.emit(self.tray.session_owner.generation, hint, message)
+        self._window_failed.emit(
+            self.tray.session_owner.reporting_generation, hint, message
+        )
 
     def _window_error(self, generation: int, hint: str, message: str) -> None:
         tray = self.tray
@@ -99,6 +94,7 @@ class ReadingStartupController(QObject):
         # settings. The currently loaded story may belong to a previous start.
         start = tray.lifecycle.reading_start
         if start is not None and start.settings is not None:
+            self._retry_start = start
             self.retry_settings = start.settings
         elif self.retry_settings is None:
             loaded = tray.controller.settings
@@ -112,6 +108,8 @@ class ReadingStartupController(QObject):
     def _recover_window(self, error: Exception, settings: AppSettings | None) -> bool:
         if window_recovery_hint(error) is None:
             return False
+        if self.retry_settings != settings:
+            self._retry_start = None
         self.retry_settings = settings
         self.tray.report_controller_error(error)
         return True
@@ -146,7 +144,9 @@ class ReadingStartupController(QObject):
         tray = self.tray
         pending = self.retry_settings
         if can_initialize and not (
-            tray.lifecycle.ready and pending == tray.controller.settings
+            self._retry_start is None
+            and tray.lifecycle.ready
+            and pending == tray.controller.settings
         ):
             self.prepare(
                 start_live=True, reading_settings=pending, reveal_game=reveal_game
@@ -232,8 +232,12 @@ class ReadingStartupController(QObject):
             tray.dashboard.show_stories()
             return
         tray.suspend_voice_auditions()
-        reason = tray.preparation_reading.reason_for(
-            reading, require_preparation=require_preparation
+        reason = (
+            self._retry_start.sequence_reason
+            if self._retry_start is not None and reading_settings == self.retry_settings
+            else tray.preparation_reading.reason_for(
+                reading, require_preparation=require_preparation
+            )
         )
         with QSignalBlocker(tray.dashboard.sections):
             tray.dashboard.show_reading()
@@ -257,84 +261,21 @@ class ReadingStartupController(QObject):
             return
         if start_live and reveal_game:
             tray._reveal_reading_window(reading)
-        loaded = tray.controller.settings
-        if (
-            isinstance(loaded, AppSettings)
-            and _can_reuse_runtime(loaded, reading)
-            and self.attach(reading, start_live=start_live, sequence_reason=reason)
-        ):
-            return
-        generation = tray._begin_controller_lifecycle()
+        reuse = tray.session_owner.can_reuse_runtime(reading)
+        resume = start_live or (reuse and tray.controller.is_live_running is True)
+        generation = tray._begin_controller_lifecycle(preserve_runtime=reuse)
         tray.lifecycle.reading_start = ReadingStart(
-            generation, start_live, reading, reason
+            generation, resume, reading, reason, reuse_runtime=reuse
         )
         tray._set_reading_status(
-            "Preparing reading; it will start automatically when ready."
-            if start_live
-            else "Loading the speech model and voices; controls will unlock "
-            "automatically when ready"
+            "Reading will start automatically when ready."
+            if resume
+            else "Preparing reading. Controls will unlock when ready."
         )
         tray.reading_controls.refresh_playback()
-        self.runner.start(tray.session_owner.start, generation, settings=reading)
-
-    def attach(
-        self,
-        runtime_settings: AppSettings,
-        *,
-        start_live: bool,
-        sequence_reason: SequenceUnavailableReason | None = None,
-    ) -> bool:
-        tray = self.tray
-        if not tray.controller.is_ready:
-            # Cold startup applies these settings in the reading worker, where
-            # recognition can warm up alongside the content preparation.
-            return False
-        generation = tray._begin_controller_lifecycle(preserve_runtime=True)
-        failure: Exception | None = None
-        try:
-            applied = tray.session_owner.attach(generation, runtime_settings)
-        except Exception as error:
-            applied = False
-            failure = error
-        finally:
-            current = tray._finish_controller_lifecycle(generation)
-        if not current:
-            return True
-        if not applied:
-            if failure is not None and self._recover_window(failure, runtime_settings):
-                return True
-            if self.window_hint is not None:
-                self.retry_settings = runtime_settings
-                return True
-            message = "Unable to connect in-progress prepared audio"
-            tray.show_error(message if failure is None else f"{message}: {failure}")
-            tray._set_reading_status(
-                "Unable to connect prepared audio. Start reading to try again."
-            )
-            return True
-        tray.preparation_reading.retain(
-            runtime_settings, sequence_reason=sequence_reason
+        self.runner.start(
+            tray.session_owner.start, generation, settings=reading, reuse_runtime=reuse
         )
-        if tray.controller.is_ready:
-            tray.lifecycle.ready = True
-            tray.preparation_reading.bind()
-            tray.reading_controls.refresh()
-            if tray.preparation_reading.preparing:
-                tray._set_reading_status(
-                    "Reading uses finished recordings while preparation continues. "
-                    "If you catch up, it waits for that dialogue instead of starting "
-                    "a second TTS generation."
-                )
-            elif not start_live:
-                tray._set_reading_status("Reading is ready. Select Start reading.")
-            if (
-                start_live
-                and tray.lifecycle.may_resume(generation)
-                and not tray.controller.is_live_running
-            ):
-                tray.toggle_live(window_checked=True)
-            return True
-        return False
 
     def finished(self, ready: bool | None, error: Exception | None) -> None:
         tray = self.tray
@@ -348,21 +289,19 @@ class ReadingStartupController(QObject):
             )
         if not tray._finish_controller_lifecycle(start.generation):
             return
-        if error is not None:
-            if not self._recover_window(error, settings):
-                tray.last_controller_error = f"Unable to initialize controller: {error}"
-                tray.show_error(tray.last_controller_error)
-            ready = False
-        if not ready and not tray.last_controller_error:
-            tray.last_controller_error = "Unable to initialize reading."
-        if not ready and settings is not None and self.window_hint is None:
-            tray._set_reading_status(
-                tray.last_controller_error or "Unable to initialize reading."
-            )
-        tray.signals.ready_changed.emit(ready)
-        if not ready or not tray.lifecycle.may_continue(start.generation):
+        if error is not None or not ready:
+            self._start_failed(start, error)
             return
-        if settings is not None and not (
+        tray.signals.ready_changed.emit(True)
+        if not tray.lifecycle.may_continue(start.generation):
+            return
+        if tray.preparation_reading.preparing:
+            tray._set_reading_status(
+                "Reading uses finished recordings while preparation continues. "
+                "If you catch up, it waits for that dialogue instead of starting "
+                "a second TTS generation."
+            )
+        elif settings is not None and not (
             start.start_live and tray.lifecycle.may_resume(start.generation)
         ):
             tray._set_reading_status("Reading is ready. Select Start reading.")
@@ -374,3 +313,31 @@ class ReadingStartupController(QObject):
             and not tray.controller.is_live_running
         ):
             tray.toggle_live(window_checked=True)
+
+    def _start_failed(self, start: ReadingStart, error: Exception | None) -> None:
+        tray = self.tray
+        settings = start.settings
+        window_failed = self.window_hint is not None or (
+            error is not None and self._recover_window(error, settings)
+        )
+        if window_failed:
+            # The controller can already hold the requested settings when
+            # capture fails. Retrying must finish the handoff first.
+            self._retry_start = start
+            self.retry_settings = settings
+        if start.reuse_runtime and tray.controller.is_ready:
+            if not window_failed:
+                message = "Unable to connect in-progress prepared audio"
+                tray.show_error(message if error is None else f"{message}: {error}")
+                tray._set_reading_status(
+                    "Unable to connect prepared audio. Start reading to try again."
+                )
+            return
+        if error is not None and not window_failed:
+            tray.last_controller_error = f"Unable to initialize controller: {error}"
+            tray.show_error(tray.last_controller_error)
+        if not tray.last_controller_error:
+            tray.last_controller_error = "Unable to initialize reading."
+        if settings is not None and not window_failed:
+            tray._set_reading_status(tray.last_controller_error)
+        tray.signals.ready_changed.emit(False)

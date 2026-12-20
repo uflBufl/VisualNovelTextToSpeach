@@ -755,10 +755,14 @@ class AppController:
         self._close_capture_source()
 
     def apply_settings(
-        self, settings: AppSettings, *, cancellation: _Cancellation | None = None
+        self,
+        settings: AppSettings,
+        *,
+        cancellation: _Cancellation | None = None,
+        for_reading_start: bool = False,
     ) -> bool | None:
         return self.runtime_lifecycle.apply_settings(
-            settings, cancellation=cancellation
+            settings, cancellation=cancellation, for_reading_start=for_reading_start
         )
 
     def cancel_settings_apply(

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from threading import Event, Lock
+from threading import Event, Lock, local
 from typing import TYPE_CHECKING, TypeVar
 
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
@@ -19,6 +19,7 @@ class PlayerSessionOwner:
     def __init__(self, controller: AppController) -> None:
         self.controller = controller
         self._operation_lock = Lock()
+        self._operation = local()
         self._state_lock = Lock()
         self._configuration_lock = Lock()
         self._generation = 0
@@ -31,6 +32,11 @@ class PlayerSessionOwner:
     def generation(self) -> int:
         with self._state_lock:
             return self._generation
+
+    @property
+    def reporting_generation(self) -> int:
+        """A replaced worker still reports errors for its original request."""
+        return getattr(self._operation, "generation", self.generation)
 
     def begin(
         self, cancellation: Event | None = None, *, preserve_runtime: bool = False
@@ -136,11 +142,13 @@ class PlayerSessionOwner:
                 self._active = True
             error: BaseException | None = None
             try:
+                self._operation.generation = generation
                 return operation(cancellation)
             except BaseException as operation_error:
                 error = operation_error
                 raise
             finally:
+                del self._operation.generation
                 with self._state_lock:
                     self._active = False
                     stale = self._closed or generation != self._generation
@@ -154,8 +162,28 @@ class PlayerSessionOwner:
             primary_error=error,
         )
 
-    def start(self, generation: int, *, settings: AppSettings | None = None) -> bool:
+    def can_reuse_runtime(self, requested: AppSettings) -> bool:
+        loaded = self.controller.settings
+        return (
+            isinstance(loaded, AppSettings)
+            and self.controller.is_ready is True
+            and loaded.live_sequence_mode == requested.live_sequence_mode
+            and not restart_required_setting_changes(loaded, requested)
+        )
+
+    def start(
+        self,
+        generation: int,
+        *,
+        settings: AppSettings | None = None,
+        reuse_runtime: bool = False,
+    ) -> bool:
         def operation(cancellation: Event) -> bool:
+            if reuse_runtime and settings is not None:
+                if not self._apply_reading_settings(generation, settings, cancellation):
+                    return False
+                if self.controller.is_ready:
+                    return True
             ready = False
             try:
                 ready = self._start_runtime(generation, cancellation, settings)
@@ -164,10 +192,19 @@ class PlayerSessionOwner:
                 if not ready:
                     cancellation.set()
 
-        return self.run(
-            generation,
-            operation,
-            False,
+        return self.run(generation, operation, False)
+
+    def _apply_reading_settings(
+        self, generation: int, settings: AppSettings, cancellation: Event
+    ) -> bool:
+        # Only the UI can resume live playback after checking for Stop or Quit.
+        applied = self.controller.apply_settings(
+            settings, cancellation=cancellation, for_reading_start=True
+        )
+        return (
+            applied is not False
+            and self.is_current(generation)
+            and not cancellation.is_set()
         )
 
     def _start_runtime(
@@ -184,10 +221,7 @@ class PlayerSessionOwner:
         ):
             return False
         if settings is not None and loaded != settings:
-            current, applied = self._configure_runtime(
-                generation, settings, cancellation, restart=False
-            )
-            if not current or not applied:
+            if not self._apply_reading_settings(generation, settings, cancellation):
                 return False
         if cancellation.is_set() or not self.is_current(generation):
             self.controller.request_shutdown()
@@ -213,16 +247,6 @@ class PlayerSessionOwner:
             return False
         self.controller.prepare_reading_recognition(settings, cancellation=cancellation)
         return True
-
-    def attach(self, generation: int, settings: AppSettings) -> bool:
-        return self.run(
-            generation,
-            lambda cancellation: (
-                self.controller.apply_settings(settings, cancellation=cancellation)
-                is not False
-            ),
-            False,
-        )
 
     def configure(
         self,

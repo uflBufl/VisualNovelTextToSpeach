@@ -187,23 +187,47 @@ class ReadingRecognitionStartupTest(unittest.TestCase):
         with patch.object(controller, "_prepare_live_layout") as layout:
             controller.prepare_startup()
             owner = PlayerSessionOwner(controller)
-            generation = owner.begin()
+            controller.live_reader = Mock(is_running=False)
+            generation = owner.begin(preserve_runtime=True)
             with patch.object(controller, "apply_settings", return_value=True):
-                self.assertTrue(owner.attach(generation, controller.settings))
+                self.assertTrue(
+                    owner.start(
+                        generation, settings=controller.settings, reuse_runtime=True
+                    )
+                )
             self.assertIsNone(controller.recognition_prepare_executor)
             layout.assert_not_called()
 
-    def test_cold_attach_leaves_content_preparation_to_reading_worker(self):
-        from PySide6.QtCore import QObject
+    def test_cold_controller_cannot_reuse_a_matching_configuration(self):
+        controller = AppController(AppSettings())
+        self.addCleanup(controller.shutdown)
+        owner = PlayerSessionOwner(controller)
+        self.assertFalse(owner.can_reuse_runtime(controller.settings))
 
-        from vntts.reading.ui.startup import ReadingStartupController
-
-        tray = QObject()
-        tray.controller = Mock(is_ready=False)
-        tray._begin_controller_lifecycle = Mock()
-        tray.session_owner = Mock()
-        startup = ReadingStartupController(tray)
-        self.assertFalse(startup.attach(AppSettings(), start_live=True))
-
-        tray._begin_controller_lifecycle.assert_not_called()
-        tray.session_owner.attach.assert_not_called()
+    def test_warm_settings_do_not_cancel_the_idle_fallback_or_restart_live(self):
+        for was_live in (False, True):
+            with self.subTest(was_live=was_live):
+                controller = AppController(AppSettings(capture_mode="screen"))
+                self.addCleanup(controller.shutdown)
+                controller.live_reader = Mock(is_running=was_live)
+                controller.tts = Mock(startup_pending=True)
+                backend = controller.speech_backend = Mock()
+                owner = PlayerSessionOwner(controller)
+                generation = owner.begin(preserve_runtime=True)
+                with (
+                    patch.object(type(controller.live_session), "toggle") as resume,
+                    patch.object(
+                        type(controller.reading_content), "cancel_pending"
+                    ) as cancel_pending,
+                ):
+                    self.assertTrue(
+                        owner.start(
+                            generation, settings=controller.settings, reuse_runtime=True
+                        )
+                    )
+                cancel_pending.assert_called()
+                if was_live:
+                    backend.set_live_mode_active.assert_called_once_with(False)
+                else:
+                    backend.set_live_mode_active.assert_not_called()
+                resume.assert_not_called()

@@ -1332,7 +1332,9 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         from_ocr: bool = False,
         reveal_game: bool = False,
     ) -> bool:
-        if self.lifecycle.closing:
+        # Coalesce repeated shortcuts during startup. The visible Cancel
+        # action goes directly to _request_stop_reading via toggle_presented.
+        if self.lifecycle.closing or self.lifecycle.reading_start is not None:
             return False
         state = self.reading_controls.state()
         if state.transition == "stopping":

@@ -21,6 +21,7 @@ class ReadingStart:
     start_live: bool = False
     settings: AppSettings | None = None
     sequence_reason: SequenceUnavailableReason | None = None
+    reuse_runtime: bool = False
 
 
 @dataclass(frozen=True)

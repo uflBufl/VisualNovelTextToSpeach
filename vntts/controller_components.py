@@ -753,7 +753,11 @@ class RuntimeLifecycleComponent:
         return screenshot_directory
 
     def apply_settings(
-        self, settings: AppSettings, *, cancellation: _Cancellation | None = None
+        self,
+        settings: AppSettings,
+        *,
+        cancellation: _Cancellation | None = None,
+        for_reading_start: bool = False,
     ) -> bool | None:
         self.settings_apply_guard.begin(cancellation)
         try:
@@ -762,6 +766,7 @@ class RuntimeLifecycleComponent:
             return self._apply_settings(
                 settings,
                 commit=lambda: self.settings_apply_guard.commit(cancellation),
+                for_reading_start=for_reading_start,
             )
         finally:
             self.settings_apply_guard.finish(cancellation)
@@ -771,16 +776,17 @@ class RuntimeLifecycleComponent:
         settings: AppSettings,
         *,
         commit: Callable[[], bool],
+        for_reading_start: bool,
     ) -> bool | None:
         controller = self.controller
         if controller.tts is not None or controller.speech_backend is not None:
             settings = preserve_loaded_runtime_settings(controller.settings, settings)
-        was_live = self._stop_live_for_settings()
+        was_live = self._stop_live_for_settings(preserve_idle_voice=for_reading_start)
         if was_live is None:
             return False
 
         if not commit():
-            if was_live:
+            if was_live and not for_reading_start:
                 controller.live_session.toggle()
             return False
 
@@ -788,11 +794,13 @@ class RuntimeLifecycleComponent:
         reader_update = self._refresh_live_reader_settings()
         if reader_update is not True:
             return reader_update
-        if was_live:
+        if was_live and not for_reading_start:
             controller.live_session.toggle()
         return True
 
-    def _stop_live_for_settings(self) -> bool | None:
+    def _stop_live_for_settings(
+        self, *, preserve_idle_voice: bool = False
+    ) -> bool | None:
         controller = self.controller
         schedule = controller.schedule_dialog_read
         if schedule is not None:
@@ -801,7 +809,15 @@ class RuntimeLifecycleComponent:
         reader = controller.live_reader
         if reader is None:
             return None if was_live else False
-        controller._set_backend_live_mode(False)
+        # Deactivating an idle deferred backend cancels its pending voice load.
+        if (
+            preserve_idle_voice
+            and not was_live
+            and getattr(controller.tts, "startup_pending", False) is True
+        ):
+            controller.reading_content.cancel_pending()
+        else:
+            controller._set_backend_live_mode(False)
         reader.stop()
         controller._close_capture_source()
         cancel_pending_ocr()

@@ -345,11 +345,18 @@ class PlayerSessionOwnerTest(unittest.TestCase):
                 generation = owner.begin(cancellation)
                 settings = AppSettings()
 
-                self.assertTrue(getattr(owner, operation)(generation, settings))
-
-                controller.apply_settings.assert_called_once_with(
-                    settings, cancellation=cancellation
-                )
+                if operation == "attach":
+                    self.assertTrue(
+                        owner.start(generation, settings=settings, reuse_runtime=True)
+                    )
+                    controller.apply_settings.assert_called_once_with(
+                        settings, cancellation=cancellation, for_reading_start=True
+                    )
+                else:
+                    self.assertTrue(owner.restart(generation, settings))
+                    controller.apply_settings.assert_called_once_with(
+                        settings, cancellation=cancellation
+                    )
 
     def test_cancel_queued_configuration_leaves_the_reader_available(self) -> None:
         for restart in (False, True):

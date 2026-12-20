@@ -2696,16 +2696,22 @@ class TrayApplicationTest(unittest.TestCase):
                 self.assertTrue(tray.dashboard.live_button.isEnabled())
                 self.assertEqual(state.ready, loaded)
                 self.assertEqual(state.can_initialize, not loaded)
-                with patch.object(tray.reading_startup.runner, "start") as start:
+                pool = ManualThreadPool()
+                tray.reading_startup.runner.thread_pool = pool
+                with patch.object(tray, "schedule_hotkeys"):
                     tray.prepare_reading()
+                    controller.apply_settings.assert_not_called()
+                    controller.start.assert_not_called()
+                    self.assertEqual(tray.lifecycle.reading_start.settings, saved)
+                    pool.run_next()
+                    self.application.processEvents()
                 if loaded:
-                    start.assert_not_called()
                     controller.apply_settings.assert_called_once_with(
-                        saved, cancellation=ANY
+                        saved, cancellation=ANY, for_reading_start=True
                     )
+                    controller.start.assert_not_called()
                 else:
-                    start.assert_called_once()
-                    self.assertEqual(start.call_args.kwargs["settings"], saved)
+                    controller.start.assert_called_once_with()
                     controller.apply_settings.assert_not_called()
                 self.assertEqual(controller.settings, saved)
                 self.assertEqual(tray.settings, saved)
@@ -2762,7 +2768,7 @@ class TrayApplicationTest(unittest.TestCase):
                         patch.object(
                             tray.reading_startup.runner, "start"
                         ) as initialize,
-                        patch.object(tray.session_owner, "attach") as attach,
+                        patch.object(tray.session_owner, "start") as load_reader,
                     ):
                         self.assertIsNone(
                             tray.reading_startup.source_settings(
@@ -2772,7 +2778,7 @@ class TrayApplicationTest(unittest.TestCase):
                         tray._read_prepared_story(True)
                     start.assert_not_called()
                     initialize.assert_not_called()
-                    attach.assert_not_called()
+                    load_reader.assert_not_called()
                     self.assertEqual(controller.settings, selected)
                     preparation._cancel_or_reject.assert_not_called()
                     tray.pregeneration_dialog = None
@@ -2794,12 +2800,12 @@ class TrayApplicationTest(unittest.TestCase):
             with (
                 patch.object(tray, "toggle_live") as start,
                 patch.object(tray.reading_startup.runner, "start") as initialize,
-                patch.object(tray.session_owner, "attach") as attach,
+                patch.object(tray.session_owner, "start") as load_reader,
             ):
                 tray._read_prepared_story(True)
             start.assert_not_called()
             initialize.assert_not_called()
-            attach.assert_not_called()
+            load_reader.assert_not_called()
             self.assertEqual(controller.settings, previous)
             self.assertEqual(tray._runtime_settings(), previous)
             tray.pregeneration_dialog = None
@@ -3099,17 +3105,26 @@ class TrayApplicationTest(unittest.TestCase):
             )
             preparation.runtime_playback_settings.return_value = progress
             self.assertEqual(tray.reading_startup.source_settings(), saved)
-            with patch.object(tray.reading_startup.runner, "start") as load:
+            pool = ManualThreadPool()
+            tray.reading_startup.runner.thread_pool = pool
+            with (
+                patch.object(tray, "schedule_hotkeys"),
+                patch.object(tray, "toggle_live") as start,
+            ):
                 tray.prepare_reading()
-            load.assert_not_called()
-            controller.apply_settings.assert_called_once_with(saved, cancellation=ANY)
-            controller.apply_settings.reset_mock()
-            tray._finish_controller_lifecycle(tray.session_owner.generation)
-            controller.apply_settings.return_value = True
-            with patch.object(tray, "toggle_live") as start:
+                controller.apply_settings.assert_not_called()
+                pool.run_next()
+                self.application.processEvents()
+                controller.apply_settings.assert_called_once_with(
+                    saved, cancellation=ANY, for_reading_start=True
+                )
+                controller.apply_settings.reset_mock()
                 tray._read_prepared_story(True)
+                start.assert_not_called()
+                pool.run_next()
+                self.application.processEvents()
             controller.apply_settings.assert_called_once_with(
-                progress, cancellation=ANY
+                progress, cancellation=ANY, for_reading_start=True
             )
             start.assert_called_once()
             self.assertEqual(tray.settings, saved)
@@ -3290,10 +3305,20 @@ class TrayApplicationTest(unittest.TestCase):
         preparation.has_pending_work.return_value = True
         tray.pregeneration_dialog = preparation
 
-        with patch.object(tray, "toggle_live") as start_reading:
+        pool = ManualThreadPool()
+        tray.reading_startup.runner.thread_pool = pool
+        with (
+            patch.object(tray, "toggle_live") as start_reading,
+            patch.object(tray, "schedule_hotkeys"),
+        ):
             tray._read_prepared_story(True)
+            start_reading.assert_not_called()
+            pool.run_next()
+            self.application.processEvents()
 
-        controller.apply_settings.assert_called_once_with(progress, cancellation=ANY)
+        controller.apply_settings.assert_called_once_with(
+            progress, cancellation=ANY, for_reading_start=True
+        )
         backend.progress_wait_request("line", "digest")
         backend.progress_line_observed("line", "digest")
         self.application.processEvents()
@@ -12774,7 +12799,7 @@ class TrayApplicationTest(unittest.TestCase):
             pool.run_next()
             self.application.processEvents()
         controller.apply_settings.assert_called_once_with(
-            user_preferences(tray.settings), cancellation=ANY
+            user_preferences(tray.settings), cancellation=ANY, for_reading_start=True
         )
         controller.start.assert_called_once_with()
         controller.toggle_live.assert_called_once_with()

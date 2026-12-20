@@ -1,11 +1,17 @@
 """Reading retries belong to the requested story and capture target."""
 
-from threading import Thread
-from unittest.mock import call, patch
+from threading import Event, Thread
+from unittest.mock import Mock, call, patch
 
-from tests.qt_task_fixtures import ManualThreadPool
+from PySide6.QtCore import QThreadPool, QTimer
+
+from tests.qt_task_fixtures import ManualThreadPool, release_and_wait_for_pool
 from tests.reading.ui.test_preparation_lifecycle import ReadingTrayTestCase
+from tests.story_fixtures import write_synthetic_game_pack
+from vntts.app import TrayApplication
 from vntts.capture.window import WindowNotFoundError
+from vntts.game_pack import apply_game_pack
+from vntts.settings import AppSettings
 
 
 class ReadingStartupTest(ReadingTrayTestCase):
@@ -20,10 +26,90 @@ class ReadingStartupTest(ReadingTrayTestCase):
         tray.set_ready(True)
         return tray, controller, panel
 
+    def test_warm_plan_loading_keeps_qt_responsive_and_finishes_once(self):
+        pack, *_ = write_synthetic_game_pack(self.root, include_sequence=True)
+        requested = apply_game_pack(
+            AppSettings(
+                onboarding_completed=True,
+                capture_mode="screen",
+                discover_text_layouts=False,
+            ),
+            pack,
+        ).updated(live_sequence_mode="audio-auto")
+        tray = TrayApplication(self.application, requested)
+        self.trays.append(tray)
+        tray.speech_runtime_timer.stop()
+        controller = tray.controller
+        controller.live_reader = Mock(is_running=False)
+        controller.settings = requested.updated(live_sequence_plan=None)
+        tray.set_ready(True)
+        pool = QThreadPool()
+        tray.reading_startup.runner.thread_pool = pool
+        entered, release, timed_out = Event(), Event(), Event()
+        load = controller.live_sequence_plan_factory
+
+        def load_plan(*args):
+            entered.set()
+            if not release.wait(5):
+                timed_out.set()
+            return load(*args)
+
+        controller.live_sequence_plan_factory = load_plan
+        refreshed = []
+
+        def refresh():
+            tray.reading_controls.refresh()
+            refreshed.append(tray.reading_controls.state().ready)
+
+        with (
+            patch.object(tray, "toggle_live") as start,
+            patch.object(tray, "schedule_hotkeys"),
+        ):
+            with release_and_wait_for_pool(pool, release):
+                tray.prepare_reading(start_live=True, reading_settings=requested)
+                self.assertTrue(entered.wait(3))
+                self.assertTrue(tray.lifecycle.reading_start.reuse_runtime)
+                QTimer.singleShot(0, tray, refresh)
+                self.application.processEvents()
+                self.assertEqual(refreshed, [False])
+                self.assertFalse(timed_out.is_set())
+                start.assert_not_called()
+            self.application.processEvents()
+            self.assertTrue(tray.lifecycle.controller_available)
+            self.assertIsNotNone(controller.navigation.plan)
+            tray.reading_startup.finished(True, None)
+            start.assert_called_once_with(window_checked=True)
+
+    def test_replaced_worker_cannot_report_a_window_for_the_next_request(self):
+        tray, controller, panel = self._window_tray()
+        controller.settings = controller.settings.updated(
+            voice_manifest=panel.settings.voice_manifest
+        )
+        entered, release = Event(), Event()
+        pool = QThreadPool()
+        tray.reading_startup.runner.thread_pool = pool
+
+        def fail(*args, **kwargs):
+            entered.set()
+            release.wait(3)
+            tray.report_controller_error(WindowNotFoundError("Closed old window"))
+            return False
+
+        controller.apply_settings.side_effect = fail
+        with release_and_wait_for_pool(pool, release):
+            tray._read_prepared_story(True)
+            self.assertTrue(entered.wait(2))
+            tray.lifecycle.begin_stop()
+        self.application.processEvents()
+        self.assertIsNone(tray.reading_startup.retry_settings)
+        self.assertIsNone(tray.reading_startup.window_hint)
+        controller.toggle_live.assert_not_called()
+
     def test_saved_story_start_supersedes_failed_progressive_start(self):
         tray, controller, panel = self._window_tray()
         saved = self._progress_settings("saved", tray.settings)
         tray.settings = controller.settings = saved
+        pool = self._queue_reading(tray)
         controller.check_reading_window.side_effect = [WindowNotFoundError(), None]
         with patch.object(tray.live_scope, "start", return_value=True) as start:
             tray._read_prepared_story(True)
@@ -31,10 +117,30 @@ class ReadingStartupTest(ReadingTrayTestCase):
             self.assertIsNotNone(tray.reading_controls.state().window_hint)
             panel.current_settings = None
             tray._read_prepared_story(False)
+            self._finish_reading(pool)
         start.assert_called_once_with()
         self.assertEqual(controller.settings, saved)
         self.assertIsNone(tray.preparation_reading.selected)
         self.assertIsNone(tray.reading_controls.state().window_hint)
+
+    def test_changing_sequence_mode_prepares_recognition_but_respects_cancel(self):
+        tray, controller, panel = self._window_tray()
+        requested = panel.current_settings.updated(live_sequence_mode="audio-auto")
+        controller.settings = requested.updated(live_sequence_mode="off")
+        pool = self._queue_reading(tray)
+        stop_pool = ManualThreadPool()
+        tray.live_stop_runner.thread_pool = stop_pool
+        with patch.object(tray, "schedule_hotkeys"):
+            tray.prepare_reading(start_live=True, reading_settings=requested)
+            self.assertFalse(tray.lifecycle.reading_start.reuse_runtime)
+            tray.dashboard.live_button.click()
+            stop_pool.run_next()
+            self._finish_reading(pool)
+        controller.prepare_reading_recognition.assert_called_once()
+        self.assertTrue(controller.apply_settings.call_args.kwargs["for_reading_start"])
+        self.assertEqual(controller.settings, requested)
+        controller.toggle_live.assert_not_called()
+        self.assertTrue(tray.lifecycle.controller_available)
 
     def test_new_target_is_checked_before_allowing_window_rebinding(self):
         tray, controller, panel = self._window_tray()
@@ -62,18 +168,28 @@ class ReadingStartupTest(ReadingTrayTestCase):
             voice_manifest=panel.current_settings.voice_manifest
         )
         apply = controller.apply_settings.side_effect
-        controller.apply_settings.side_effect = WindowNotFoundError("Window closed")
+        pool = self._queue_reading(tray)
+
+        def lose_window(settings, **kwargs):
+            apply(settings, **kwargs)
+            raise WindowNotFoundError("Window closed")
+
+        controller.apply_settings.side_effect = lose_window
         with (
             patch.object(tray, "show_error") as generic_error,
             patch.object(tray.live_scope, "start", return_value=True) as start,
         ):
             tray._read_prepared_story(True)
+            self._finish_reading(pool)
             start.assert_not_called()
             controller.apply_settings.assert_called_once()
             generic_error.assert_not_called()
             self.assertIsNotNone(tray.reading_controls.state().window_hint)
             controller.apply_settings.side_effect = apply
             tray.dashboard.live_button.click()
+            start.assert_not_called()
+            self._finish_reading(pool)
+        self.assertEqual(controller.apply_settings.call_count, 2)
         start.assert_called_once_with()
         self.assertEqual(controller.settings, panel.current_settings)
         self.assertIsNone(tray.reading_controls.state().window_hint)
