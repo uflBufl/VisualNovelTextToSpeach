@@ -62,6 +62,9 @@ AUTOMATIC_ACTION_ORDER = (
     "edge_silence_trim",
     "bounded_seed_retry",
 )
+_FINISHED_STATUSES = frozenset(
+    {"generated", "approved", "live_fallback", "omitted", "not_reproducible"}
+)
 
 
 class _RecoveryGenerator(Protocol):
@@ -458,6 +461,13 @@ class OfflineRecoveryWorker:
             else None
         )
         batch_size = fish.generation_batch_size if fish is not None else 1
+        # A saved line is never the next scalar render. Remove it before
+        # looking ahead or handling a seek, keeping repairs in queue order.
+        # Multi-lane Fish still uses saved rows as group boundaries.
+        if batch_size == 1:
+            for key, status in statuses.items():
+                if status in _FINISHED_STATUSES:
+                    pending.pop(key, None)
         deferred: list[str] = []
         if prefetch is not None and batch_size > 1:
             prefetch.deferred_retries = deferred
@@ -534,13 +544,7 @@ class OfflineRecoveryWorker:
             queue_id = batch[0]
             for key in batch:
                 del pending[key]
-            if statuses.get(queue_id) in {
-                "generated",
-                "approved",
-                "live_fallback",
-                "omitted",
-                "not_reproducible",
-            }:
+            if batch_size > 1 and statuses.get(queue_id) in _FINISHED_STATUSES:
                 continue
             generate_batch = (
                 statuses.get(queue_id) not in {"failed", "cancelled"} or current is None

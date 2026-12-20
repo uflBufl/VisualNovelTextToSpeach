@@ -25,6 +25,7 @@ _PHASES = (
     "speech-content",
 )
 _PREFETCH_PHASES = ("fish-prefetch-render", "fish-prefetch-hit", "fish-prefetch-wait")
+_SCALAR_PHASES = ("fish-scalar-sequential", "fish-scalar-overlap")
 
 
 def _fields(phases: tuple[str, ...]) -> set[str]:
@@ -32,7 +33,8 @@ def _fields(phases: tuple[str, ...]) -> set[str]:
 
 
 _BASE_FIELDS = {"selected_batches", "selected_items", "failed_runs"} | _fields(_PHASES)
-_FIELDS = _BASE_FIELDS | _fields(_PREFETCH_PHASES)
+_PREFETCH_FIELDS = _BASE_FIELDS | _fields(_PREFETCH_PHASES)
+_FIELDS = _PREFETCH_FIELDS | _fields(_SCALAR_PHASES)
 
 
 def write_sample(
@@ -49,7 +51,7 @@ def write_sample(
         "selected_items": items,
         "failed_runs": int(failed),
     }
-    for name in _PHASES + _PREFETCH_PHASES:
+    for name in _PHASES + _PREFETCH_PHASES + _SCALAR_PHASES:
         count, seconds = phases.get(name, (0, 0.0))
         sample[f"{name}_count"] = count
         sample[f"{name}_us"] = round(seconds * 1_000_000)
@@ -68,8 +70,8 @@ def read_metrics(path: Path) -> dict[str, int]:
     data = json.loads(path.read_bytes())
     if (
         not isinstance(data, dict)
-        # --retry can still send a complete report saved before overlap profiling.
-        or data.keys() not in (_FIELDS, _BASE_FIELDS)
+        # --retry accepts the complete earlier formats too.
+        or data.keys() not in (_FIELDS, _PREFETCH_FIELDS, _BASE_FIELDS)
         or any(type(value) is not int or value < 0 for value in data.values())
     ):
         raise ValueError("Invalid Stories measurements")

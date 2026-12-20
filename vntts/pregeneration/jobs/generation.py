@@ -55,6 +55,7 @@ from vntts.generation_database import (
     GenerationProgress,
     GenerationProgressCursor,
     generation_batch_session,
+    measure_generation_phase,
     read_progress,
     read_progress_queue_sha256,
     require_registered_output,
@@ -484,15 +485,17 @@ class OfflineGenerationWorker:
                 ),
             ):
                 session = self._backend_session
-                yield (
-                    session.fish_prefetch
-                    if session is not None
-                    and voice_plan.synthesis_backend == "fish-s2-pro"
-                    and (
-                        session.batch_size > 1 or os.getenv(FISH_SCALAR_PREFETCH) == "1"
-                    )
-                    else None
-                )
+                if session is None or voice_plan.synthesis_backend != "fish-s2-pro":
+                    yield None
+                elif session.batch_size > 1:
+                    yield session.fish_prefetch
+                else:
+                    overlap = os.getenv(FISH_SCALAR_PREFETCH) == "1"
+                    # Record the effective mode even when no pair was eligible.
+                    with measure_generation_phase(
+                        "fish-scalar-overlap" if overlap else "fish-scalar-sequential"
+                    ):
+                        yield session.fish_prefetch if overlap else None
         finally:
             self._disk_requirements.reset(token)
 

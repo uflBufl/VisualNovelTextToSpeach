@@ -15,7 +15,7 @@
 
 ## Stories generation performance
 
-- [ ] Compare single-line Fish on the same Windows story using `scripts.profile_stories --send` with and without `--overlap`. Check total time, prefetch hits, saved WAV reuse, speech checks and published lines. Enable overlap by default on Windows only if it consistently saves time without changing results.
+- [ ] Compare sequential and overlapping single-line Fish on Windows using isolated copies of the same unfinished English dialogue, equivalent cache state and alternating run order. Check actual mode, prefetch hits, total time, saved WAV reuse, speech checks and output equivalence. Keep recordings and comparisons local and export only anonymous metrics. Enable overlap by default on Windows only if it consistently saves time without changing results.
 
 ## Live Reading OCR
 

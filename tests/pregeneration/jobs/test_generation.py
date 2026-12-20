@@ -778,6 +778,10 @@ class OfflineGenerationSessionTest(unittest.TestCase):
                 renderer.shutdown.assert_called_once()
                 (sample,) = root.glob("*.json")
                 metrics = read_metrics(sample)
+                self.assertEqual(metrics["fish-scalar-overlap_count"], int(enabled))
+                self.assertEqual(
+                    metrics["fish-scalar-sequential_count"], int(not enabled)
+                )
                 self.assertEqual(
                     metrics["fish-prefetch-render_count"], 2 if enabled else 0
                 )
@@ -789,6 +793,48 @@ class OfflineGenerationSessionTest(unittest.TestCase):
                 )
                 self.assertEqual(metrics["speech-content_count"], len(items))
                 self.assertEqual(metrics["wav-store_count"], len(items))
+
+    def test_single_line_fish_prefetch_looks_past_approved_dialogue_on_resume(self):
+        source, plan, items, renderer, _, generator = self.retained_generation(
+            self.root / "resume", "fish-s2-pro"
+        )
+        first, saved, last = items
+        worker = OfflineRecoveryWorker(generator)
+        threads = []
+        owner = get_ident()
+        with (
+            patch.dict(os.environ, {FISH_SCALAR_PREFETCH: "1"}),
+            patch(
+                "vntts.pregeneration.jobs.generation.fish_batch_capacity",
+                return_value=1,
+            ),
+            patch(
+                "vntts.pregeneration.jobs.generation._load_whisper",
+                return_value=lambda _: "Exact text",
+            ),
+        ):
+            with generator.generation_session(source, plan):
+                initial = generator.generate(
+                    source, plan, queue_ids=(saved["queue_id"],)
+                )
+            before = generation_database.read_state(initial.state)["items"][
+                saved["queue_id"]
+            ]
+
+            def render(request):
+                threads.append((request.text, get_ident() == owner))
+                if request.text == first["text"]:
+                    worker.prioritize_line(saved["line_id"], saved["text_sha256"])
+
+            renderer.inspect_state = render
+            result = worker.generate_and_recover(source, plan)
+
+        self.assertEqual(threads, [(first["text"], True), (last["text"], False)])
+        self.assertEqual(result.generation.generated, len(items))
+        after = generation_database.read_state(initial.state)["items"][
+            saved["queue_id"]
+        ]
+        self.assertEqual(after, before)
 
     @patch("vntts.speech.backends.fish.batch.sys", SimpleNamespace(platform="darwin"))
     def test_fish_batch_capacity_is_stable_for_the_session_and_follows_memory(self):

@@ -26,8 +26,8 @@ class StoriesProfileTest(unittest.TestCase):
         self.samples = self.root / "private directory"
         self.samples.mkdir()
         self.enterContext(patch.object(profile, "ROOT", self.root))
-        self.enterContext(redirect_stdout(io.StringIO()))
-        self.enterContext(redirect_stderr(io.StringIO()))
+        self.stdout = self.enterContext(redirect_stdout(io.StringIO()))
+        self.stderr = self.enterContext(redirect_stderr(io.StringIO()))
 
     def test_selected_batches_measure_actual_opens_without_logging_inputs(self):
         for reuse in (False, True):
@@ -113,13 +113,17 @@ class StoriesProfileTest(unittest.TestCase):
                         "sqlite-open-write": (1, 0.01),
                         "fish-prefetch-hit": (1, 0.0),
                         "fish-prefetch-wait": (1, 0.125),
+                        "fish-scalar-overlap": (1, 0.2),
                         "private": (1, 0.01),
                     },
                     failed=False,
                 )
 
         with (
-            patch.dict(os.environ, {FISH_SCALAR_PREFETCH: "inherited"}),
+            patch.dict(
+                os.environ,
+                {FISH_SCALAR_PREFETCH: "inherited", "VNTTS_FISH_GGUF_BATCH_SIZE": "2"},
+            ),
             patch.object(profile, "build"),
             patch.object(profile.subprocess, "run", side_effect=launch) as run,
             patch.object(profile, "publish") as publish,
@@ -130,12 +134,26 @@ class StoriesProfileTest(unittest.TestCase):
                     run.call_args.kwargs["env"][FISH_SCALAR_PREFETCH], value
                 )
                 self.assertEqual(os.environ[FISH_SCALAR_PREFETCH], "inherited")
+                self.assertEqual(
+                    run.call_args.kwargs["env"]["VNTTS_FISH_GGUF_BATCH_SIZE"], "1"
+                )
+                self.assertEqual(os.environ["VNTTS_FISH_GGUF_BATCH_SIZE"], "2")
+            self.assertIn("Background results used: 1", self.stdout.getvalue())
+            self.assertIn("Use --overlap", self.stdout.getvalue())
             publish.assert_called_once()
             report = publish.call_args.args[0]
             metrics = json.loads(report.read_bytes())
             self.assertEqual(metrics["fish-prefetch-hit_count"], 1)
             self.assertEqual(metrics["fish-prefetch-wait_us"], 125000)
+            self.assertEqual(metrics["fish-scalar-overlap_count"], 1)
             self.assertNotIn("private", metrics)
+            previous = {
+                key: value
+                for key, value in metrics.items()
+                if not key.startswith("fish-scalar-")
+            }
+            report.write_text(json.dumps(previous))
+            self.assertEqual(profile.read_metrics(report), previous)
             del metrics["fish-prefetch-hit_us"]
             report.write_text(json.dumps(metrics))
             with self.assertRaises(ValueError):
@@ -147,6 +165,28 @@ class StoriesProfileTest(unittest.TestCase):
             }
             report.write_text(json.dumps(legacy))
             self.assertEqual(profile.read_metrics(report), legacy)
+
+    def test_overlap_distinguishes_inactive_mode_from_no_eligible_pair(self):
+        for enabled, warning in (
+            (0, "No single-line Fish session"),
+            (1, "no background result"),
+        ):
+            with (
+                self.subTest(enabled=enabled),
+                patch.object(profile, "build"),
+                patch.object(profile.subprocess, "run"),
+                patch.object(
+                    profile,
+                    "collect",
+                    return_value={
+                        "fish-scalar-overlap_count": enabled,
+                        "fish-prefetch-hit_count": 0,
+                    },
+                ),
+                redirect_stderr(io.StringIO()) as stderr,
+            ):
+                profile.measure(overlap=True)
+                self.assertIn(warning, stderr.getvalue())
 
     def test_retry_rejects_modified_report_before_git(self):
         write_sample(self.samples, 1, 1, {"sqlite-open-write": (1, 0.1)}, failed=False)

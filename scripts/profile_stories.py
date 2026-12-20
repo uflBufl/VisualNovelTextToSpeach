@@ -1,7 +1,8 @@
 """Measure selected Stories generation on this computer.
 
 Run from the checkout with 'uv run --no-project python -m scripts.profile_stories
---send'. In Stories, generate audio for unfinished lines, wait for the results
+--overlap --send'. Omit --overlap for the sequential Windows baseline.
+In Stories, generate audio for unfinished lines, wait for the results
 and quit VNTTS from the tray. The normal generation saves recordings as usual.
 Only aggregate counts and microseconds are exported. Total time includes all
 phases. With --overlap, fish-prefetch-render measures the whole background render.
@@ -56,6 +57,11 @@ def measure(*, overlap: bool = False) -> dict[str, int]:
         check=True,
     )
     print(
+        (
+            "Single-line Fish overlap requested."
+            if overlap
+            else "Single-line Fish runs sequentially. Use --overlap to test background synthesis."
+        ),
         "In Stories, generate unfinished lines. Wait for results, then Quit VNTTS from the tray.",
         flush=True,
     )
@@ -68,9 +74,22 @@ def measure(*, overlap: bool = False) -> dict[str, int]:
                 **os.environ,
                 PROFILE_DIRECTORY: directory,
                 FISH_SCALAR_PREFETCH: "1" if overlap else "0",
+                # Keep Windows comparisons independent of the optional GGUF pair.
+                "VNTTS_FISH_GGUF_BATCH_SIZE": "1",
             },
         )
-        return collect(Path(directory))
+        metrics = collect(Path(directory))
+        if overlap:
+            if not metrics.get("fish-scalar-overlap_count"):
+                print("No single-line Fish session used overlap.", file=sys.stderr)
+            elif not metrics.get("fish-prefetch-hit_count"):
+                print(
+                    "Overlap was enabled but no background result was used.",
+                    file=sys.stderr,
+                )
+            else:
+                print(f"Background results used: {metrics['fish-prefetch-hit_count']}")
+        return metrics
 
 
 def _git(*args: str, payload: bytes = b"") -> str:
