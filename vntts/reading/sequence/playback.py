@@ -23,6 +23,14 @@ if TYPE_CHECKING:
     from vntts.reading.sequence.navigation import ReadingNavigation
 
 
+def seals_occurrence(outcome: PlaybackOutcome) -> bool:
+    """Even interrupted speech owns the occurrence if audio already started."""
+    return outcome.successful or (
+        isinstance(outcome.first_audio_ms, (int, float))
+        and not isinstance(outcome.first_audio_ms, bool)
+    )
+
+
 class SequencePlayback:
     def __init__(self, nav: ReadingNavigation, app: AppController) -> None:
         self._nav = nav
@@ -268,21 +276,16 @@ class SequencePlayback:
                 cursor is None or cursor.state != StoryCursorState.PLAYING
             ):
                 return False
-            successful = isinstance(outcome, PlaybackOutcome) and outcome.successful
-            audible = bool(
-                isinstance(outcome, PlaybackOutcome)
-                and isinstance(outcome.first_audio_ms, (int, float))
-                and not isinstance(outcome.first_audio_ms, bool)
-            )
-            terminal = successful or audible
-            if terminal and isinstance(outcome, PlaybackOutcome):
-                route = str(outcome.audio_source or "unknown")
+            terminal_route = None
+            if outcome is not None and seals_occurrence(outcome):
+                terminal_route = str(outcome.audio_source or "unknown")
                 if cursor is None:
-                    self._nav.terminal_routes.setdefault(lease, route)
-                elif not self._nav.seal_route_locked(cursor, lease, route):
+                    self._nav.terminal_routes.setdefault(lease, terminal_route)
+                elif not self._nav.seal_route_locked(cursor, lease, terminal_route):
                     return False
             if cursor is None or cursor.state != StoryCursorState.PLAYING:
                 return False
+            successful = outcome is not None and outcome.successful
             output_changed = (
                 outcome is not None and outcome.error_type is AudioDeviceChangedError
             )
@@ -303,9 +306,7 @@ class SequencePlayback:
                 event_id=lease.event_id,
                 line_id=cursor.snapshot().current_line_id,
                 occurrence_id=lease.occurrence_id,
-                terminal_route=(
-                    self._nav.terminal_routes.get(lease) if terminal else None
-                ),
+                terminal_route=terminal_route,
                 outcome="interrupted"
                 if output_changed
                 else "completed"

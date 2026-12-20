@@ -1319,7 +1319,7 @@ class LiveReplayRunner:
         live_configuration = controller._get_live_configuration()
 
         def play(chunk: SpeechChunk, prepared: object) -> bool:
-            result = controller._play_live_chunk(chunk, prepared)
+            result = controller.dialogue_playback.play(chunk, prepared)
             if result:
                 played.append(
                     {

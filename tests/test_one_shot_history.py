@@ -104,7 +104,7 @@ class OneShotHistoryTests(unittest.TestCase):
             capture_frame=Mock(),
             recognize_frame=Mock(),
             prepare_chunk=controller.audio_routing.prepare_chunk,
-            play_prepared=controller._play_live_chunk,
+            play_prepared=controller.dialogue_playback.play,
             report_error=errors.append,
             first_pcm_on_prepare=False,
             playback_state_changed=lambda: controller.playback_state_handler(),

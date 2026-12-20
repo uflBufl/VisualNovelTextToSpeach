@@ -3903,7 +3903,7 @@ class LiveDialogReaderTest(unittest.TestCase):
                 )
                 controller.speech_backend = backend
                 reader = self.create_reader(
-                    play_prepared=controller._play_live_chunk,
+                    play_prepared=controller.dialogue_playback.play,
                     first_pcm_on_prepare=False,
                 )
                 controller.live_reader = reader
@@ -3996,7 +3996,7 @@ class LiveDialogReaderTest(unittest.TestCase):
                 )
                 controller.speech_backend = backend
                 reader = self.create_reader(
-                    play_prepared=controller._play_live_chunk,
+                    play_prepared=controller.dialogue_playback.play,
                     interrupt_speech=controller._interrupt_speech,
                 )
                 controller.live_reader = reader
@@ -4351,7 +4351,7 @@ class LiveDialogReaderTest(unittest.TestCase):
             speech_executor=queued,
             playback_executor=ImmediateExecutor(),
             prepare_chunk=lambda chunk: prepared,
-            play_prepared=controller._play_live_chunk,
+            play_prepared=controller.dialogue_playback.play,
             auto_advance=advance,
         )
         controller.live_reader = reader

@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from time import monotonic
 from typing import TYPE_CHECKING, Protocol
 
-from vntts.audio.playback import PreparedPlayback, SilentPlayback
+from vntts.audio.playback import PlaybackOutcome, PreparedPlayback, SilentPlayback
 from vntts.generated_audio import PreparedGeneratedAudio
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_routes import (
@@ -207,6 +207,55 @@ class ReadingAudioDiagnostics:
             )
         except Exception as error:
             app.error_handler(error)
+
+    def report_playback(
+        self,
+        chunk: SpeechChunk,
+        outcome: PlaybackOutcome,
+        source_audio_lead_ms: int | None,
+    ) -> None:
+        playback_telemetry = {
+            "outcome": outcome.status.value,
+            "underflowed": outcome.underflowed,
+            "generation_limited": outcome.generation_limited,
+            "synthesis_ms": outcome.synthesis_ms,
+            "playback_ms": outcome.playback_ms,
+            "first_audio_ms": outcome.first_audio_ms,
+            "onset_provenance": (
+                outcome.onset_provenance
+                if outcome.first_audio_at is not None
+                else "estimated"
+                if outcome.first_audio_ms is not None
+                else "unobserved"
+            ),
+            "end_provenance": outcome.end_provenance,
+            "measurement": "software-output; physical-onset-unobserved",
+            "cache_source": outcome.cache_source,
+            "effective_source": outcome.audio_source,
+            "source_audio_lead_ms": source_audio_lead_ms,
+            "chunk_id": chunk.chunk_id,
+            "chunk_ordinal": chunk.ordinal,
+            "chunk_characters": len(chunk.text),
+        }
+        try:
+            self._app.pipeline_event_handler(
+                "playback-completion",
+                chunk.generation,
+                monotonic(),
+                **playback_telemetry,
+                source_sample_rate=outcome.source_sample_rate,
+                playback_sample_rate=outcome.playback_sample_rate,
+                sample_count=outcome.sample_count,
+                expected_playback_ms=outcome.expected_playback_ms,
+            )
+            self._app.pipeline_event_handler(
+                "playback-outcome",
+                chunk.generation,
+                monotonic(),
+                **playback_telemetry,
+            )
+        except Exception as error:
+            self._app.error_handler(error)
 
     def build_trace(self, chunk: SpeechChunk, prepared: object) -> AudioRouteTrace:
         route = prepared.trace if isinstance(prepared, RouteDecision) else None

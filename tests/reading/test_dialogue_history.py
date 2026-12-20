@@ -56,7 +56,7 @@ class LiveDialogueHistoryTest(unittest.TestCase):
             return outcome or PlaybackOutcome(PlaybackStatus.COMPLETED, 1.0)
 
         self.backend.play_prepared = playback
-        return self.controller._play_live_chunk(chunk, prepared)
+        return self.controller.dialogue_playback.play(chunk, prepared)
 
     def texts(self):
         return [entry.text for entry in self.controller.history.snapshot()]
@@ -104,7 +104,7 @@ class LiveDialogueHistoryTest(unittest.TestCase):
             return PlaybackOutcome(PlaybackStatus.INTERRUPTED, 1.0)
 
         self.backend.play_prepared = playback
-        self.assertFalse(self.controller._play_live_chunk(chunk, prepared))
+        self.assertFalse(self.controller.dialogue_playback.play(chunk, prepared))
         self.assertEqual(self.texts(), [chunk.text])
 
     def test_chunks_share_one_entry_and_retries_do_not_duplicate_spoken_text(self):
@@ -192,7 +192,7 @@ class LiveDialogueHistoryTest(unittest.TestCase):
             return PlaybackOutcome(PlaybackStatus.INTERRUPTED, None)
 
         self.backend.play_prepared = playback
-        self.assertFalse(self.controller._play_live_chunk(chunk, prepared))
+        self.assertFalse(self.controller.dialogue_playback.play(chunk, prepared))
         self.assertEqual(played, ["Ada:", chunk.text])
         self.assertEqual(self.texts(), [])
 

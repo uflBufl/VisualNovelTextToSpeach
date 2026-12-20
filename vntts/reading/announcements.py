@@ -303,7 +303,7 @@ class ReadingSpeakerAnnouncements:
                 )
         outcome = self._dispatch(chunk, route, announced_speaker)
         self._report_outcome(chunk, route, announced_speaker, outcome)
-        self._app._observe_live_playback_backpressure(outcome.underflowed)
+        self._app.dialogue_playback.observe_backpressure(outcome.underflowed)
         if outcome.status is PlaybackStatus.COMPLETED:
             with self._lock:
                 self.last_visible_speaker_key = speaker_key

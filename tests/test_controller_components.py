@@ -594,14 +594,15 @@ class ControllerComponentsTest(unittest.TestCase):
             with self.subTest(outcome=outcome):
                 controller.speech_backend = Backend(outcome)
                 with self.assertRaisesRegex(TypeError, "typed playback"):
-                    controller._dispatch_live_playback(reader, chunk, prepared)
+                    controller.dialogue_playback.dispatch(reader, chunk, prepared)
         for status in PlaybackStatus:
             with self.subTest(status=status):
                 outcome = PlaybackOutcome(status, 10.0)
                 backend = Backend(outcome)
                 controller.speech_backend = backend
                 self.assertIs(
-                    controller._dispatch_live_playback(reader, chunk, prepared), outcome
+                    controller.dialogue_playback.dispatch(reader, chunk, prepared),
+                    outcome,
                 )
                 backend.guard()
                 reader.is_playback_current.assert_called_with(chunk)

@@ -4114,7 +4114,7 @@ class MainTest(unittest.TestCase):
                     )
                 )
                 with self.assertRaises(error_type):
-                    controller._play_live_chunk(
+                    controller.dialogue_playback.play(
                         SpeechChunk(1, "Narrator", "text"),
                         controller.speech_backend.prepared,
                     )
@@ -4127,7 +4127,7 @@ class MainTest(unittest.TestCase):
                 onset_provenance="measured",
             )
         )
-        controller._play_live_chunk(
+        controller.dialogue_playback.play(
             SpeechChunk(2, "Narrator", "text"), controller.speech_backend.prepared
         )
         controller.live_reader.record_first_pcm.assert_called_once()
@@ -4385,6 +4385,36 @@ class MainTest(unittest.TestCase):
                 if not completed:
                     self.assertFalse(controller.navigation.cursor.can_auto_advance)
 
+    def test_dialogue_setup_failure_releases_sequence_for_the_same_line(self):
+        controller, lines, _pipeline = self._sequence_controller()
+        line = lines[0]
+        controller.navigation.cursor.anchor_event("event-1")
+        controller.live_reader = Mock(active_generation=1, run_id="run")
+        controller.speech_backend = backend = RecordingAnnouncementBackend()
+        chunk = controller.navigation.playback.accept_chunk(
+            SpeechChunk(1, line.speaker, line.text, line_id=line.line_id)
+        )
+        audio = backend.prepare_playback(line.speaker, line.text)
+
+        with (
+            patch.object(
+                controller.audio_diagnostics,
+                "describe_source",
+                side_effect=RuntimeError("Source unavailable"),
+            ),
+            self.assertRaisesRegex(RuntimeError, "Source unavailable"),
+        ):
+            controller.dialogue_playback.play(chunk, audio)
+
+        self.assertFalse(controller.navigation.playback_leases)
+        self.assertFalse(controller.navigation.terminal_routes)
+        self.assertFalse(controller.navigation.cursor.can_auto_advance)
+        self.assertEqual(controller.navigation.cursor.reason, "playback-failed")
+        self.assertEqual(backend.play_calls, [])
+        self.assertTrue(controller.dialogue_playback.play(chunk, audio))
+        self.assertEqual(backend.play_calls, [(line.speaker, line.text)])
+        self.assertTrue(controller.navigation.cursor.can_auto_advance)
+
     def test_source_completion_while_paused_keeps_sequence_lease_until_resume(self):
         controller, lines, _pipeline = self._sequence_controller()
         reader = self._sequence_reader(controller)
@@ -4424,10 +4454,12 @@ class MainTest(unittest.TestCase):
             return True
 
         with (
-            patch.object(controller, "_dispatch_live_playback", side_effect=dispatch),
+            patch.object(
+                controller.dialogue_playback, "dispatch", side_effect=dispatch
+            ),
             patch.object(reader, "wait_until_playable", side_effect=resume),
         ):
-            self.assertTrue(controller._play_live_chunk(chunk, route))
+            self.assertTrue(controller.dialogue_playback.play(chunk, route))
         self.assertFalse(controller.navigation.playback_leases)
         self.assertEqual(len(controller.navigation.terminal_routes), 1)
         self.assertTrue(controller.navigation.cursor.can_auto_advance)
@@ -4472,7 +4504,7 @@ class MainTest(unittest.TestCase):
 
         with patch.object(reader, "wait_until_playable", side_effect=resume):
             self.assertTrue(
-                controller._play_live_chunk(
+                controller.dialogue_playback.play(
                     chunk,
                     PreparedLiveChunkRoutes(dialogue, announcement, chunk.character),
                 )
@@ -7511,7 +7543,7 @@ class MainTest(unittest.TestCase):
         prepared = replace(
             controller.speech_backend.prepared, voice_label="Station announcer"
         )
-        controller._dispatch_live_playback(reader, chunk, prepared)
+        controller.dialogue_playback.dispatch(reader, chunk, prepared)
         reader.set_playback_audio.assert_called_once_with(
             chunk,
             controller.audio_diagnostics.describe_source(prepared),
@@ -7539,7 +7571,7 @@ class MainTest(unittest.TestCase):
         prepared = controller.speech_backend.prepared
         chunk = SpeechChunk(1, "Kamuta", "A line.")
 
-        self.assertTrue(controller._play_live_chunk(chunk, prepared))
+        self.assertTrue(controller.dialogue_playback.play(chunk, prepared))
         self.assertEqual(controller.live_reader.max_speech_jobs, 1)
         self.assertIn("prefetch disabled", statuses[-1])
 
@@ -7547,11 +7579,11 @@ class MainTest(unittest.TestCase):
             PlaybackStatus.COMPLETED, 10.0
         )
         now[0] = 9.0
-        controller._play_live_chunk(chunk, prepared)
+        controller.dialogue_playback.play(chunk, prepared)
         self.assertEqual(controller.live_reader.max_speech_jobs, 1)
 
         now[0] = 10.0
-        controller._play_live_chunk(chunk, prepared)
+        controller.dialogue_playback.play(chunk, prepared)
         self.assertEqual(controller.live_reader.max_speech_jobs, 2)
         self.assertIn("prefetch restored", statuses[-1])
 
@@ -7577,7 +7609,7 @@ class MainTest(unittest.TestCase):
             stub_route_trace("game-source", "reverse1999:1:2"),
         )
 
-        self.assertTrue(controller._play_live_chunk(chunk, prepared))
+        self.assertTrue(controller.dialogue_playback.play(chunk, prepared))
 
         controller.live_reader.block_auto_advance_for_generation.assert_called_once_with(
             7,
@@ -7677,7 +7709,7 @@ class MainTest(unittest.TestCase):
         )
 
         self.assertTrue(
-            controller._play_live_chunk(
+            controller.dialogue_playback.play(
                 SpeechChunk(7, "Hotelier", "A partially voiced line."),
                 route,
             )
@@ -7715,7 +7747,7 @@ class MainTest(unittest.TestCase):
         chunk = SpeechChunk(4, "Rhiannon", "A line.")
 
         self.assertTrue(
-            controller._play_live_chunk(chunk, controller.speech_backend.prepared)
+            controller.dialogue_playback.play(chunk, controller.speech_backend.prepared)
         )
 
         playback_events = [
@@ -7781,7 +7813,7 @@ class MainTest(unittest.TestCase):
             line_id="reverse1999:1:2",
         )
 
-        self.assertFalse(controller._play_live_chunk(chunk, Mock()))
+        self.assertFalse(controller.dialogue_playback.play(chunk, Mock()))
 
         controller.speech_backend.play_route.assert_not_called()
         self.assertEqual(pipeline[-1][0][0], "sequence-playback-suppressed")
@@ -7804,7 +7836,7 @@ class MainTest(unittest.TestCase):
         )
 
         self.assertTrue(
-            controller._play_live_chunk(
+            controller.dialogue_playback.play(
                 SpeechChunk(7, "Rhiannon", "An original voiced line."),
                 prepared,
             )
@@ -7829,7 +7861,7 @@ class MainTest(unittest.TestCase):
         chunk = SpeechChunk(
             7, "Rhiannon", "Repeat me.", line_id="reverse1999:1:2", explicit_replay=True
         )
-        self.assertTrue(controller._play_live_chunk(chunk, prepared))
+        self.assertTrue(controller.dialogue_playback.play(chunk, prepared))
         controller.navigation.playback.begin.assert_not_called()
         controller.live_reader.seal_generation.assert_not_called()
         controller.live_reader.block_auto_advance_for_generation.assert_not_called()
@@ -7845,7 +7877,7 @@ class MainTest(unittest.TestCase):
         )
 
         self.assertTrue(
-            controller._play_live_chunk(
+            controller.dialogue_playback.play(
                 SpeechChunk(9, "Rhiannon", "I, erhm ..."),
                 prepared,
             )
@@ -7867,7 +7899,7 @@ class MainTest(unittest.TestCase):
         )
         chunk = SpeechChunk(1, "Kamuta", "A line.")
 
-        controller._play_live_chunk(chunk, controller.speech_backend.prepared)
+        controller.dialogue_playback.play(chunk, controller.speech_backend.prepared)
 
         timestamp = controller.live_reader.record_first_pcm.call_args.args[0]
         self.assertIsInstance(timestamp, float)
@@ -7902,7 +7934,7 @@ class MainTest(unittest.TestCase):
             ),
         )
 
-        result = controller._play_live_chunk(
+        result = controller.dialogue_playback.play(
             SpeechChunk(4, "Rhiannon", "A line."), route
         )
 
@@ -7933,7 +7965,7 @@ class MainTest(unittest.TestCase):
             stub_route_trace("generated", "game:1"),
         )
 
-        result = controller._play_live_chunk(
+        result = controller.dialogue_playback.play(
             SpeechChunk(4, "Rhiannon", "A line."),
             route,
         )
@@ -7985,7 +8017,9 @@ class MainTest(unittest.TestCase):
         )
 
         with self.assertRaisesRegex(AudioPlaybackError, "device failed"):
-            controller._play_live_chunk(SpeechChunk(4, "Rhiannon", "A line."), route)
+            controller.dialogue_playback.play(
+                SpeechChunk(4, "Rhiannon", "A line."), route
+            )
 
         controller.live_reader.seal_generation.assert_not_called()
         controller.live_reader.block_auto_advance_for_generation.assert_called_once()
@@ -8020,7 +8054,7 @@ class MainTest(unittest.TestCase):
         )
 
         self.assertTrue(
-            controller._play_live_chunk(
+            controller.dialogue_playback.play(
                 SpeechChunk(4, "Rhiannon", "I, erhm ..."),
                 controller.speech_backend.prepared,
             )
@@ -8601,7 +8635,7 @@ class MainTest(unittest.TestCase):
             ),
         )
 
-        controller._play_live_chunk(SpeechChunk(4, "Rhiannon", "A line."), route)
+        controller.dialogue_playback.play(SpeechChunk(4, "Rhiannon", "A line."), route)
 
         self.assertIn("Generated audio (line game:1)", diagnostics[-1].audio_source)
         self.assertIn("model: not recorded", diagnostics[-1].audio_source)
@@ -8701,10 +8735,10 @@ class MainTest(unittest.TestCase):
                     prepared = controller.audio_routing.prepare_chunk(chunk)
                 payload = prepared.prepared if wrapped else prepared
                 self.assertIsInstance(payload.payload, SilentPlayback)
-                outcome = controller._dispatch_live_playback(reader, chunk, prepared)
+                outcome = controller.dialogue_playback.dispatch(reader, chunk, prepared)
                 self.assertEqual(outcome.status, PlaybackStatus.COMPLETED)
                 self.assertIsNone(outcome.onset_observation(1.0))
-                self.assertTrue(controller._play_live_chunk(chunk, prepared))
+                self.assertTrue(controller.dialogue_playback.play(chunk, prepared))
                 reader.record_first_pcm.assert_not_called()
                 controller.settings = replace(
                     controller.settings, live_sequence_mode="audio-auto"
@@ -8725,7 +8759,7 @@ class MainTest(unittest.TestCase):
                         "prepared",
                     )
                 reader.is_playback_current.return_value = False
-                outcome = controller._dispatch_live_playback(reader, chunk, prepared)
+                outcome = controller.dialogue_playback.dispatch(reader, chunk, prepared)
                 self.assertEqual(outcome.status, PlaybackStatus.INTERRUPTED)
                 self.assertEqual(backend.prepare_calls, [])
                 self.assertEqual(backend.play_calls, [])
@@ -8746,7 +8780,7 @@ class MainTest(unittest.TestCase):
         )[0]
         chunk = controller.navigation.playback.accept_chunk(chunk)
         prepared = controller.audio_routing.prepare_chunk(chunk)
-        self.assertTrue(controller._play_live_chunk(chunk, prepared))
+        self.assertTrue(controller.dialogue_playback.play(chunk, prepared))
         lease = SequenceEventLease(
             "event-1", controller.navigation.cursor.occurrence_id
         )
@@ -8754,7 +8788,7 @@ class MainTest(unittest.TestCase):
         self.assertEqual(
             controller.navigation.cursor.completed_playback_event_id, "event-1"
         )
-        self.assertFalse(controller._play_live_chunk(chunk, prepared))
+        self.assertFalse(controller.dialogue_playback.play(chunk, prepared))
         controller.live_reader.record_first_pcm.assert_not_called()
         controller.live_reader.seal_generation.assert_called_once_with(1)
         self.assertEqual(backend.prepare_calls, [])
@@ -8881,7 +8915,7 @@ class MainTest(unittest.TestCase):
                     )
                     prepared = controller.audio_routing.prepare_chunk(chunk)
                     self.assertIsInstance(prepared, PreparedLiveChunkRoutes)
-                    self.assertTrue(controller._play_live_chunk(chunk, prepared))
+                    self.assertTrue(controller.dialogue_playback.play(chunk, prepared))
                     self.assertEqual(
                         backend.prepare_calls,
                         [("Rhiannon", "A line."), ("Narrator", "Rhiannon:")],
@@ -8902,7 +8936,7 @@ class MainTest(unittest.TestCase):
                         self.assertEqual(wrapper.play_route.call_count, 2)
                     controller.error_handler.assert_not_called()
                     controller.live_reader.is_playback_current.return_value = False
-                    cancelled = controller._dispatch_live_playback(
+                    cancelled = controller.dialogue_playback.dispatch(
                         controller.live_reader, chunk, prepared.dialogue
                     )
                     self.assertEqual(cancelled.status, PlaybackStatus.INTERRUPTED)
@@ -8930,7 +8964,7 @@ class MainTest(unittest.TestCase):
                 )
                 backend.outcomes = [True]
                 with self.assertRaisesRegex(TypeError, "untyped playback"):
-                    controller._dispatch_live_playback(
+                    controller.dialogue_playback.dispatch(
                         controller.live_reader, chunk, dialogue
                     )
                 backend.outcomes = [True]
@@ -8967,7 +9001,7 @@ class MainTest(unittest.TestCase):
 
         first = SpeechChunk(1, "Rhiannon", "First line.", ordinal=1)
         prepared = controller.audio_routing.prepare_chunk(first)
-        result = controller._play_live_chunk(first, prepared)
+        result = controller.dialogue_playback.play(first, prepared)
         same_speaker = controller.audio_routing.prepare_chunk(
             SpeechChunk(2, "Rhiannon", "Second line.", ordinal=1)
         )
@@ -9256,10 +9290,10 @@ class MainTest(unittest.TestCase):
         chunk = SpeechChunk(1, "Rhiannon", "Line.", ordinal=1)
 
         prepared = controller.audio_routing.prepare_chunk(chunk)
-        result = controller._play_live_chunk(chunk, prepared)
+        result = controller.dialogue_playback.play(chunk, prepared)
         retry_chunk = SpeechChunk(2, "Rhiannon", "Next line.", ordinal=1)
         retry_prepared = controller.audio_routing.prepare_chunk(retry_chunk)
-        retry_result = controller._play_live_chunk(retry_chunk, retry_prepared)
+        retry_result = controller.dialogue_playback.play(retry_chunk, retry_prepared)
 
         self.assertTrue(result)
         self.assertTrue(retry_result)
@@ -9326,7 +9360,7 @@ class MainTest(unittest.TestCase):
         chunk = SpeechChunk(1, "Rhiannon", "Line.", ordinal=1)
 
         prepared = controller.audio_routing.prepare_chunk(chunk)
-        result = controller._play_live_chunk(chunk, prepared)
+        result = controller.dialogue_playback.play(chunk, prepared)
 
         self.assertTrue(result)
         self.assertEqual(len(backend.play_calls), 2)

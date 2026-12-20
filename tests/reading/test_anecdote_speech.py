@@ -138,7 +138,7 @@ class AnecdoteSpeechTest(unittest.TestCase):
         reader = Mock()
         reader.is_playback_current.return_value = True
         controller._resolve_voice_label = Mock(return_value="voice")
-        result = controller._dispatch_live_playback(reader, chunk, audio)
+        result = controller.dialogue_playback.dispatch(reader, chunk, audio)
         self.assertFalse(result.successful)
         self.assertEqual(
             [call.args[0].payload for call in backend.play_prepared.call_args_list],

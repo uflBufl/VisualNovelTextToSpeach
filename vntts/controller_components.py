@@ -677,7 +677,7 @@ class RuntimeLifecycleComponent:
             accept_chunk=controller.navigation.playback.accept_chunk,
             reject_chunk=controller.navigation.playback.reject_chunk,
             prepare_chunk=controller.audio_routing.prepare_chunk,
-            play_prepared=controller._play_live_chunk,
+            play_prepared=controller.dialogue_playback.play,
             report_error=controller.error_handler,
             shutdown_requested=controller.shutdown_requested,
             interrupt_speech=controller._interrupt_speech,

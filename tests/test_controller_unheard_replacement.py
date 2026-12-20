@@ -268,8 +268,8 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
         reader = controller.live_reader
         chunk = SpeechChunk(1, "Ada", "Current words.")
         with patch.object(
-            controller,
-            "_dispatch_live_playback",
+            controller.dialogue_playback,
+            "dispatch",
             return_value=PlaybackOutcome(
                 PlaybackStatus.INTERRUPTED,
                 20,
@@ -277,7 +277,7 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
                 error_type=AudioDeviceChangedError,
             ),
         ):
-            self.assertFalse(controller._play_live_chunk(chunk, prepared()))
+            self.assertFalse(controller.dialogue_playback.play(chunk, prepared()))
         reader.mark_output_interrupted.assert_called_once_with(chunk)
         reader.block_auto_advance_for_generation.assert_called_once()
         controller.status_handler.assert_any_call(
@@ -303,9 +303,9 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
                     error_type=AudioDeviceChangedError,
                 ),
             ),
-            patch.object(controller, "_dispatch_live_playback") as play_dialogue,
+            patch.object(controller.dialogue_playback, "dispatch") as play_dialogue,
         ):
-            self.assertFalse(controller._play_live_chunk(chunk, audio))
+            self.assertFalse(controller.dialogue_playback.play(chunk, audio))
         play_dialogue.assert_not_called()
         controller.live_reader.mark_output_interrupted.assert_called_once_with(chunk)
         controller.live_reader.block_auto_advance_for_generation.assert_called_once()
@@ -318,7 +318,7 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
             for announcement in (True, False):
                 with self.subTest(direct=direct, announcement=announcement):
                     controller = self.controller()
-                    controller._observe_live_playback_backpressure = Mock()
+                    controller.dialogue_playback.observe_backpressure = Mock()
                     play = Mock()
                     if direct:
                         play.side_effect = PcmAdmissionRejected("Replaced")
@@ -340,7 +340,7 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
                             controller.speaker_announcements.last_visible_speaker_key
                         )
                     else:
-                        outcome = controller._dispatch_live_playback(
+                        outcome = controller.dialogue_playback.dispatch(
                             controller.live_reader, chunk, route
                         )
                     self.assertEqual(outcome.status, PlaybackStatus.INTERRUPTED)

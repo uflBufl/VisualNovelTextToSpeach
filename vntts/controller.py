@@ -15,18 +15,10 @@ from uuid import uuid4
 from PIL import Image
 
 from vntts.anecdote_speech import ANECDOTE_LINE_PREFIX
-from vntts.audio.control import AudioDeviceChangedError, PcmAdmissionRejected
 from vntts.audio.lifecycle import audio_lifecycle_context
-from vntts.audio.observer import observe_playback_start
 from vntts.audio.playback import (
     PlaybackOutcome,
-    PlaybackStatus,
-    PreparedPlayback,
     ReplayAudio,
-    SilentPlayback,
-    outcome_for_prepared,
-    play_voice_sequence,
-    replay_audio_capture_context,
     spoken_text_for_backend,
 )
 from vntts.capture.screenshot import get_screenshot_directory
@@ -65,8 +57,8 @@ from vntts.games.reverse1999.anecdote_actions import (
     advance_anecdote,
     load_anecdote_script,
 )
-from vntts.generated_audio import GeneratedAudioLibrary, PreparedGeneratedAudio
-from vntts.history import DialogueHistory, DialogueHistoryEntry
+from vntts.generated_audio import GeneratedAudioLibrary
+from vntts.history import DialogueHistory
 from vntts.history_playback import HistoryAudioPlayer
 from vntts.model_assets import ModelAssetManager, ModelDownloadCancelled
 from vntts.numeric_values import optional_finite_number
@@ -105,21 +97,8 @@ from vntts.reading.audio_diagnostics import (
     DiagnosticRouteMetrics,
     ReadingAudioDiagnostics,
 )
-from vntts.reading.audio_routes import (
-    AudioEventOmissionRoute,
-    AudioRouteTrace,
-    GeneratedAudioRoute,
-    LiveFallbackRoute,
-    LiveTTSRoute,
-    PendingGeneratedAudioRoute,
-    PreparedSourceAudioPassThrough,
-    RouteDecision,
-    SourceAudioRoute,
-)
-from vntts.reading.audio_routing import (
-    PreparedLiveChunkRoutes,
-    ReadingAudioRouting,
-)
+from vntts.reading.audio_routes import AudioRouteTrace
+from vntts.reading.audio_routing import ReadingAudioRouting
 from vntts.reading.auto_advance import DialogueAdvancer
 from vntts.reading.auto_advance_policy import (
     auto_advance_allowed,
@@ -128,6 +107,7 @@ from vntts.reading.auto_advance_policy import (
 from vntts.reading.content.discovery import discover_prepared_audio
 from vntts.reading.content.game import GameReadingContent
 from vntts.reading.content.snapshot import PreparedAudioSnapshot
+from vntts.reading.dialogue_playback import ReadingDialoguePlayback
 from vntts.reading.documents import ReadingDocument
 from vntts.reading.live import (
     AdaptiveSpeechBackpressure,
@@ -164,7 +144,6 @@ from vntts.reading.status import (
     FOCUS_LOST_WITH_ADVANCE,
     FOCUS_RESTORED,
     FOCUS_RESTORED_PAUSED,
-    OUTPUT_CHANGED,
 )
 from vntts.reading.tracking import SpeechChunk
 from vntts.reading.voice_lookahead import DEFAULT_LOOKAHEAD_ROWS
@@ -196,7 +175,6 @@ from vntts.voices import (
     CharacterVoiceRegistry,
     VoiceChoice,
     VoiceEngine,
-    VoiceManifestError,
     application_voice_library,
     is_narrator,
     normalize_character_name,
@@ -591,6 +569,7 @@ class AppController:
         self.audio_diagnostics = ReadingAudioDiagnostics(self)
         self.audio_routing = ReadingAudioRouting(self)
         self.speaker_announcements = ReadingSpeakerAnnouncements(self)
+        self.dialogue_playback = ReadingDialoguePlayback(self)
         self.voice_warmup = VoiceWarmup(self, lookahead_rows=voice_lookahead_rows)
         self.recognition = StoryRecognition(self)
         self.navigation = ReadingNavigation(self)
@@ -2656,370 +2635,6 @@ class AppController:
                 or "Not selected",
             )
         return snapshot
-
-    def _play_live_chunk(self, chunk: SpeechChunk, audio: object) -> bool:
-        reader = self.live_reader
-        if reader is None:
-            return False
-        sequence_lease = (
-            None if chunk.explicit_replay else self.navigation.playback.begin(chunk)
-        )
-        if self.navigation.playback.suppressed(reader, chunk, sequence_lease):
-            return False
-        announcement_interruption = None
-        if isinstance(audio, PreparedLiveChunkRoutes):
-            announcement_interruption = self.speaker_announcements.play_before_dialogue(
-                chunk, audio
-            )
-            audio = audio.dialogue
-            if announcement_interruption is None and not reader.wait_until_playable(
-                chunk
-            ):
-                self.navigation.playback.finish(sequence_lease, None)
-                return False
-        source = self.audio_diagnostics.describe_source(audio)
-        source_audio_lead_seconds = float(
-            getattr(audio, "source_audio_lead_seconds", 0.0) or 0.0
-        )
-        source_audio_lead_deadline = getattr(audio, "source_audio_lead_deadline", None)
-        if source_audio_lead_deadline is not None:
-            source_audio_lead_seconds = max(
-                0.0, source_audio_lead_deadline - monotonic()
-            )
-        source_audio_lead_ms = (
-            round(source_audio_lead_seconds * 1000)
-            if source_audio_lead_seconds > 0
-            else None
-        )
-        self.last_audio_source_description = source
-        self.status_handler(f"Audio source for {chunk.character}: {source}")
-        self._guard_original_audio_completion(reader, chunk, audio)
-        playback_started = monotonic()
-        outcome = None
-        context_token = audio_lifecycle_context.set(
-            {
-                "session_id": self.live_reader_session_id,
-                **(
-                    {"run_id": chunk.run_id or reader.run_id}
-                    if isinstance(chunk.run_id or getattr(reader, "run_id", None), str)
-                    else {}
-                ),
-                "playback_id": chunk.playback_id,
-                "capture_id": chunk.capture_id,
-                "generation": chunk.generation,
-                "chunk_id": chunk.chunk_id,
-            }
-        )
-
-        part = chunk.dialogue_part
-        history_entry: DialogueHistoryEntry | None = None
-
-        def record_dialogue_start() -> None:
-            nonlocal history_entry
-            if not reader.record_playback_start(chunk):
-                return
-            if part is None:
-                return
-            generation, ordinal = part
-            history_entry = self.history.add(
-                chunk.character,
-                chunk.text,
-                utterance=(chunk.run_id or reader.run_id, generation),
-                ordinal=ordinal,
-            )
-
-        try:
-            with (
-                replay_audio_capture_context.set(part is not None),
-                observe_playback_start(record_dialogue_start),
-            ):
-                outcome = announcement_interruption or self._dispatch_live_playback(
-                    reader, chunk, audio
-                )
-            if (
-                history_entry is not None
-                and part is not None
-                and outcome.replay_audio is not None
-            ):
-                self.history.retain_audio(
-                    history_entry.id, part[1], outcome.replay_audio
-                )
-            if outcome.successful and not reader.wait_until_playable(chunk):
-                outcome = replace(outcome, status=PlaybackStatus.INTERRUPTED)
-            result = outcome.successful
-            output_interrupted = (
-                outcome.error_type is AudioDeviceChangedError
-                and reader.mark_output_interrupted(chunk)
-            )
-            if output_interrupted:
-                self.status_handler(OUTPUT_CHANGED)
-            audible = isinstance(
-                outcome.first_audio_ms, (int, float)
-            ) and not isinstance(outcome.first_audio_ms, bool)
-            if (
-                not result
-                and not chunk.explicit_replay
-                and not (chunk.anecdote and output_interrupted)
-            ):
-                reader.block_auto_advance_for_generation(
-                    chunk.generation,
-                    "Playback was interrupted; retry or wait for a new dialogue",
-                )
-            if (
-                (result or audible)
-                and not chunk.explicit_replay
-                and (
-                    self.navigation.audio_active()
-                    or isinstance(
-                        audio,
-                        (
-                            GeneratedAudioRoute,
-                            PendingGeneratedAudioRoute,
-                            SourceAudioRoute,
-                            PreparedGeneratedAudio,
-                            PreparedSourceAudioPassThrough,
-                            AudioEventOmissionRoute,
-                        ),
-                    )
-                )
-            ):
-                reader.seal_generation(chunk.generation)
-            underflowed = outcome.underflowed
-            generation_limited = outcome.generation_limited
-            self._report_live_playback_outcome(chunk, outcome, source_audio_lead_ms)
-            onset = outcome.onset_observation(playback_started)
-            if onset is not None:
-                reader.record_first_pcm(onset[0], provenance=onset[1], chunk=chunk)
-            if outcome.status is PlaybackStatus.FAILED:
-                raise_playback_failure(outcome)
-            if generation_limited:
-                self.status_handler(
-                    "MOSS stopped at the dialogue safety limit; the line was not "
-                    "cached. Auto advance remains safe after playback completes."
-                )
-            self._observe_live_playback_backpressure(underflowed)
-            return bool(result)
-        finally:
-            audio_lifecycle_context.reset(context_token)
-            self.navigation.playback.finish(sequence_lease, outcome)
-            self._refresh_diagnostic_metrics(outcome, source)
-
-    def _guard_original_audio_completion(
-        self, reader: LiveDialogReader, chunk: SpeechChunk, audio: object
-    ) -> None:
-        if not chunk.explicit_replay and (
-            (
-                isinstance(audio, SourceAudioRoute)
-                and audio.prepared.completion_seconds is None
-            )
-            or (
-                isinstance(audio, PreparedSourceAudioPassThrough)
-                and audio.completion_seconds is None
-            )
-        ):
-            source_audio = (
-                audio.prepared if isinstance(audio, SourceAudioRoute) else audio
-            )
-            reason = (
-                f"Auto advance paused for original game audio line {source_audio.line_id}: "
-                "completion timing is unavailable. Wait for the original game voice "
-                "to finish, then advance manually in the game."
-            )
-            if reader.block_auto_advance_for_generation(
-                chunk.generation,
-                reason,
-            ):
-                reader.set_reading_notice(
-                    chunk.generation,
-                    "Wait for the original game voice to finish, then advance manually.",
-                )
-                self.status_handler(reason)
-
-    def _live_playback_guard(
-        self, reader: LiveDialogReader, chunk: SpeechChunk, audio: object
-    ) -> bool:
-        if not reader.is_playback_current(chunk):
-            return False
-        if not isinstance(
-            audio,
-            (
-                SourceAudioRoute,
-                PreparedSourceAudioPassThrough,
-                PendingGeneratedAudioRoute,
-            ),
-        ):
-            return True
-        return self.navigation.playback.visible_occurrence_current(reader, chunk)
-
-    def _dispatch_live_playback(
-        self, reader: LiveDialogReader, chunk: SpeechChunk, audio: object
-    ) -> PlaybackOutcome:
-        play_route = getattr(self.speech_backend, "play_route", None)
-        play_prepared = getattr(self.speech_backend, "play_prepared", None)
-        outcome = None
-        pending_dispatched = False
-
-        def playback_guard() -> bool:
-            if pending_dispatched:
-                return reader.is_playback_current(chunk)
-            return self._live_playback_guard(reader, chunk, audio)
-
-        def record_audio(route: object) -> None:
-            prepared = (
-                route.prepared
-                if isinstance(route, (LiveFallbackRoute, LiveTTSRoute))
-                else route
-            )
-            voice = (
-                prepared.voice_label if isinstance(prepared, PreparedPlayback) else None
-            )
-            if (
-                not voice
-                and isinstance(prepared, PreparedPlayback)
-                and not isinstance(
-                    prepared.payload,
-                    (
-                        PreparedGeneratedAudio,
-                        PreparedSourceAudioPassThrough,
-                        SilentPlayback,
-                    ),
-                )
-            ):
-                role = (
-                    route.decision.requested_voice_character
-                    if isinstance(route, LiveFallbackRoute)
-                    else chunk.character
-                )
-                try:
-                    voice = self._resolve_voice_label(role)
-                except OSError, VoiceManifestError:
-                    # Looking up a display name must not interrupt prepared audio.
-                    voice = None
-            reader.set_playback_audio(
-                chunk, self.audio_diagnostics.describe_source(route), voice or ""
-            )
-
-        def pending_dispatch(route: RouteDecision) -> bool:
-            nonlocal pending_dispatched
-            if not playback_guard():
-                return False
-            pending_dispatched = True
-            record_audio(route)
-            return True
-
-        try:
-            if not isinstance(audio, PendingGeneratedAudioRoute):
-                record_audio(audio)
-            if isinstance(audio, RouteDecision):
-                if callable(play_route):
-                    if isinstance(audio, PendingGeneratedAudioRoute):
-                        outcome = play_route(
-                            audio,
-                            playback_guard=playback_guard,
-                            on_playback_dispatch=pending_dispatch,
-                        )
-                    else:
-                        outcome = play_route(
-                            audio,
-                            playback_guard=playback_guard,
-                        )
-            if (
-                outcome is None
-                and callable(play_prepared)
-                and isinstance(audio, PreparedPlayback)
-            ):
-                if isinstance(audio.payload, SilentPlayback):
-                    outcome = outcome_for_prepared(
-                        audio,
-                        PlaybackStatus.COMPLETED
-                        if playback_guard()
-                        else PlaybackStatus.INTERRUPTED,
-                        0.0,
-                    )
-                else:
-                    outcome = play_voice_sequence(
-                        audio,
-                        lambda part: play_prepared(part, playback_guard=playback_guard),
-                        playback_guard,
-                    )
-        except PcmAdmissionRejected:
-            return PlaybackOutcome(PlaybackStatus.INTERRUPTED, None)
-        if outcome is None:
-            raise TypeError("Speech backend does not implement typed playback")
-        if not isinstance(outcome, PlaybackOutcome):
-            raise TypeError("Speech backend returned an untyped playback outcome")
-        if (
-            outcome.status is PlaybackStatus.FAILED
-            and outcome.error_type is PcmAdmissionRejected
-        ):
-            outcome = replace(
-                outcome, status=PlaybackStatus.INTERRUPTED, error=None, error_type=None
-            )
-        return outcome
-
-    def _report_live_playback_outcome(
-        self,
-        chunk: SpeechChunk,
-        outcome: PlaybackOutcome,
-        source_audio_lead_ms: int | None,
-    ) -> None:
-        playback_telemetry = {
-            "outcome": outcome.status.value,
-            "underflowed": outcome.underflowed,
-            "generation_limited": outcome.generation_limited,
-            "synthesis_ms": outcome.synthesis_ms,
-            "playback_ms": outcome.playback_ms,
-            "first_audio_ms": outcome.first_audio_ms,
-            "onset_provenance": (
-                outcome.onset_provenance
-                if outcome.first_audio_at is not None
-                else "estimated"
-                if outcome.first_audio_ms is not None
-                else "unobserved"
-            ),
-            "end_provenance": outcome.end_provenance,
-            "measurement": "software-output; physical-onset-unobserved",
-            "cache_source": outcome.cache_source,
-            "effective_source": outcome.audio_source,
-            "source_audio_lead_ms": source_audio_lead_ms,
-            "chunk_id": chunk.chunk_id,
-            "chunk_ordinal": chunk.ordinal,
-            "chunk_characters": len(chunk.text),
-        }
-        try:
-            self.pipeline_event_handler(
-                "playback-completion",
-                chunk.generation,
-                monotonic(),
-                **playback_telemetry,
-                source_sample_rate=outcome.source_sample_rate,
-                playback_sample_rate=outcome.playback_sample_rate,
-                sample_count=outcome.sample_count,
-                expected_playback_ms=outcome.expected_playback_ms,
-            )
-            self.pipeline_event_handler(
-                "playback-outcome",
-                chunk.generation,
-                monotonic(),
-                **playback_telemetry,
-            )
-        except Exception as error:
-            self.error_handler(error)
-
-    def _observe_live_playback_backpressure(self, underflowed: bool) -> None:
-        jobs, changed = self.live_speech_backpressure.observe_playback(
-            underflowed=underflowed,
-        )
-        reader = self.live_reader
-        if reader is None:
-            return
-        reader.max_speech_jobs = jobs
-        if changed:
-            self.status_handler(
-                "Audio underrun detected; live speech prefetch disabled temporarily"
-                if underflowed
-                else "Audio playback stable; live speech prefetch restored"
-            )
 
     def _refresh_diagnostic_metrics(
         self,

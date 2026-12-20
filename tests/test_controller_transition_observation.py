@@ -478,7 +478,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
 
         controller.speech_backend = SimpleNamespace(play_route=play)
         self.assertEqual(
-            controller._dispatch_live_playback(reader, chunk, route).status,
+            controller.dialogue_playback.dispatch(reader, chunk, route).status,
             PlaybackStatus.INTERRUPTED,
         )
 
@@ -498,16 +498,18 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 None, "preparing", "exact", None, None, chunk.line_id, "test"
             ),
         )
-        self.assertTrue(controller._live_playback_guard(reader, chunk, pending))
+        self.assertTrue(controller.dialogue_playback.is_current(reader, chunk, pending))
 
         newer = self.accept(controller, lines[-1], 2)
         reader.accepted_chunks[newer.playback_id] = newer
         reader.active_generation = newer.generation
         visible = controller.navigation.cursor.snapshot()
 
-        self.assertFalse(controller._live_playback_guard(reader, chunk, pending))
+        self.assertFalse(
+            controller.dialogue_playback.is_current(reader, chunk, pending)
+        )
         self.assertTrue(
-            controller._live_playback_guard(
+            controller.dialogue_playback.is_current(
                 reader, chunk, PreparedPlayback("ready", None, None, None, "live:test")
             )
         )
@@ -541,11 +543,15 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             ),
         )
         with patch.object(reader.pause_condition, "wait") as wait:
-            self.assertTrue(controller._live_playback_guard(reader, chunk, pending))
+            self.assertTrue(
+                controller.dialogue_playback.is_current(reader, chunk, pending)
+            )
             newer = self.accept(controller, lines[-1], 2)
             reader.accepted_chunks[newer.playback_id] = newer
             visible = controller.navigation.cursor.snapshot()
-            self.assertFalse(controller._live_playback_guard(reader, chunk, pending))
+            self.assertFalse(
+                controller.dialogue_playback.is_current(reader, chunk, pending)
+            )
             wait.assert_not_called()
         self.assertTrue(reader.paused)
         self.assertEqual(controller.navigation.cursor.snapshot(), visible)
@@ -587,7 +593,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                     )
 
                 controller.speech_backend = SimpleNamespace(play_route=play)
-                outcome = controller._dispatch_live_playback(reader, chunk, pending)
+                outcome = controller.dialogue_playback.dispatch(reader, chunk, pending)
                 self.assertEqual(outcome.successful, not change_before_dispatch)
 
     def test_live_backend_recognition_carries_canonical_identity_without_reservation(
@@ -642,7 +648,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         reader.accept_chunk = controller.navigation.playback.accept_chunk
         reader.reject_chunk = controller.navigation.playback.reject_chunk
         reader.prepare_chunk = controller.audio_routing.prepare_chunk
-        reader.play_prepared = controller._play_live_chunk
+        reader.play_prepared = controller.dialogue_playback.play
         reader.recognize_frame = controller.recognition.recognize_frame
         reader.auto_advance = controller.navigation.advance.dispatch
         reader.require_visible_auto_advance = True

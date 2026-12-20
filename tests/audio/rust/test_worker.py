@@ -475,7 +475,7 @@ class RustAudioProtocolTest(unittest.TestCase):
                     started.set()
 
             def play(chunk, prepared):
-                finished.put(controller._play_live_chunk(chunk, prepared))
+                finished.put(controller.dialogue_playback.play(chunk, prepared))
 
             with (
                 ThreadPoolExecutor(max_workers=1) as speech,

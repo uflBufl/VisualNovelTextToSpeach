@@ -14806,7 +14806,7 @@ class TrayApplicationTest(unittest.TestCase):
             "could not be prepared", tray.compact_controller.action_reason.toPlainText()
         )
         reader._set_generation(5)
-        controller._guard_original_audio_completion(
+        controller.dialogue_playback.guard_original_completion(
             reader,
             SpeechChunk(5, "Mira", "An original voiced line."),
             PreparedSourceAudioPassThrough("line-5", "hash", "voice-5"),

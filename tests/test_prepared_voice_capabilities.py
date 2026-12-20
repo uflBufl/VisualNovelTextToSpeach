@@ -398,14 +398,14 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
                 controller.speaker_announcements, "_dispatch", return_value=failed
             ) as announce,
             patch.object(
-                controller,
-                "_dispatch_live_playback",
+                controller.dialogue_playback,
+                "dispatch",
                 return_value=PlaybackOutcome(PlaybackStatus.COMPLETED, 0.0),
             ) as play,
         ):
             routes = PreparedLiveChunkRoutes(dialogue, announcement, speaker)
-            self.assertTrue(controller._play_live_chunk(chunk, routes))
-            self.assertTrue(controller._play_live_chunk(chunk, routes))
+            self.assertTrue(controller.dialogue_playback.play(chunk, routes))
+            self.assertTrue(controller.dialogue_playback.play(chunk, routes))
         self.assertEqual(announce.call_count, 1)
         self.assertEqual(play.call_count, 2)
         self.assertIs(play.call_args.args[2], dialogue)
@@ -491,13 +491,13 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
                 side_effect=lambda route, _cancelled: route,
             ),
             patch.object(
-                controller,
-                "_dispatch_live_playback",
+                controller.dialogue_playback,
+                "dispatch",
                 return_value=PlaybackOutcome(PlaybackStatus.COMPLETED, 0.0),
             ) as play,
         ):
             self.assertIs(controller.audio_routing.prepare_chunk(chunk), dialogue)
-            self.assertTrue(controller._play_live_chunk(chunk, dialogue))
+            self.assertTrue(controller.dialogue_playback.play(chunk, dialogue))
         self.assertIs(play.call_args.args[2], dialogue)
         self.assertEqual(self.errors, [])
         controller.speech_backend = backend.live_backend
