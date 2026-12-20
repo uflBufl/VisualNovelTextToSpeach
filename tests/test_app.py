@@ -203,25 +203,16 @@ class TrayApplicationTest(unittest.TestCase):
         self.enterContext(isolated_application_error_log())
         self.enterContext(
             patch(
-                "vntts.app.get_local_data_directory",
-                return_value=Path(settings_directory.name) / "data",
-            )
-        )
-        self.enterContext(
-            patch(
-                "vntts.data_folder_ui.get_local_data_directory",
-                return_value=Path(settings_directory.name) / "data",
-            )
-        )
-        self.enterContext(
-            patch(
-                "vntts.voices.get_local_data_directory",
+                "vntts.application_directories.default_data_directory",
                 return_value=Path(settings_directory.name) / "data",
             )
         )
         environment = patch.dict(
             os.environ,
             {
+                "R1999_EXTRACTOR_DATA": str(
+                    Path(settings_directory.name) / "extractor"
+                ),
                 "VNTTS_SETTINGS_FILE": str(
                     Path(settings_directory.name) / "settings.json"
                 ),
