@@ -720,6 +720,7 @@ def analyze_dialog_snapshot(
     canonical: list[Image.Image] = []
     provenance: list[CaptureProvenance] = []
     with capture_context() if capture_context is not None else nullcontext():
+        check_cancelled(cancelled)
         capture_started = clock()
         image, output = capture_dialog(
             screenshot_directory,
@@ -752,6 +753,7 @@ def analyze_dialog_snapshot(
             )
         except OCRError as error:
             dialogue_error = error
+        check_cancelled(cancelled)
     if frame_selector is not None and (
         precomputed is None
         or (
@@ -864,6 +866,7 @@ def read_dialog(
     prefer_dialogue: bool = True,
     *,
     frame_observer: Callable[[CapturedDialogFrame], None] | None = None,
+    cancelled: Callable[[], bool] | None = None,
 ) -> None:
     image, _output, result = analyze_dialog_snapshot(
         screenshot_directory,
@@ -880,7 +883,9 @@ def read_dialog(
         frame_selector=frame_selector,
         prefer_dialogue=prefer_dialogue,
         frame_observer=frame_observer,
+        cancel=cancelled,
     )
+    check_cancelled(cancelled)
     if result.text and not result.is_readable(minimum_confidence):
         error = OCRUncertainError(result, minimum_confidence)
         if uncertain_frame_recorder is not None:
@@ -889,10 +894,12 @@ def read_dialog(
                 error.result,
                 minimum_confidence,
             )
+            check_cancelled(cancelled)
         raise error
     character, text = result.character, result.text
     if uncertain_frame_recorder is not None:
         uncertain_frame_recorder.reset()
+        check_cancelled(cancelled)
 
     if is_empty(text):
         print("Captured dialog has no text")
@@ -928,6 +935,7 @@ def read_dialog_safely(
     prefer_dialogue: bool = True,
     *,
     frame_observer: Callable[[CapturedDialogFrame], None] | None = None,
+    cancelled: Callable[[], bool] | None = None,
 ) -> None:
     try:
         read_dialog(
@@ -947,8 +955,13 @@ def read_dialog_safely(
             frame_selector,
             prefer_dialogue,
             frame_observer=frame_observer,
+            cancelled=cancelled,
         )
+    except OCRPreviewCancelled:
+        return
     except Exception as error:
+        if isinstance(error, ScreenCaptureError) and error.cancelled:
+            return
         (error_handler or report_runtime_error)(error)
 
 

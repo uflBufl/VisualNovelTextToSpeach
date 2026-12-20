@@ -30,6 +30,7 @@ from vntts.dialog_capture import (
     capture_live_frame,
     format_runtime_error,
     read_dialog,
+    read_dialog_safely,
     recognize_live_frame,
     recognize_screenshot_result,
 )
@@ -207,6 +208,41 @@ class CaptureProvenanceTest(unittest.TestCase):
         self.source.close.assert_called_once()
         self.target.close()
         self.assertEqual(self.source.close.call_count, 2)
+
+    def test_one_time_capture_cancellation_is_silent_and_capture_errors_are_reported(
+        self,
+    ):
+        with patch("vntts.dialog_capture.recognize_screenshot_result") as recognize:
+            for failure in (
+                CaptureError("Cancelled", code="cancelled"),
+                CaptureError("Lost connection"),
+            ):
+                with self.subTest(code=failure.code):
+                    stopped, errors = Event(), []
+
+                    def capture(*, cancel):
+                        self.assertFalse(cancel())
+                        stopped.set()
+                        self.assertTrue(cancel())
+                        raise failure
+
+                    self.source.capture.side_effect = capture
+                    read_dialog_safely(
+                        Mock(),
+                        ".",
+                        errors.append,
+                        self.target,
+                        region=self.region,
+                        cancelled=stopped.is_set,
+                    )
+                    self.assertTrue(stopped.is_set())
+                    if failure.code == "cancelled":
+                        self.assertEqual(errors, [])
+                    else:
+                        (error,) = errors
+                        self.assertIsInstance(error, ScreenCaptureError)
+                        self.assertIs(error.__cause__, failure)
+        recognize.assert_not_called()
 
     def test_one_time_read_keeps_capture_and_diagnostics_in_memory(self):
         for text in (

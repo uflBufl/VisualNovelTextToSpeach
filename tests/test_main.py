@@ -729,6 +729,7 @@ class MainTest(unittest.TestCase):
             frame_selector=None,
             frame_observer=None,
             prefer_dialogue=True,
+            cancelled=ANY,
         )
 
     def test_one_shot_without_capture_evidence_does_not_reuse_diagnostics(self):

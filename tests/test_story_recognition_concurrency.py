@@ -11,7 +11,7 @@ from PIL import Image
 from vntts_artifacts.generated_audio import text_sha256
 
 from tests.reading.test_live import AutoAdvanceFakeFrameHarness
-from vntts.controller import AppController
+from vntts.controller import AppController, create_dialog_read_scheduler
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.ocr import worker as ocr_worker
 from vntts.ocr.corrections import OCRCorrectionDictionary
@@ -464,6 +464,55 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                 )
                 controller.diagnostics.publish.assert_not_called()
                 controller.audio_routing.request_original.assert_not_called()
+
+    def test_cancelled_one_time_read_cannot_commit_a_match_or_publish_diagnostics(self):
+        controller = self.controller()
+        controller.live_reader.stop_event.set()
+        executor, publish, errors, deliver, recorder = (
+            Mock(),
+            Mock(),
+            Mock(),
+            Mock(),
+            Mock(),
+        )
+        schedule = create_dialog_read_scheduler(
+            executor,
+            Mock(),
+            ".",
+            live_reader=controller.live_reader,
+            diagnostic_handler=publish,
+            uncertain_frame_recorder=recorder,
+            error_handler=errors,
+            observation_handler=deliver,
+            result_resolver=controller.recognition.resolve_text,
+        )
+        self.assertTrue(schedule())
+        read, *args = executor.submit.call_args.args
+        before = controller.dialogue_matcher.current_match
+        with (
+            patch(
+                "vntts.dialog_capture.capture_dialog",
+                return_value=(Image.new("RGB", (300, 100)), None),
+            ),
+            patch(
+                "vntts.dialog_capture.recognize_dialog_image_result",
+                return_value=self.raw(),
+            ),
+            self.held_matching(
+                "resolve_complete_among",
+                lambda: read(*args, **executor.submit.call_args.kwargs),
+            ),
+        ):
+            self.promptly(schedule.request_cancel)
+            self.assertTrue(
+                controller.prepared_audio.refresh.call_args.kwargs["cancelled"]()
+            )
+        self.assertEqual(controller.dialogue_matcher.current_match, before)
+        controller.audio_routing.request_original.assert_not_called()
+        publish.assert_not_called()
+        errors.assert_not_called()
+        deliver.assert_not_called()
+        self.assertFalse(recorder.mock_calls)
 
     def test_queued_primary_ocr_stops_before_the_busy_worker_is_available(self):
         controller = self.controller(sequence=True)

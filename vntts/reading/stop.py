@@ -73,6 +73,9 @@ class ReadingStopCoordinator:
     def interrupt(self) -> ReadingStop | None:
         """Revoke playback immediately. Reuse an in-flight full stop."""
         session = self.lifecycle.session
+        schedule = session.controller.schedule_dialog_read
+        if schedule is not None:
+            schedule.request_cancel()
         reader = session.controller.live_reader
         if reader is not None:
             reader.request_emergency_stop()

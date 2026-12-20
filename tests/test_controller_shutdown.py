@@ -325,9 +325,13 @@ class ControllerShutdownTest(unittest.TestCase):
         )
         self.assertTrue(schedule())
         pending_delivery = executor.submit.call_args.kwargs["speech_handler"]
+        read, *args = executor.submit.call_args.args
 
         requested.set()
 
+        with patch("vntts.dialog_capture.capture_dialog") as capture:
+            read(*args, **executor.submit.call_args.kwargs)
+        capture.assert_not_called()
         self.assertFalse(pending_delivery("Ada", "line"))
         self.assertFalse(schedule())
         self.assertEqual(executor.submit.call_count, 1)

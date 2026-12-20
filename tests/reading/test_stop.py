@@ -88,6 +88,7 @@ class ReadingStopTest(unittest.TestCase):
         self.assertEqual(
             self.controller.method_calls,
             [
+                call.schedule_dialog_read.request_cancel(),
                 call.emergency_stop(),
                 call.wait_for_reading(timeout_seconds=5.0, include_speech=True),
             ],

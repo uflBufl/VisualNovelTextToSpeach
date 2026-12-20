@@ -10,6 +10,7 @@ import numpy as np
 from PIL import Image
 
 from tests.reading.test_live import QueuedExecutor
+from vntts.application_lifecycle import ApplicationLifecycle
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.capture.provenance import CaptureProvenance
 from vntts.controller import (
@@ -19,6 +20,8 @@ from vntts.controller import (
 from vntts.diagnostics import DiagnosticSnapshot
 from vntts.generated_audio import PreparedGeneratedAudio
 from vntts.ocr.result import OCRResult
+from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.player_session import PlayerSessionOwner
 from vntts.reading.audio_routes import (
     AudioRouteTrace,
     GeneratedAudioRoute,
@@ -26,6 +29,7 @@ from vntts.reading.audio_routes import (
 )
 from vntts.reading.audio_routing import PreparedLiveChunkRoutes
 from vntts.reading.live import LiveDialogReader
+from vntts.reading.stop import ReadingStopCoordinator
 from vntts.settings import AppSettings
 
 
@@ -134,6 +138,75 @@ class OneShotHistoryTests(unittest.TestCase):
         ):
             capture.run_next()
 
+    def test_stop_reaches_active_ocr_before_drain_and_allows_a_fresh_manual_read(self):
+        controller, capture, speech, _, errors, dialogs = self.controller(
+            ManualPlaybackBackend()
+        )
+        stop = ReadingStopCoordinator(
+            ApplicationLifecycle(PlayerSessionOwner(controller))
+        )
+        image = Image.new("RGB", (300, 100))
+        observed = []
+
+        def recognize(*args, cancelled, **kwargs):
+            self.assertFalse(cancelled())
+            observed.append(cancelled)
+            if len(observed) == 1:
+                stop.interrupt()
+                self.assertTrue(cancelled())
+                return OCRResult("Marcus", "Stale", 99, "test", 1)
+            return OCRResult("Marcus", "Fresh", 99, "test", 1)
+
+        with (
+            patch("vntts.dialog_capture.capture_dialog", return_value=(image, None)),
+            patch(
+                "vntts.dialog_capture.recognize_dialog_image_result",
+                side_effect=recognize,
+            ),
+        ):
+            self.assertTrue(controller.read_once())
+            capture.run_next().result()
+            self.assertEqual(errors, [])
+            self.assertEqual(dialogs, [])
+            self.assertFalse(speech.jobs)
+            self.assertEqual(controller.history.snapshot(), [])
+            controller.schedule_dialog_read.cancel()
+            controller.schedule_dialog_read.wait()
+            stop.finish(True, None)
+            self.assertTrue(controller.live_reader.stop_event.is_set())
+            self.assertTrue(controller.read_once())
+            capture.run_next().result()
+        self.assertTrue(observed[0]())
+        self.assertEqual(errors, [])
+        self.assertEqual(dialogs, [("Marcus", "Fresh")])
+        self.assertTrue(speech.jobs)
+
+    def test_cancelled_scene_detection_does_not_fall_back_to_dialogue(self):
+        def select(frame, calibration, *, cancel_event):
+            self.assertFalse(cancel_event.is_set())
+            controller.schedule_dialog_read.cancel()
+            self.assertTrue(controller.runtime_control_snapshot()["queued"])
+            self.assertTrue(cancel_event.is_set())
+            raise OCRPreviewCancelled("Stopped")
+
+        controller, capture, speech, _, errors, dialogs = self.controller(
+            ManualPlaybackBackend(), frame_selector=select, prefer_dialogue=False
+        )
+        with (
+            patch(
+                "vntts.dialog_capture.capture_dialog",
+                return_value=(Image.new("RGB", (300, 100)), None),
+            ),
+            patch("vntts.dialog_capture.recognize_dialog_image_result") as ocr,
+        ):
+            self.assertTrue(controller.read_once())
+            capture.run_next().result()
+        self.assertFalse(controller.runtime_control_snapshot()["queued"])
+        ocr.assert_not_called()
+        self.assertEqual(errors, [])
+        self.assertEqual(dialogs, [])
+        self.assertFalse(speech.jobs)
+
     def test_one_shot_routes_its_own_capture_even_with_a_matching_old_diagnostic(self):
         text = "The complete dialogue line is ready."
         result = OCRResult("Marcus", text, 99, "test", 1)
@@ -167,7 +240,8 @@ class OneShotHistoryTests(unittest.TestCase):
                     provenance, output_dimensions=caption.size
                 )
 
-                def select_frame(frame, _calibration):
+                def select_frame(frame, _calibration, *, cancel_event):
+                    self.assertFalse(cancel_event.is_set())
                     self.assertIs(frame.canonical_image, canonical)
                     return replace(
                         frame,

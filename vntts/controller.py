@@ -4,7 +4,7 @@ import logging
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, ExitStack, nullcontext
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from threading import Event, RLock
@@ -231,10 +231,32 @@ def _is_typed_playback_backend(value: object) -> TypeGuard[TypedPlaybackBackend]
 type _DeliverDialog = Callable[[str, str, CapturedDialogFrame | None], object]
 
 
+@dataclass(frozen=True)
+class _DialogReadRequest:
+    shutdown: Event | None
+    stop: Event = field(default_factory=Event)
+
+    def cancelled(self) -> bool:
+        return self.stop.is_set() or (
+            self.shutdown is not None and self.shutdown.is_set()
+        )
+
+
+class _DialogFrameSelector(Protocol):
+    def __call__(
+        self,
+        frame: CapturedDialogFrame,
+        calibration: CaptureCalibration | None,
+        /,
+        *,
+        cancel_event: Event,
+    ) -> CapturedDialogFrame: ...
+
+
 class _ScheduledDialogRead:
     def __init__(
         self,
-        submit: Callable[[_DeliverDialog], _DialogReadFuture],
+        submit: Callable[[_DeliverDialog, _DialogReadRequest], _DialogReadFuture],
         deliver: _DeliverDialog,
         live_reader: _LiveReaderState | None,
         shutdown_requested: Event | None = None,
@@ -244,7 +266,7 @@ class _ScheduledDialogRead:
         self._live_reader = live_reader
         self._shutdown_requested = shutdown_requested
         self._active_read: _DialogReadFuture | None = None
-        self._generation = 0
+        self._request: _DialogReadRequest | None = None
         self._draining_reads: list[_DialogReadFuture] = []
         self._lock = RLock()
 
@@ -260,10 +282,16 @@ class _ScheduledDialogRead:
                 not future.done() for future in self._draining_reads
             )
 
+    def request_cancel(self) -> None:
+        """Signal Stop from the UI without waiting for delivery or draining futures."""
+        request = self._request
+        if request is not None:
+            request.stop.set()
+
     def cancel(self) -> bool:
         with self._lock:
             active = self.is_running
-            self._generation += 1
+            self.request_cancel()
             future = self._active_read
             self._active_read = None
             if future is not None:
@@ -296,21 +324,18 @@ class _ScheduledDialogRead:
                 print("A dialog read is already in progress")
                 return False
 
-            self._generation += 1
-            generation = self._generation
+            self.request_cancel()
+            request = self._request = _DialogReadRequest(self._shutdown_requested)
 
             def guarded_deliver(
                 character: str, text: str, selected: CapturedDialogFrame | None
             ) -> object:
                 with self._lock:
-                    if generation != self._generation or (
-                        self._shutdown_requested is not None
-                        and self._shutdown_requested.is_set()
-                    ):
+                    if request.cancelled():
                         return False
                     return self._deliver(character, text, selected)
 
-            self._active_read = self._submit(guarded_deliver)
+            self._active_read = self._submit(guarded_deliver, request)
             return True
 
 
@@ -333,11 +358,8 @@ def create_dialog_read_scheduler(
     correction_dictionary: OCRCorrectionDictionary | None = None,
     correction_dictionary_provider: Callable[[], OCRCorrectionDictionary] | None = None,
     calibration_provider: Callable[[], CaptureCalibration] | None = None,
-    result_resolver: Callable[[OCRResult], OCRResult] | None = None,
-    frame_selector: Callable[
-        [CapturedDialogFrame, CaptureCalibration | None], CapturedDialogFrame
-    ]
-    | None = None,
+    result_resolver: Callable[[OCRResult, Callable[[], bool]], OCRResult] | None = None,
+    frame_selector: _DialogFrameSelector | None = None,
     prefer_dialogue: bool = True,
 ) -> _ScheduledDialogRead:
     def deliver(character: str, text: str, frame: CapturedDialogFrame | None) -> object:
@@ -354,6 +376,7 @@ def create_dialog_read_scheduler(
 
     def submit(
         guarded_deliver: _DeliverDialog,
+        request: _DialogReadRequest,
     ) -> _DialogReadFuture:
         frame = None
         calibration = (
@@ -362,7 +385,11 @@ def create_dialog_read_scheduler(
 
         def select(captured: CapturedDialogFrame) -> CapturedDialogFrame:
             assert frame_selector is not None
-            return frame_selector(captured, calibration)
+            return frame_selector(captured, calibration, cancel_event=request.stop)
+
+        def resolve(result: OCRResult) -> OCRResult:
+            assert result_resolver is not None
+            return result_resolver(result, request.cancelled)
 
         def observe_frame(captured: CapturedDialogFrame) -> None:
             nonlocal frame
@@ -387,10 +414,11 @@ def create_dialog_read_scheduler(
             else correction_dictionary,
             region=calibration.dialogue if calibration is not None else None,
             ocr_regions=calibration.ocr_regions if calibration is not None else None,
-            result_resolver=result_resolver,
+            result_resolver=resolve if result_resolver is not None else None,
             frame_selector=select if frame_selector is not None else None,
             frame_observer=observe_frame if observation_handler is not None else None,
             prefer_dialogue=prefer_dialogue,
+            cancelled=request.cancelled,
         )
 
     return _ScheduledDialogRead(submit, deliver, live_reader, shutdown_requested)
