@@ -27,7 +27,7 @@ class ReadingModelInstall(QWidget):
         model = SPEECH_MODEL_LABELS[choice]
         details = speech_model_details(*speech_model_selection(choice))
         self.description = QLabel(
-            f"{model} · {details.size} of model files\n"
+            f"{model} requires {details.size} of model files.\n"
             "Recommended for English. Built-in voices run on the CPU without a voice sample.",
             wordWrap=True,
         )

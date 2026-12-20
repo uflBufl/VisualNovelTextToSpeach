@@ -924,9 +924,8 @@ class ControlDashboard(QMainWindow):
         self.speech_engine = QLabel()
         self.speech_model = QLabel()
         model = QHBoxLayout()
-        model.setSpacing(5)
+        model.setSpacing(12)
         model.addWidget(self.speech_engine)
-        model.addWidget(QLabel("·"))
         model.addWidget(self.speech_model, 1)
         identity.addLayout(model)
         for title, value in (
@@ -1354,11 +1353,11 @@ class ControlDashboard(QMainWindow):
             )
         )
         self._model_description = (
-            f"{model} · {rows[2][1]}" if settings.live_model_selected else model
+            f"{model}\n{rows[2][1]}" if settings.live_model_selected else model
         )
         self._update_model_action()
         self.reading_voice.setText(
-            f"Narrator · {rows[0][1]}" if settings.live_model_selected else ""
+            f"Narrated by {rows[0][1]}" if settings.live_model_selected else ""
         )
         self._update_line_visibility()
 

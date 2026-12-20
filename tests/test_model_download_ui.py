@@ -1,5 +1,6 @@
 import os
 import unittest
+from itertools import pairwise
 from pathlib import Path
 from threading import get_ident
 from types import SimpleNamespace
@@ -2166,6 +2167,10 @@ class ModelDownloadUITest(unittest.TestCase):
             qwen.info.setFocus()
             QTest.keyClick(qwen.info, Qt.Key.Key_Space)
             self.assertTrue(qwen.info.isChecked())
+            self.assertEqual(
+                [field.text() for field in pocket.metadata],
+                ["English", "CPU", "26 built-in voices"],
+            )
             for width, compact in ((820, False), (335, True), (820, False)):
                 with self.subTest(width=width):
                     scroll.resize(width + 2, 1200)
@@ -2179,6 +2184,13 @@ class ModelDownloadUITest(unittest.TestCase):
                     self.assertEqual(pocket.memory.x(), qwen.memory.x())
                     self.assertEqual(pocket.files.x(), qwen.files.x())
                     for card in (pocket, qwen):
+                        for label in card.metadata:
+                            self.assertGreater(label.width(), 0)
+                            self.assertGreaterEqual(
+                                label.height(), label.heightForWidth(label.width())
+                            )
+                        for left, right in pairwise(card.metadata):
+                            self.assertLess(left.geometry().right(), right.x())
                         self.assertIsInstance(card, QFrame)
                         self.assertGreaterEqual(panel._list.indexOf(card), 0)
                         self.assertGreater(card.mark.width(), 0)
@@ -2208,15 +2220,6 @@ class ModelDownloadUITest(unittest.TestCase):
                         qwen.files.isAncestorOf(panel.cards[QWEN_BACKEND].download)
                     )
 
-            metadata = next(
-                label
-                for label in pocket.identity.findChildren(QLabel)
-                if label.text() == "English · CPU · 26 built-in voices"
-            )
-            self.assertGreater(metadata.width(), 0)
-            self.assertGreaterEqual(
-                metadata.height(), metadata.heightForWidth(metadata.width())
-            )
             self.assertTrue(
                 any(
                     "Recording required" in label.text()

@@ -210,7 +210,7 @@ class StorageDialog(QDialog):
             return
         item = self.report.items[row]
         self.contents.setPlainText(
-            "\n".join(item.contents) or f"{item.title} · {item.detail}"
+            "\n".join(item.contents) or f"{item.title}\n{item.detail}"
         )
         self.contents.setVisible(any(entry.contents for entry in self.report.items))
 

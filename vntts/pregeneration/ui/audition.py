@@ -1082,7 +1082,7 @@ class VoiceAuditionPanel(QGroupBox):
             column,
             Qt.SortOrder.DescendingOrder if descending else Qt.SortOrder.AscendingOrder,
         )
-        self.sort_recordings.setToolTip(f"Sort recordings · {action.text()}")
+        self.sort_recordings.setToolTip(f"Sort recordings\n{action.text()}")
 
     def _recording_clicked(self, index: QModelIndex) -> None:
         if index.column() == ReferenceColumn.PLAY:
@@ -1760,7 +1760,7 @@ class VoiceAuditionPanel(QGroupBox):
         if duration is None and row is not None:
             duration = self._candidate_entries[row][0].reference_duration_seconds
         if duration is not None:
-            text += f" · {duration:.1f} s"
+            text += f" ({duration:.1f} s)"
         label.setText(text)
         label.show()
 

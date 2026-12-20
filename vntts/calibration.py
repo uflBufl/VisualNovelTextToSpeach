@@ -557,7 +557,7 @@ class DialogRegionOverlay(QDialog):
             detail = f"Dialogue confidence {confidence:.1f}%"
             if result.speaker_confidence is not None:
                 detail = (
-                    f"Speaker confidence {result.speaker_confidence:.1f}%  ·  {detail}"
+                    f"Speaker confidence {result.speaker_confidence:.1f}%\n{detail}"
                 )
             self._show_result(
                 result.speaker_note or result.character or "No name recognized",
@@ -600,7 +600,7 @@ class DialogRegionOverlay(QDialog):
             message = "No scene text is visible in this image. You can still use this area for later captions."
         else:
             self._show_result(
-                f"Anecdote · {result.character}"
+                f"Anecdote ({result.character})"
                 if result.profile == "anecdote-ppocr"
                 else "Scene text",
                 result.text.strip(),

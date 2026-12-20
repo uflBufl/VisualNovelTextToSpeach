@@ -370,11 +370,11 @@ class PreparationFailuresPanel(QWidget):
                         if item.queue_id in self._checked
                         else Qt.CheckState.Unchecked
                     )
-                    cell.setToolTip(f"New take for {item.speaker} · {item.text}")
+                    cell.setToolTip(f"New take for {item.speaker}\n{item.text}")
                 else:
                     cell.setData(Qt.ItemDataRole.CheckStateRole, None)
                     cell.setToolTip(item.speaker)
-        self._review_summary = " · ".join(summary)
+        self._review_summary = ", ".join(summary)
         self._update_retake_action()
         self._update_selection()
         self._update_buttons()
@@ -453,7 +453,7 @@ class PreparationFailuresPanel(QWidget):
             return
         chapter = self.line_location(item.line_id) if self.line_location else ""
         self.location.setText(
-            " · ".join(part for part in (chapter, item.speaker, item.reason) if part)
+            ", ".join(part for part in (chapter, item.speaker, item.reason) if part)
         )
         text = item.text
         if item.recognized_speech:

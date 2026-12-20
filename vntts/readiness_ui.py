@@ -410,7 +410,7 @@ class ReadinessDialog(QDialog):
             for count, name in ((errors, "error"), (warnings, "warning"))
             if count
         ]
-        self.totals.setText(" · ".join(counts))
+        self.totals.setText(" and ".join(counts))
         self.totals.setVisible(bool(counts))
         self.reading_button.setVisible(errors == 0)
         if self._results:

@@ -237,7 +237,7 @@ class VoicePlanningController(QObject):
             and len({story.parent_story_id for story in stories}) == 1
         ):
             unit = "episodes" if all(story.is_stage for story in stories) else "items"
-            scope = f"{stories[0].parent_story_title} · {len(stories)} {unit}"
+            scope = f"{stories[0].parent_story_title}, {len(stories)} {unit}"
         elif stories:
             scope = story_count_label(stories)
         else:

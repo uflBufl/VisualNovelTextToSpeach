@@ -402,7 +402,7 @@ class ReadinessDialogTest(unittest.TestCase):
         self.application.processEvents()
 
         self.assertEqual(dialog.summary.text(), "Cannot start reading")
-        self.assertEqual(dialog.totals.text(), "1 error · 1 warning")
+        self.assertEqual(dialog.totals.text(), "1 error and 1 warning")
         self.assertIn(dialog.totals.text(), dialog._report_text())
         self.assertFalse(dialog.copy_all.isHidden())
         self.assertFalse(dialog.refresh_button.isHidden())

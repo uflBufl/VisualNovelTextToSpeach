@@ -2150,8 +2150,8 @@ class SelfServicePregenerationJourneyTest(unittest.TestCase):
             self.addCleanup(dialog.deleteLater)
             report = inspect_storage(root)
             item = next(i for i in report.items if i.key == job.job_id)
-            self.assertIn("Main Story 1 · The Storm", item.contents)
-            self.assertIn("Rhiannon · The Wandering Child", item.contents)
+            self.assertIn("Main Story 1 (The Storm)", item.contents)
+            self.assertIn("Rhiannon (The Wandering Child)", item.contents)
             saved_files = {
                 p: p.read_bytes()
                 for p in (source.voice_manifest, source.queue, source.story_index)

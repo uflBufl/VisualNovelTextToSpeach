@@ -6,7 +6,6 @@ import logging
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from functools import partial
-from html import escape
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 from threading import Event
@@ -261,16 +260,26 @@ class GameNarratorDialog(QDialog):
             self.reference_details.addWidget(card, 1, Qt.AlignmentFlag.AlignTop)
         content.addLayout(self.reference_details)
         self.voice_panel.current_voice_box.installEventFilter(self)
+        phrase_header = QHBoxLayout()
+        self.phrase_title = QLabel("Preview phrase")
+        self.phrase_title.setBuddy(self.voice_panel.preview_text)
         self.tts_model_label = QLabel()
         model_font = self.font()
         model_font.setBold(False)
         self.tts_model_label.setFont(model_font)
+        model_font.setBold(True)
+        self.phrase_title.setFont(model_font)
         self.tts_model_label.setWordWrap(True)
-        self.tts_model_label.setTextFormat(Qt.TextFormat.RichText)
+        self.tts_model_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.tts_model_label.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        phrase_header.addWidget(self.phrase_title)
+        phrase_header.addWidget(self.tts_model_label, 1)
         phrase_layout = cast(QVBoxLayout, self.voice_panel.phrase_box.layout())
         phrase_layout.setContentsMargins(0, 0, 0, 0)
         phrase_layout.setSpacing(4)
-        phrase_layout.insertWidget(0, self.tts_model_label)
+        phrase_layout.insertLayout(0, phrase_header)
         phrase_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
 
     def __init__(
@@ -715,7 +724,7 @@ class GameNarratorDialog(QDialog):
             self._selected_preset if self._mode == "preset" else self._selected_donor
         )
         for key, name in (*choices, *self._preset_choices.items()):
-            label = f"{name}  ·  Own recordings" if key == own else name
+            label = f"{name} (Own recordings)" if key == own else name
             item = QListWidgetItem(self._voice_icon(name), label)
             item.setData(Qt.ItemDataRole.UserRole, key)
             item.setData(Qt.ItemDataRole.UserRole + 1, name)
@@ -1168,7 +1177,7 @@ class GameNarratorDialog(QDialog):
         item = self.role.currentItem()
         self.role_heading.setIcon(item.icon())
         narrator = is_narrator(role)
-        scope = f"{role} · For future reading and preparation"
+        scope = f"{role} will use this voice for future reading and preparation"
         if self._voice_context is not None:
             identity = normalize_character_name(role)
             lines = {
@@ -1181,9 +1190,10 @@ class GameNarratorDialog(QDialog):
             }
             if lines:
                 unit = "line" if len(lines) == 1 else "lines"
-                scope += f" · {len(lines)} {unit} in selected stories"
+                scope += f" ({len(lines)} {unit} in selected stories)"
+        scope += "."
         if narrator:
-            scope += " · Includes roles using the narrator"
+            scope += " Includes roles using the narrator."
         self.save_scope.setText(scope)
         self.voice_panel.a_use.setAccessibleName(f"Save voice for {role}")
         description = f"{scope}\n{_SAVE_HINT}"
@@ -2523,8 +2533,7 @@ class GameNarratorDialog(QDialog):
                 ),
             )
         self.tts_model_label.setText(
-            "<b>Preview phrase</b> · "
-            + escape(speech_model_label(backend, model, pocket_cloning=cloning))
+            speech_model_label(backend, model, pocket_cloning=cloning)
         )
         self.tts_model_label.setToolTip(
             engine_model_label(backend, model, pocket_cloning=cloning)

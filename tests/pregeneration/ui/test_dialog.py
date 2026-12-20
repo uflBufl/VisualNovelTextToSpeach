@@ -1462,7 +1462,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog.selection_panel.refresh_sources.click()
             self.assertEqual(dialog.selected_story_ids(), ("main-1",))
             self.assertIn(
-                "1/2 shown · 1 selected", dialog.selection_panel.filter_status.text()
+                "1/2 shown, 1 selected", dialog.selection_panel.filter_status.text()
             )
             dialog.selection_panel.search.setText("missing story")
             self.assertFalse(dialog.selection_panel.no_matching_stories.isHidden())
@@ -1895,10 +1895,10 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         )
         dialog.voices.show(empty_voice_plan())
         self.assertEqual(
-            dialog.voice_confirmation.scope.accessibleName(), "A Story · 2 episodes"
+            dialog.voice_confirmation.scope.accessibleName(), "A Story, 2 episodes"
         )
         self.assertEqual(
-            dialog.voice_confirmation.scope.toolTip(), "A Story · 2 episodes"
+            dialog.voice_confirmation.scope.toolTip(), "A Story, 2 episodes"
         )
 
     def test_story_title_toggles_expansion_without_changing_checked_episodes(self):

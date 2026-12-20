@@ -797,7 +797,7 @@ class StorySelectionPanel(WrappingPanel):
         else:
             summary = f"{selected} selected"
         self.filter_status.setText(
-            (f"{shown}/{self.stories.count()} shown · " if filtered else "") + summary
+            (f"{shown}/{self.stories.count()} shown, " if filtered else "") + summary
         )
         if selected_episodes and selected_episodes == selected:
             hidden_unit = "episode is" if hidden_selected == 1 else "episodes are"

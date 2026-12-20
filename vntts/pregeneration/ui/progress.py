@@ -427,7 +427,7 @@ class GenerationProgressPanel(QWidget):
         for selection in self.story_selections:
             if line_id in selection.line_ids:
                 position = selection.line_ids.index(line_id) + 1
-                return f"{story_title(selection)} · Line {position}"
+                return f"{story_title(selection)}, Line {position}"
         return ""
 
     def show_readiness(

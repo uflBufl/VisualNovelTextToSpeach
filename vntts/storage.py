@@ -132,7 +132,7 @@ class _Group:
                 name = names.get(row.get("collection_id")) or self.title
                 self.titles[name] = None
                 episode = row.get("episode_title") or f"Chapter {row['chapter']}"
-                self.chapters[f"{name} · {episode}"] = None
+                self.chapters[f"{name} ({episode})"] = None
         if not found:
             raise ValueError("Empty story index")
 
@@ -163,7 +163,7 @@ def _groups(root: Path) -> dict[str, _Group]:
         folder = _JOBS / key
         if not re.fullmatch("[0-9a-f]{24}", key) or not _safe_directory(root, folder):
             continue
-        group = _Group(game, f"{game} · {version_date}")
+        group = _Group(game, f"{game} ({version_date})")
         try:
             for identity in sorted(inputs):
                 if not re.fullmatch("[0-9a-f]{64}", identity):

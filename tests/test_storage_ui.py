@@ -100,9 +100,9 @@ class StorageDialogTest(unittest.TestCase):
 
     def test_complete_sets_and_selection_dependent_estimate(self):
         first = StorageItem(
-            "a", "Story", "Game", ("Story · Part 1", "Story · Part 2"), 1024, (), "id"
+            "a", "Story", "Game", ("Story (Part 1)", "Story (Part 2)"), 1024, (), "id"
         )
-        second = StorageItem("b", "Later", "Game", ("Later · Part 1",), 1024, (), "id2")
+        second = StorageItem("b", "Later", "Game", ("Later (Part 1)",), 1024, (), "id2")
         report = StorageReport(
             (first, second), {"Story audio": 1024}, {frozenset({"a", "b"}): 1024}, {}, 0
         )

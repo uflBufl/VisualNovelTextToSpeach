@@ -808,7 +808,7 @@ class ConfigurationPage(QWizardPage):
         self.options_form.setRowVisible(self.auto_advance_reason, bool(guidance))
         if self.reading_setup:
             summary = self.auto_advance.text() if enabled else "Auto-advance off"
-            self.options_toggle.setText(f"Reading options · {summary}")
+            self.options_toggle.setText(f"Reading options ({summary})")
 
     def update_terms_control(self) -> None:
         backend = self.speech_backend.currentData()

@@ -111,12 +111,12 @@ class CharacterEntry:
     @property
     def voice_details(self) -> str:
         if self.status:
-            return f"{self.mode} · {self.status}"
+            return f"{self.mode} ({self.status})"
         if self.game_voice:
-            return f"{self.mode} · Game voice"
+            return f"{self.mode} (Game voice)"
         if self.recordings:
             unit = "recording" if self.recordings == 1 else "recordings"
-            return f"{self.mode} · {self.recordings} {unit}"
+            return f"{self.mode} ({self.recordings} {unit})"
         return self.mode
 
 
@@ -396,13 +396,13 @@ class CharacterBrowser(QWidget):
         self.warning.setText(warning)
         self.warning.setVisible(bool(warning))
         for entry in entries:
-            item = QListWidgetItem(f"{entry.name} · {entry.voice_details}")
+            item = QListWidgetItem(f"{entry.name}\n{entry.voice_details}")
             details = [entry.voice_details]
             if entry.aliases:
                 details.append("Also known as " + ", ".join(entry.aliases))
             item.setIcon(role_icon(entry.name, size=36))
             item.setData(Qt.ItemDataRole.UserRole, entry)
-            description = " · ".join([entry.name, *details])
+            description = "\n".join([entry.name, *details])
             item.setToolTip(description + "\nOpen to listen to or change this voice")
             item.setData(Qt.ItemDataRole.AccessibleTextRole, description)
             self.characters.addItem(item)

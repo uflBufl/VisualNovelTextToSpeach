@@ -138,8 +138,15 @@ class ModelCard(QFrame):
         self._add_title(name)
         hardware = data.hardware.partition(" (")[0]
         voices, self.without_recording = _voices(backend, data.built_in_voices)
-        self.metadata = _caption(" · ".join((data.languages, hardware, voices)))
-        self._summary.addWidget(self.metadata)
+        self.metadata = tuple(
+            _caption(value) for value in (data.languages, hardware, voices)
+        )
+        self._metadata_row = QHBoxLayout()
+        self._metadata_row.setSpacing(12)
+        for field in self.metadata:
+            # Copyable wrapping labels ignore their preferred horizontal size.
+            self._metadata_row.addWidget(field, field.sizeHint().width())
+        self._summary.addLayout(self._metadata_row)
         if data.custom_model:
             self._summary.addWidget(_caption(data.custom_model))
         self._main.addWidget(self.identity, 1)
@@ -261,7 +268,8 @@ class ModelCard(QFrame):
     def wide_identity_width(self) -> int:
         # A long custom model path may wrap. The title, metadata and role
         # controls determine when to move the metrics below the identity.
-        text = self.metadata.fontMetrics().horizontalAdvance(self.metadata.text())
+        text = sum(field.sizeHint().width() for field in self.metadata)
+        text += (len(self.metadata) - 1) * self._metadata_row.spacing()
         margins = self._body.contentsMargins()
         return (
             margins.left()

@@ -252,8 +252,8 @@ class StorageTest(unittest.TestCase):
         report = inspect_storage(self.root)
         item = next(row for row in report.items if row.key == new.job_id)
         self.assertEqual(item.title, "Rhiannon + 1 more")
-        self.assertIn("Main Story 1 · The Storm", item.contents)
-        self.assertIn("Rhiannon · The Wandering Child", item.contents)
+        self.assertIn("Main Story 1 (The Storm)", item.contents)
+        self.assertIn("Rhiannon (The Wandering Child)", item.contents)
         self.assertEqual(
             report.reclaimable({new.job_id}), item.size - saved.stat().st_size
         )

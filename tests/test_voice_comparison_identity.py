@@ -93,8 +93,8 @@ class VoiceComparisonIdentityTest(unittest.TestCase):
         panel.start(plan, group_id=group.group_id)
         panel.reference_proxy.sort(1, Qt.SortOrder.DescendingOrder)
         panel.reference_table.setCurrentIndex(panel.reference_proxy.index(0, 1))
-        self.assertEqual(panel.candidate_recording.text(), "Ref 2 · 6.5 s")
-        self.assertEqual(panel.current_recording.text(), "Ref 1 · 6.0 s")
+        self.assertEqual(panel.candidate_recording.text(), "Ref 2 (6.5 s)")
+        self.assertEqual(panel.current_recording.text(), "Ref 1 (6.0 s)")
         self.assertFalse(panel.current_voice_box.isHidden())
         panel.preview_text.setPlainText("Keep my phrase.")
         panel.reference_search.setText("unlisted")
@@ -158,7 +158,7 @@ class VoiceComparisonIdentityTest(unittest.TestCase):
             selected_recording=draft,
         )
         self.assertEqual(panel.selected_recording, draft)
-        self.assertEqual(panel.candidate_recording.text(), "Ref 1 · 6.5 s")
+        self.assertEqual(panel.candidate_recording.text(), "Ref 1 (6.5 s)")
         self.assertEqual(panel.preview_text.toPlainText(), "My comparison phrase.")
         self.assertEqual(
             panel.reference_table.currentIndex().row(),

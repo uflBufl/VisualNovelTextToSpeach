@@ -169,7 +169,7 @@ class StoryAreaSetupTest(unittest.TestCase):
         overlay.check_scene_button.click()
         self.ocr_pool.run_next()
         self.application.processEvents()
-        self.assertIn("Anecdote · Ada", overlay.result_text.toPlainText())
+        self.assertIn("Anecdote (Ada)", overlay.result_text.toPlainText())
         self.assertIn("See you.", overlay.result_text.toPlainText())
         overlay.scene_toggle.click()
         overlay.save_button.click()

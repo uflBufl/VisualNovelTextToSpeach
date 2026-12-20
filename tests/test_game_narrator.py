@@ -3379,16 +3379,18 @@ class GameNarratorTest(unittest.TestCase):
         self.application.processEvents()
         panel = dialog.voice_panel
         self.assertEqual(panel.current_selection[0], plan)
-        self.assertEqual(
-            dialog.tts_model_label.text(),
-            "<b>Preview phrase</b> · selected-preview-model.gguf",
-        )
+        self.assertEqual(dialog.phrase_title.text(), "Preview phrase")
+        self.assertIs(dialog.phrase_title.buddy(), panel.preview_text)
+        self.assertEqual(dialog.tts_model_label.text(), "selected-preview-model.gguf")
         self.assertIn(
             "Model: selected-preview-model.gguf",
             dialog.tts_model_label.toolTip(),
         )
         self.assertIs(dialog.tts_model_label.parentWidget(), panel.phrase_box)
-        self.assertEqual(dialog.tts_model_label.x(), panel.preview_text.x())
+        self.assertEqual(dialog.phrase_title.x(), panel.preview_text.x())
+        self.assertLess(
+            dialog.phrase_title.geometry().right(), dialog.tts_model_label.x()
+        )
         self.assertLess(
             dialog.tts_model_label.geometry().bottom(), panel.preview_text.y()
         )
