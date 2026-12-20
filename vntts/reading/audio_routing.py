@@ -631,6 +631,7 @@ class ReadingAudioRouting:
                 or (reader is not None and not reader.is_playback_current(chunk))
             )
 
+        target = app.diagnostics.audio_target(chunk)
         prepared = None
         source = None
         # A one-shot can run after the live capture workers set their stop event.
@@ -693,9 +694,8 @@ class ReadingAudioRouting:
             _anecdote_speech.reset(anecdote_token)
             _chunk_cancellation.reset(cancellation_token)
             if not cancelled():
-                app._refresh_diagnostic_metrics(
-                    diagnostic_route_metrics(prepared),
-                    source,
+                app.diagnostics.refresh(
+                    diagnostic_route_metrics(prepared), source, target=target
                 )
 
     @staticmethod

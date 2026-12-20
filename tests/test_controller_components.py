@@ -921,7 +921,7 @@ class RuntimeLifecycleTest(unittest.TestCase):
             "shutdown_requested": controller.shutdown_requested,
             "minimum_confidence": 80,
             "uncertain_frame_recorder": controller.uncertain_frame_recorder,
-            "diagnostic_handler": controller._publish_diagnostic,
+            "diagnostic_handler": controller.diagnostics.publish,
             "voice_resolver": controller._resolve_voice_label,
             "ocr_language": "rus",
             "correction_dictionary_provider": ANY,

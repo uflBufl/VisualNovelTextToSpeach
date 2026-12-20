@@ -318,7 +318,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
             line.line_id, line.text_sha256
         )
         self.assertEqual(
-            controller._publish_diagnostic.call_args.args[0].confidence, 52.5
+            controller.diagnostics.publish.call_args.args[0].confidence, 52.5
         )
         controller._ocr_uncertain.assert_not_called()
 

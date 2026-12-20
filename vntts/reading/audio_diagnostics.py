@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from time import monotonic
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 
 from vntts.audio.playback import PlaybackOutcome, PreparedPlayback, SilentPlayback
 from vntts.generated_audio import PreparedGeneratedAudio
@@ -31,52 +31,27 @@ if TYPE_CHECKING:
     from vntts.controller import AppController
 
 
-class DiagnosticRouteMetrics(Protocol):
-    @property
-    def synthesis_ms(self) -> float | None: ...
-
-    @property
-    def playback_ms(self) -> float | None: ...
-
-    @property
-    def first_audio_ms(self) -> float | None: ...
-
-    @property
-    def cache_source(self) -> str | None: ...
-
-    @property
-    def audio_source(self) -> str | None: ...
-
-
 @dataclass(frozen=True)
-class _RouteDiagnosticMetrics:
+class DiagnosticRouteMetrics:
     synthesis_ms: float | None
-    playback_ms: float | None
     first_audio_ms: float | None
     cache_source: str | None
-    audio_source: str | None
+    audio_source: str
 
 
 def diagnostic_route_metrics(value: object) -> DiagnosticRouteMetrics | None:
-    if isinstance(
-        value,
-        (RouteDecision, PreparedPlayback),
-    ):
-        trace = getattr(value, "trace", None)
-        return _RouteDiagnosticMetrics(
-            synthesis_ms=value.synthesis_ms,
-            playback_ms=getattr(value, "playback_ms", None),
-            first_audio_ms=value.first_audio_ms,
-            cache_source=value.cache_source,
-            audio_source=(
-                value.audio_source
-                if isinstance(value, PreparedPlayback)
-                else trace.effective_source
-                if isinstance(trace, AudioRouteTrace)
-                else None
-            ),
-        )
-    return None
+    if not isinstance(value, (RouteDecision, PreparedPlayback)):
+        return None
+    return DiagnosticRouteMetrics(
+        synthesis_ms=value.synthesis_ms,
+        first_audio_ms=value.first_audio_ms,
+        cache_source=value.cache_source,
+        audio_source=(
+            value.audio_source
+            if isinstance(value, PreparedPlayback)
+            else value.trace.effective_source
+        ),
+    )
 
 
 class ReadingAudioDiagnostics:
@@ -93,8 +68,7 @@ class ReadingAudioDiagnostics:
         source = self.describe_source(prepared)
         if cancelled():
             return None
-        app.last_audio_source_description = source
-        app.last_audio_route_trace = trace
+        app.diagnostics.record_route(source, trace)
         try:
             app.route_trace_handler(trace)
         except Exception as error:

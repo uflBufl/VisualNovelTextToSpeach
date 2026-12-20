@@ -151,7 +151,7 @@ class StoryResultResolutionDiagnosticsTest(unittest.TestCase):
         self.controller.voice_router = SimpleNamespace(
             registry=CharacterVoiceRegistry()
         )
-        self.controller._publish_diagnostic = Mock()
+        self.controller.diagnostics.publish = Mock()
         self.controller._resolve_voice_label = Mock()
 
     def recognize(self, _frame, *_args, result_resolver, **_kwargs):

@@ -144,7 +144,7 @@ class ReadingOCREvidenceTest(unittest.TestCase):
         )
         controller.voice_router = SimpleNamespace(registry=CharacterVoiceRegistry())
         controller.uncertain_frame_recorder = None
-        controller._publish_diagnostic = Mock()
+        controller.diagnostics.publish = Mock()
         controller._resolve_voice_label = Mock(return_value="Prepared story voice")
         return controller
 

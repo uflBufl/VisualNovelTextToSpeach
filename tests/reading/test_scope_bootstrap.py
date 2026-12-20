@@ -74,7 +74,7 @@ class LiveScopeBootstrapTest(unittest.TestCase):
             self.assertIsNone(self.controller.dialogue_matcher.current_match)
 
     def test_absent_focus_does_not_capture_despite_cached_focus(self):
-        self.controller.game_focused = True
+        self.controller.diagnostics.update_capture(True, 0.2)
         self.target.is_focused.return_value = False
         self.assertFalse(self.identify())
         self.read.assert_not_called()
@@ -84,7 +84,7 @@ class LiveScopeBootstrapTest(unittest.TestCase):
         self.assert_outcome("focus-wait")
 
     def test_fresh_focus_recovers_start_despite_stale_cached_focus(self):
-        self.controller.game_focused = False
+        self.controller.diagnostics.update_capture(False, 1.6)
         self.assertTrue(self.identify())
         self.controller.dialog_handler.assert_called_once_with(
             self.line.speaker, self.line.text
@@ -194,7 +194,7 @@ class LiveScopeBootstrapTest(unittest.TestCase):
 
     def test_screen_scope_uses_display_capture_without_window_focus(self):
         target = self.use_screen_capture()
-        self.controller.game_focused = False
+        self.controller.diagnostics.update_capture(False, 1.6)
         with patch.object(
             self.controller,
             "_is_game_focused",
@@ -225,7 +225,7 @@ class LiveScopeBootstrapTest(unittest.TestCase):
             patch(
                 "vntts.dialog_capture.recognize_screenshot_result", return_value=result
             ),
-            patch.object(self.controller, "_publish_diagnostic") as publish,
+            patch.object(self.controller.diagnostics, "publish") as publish,
         ):
             self.assertTrue(self.identify())
         provenance = publish.call_args.args[0].capture_provenance
@@ -307,7 +307,7 @@ class LiveScopeBootstrapTest(unittest.TestCase):
             return self.line.speaker, self.line.text
 
         self.read.side_effect = read
-        with patch.object(self.controller, "_publish_diagnostic") as publish:
+        with patch.object(self.controller.diagnostics, "publish") as publish:
             self.assertFalse(self.identify())
         publish.assert_not_called()
         self.assert_outcome("cancelled")

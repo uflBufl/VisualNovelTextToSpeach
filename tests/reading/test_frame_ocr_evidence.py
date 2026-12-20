@@ -37,7 +37,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
             registry=CharacterVoiceRegistry()
         )
         self.controller.uncertain_frame_recorder = None
-        self.controller._publish_diagnostic = Mock()
+        self.controller.diagnostics.publish = Mock()
         self.controller._resolve_voice_label = Mock(return_value="Story voice")
         self.controller.navigation.transitions.stable_frame_owner = Mock(
             return_value="event-1"
@@ -128,7 +128,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         )
         controller.voice_router = SimpleNamespace(registry=CharacterVoiceRegistry())
         controller.uncertain_frame_recorder = None
-        controller._publish_diagnostic = Mock()
+        controller.diagnostics.publish = Mock()
         controller._resolve_voice_label = Mock(return_value="Story voice")
         controller._is_game_focused = Mock(return_value=True)
         controller.error_handler = Mock()
@@ -197,7 +197,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
             advancer.return_value.advance.assert_called_once_with()
             self.assertEqual(reader.active_generation, generation)
             self.assertEqual(
-                controller._publish_diagnostic.call_args.args[0].confidence, 0
+                controller.diagnostics.publish.call_args.args[0].confidence, 0
             )
             self.assertEqual(result.confidence, 0)
             reader.speech_executor.submit.assert_not_called()
@@ -365,7 +365,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         controller, lines = fixture.controller()
         controller.voice_router = SimpleNamespace(registry=CharacterVoiceRegistry())
         controller.uncertain_frame_recorder = None
-        controller._publish_diagnostic = Mock()
+        controller.diagnostics.publish = Mock()
         controller._resolve_voice_label = Mock(return_value="Story voice")
         controller._is_game_focused = Mock(return_value=True)
         controller.thread_pool_executor_factory = Mock(return_value=Mock())

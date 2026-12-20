@@ -80,10 +80,10 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
             with self.subTest(reason=reason):
                 controller = self.controller()
                 controller.speaker_announcements.prepare = Mock()
-                controller._refresh_diagnostic_metrics = Mock()
+                controller.diagnostics.refresh = Mock()
                 controller.route_trace_handler = Mock()
-                controller.last_audio_source_description = "Current source"
-                current = controller.last_audio_route_trace = trace("exact", "new")
+                current = trace("exact", "new")
+                controller.diagnostics.record_route("Current source", current)
                 route = LiveTTSRoute(prepared(), trace())
 
                 def prepare(*_args):
@@ -99,7 +99,7 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
                 controller.audio_routing.prepare_chunk(SpeechChunk(1, "Ada", "Stale."))
                 controller.speaker_announcements.prepare.assert_not_called()
                 controller.route_trace_handler.assert_not_called()
-                controller._refresh_diagnostic_metrics.assert_not_called()
+                controller.diagnostics.refresh.assert_not_called()
                 controller.live_reader.allow_unheard_replacement.assert_not_called()
                 self.assertIs(controller.last_audio_route_trace, current)
                 self.assertEqual(
@@ -122,7 +122,7 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
                 )
                 controller.audio_diagnostics._record_pipeline_route = Mock()
                 controller.navigation.publish_status = Mock()
-                controller._refresh_diagnostic_metrics = Mock()
+                controller.diagnostics.refresh = Mock()
                 chunk = SpeechChunk(
                     1, "Ada", "Hello.", first_observed_at=10.0, explicit_replay=replay
                 )
@@ -161,7 +161,7 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
                     registry=CharacterVoiceRegistry()
                 )
                 controller.uncertain_frame_recorder = None
-                controller._publish_diagnostic = Mock()
+                controller.diagnostics.publish = Mock()
                 controller._resolve_voice_label = Mock(return_value="Story voice")
                 if owned_prefix:
                     controller.navigation.transitions.expected_prefix_line_locked = (
@@ -252,7 +252,7 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
                 controller.route_trace_handler = Mock()
                 controller.audio_diagnostics._record_pipeline_route = Mock()
                 controller.navigation.publish_status = Mock()
-                controller._refresh_diagnostic_metrics = Mock()
+                controller.diagnostics.refresh = Mock()
                 self.assertIs(
                     controller.audio_routing.prepare_chunk(active_chunk), route
                 )

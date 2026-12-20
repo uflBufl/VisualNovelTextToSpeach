@@ -782,7 +782,7 @@ class RuntimeLifecycleComponent:
 
     def _refresh_runtime_settings(self, settings: AppSettings) -> None:
         controller = self.controller
-        previous_source = controller.diagnostics.capture_identity()
+        previous_source = controller.diagnostic_tools.capture_identity()
         previous_language = controller.settings.ocr_language
         controller.settings = settings
         if previous_language.casefold() != settings.ocr_language.casefold():
@@ -797,9 +797,8 @@ class RuntimeLifecycleComponent:
         controller.refresh_corrections()
         controller._close_capture_source()
         controller.capture_target = controller._create_capture_target()
-        if previous_source != controller.diagnostics.capture_identity():
-            with controller.diagnostic_lock:
-                controller.last_diagnostic = None
+        if previous_source != controller.diagnostic_tools.capture_identity():
+            controller.diagnostics.clear()
         controller.uncertain_frame_recorder = (
             controller._create_uncertain_frame_recorder()
         )
@@ -869,7 +868,7 @@ class RuntimeLifecycleComponent:
             shutdown_requested=controller.shutdown_requested,
             minimum_confidence=settings.ocr_minimum_confidence,
             uncertain_frame_recorder=controller.uncertain_frame_recorder,
-            diagnostic_handler=controller._publish_diagnostic,
+            diagnostic_handler=controller.diagnostics.publish,
             voice_resolver=controller._resolve_voice_label,
             ocr_language=settings.ocr_language,
             correction_dictionary_provider=lambda: controller.correction_dictionary,
@@ -1332,7 +1331,7 @@ class LiveSessionComponent:
             settings.ocr_minimum_confidence,
             defer_uncertainty,
             controller.uncertain_frame_recorder,
-            while_current(controller._publish_diagnostic),
+            while_current(controller.diagnostics.publish),
             controller._resolve_voice_label,
             settings.ocr_language,
             controller.correction_dictionary,
@@ -1978,7 +1977,7 @@ class VoiceAssignmentComponent:
 
 
 @dataclass(frozen=True)
-class DiagnosticsComponent:
+class DiagnosticTools:
     controller: AppController
 
     def capture_geometry(self) -> WindowGeometry | None:
@@ -1998,10 +1997,6 @@ class DiagnosticsComponent:
             capture_target_identity(settings.capture_mode, settings.game_window_title),
             window.identity if window is not None else None,
         )
-
-    def latest(self) -> DiagnosticSnapshot | None:
-        with self.controller.diagnostic_lock:
-            return self.controller.last_diagnostic
 
     def inspect_current_dialog(
         self, *, notify: bool = True, publish: bool = True, cancel: Event | None = None
@@ -2037,7 +2032,7 @@ class DiagnosticsComponent:
         )
         snapshot = snapshots[-1]
         return (
-            controller._publish_diagnostic(snapshot, notify=notify)
+            controller.diagnostics.publish(snapshot, notify=notify)
             if publish
             else snapshot
         )
@@ -2086,7 +2081,7 @@ class DiagnosticsComponent:
                 None if voice_router is None else voice_router.registry,
                 capture_target=target,
                 minimum_confidence=settings.ocr_minimum_confidence,
-                diagnostic_handler=controller._publish_diagnostic,
+                diagnostic_handler=controller.diagnostics.publish,
                 voice_resolver=controller._resolve_voice_label,
                 ocr_language=settings.ocr_language,
                 correction_dictionary=controller.correction_dictionary,
@@ -2125,7 +2120,7 @@ class DiagnosticsComponent:
         try:
             self._test_audio_route(character, text, prepare_live)
         finally:
-            controller._refresh_diagnostic_metrics()
+            controller.diagnostics.refresh()
 
     def _test_audio_route(
         self, character: str, text: str, prepare_live: Callable[[], None] | None
@@ -2189,8 +2184,8 @@ class DiagnosticsComponent:
                 raise RuntimeError(
                     "Audio playback did not complete. Read the line again."
                 )
-        controller.last_audio_source_description = (
-            controller.audio_diagnostics.describe_source(None)
+        controller.diagnostics.record_route(
+            controller.audio_diagnostics.describe_source(None), None
         )
 
     def _play_test_generated_route(
@@ -2212,10 +2207,9 @@ class DiagnosticsComponent:
                 "This story line intentionally has no speech. Show another line "
                 "to test audio output."
             )
-        controller.last_audio_source_description = (
-            controller.audio_diagnostics.describe_source(route)
+        controller.diagnostics.record_route(
+            controller.audio_diagnostics.describe_source(route), route.trace
         )
-        controller.last_audio_route_trace = route.trace
         with self._interruptible_test_output(backend):
             outcome = backend.play_route(route, playback_guard=guard)
         if not isinstance(outcome, PlaybackOutcome):

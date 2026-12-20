@@ -603,7 +603,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         controller.voice_router = SimpleNamespace(registry=CharacterVoiceRegistry())
         controller.speech_backend = Mock()
         controller.uncertain_frame_recorder = None
-        controller._publish_diagnostic = Mock()
+        controller.diagnostics.publish = Mock()
         line = lines[0]
         frame = CapturedDialogFrame(Image.new("RGB", (300, 100)), 0)
         with patch(
@@ -639,7 +639,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         controller.live_reader = reader
         controller.voice_router = SimpleNamespace(registry=CharacterVoiceRegistry())
         controller.uncertain_frame_recorder = None
-        controller._publish_diagnostic = Mock()
+        controller.diagnostics.publish = Mock()
         controller.speaker_announcements.prepare = Mock(return_value=(None, None))
         controller.error_handler = harness.errors.append
         controller.status_handler = Mock()
@@ -820,7 +820,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             capture_mode="window", auto_advance_enabled=True
         )
         harness = self.reader_harness(controller)
-        controller.game_focused = True
+        controller.diagnostics.update_capture(True, 0.2)
         controller._is_game_focused = lambda: True
         harness.reader.recognize_frame = harness._recognize
         harness.reader.frame_equivalent = lambda old, new: old == new
@@ -1122,7 +1122,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             capture_mode="window", auto_advance_enabled=True
         )
         harness = self.reader_harness(controller)
-        controller.game_focused = True
+        controller.diagnostics.update_capture(True, 0.2)
         controller._is_game_focused = lambda: True
         harness.reader.frame_equivalent = lambda old, new: old == new
 

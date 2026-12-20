@@ -186,10 +186,12 @@ class OneShotHistoryTests(unittest.TestCase):
                     frame_selector=selector,
                     prefer_dialogue=layout_kind == "dialogue",
                 )
-                controller.last_diagnostic = DiagnosticSnapshot(
-                    Image.new("RGB", dialogue.size),
-                    character=result.character,
-                    text=text,
+                controller.commit_diagnostic_snapshot(
+                    DiagnosticSnapshot(
+                        Image.new("RGB", dialogue.size),
+                        character=result.character,
+                        text=text,
+                    )
                 )
                 self.assertTrue(controller.read_once())
                 with (

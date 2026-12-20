@@ -148,7 +148,7 @@ class ProfileCaptureRegionTest(unittest.TestCase):
                 analyze.side_effect = lambda *args, **kwargs: kwargs[
                     "diagnostic_handler"
                 ](DiagnosticSnapshot(None))
-                controller.diagnostics.inspect_current_dialog(
+                controller.diagnostic_tools.inspect_current_dialog(
                     notify=False, publish=False
                 )
                 self.assertEqual(analyze.call_args.kwargs["ocr_regions"], regions)
@@ -219,14 +219,14 @@ class ProfileCaptureRegionTest(unittest.TestCase):
                 return region.crop(image), None
 
             def inspect():
-                return controller.diagnostics.inspect_current_dialog(publish=False)
+                return controller.diagnostic_tools.inspect_current_dialog(publish=False)
 
             def read_once():
                 self.assertTrue(controller.schedule_dialog_read())
                 job = controller.capture_executor.submit.call_args
                 read, *args = job.args
                 read(*args, **job.kwargs)
-                return controller.last_diagnostic
+                return controller.get_latest_diagnostic()
 
             with (
                 patch.dict(

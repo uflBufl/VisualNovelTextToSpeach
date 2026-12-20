@@ -259,7 +259,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
         controller.voice_router = SimpleNamespace(registry=CharacterVoiceRegistry())
         controller.uncertain_frame_recorder = None
         controller._ocr_uncertain = Mock()
-        controller._publish_diagnostic = Mock()
+        controller.diagnostics.publish = Mock()
         controller._resolve_voice_label = Mock(return_value="Prepared story voice")
         return controller
 
@@ -349,7 +349,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                     self.assertIsInstance(actual, RecognizedDialog)
                     self.assertTrue(actual.exact_match)
                     self.assert_generated_route(controller, line, actual)
-                    snapshot = controller._publish_diagnostic.call_args.args[0]
+                    snapshot = controller.diagnostics.publish.call_args.args[0]
                     self.assertEqual(snapshot.confidence, 52.5)
                     self.assertEqual(snapshot.dialogue_confidence, 52.5)
                     controller._ocr_uncertain.assert_not_called()
@@ -527,7 +527,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
             self.assertEqual(harness.advance_calls, [1])
             self.assertEqual(len(harness.played), 1)
             self.assertEqual(harness.speech_executor.jobs, [])
-            snapshot = controller._publish_diagnostic.call_args.args[0]
+            snapshot = controller.diagnostics.publish.call_args.args[0]
             self.assertEqual(snapshot.confidence, 52.5)
             self.assertEqual(snapshot.dialogue_confidence, 52.5)
             confidence[0] = 87.5
@@ -689,16 +689,18 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                 read_live_snapshot(".", **kwargs), (line.speaker, line.text)
             )
             with patch.object(
-                type(controller.diagnostics), "_test_audio_route"
+                type(controller.diagnostic_tools), "_test_audio_route"
             ) as route:
                 self.assertEqual(
-                    controller.diagnostics.test_current_dialog(prepare_live=Mock()),
+                    controller.diagnostic_tools.test_current_dialog(
+                        prepare_live=Mock()
+                    ),
                     (line.speaker, line.text),
                 )
                 self.assertEqual(route.call_args.args[:2], (line.speaker, line.text))
         self.assertEqual([item.confidence for item in snapshots], [52.5, 52.5])
         self.assertEqual(
-            controller._publish_diagnostic.call_args.args[0].confidence, 52.5
+            controller.diagnostics.publish.call_args.args[0].confidence, 52.5
         )
 
     def assert_generated_route(self, controller, line, actual):
@@ -778,7 +780,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                     ),
                 )
                 controller._ocr_uncertain.assert_not_called()
-                snapshot = controller._publish_diagnostic.call_args.args[0]
+                snapshot = controller.diagnostics.publish.call_args.args[0]
                 self.assertEqual(snapshot.character, speaker)
                 self.assertEqual(snapshot.speaker_confidence, 26)
                 self.assertIn(noise, snapshot.speaker_note)

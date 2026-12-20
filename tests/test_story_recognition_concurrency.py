@@ -366,7 +366,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                 controller.voice_router = SimpleNamespace(
                     registry=CharacterVoiceRegistry()
                 )
-                controller._publish_diagnostic = Mock()
+                controller.diagnostics.publish = Mock()
                 controller._resolve_voice_label = Mock(return_value="Fixture voice")
                 controller.uncertain_frame_recorder = None
                 before = controller.dialogue_matcher.current_match
@@ -402,7 +402,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                         self.assertEqual(
                             controller.dialogue_matcher.current_match, before
                         )
-                controller._publish_diagnostic.assert_not_called()
+                controller.diagnostics.publish.assert_not_called()
                 self.assertEqual(controller.dialogue_matcher.current_match, before)
                 if occurrence is not None:
                     self.assertEqual(
@@ -420,7 +420,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                 controller.voice_router = SimpleNamespace(
                     registry=CharacterVoiceRegistry()
                 )
-                controller._publish_diagnostic = Mock()
+                controller.diagnostics.publish = Mock()
                 controller._resolve_voice_label = Mock(return_value="Fixture voice")
                 matcher = controller.dialogue_matcher
                 before = matcher.current_match
@@ -461,13 +461,13 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                 self.assertEqual(
                     matcher.last_resolution_diagnostics, {"owner": "before"}
                 )
-                controller._publish_diagnostic.assert_not_called()
+                controller.diagnostics.publish.assert_not_called()
                 controller.audio_routing.request_original.assert_not_called()
 
     def test_current_live_frame_can_match_against_refreshed_story_index(self):
         controller = self.controller()
         controller.voice_router = SimpleNamespace(registry=CharacterVoiceRegistry())
-        controller._publish_diagnostic = Mock()
+        controller.diagnostics.publish = Mock()
         controller._resolve_voice_label = Mock(return_value="Fixture voice")
         old_matcher = DialogueMatcher((self.previous,))
         old_matcher.select_line_id(self.previous.line_id)

@@ -70,6 +70,7 @@ class ReadingDialoguePlayback:
         reader = app.live_reader
         if reader is None:
             return False
+        target = app.diagnostics.audio_target(chunk)
         sequence = app.navigation.playback
         lease = None if chunk.explicit_replay else sequence.begin(chunk)
         if sequence.suppressed(reader, chunk, lease):
@@ -106,7 +107,6 @@ class ReadingDialoguePlayback:
 
             source = app.audio_diagnostics.describe_source(audio)
             lead_ms = _source_lead_ms(audio)
-            app.last_audio_source_description = source
             app.status_handler(f"Audio source for {chunk.character}: {source}")
             self.guard_original_completion(reader, chunk, audio)
             started = monotonic()
@@ -131,7 +131,13 @@ class ReadingDialoguePlayback:
         finally:
             sequence.finish(lease, outcome)
             if source is not None:
-                app._refresh_diagnostic_metrics(outcome, source)
+                if (
+                    isinstance(audio, PendingGeneratedAudioRoute)
+                    and outcome is not None
+                    and outcome.audio_source
+                ):
+                    source = outcome.audio_source
+                app.diagnostics.refresh(outcome, source, target=target)
 
     def _context(
         self, reader: LiveDialogReader, chunk: SpeechChunk

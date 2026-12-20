@@ -215,7 +215,7 @@ class StoryRecognition:
             app.settings.ocr_minimum_confidence,
             self._reject_uncertain,
             app.uncertain_frame_recorder,
-            app._publish_diagnostic,
+            app.diagnostics.publish,
             app._resolve_voice_label,
             app.settings.ocr_language,
             app.correction_dictionary,

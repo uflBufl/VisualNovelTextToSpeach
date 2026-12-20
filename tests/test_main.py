@@ -752,8 +752,8 @@ class MainTest(unittest.TestCase):
         reader.latest_frame = old
         reader.observation_frame = old
         controller.live_reader = reader
-        controller.last_diagnostic = DiagnosticSnapshot(
-            fresh.image, character="Name", text="new", capture_ms=1
+        controller.commit_diagnostic_snapshot(
+            DiagnosticSnapshot(fresh.image, character="Name", text="new", capture_ms=1)
         )
         controller._dialog_observed = Mock(return_value=False)
         self.assertFalse(controller._enqueue_dialog("Name", "new"))
@@ -2731,7 +2731,10 @@ class MainTest(unittest.TestCase):
         backend.play_prepared.side_effect = drain
         with ThreadPoolExecutor(max_workers=1) as pool:
             playback = pool.submit(
-                controller.diagnostics._test_audio_route, "Narrator", "Hello.", None
+                controller.diagnostic_tools._test_audio_route,
+                "Narrator",
+                "Hello.",
+                None,
             )
             try:
                 self.assertTrue(draining.wait(2))
@@ -2759,7 +2762,7 @@ class MainTest(unittest.TestCase):
                     "vntts.controller_components.analyze_dialog_snapshot",
                     return_value=(image, None, result),
                 ) as analyze,
-                patch.object(type(controller.diagnostics), "_test_audio_route"),
+                patch.object(type(controller.diagnostic_tools), "_test_audio_route"),
                 patch.object(controller, "_capture_calibration") as calibration,
                 patch.object(controller, "_select_text_layout") as select,
             ):
@@ -3346,17 +3349,23 @@ class MainTest(unittest.TestCase):
         self.assertEqual(status.expected_audio_route, "Live TTS fallback")
         self.assertEqual(status.actual_audio_route, "-")
         self.assertIn("OCR observing visible dialogue", status.ocr_activity)
-        controller.last_audio_route_trace = stub_route_trace(
-            "generated-audio",
-            "reverse1999:1:1",
+        controller.diagnostics.record_route(
+            "Generated audio",
+            stub_route_trace(
+                "generated-audio",
+                "reverse1999:1:1",
+            ),
         )
         self.assertEqual(
             controller.get_live_sequence_status().actual_audio_route,
             "generated-audio",
         )
-        controller.last_audio_route_trace = stub_route_trace(
-            "generated-audio",
-            "reverse1999:other:9",
+        controller.diagnostics.record_route(
+            "Generated audio",
+            stub_route_trace(
+                "generated-audio",
+                "reverse1999:other:9",
+            ),
         )
         self.assertEqual(controller.get_live_sequence_status().actual_audio_route, "-")
         self.assertIsNone(controller.navigation.advance.callback())
@@ -5578,7 +5587,7 @@ class MainTest(unittest.TestCase):
 
         def lose_focus(prepared, *, cancellation):
             self.assertFalse(cancellation())
-            controller.game_focused = False
+            controller.diagnostics.update_capture(False, 1.6)
             self.assertTrue(cancellation())
             return replace(prepared, generation_completed=False)
 
@@ -6358,8 +6367,10 @@ class MainTest(unittest.TestCase):
         controller.voice_router = Mock()
         controller.settings = replace(controller.settings, capture_mode="window")
         controller.capture_target = Mock()
-        controller.last_diagnostic = DiagnosticSnapshot(
-            None, confidence=97.237, corrections=("Corrected OCR text",)
+        controller.commit_diagnostic_snapshot(
+            DiagnosticSnapshot(
+                None, confidence=97.237, corrections=("Corrected OCR text",)
+            )
         )
 
         with patch(
@@ -7671,7 +7682,7 @@ class MainTest(unittest.TestCase):
             live, None, DialogueMatcher([line]), audio_output=FakeAudioOutput()
         )
 
-        controller.diagnostics._test_audio_route("Ada", line.text, None)
+        controller.diagnostic_tools._test_audio_route("Ada", line.text, None)
 
         live.prepare_playback.assert_not_called()
         live.play_prepared.assert_not_called()
@@ -8497,9 +8508,9 @@ class MainTest(unittest.TestCase):
             last_playback_ms=34.0,
             last_first_audio_ms=5.0,
         )
-        controller.last_audio_source_description = "MOSS persistent cache"
+        controller.diagnostics.record_route("MOSS persistent cache", None)
 
-        controller._publish_diagnostic(DiagnosticSnapshot(None))
+        controller.diagnostics.publish(DiagnosticSnapshot(None))
 
         self.assertEqual(
             diagnostics[-1].audio_source,
@@ -8517,7 +8528,7 @@ class MainTest(unittest.TestCase):
             last_playback_ms=900.0,
             last_first_audio_ms=999.0,
         )
-        controller.last_audio_source_description = "Live TTS (moss-tts)"
+        controller.diagnostics.record_route("Live TTS (moss-tts)", None)
         outcome = PlaybackOutcome(
             PlaybackStatus.COMPLETED,
             20.0,
@@ -8526,9 +8537,9 @@ class MainTest(unittest.TestCase):
             cache_source="fresh-generation",
         )
 
-        controller._publish_diagnostic(
-            DiagnosticSnapshot(None), outcome, "Live TTS (moss-tts)"
-        )
+        controller.commit_diagnostic_snapshot(DiagnosticSnapshot(None))
+        target = controller.diagnostics.audio_target(SpeechChunk(1, "Ada", "Hello."))
+        controller.diagnostics.refresh(outcome, "Live TTS (moss-tts)", target=target)
 
         self.assertEqual(diagnostics[-1].synthesis_ms, 5.0)
         self.assertEqual(diagnostics[-1].playback_ms, 20.0)
@@ -8536,13 +8547,16 @@ class MainTest(unittest.TestCase):
         self.assertEqual(diagnostics[-1].cache_source, "fresh-generation")
 
     def test_route_metrics_do_not_restore_a_superseded_diagnostic(self):
-        controller = AppController(AppSettings())
-        controller.last_diagnostic = DiagnosticSnapshot(None, text="Old capture")
+        events = []
+        controller = AppController(AppSettings(), diagnostic_handler=events.append)
+        controller.commit_diagnostic_snapshot(
+            DiagnosticSnapshot(None, text="Old capture")
+        )
 
         class InterleavingLock:
             def __init__(self):
                 self.lock = Lock()
-                self.on_first_release = lambda: controller._publish_diagnostic(
+                self.on_first_release = lambda: controller.diagnostics.publish(
                     DiagnosticSnapshot(None, text="New capture")
                 )
 
@@ -8556,14 +8570,17 @@ class MainTest(unittest.TestCase):
                 if action is not None:
                     action()
 
-        controller.diagnostic_lock = InterleavingLock()
-        controller._refresh_diagnostic_metrics()
+        controller.diagnostics._lock = InterleavingLock()
+        controller.diagnostics.refresh()
 
         self.assertEqual(controller.get_latest_diagnostic().text, "New capture")
+        self.assertEqual([event.text for event in events], ["New capture"])
 
     def test_diagnostic_publish_preserves_concurrent_focus_update(self):
         controller = AppController(AppSettings())
-        controller.last_diagnostic = DiagnosticSnapshot(None, text="Old capture")
+        controller.commit_diagnostic_snapshot(
+            DiagnosticSnapshot(None, text="Old capture")
+        )
 
         class InterleavingLock:
             def __init__(self):
@@ -8582,8 +8599,8 @@ class MainTest(unittest.TestCase):
             def __exit__(self, *_exc):
                 self.lock.release()
 
-        controller.diagnostic_lock = InterleavingLock()
-        controller._publish_diagnostic(DiagnosticSnapshot(None, text="New capture"))
+        controller.diagnostics._lock = InterleavingLock()
+        controller.diagnostics.publish(DiagnosticSnapshot(None, text="New capture"))
 
         snapshot = controller.get_latest_diagnostic()
         self.assertEqual(snapshot.text, "New capture")
@@ -8599,14 +8616,14 @@ class MainTest(unittest.TestCase):
         )
         controller.live_reader = Mock()
         controller.live_reader.wait_until_playable.return_value = True
-        controller.last_diagnostic = DiagnosticSnapshot(None)
+        controller.commit_diagnostic_snapshot(DiagnosticSnapshot(None))
 
         class ConcurrentPrepareBackend:
             name = "typed-test"
 
             def play_route(self, _route, *, playback_guard=None):
                 self.guard_value = playback_guard()
-                controller.last_audio_source_description = "Live TTS (route B)"
+                controller.diagnostics.record_route("Live TTS (route B)", None)
                 return PlaybackOutcome(
                     PlaybackStatus.COMPLETED,
                     20.0,
@@ -8743,7 +8760,7 @@ class MainTest(unittest.TestCase):
                 controller.settings = replace(
                     controller.settings, live_sequence_mode="audio-auto"
                 )
-                controller.game_focused = True
+                controller.diagnostics.update_capture(True, 0.2)
                 with patch.object(
                     controller.navigation,
                     "cursor_for_lease_locked",

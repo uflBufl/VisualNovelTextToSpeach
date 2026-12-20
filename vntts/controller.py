@@ -17,7 +17,6 @@ from PIL import Image
 from vntts.anecdote_speech import ANECDOTE_LINE_PREFIX
 from vntts.audio.lifecycle import audio_lifecycle_context
 from vntts.audio.playback import (
-    PlaybackOutcome,
     ReplayAudio,
     spoken_text_for_backend,
 )
@@ -29,7 +28,7 @@ from vntts.capture.window import (
     WindowInfo,
 )
 from vntts.controller_components import (
-    DiagnosticsComponent,
+    DiagnosticTools,
     LiveSessionComponent,
     PreparedLiveScope,
     RuntimeLifecycleComponent,
@@ -93,10 +92,7 @@ from vntts.reading.anecdote_documents import visible_document
 from vntts.reading.announcements import ReadingSpeakerAnnouncements
 from vntts.reading.areas import CaptureCalibration
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
-from vntts.reading.audio_diagnostics import (
-    DiagnosticRouteMetrics,
-    ReadingAudioDiagnostics,
-)
+from vntts.reading.audio_diagnostics import ReadingAudioDiagnostics
 from vntts.reading.audio_routes import AudioRouteTrace
 from vntts.reading.audio_routing import ReadingAudioRouting
 from vntts.reading.auto_advance import DialogueAdvancer
@@ -107,6 +103,7 @@ from vntts.reading.auto_advance_policy import (
 from vntts.reading.content.discovery import discover_prepared_audio
 from vntts.reading.content.game import GameReadingContent
 from vntts.reading.content.snapshot import PreparedAudioSnapshot
+from vntts.reading.diagnostics import ReadingDiagnostics
 from vntts.reading.dialogue_playback import ReadingDialoguePlayback
 from vntts.reading.documents import ReadingDocument
 from vntts.reading.live import (
@@ -115,7 +112,6 @@ from vntts.reading.live import (
     CanonicalDialogRoute,
     DialogObservationDecision,
     LiveDialogReader,
-    LivePipelineMetrics,
     ScreenObservation,
     SilentDialogRoute,
 )
@@ -433,17 +429,13 @@ class AppController:
     schedule_dialog_read: _ScheduledDialogRead | None
     live_speaker_corpus: LiveSpeakerCorpus | None
     live_speaker_corpus_error: str | None
-    last_diagnostic: DiagnosticSnapshot | None
-    last_audio_route_trace: AudioRouteTrace | None
     dialog_handler: Callable[..., object]
-    diagnostic_handler: Callable[[object], object]
     error_handler: Callable[[Exception], object]
     sequence_status_handler: Callable[[LiveSequenceStatus], object]
     status_handler: Callable[..., object]
     playback_state_handler: Callable[[], object]
     live_scope_identification_failure: str | None
     live_scope_identification_match_result: str | None
-    capture_interval_ms: float
 
     def __init__(
         self,
@@ -558,8 +550,14 @@ class AppController:
         self.tts_factory = tts_factory
         self.status_handler = status_handler
         self.playback_state_handler = playback_state_handler or (lambda: None)
-        self._initialize_observation_handlers(
-            dialog_handler, screen_observation_handler, diagnostic_handler
+        self.dialog_handler = dialog_handler or self.status_handler
+        self.screen_observation_handler = screen_observation_handler or (
+            lambda _observation: None
+        )
+        self.diagnostics = ReadingDiagnostics(
+            self,
+            diagnostic_handler,
+            get_live_configuration(self.settings)["interval_seconds"],
         )
         self.sequence_status_handler = sequence_status_handler or (
             lambda _snapshot: None
@@ -585,23 +583,23 @@ class AppController:
         self.runtime_lifecycle = RuntimeLifecycleComponent(self)
         self.live_session = LiveSessionComponent(self)
         self.voice_assignments = VoiceAssignmentComponent(self)
-        self.diagnostics = DiagnosticsComponent(self)
+        self.diagnostic_tools = DiagnosticTools(self)
 
     @property
     def observation_serial(self) -> int:
         return self.recognition.serial
 
-    def _initialize_observation_handlers(
-        self,
-        dialog_handler: Callable[..., object] | None,
-        screen_observation_handler: Callable[[ScreenObservation], object] | None,
-        diagnostic_handler: Callable[[object], object] | None,
-    ) -> None:
-        self.dialog_handler = dialog_handler or self.status_handler
-        self.screen_observation_handler = screen_observation_handler or (
-            lambda _observation: None
-        )
-        self.diagnostic_handler = diagnostic_handler or (lambda _snapshot: None)
+    @property
+    def game_focused(self) -> bool:
+        return self.diagnostics.focused
+
+    @property
+    def last_audio_source_description(self) -> str:
+        return self.diagnostics.source
+
+    @property
+    def last_audio_route_trace(self) -> AudioRouteTrace | None:
+        return self.diagnostics.trace
 
     def _initialize_runtime_state(self) -> None:
         self.tts = None
@@ -618,14 +616,6 @@ class AppController:
         self.live_reader = None
         self.live_speech_backpressure = self.speech_backpressure_factory()
         self.schedule_dialog_read = None
-        self.last_diagnostic = None
-        self.last_audio_source_description = "Not selected"
-        self.last_audio_route_trace = None
-        self.capture_interval_ms = (
-            get_live_configuration(self.settings)["interval_seconds"] * 1000
-        )
-        self.game_focused = True
-        self.diagnostic_lock = Lock()
         self.reported_unknown_speakers: set[str] = set()
         self.pending_unknown_speakers: set[str] = set()
         self.narrator_fallback_speakers: set[str] = set()
@@ -877,7 +867,7 @@ class AppController:
         )
 
     def get_capture_geometry(self) -> WindowGeometry | None:
-        return self.diagnostics.capture_geometry()
+        return self.diagnostic_tools.capture_geometry()
 
     def get_latest_diagnostic(self) -> DiagnosticSnapshot | None:
         return self.diagnostics.latest()
@@ -885,19 +875,19 @@ class AppController:
     def inspect_current_dialog(
         self, *, notify: bool = True, publish: bool = True, cancel: Event | None = None
     ) -> DiagnosticSnapshot:
-        return self.diagnostics.inspect_current_dialog(
+        return self.diagnostic_tools.inspect_current_dialog(
             notify=notify, publish=publish, cancel=cancel
         )
 
     def commit_diagnostic_snapshot(
         self, snapshot: DiagnosticSnapshot
     ) -> DiagnosticSnapshot:
-        return self._publish_diagnostic(snapshot, notify=False)
+        return self.diagnostics.publish(snapshot, notify=False)
 
     def replay_test_dialog(
         self, character: str, text: str, *, prepare_live: Callable[[], None] | None
     ) -> None:
-        self.diagnostics.test_dialog_audio(character, text, prepare_live)
+        self.diagnostic_tools.test_dialog_audio(character, text, prepare_live)
 
     def test_current_dialog(
         self,
@@ -908,7 +898,7 @@ class AppController:
         story_region: DialogRegion | None = None,
         window: WindowInfo | None = None,
     ) -> tuple[str, str]:
-        return self.diagnostics.test_current_dialog(
+        return self.diagnostic_tools.test_current_dialog(
             window=window,
             capture_context=capture_context,
             prepare_live=prepare_live,
@@ -1972,7 +1962,7 @@ class AppController:
         try:
             completed = self._speak_with_live_backend(character, text)
         finally:
-            self._refresh_diagnostic_metrics()
+            self.diagnostics.refresh()
         return (character, text) if completed else False
 
     def _preview_voice_choice(self, choice: VoiceChoice, text: str) -> tuple[str, str]:
@@ -1994,7 +1984,7 @@ class AppController:
             else:
                 registry.assignments.pop(preview_key, None)
             self._clear_voice_runtime_cache()
-            self._refresh_diagnostic_metrics()
+            self.diagnostics.refresh()
         return choice.label, text
 
     def _speak_with_live_backend(
@@ -2539,28 +2529,14 @@ class AppController:
                 )
 
     def _capture_state_changed(self, focused: bool, interval_seconds: float) -> None:
-        lost_focus = self.game_focused and not focused
-        regained_focus = not self.game_focused and focused
-        self.game_focused = focused
-        self.capture_interval_ms = interval_seconds * 1000
-        with self.diagnostic_lock:
-            snapshot = self.last_diagnostic
-            if snapshot is not None:
-                snapshot = replace(
-                    snapshot,
-                    capture_interval_ms=self.capture_interval_ms,
-                    game_focused=self.game_focused,
-                )
-                self.last_diagnostic = snapshot
-        if snapshot is not None:
-            self.diagnostic_handler(snapshot)
+        was_focused = self.diagnostics.update_capture(focused, interval_seconds)
         blocked_reason = None
         reader = self.live_reader
         if isinstance(reader, LiveDialogReader):
             with reader.state_lock:
                 if reader.auto_advance_blocked_generation == reader.active_generation:
                     blocked_reason = reader.auto_advance_block_reason
-        if lost_focus:
+        if was_focused and not focused:
             self.navigation.revoke_dispatch()
             focus_status = (
                 FOCUS_LOST_WITH_ADVANCE
@@ -2570,88 +2546,13 @@ class AppController:
             self.status_handler(
                 focus_status + (f". {blocked_reason}" if blocked_reason else "")
             )
-        elif regained_focus:
+        elif not was_focused and focused:
             focus_status = (
                 FOCUS_RESTORED_PAUSED
                 if reader is not None and reader.playback_pause.is_paused()
                 else FOCUS_RESTORED
             )
             self.status_handler(blocked_reason or focus_status)
-
-    def _publish_diagnostic(
-        self,
-        snapshot: DiagnosticSnapshot,
-        route_metrics: DiagnosticRouteMetrics | None = None,
-        audio_source: str | None = None,
-        *,
-        notify: bool = True,
-    ) -> DiagnosticSnapshot:
-        reader = self.live_reader
-        pipeline_metrics = None if reader is None else reader.get_pipeline_metrics()
-        with self.diagnostic_lock:
-            snapshot = self._diagnostic_with_current_state(
-                snapshot, pipeline_metrics, route_metrics, audio_source
-            )
-            self.last_diagnostic = snapshot
-        if notify:
-            self.diagnostic_handler(snapshot)
-        return snapshot
-
-    def _diagnostic_with_current_state(
-        self,
-        snapshot: DiagnosticSnapshot,
-        pipeline_metrics: LivePipelineMetrics | None,
-        route_metrics: DiagnosticRouteMetrics | None,
-        audio_source: str | None,
-    ) -> DiagnosticSnapshot:
-        snapshot = replace(
-            snapshot,
-            capture_interval_ms=self.capture_interval_ms,
-            game_focused=self.game_focused,
-            speech_queue_depth=(
-                pipeline_metrics.speech_queue_depth if pipeline_metrics else 0
-            ),
-            max_speech_queue_depth=(
-                pipeline_metrics.max_speech_queue_depth if pipeline_metrics else 0
-            ),
-        )
-        if route_metrics is not None:
-            snapshot = replace(
-                snapshot,
-                synthesis_ms=route_metrics.synthesis_ms,
-                playback_ms=(
-                    route_metrics.playback_ms
-                    if isinstance(route_metrics, PlaybackOutcome)
-                    else snapshot.playback_ms
-                ),
-                last_first_audio_ms=(
-                    route_metrics.first_audio_ms
-                    if isinstance(route_metrics, PlaybackOutcome)
-                    else snapshot.last_first_audio_ms
-                ),
-                cache_source=route_metrics.cache_source,
-                audio_source=audio_source
-                or route_metrics.audio_source
-                or "Not selected",
-            )
-        return snapshot
-
-    def _refresh_diagnostic_metrics(
-        self,
-        route_metrics: DiagnosticRouteMetrics | None = None,
-        audio_source: str | None = None,
-    ) -> None:
-        reader = self.live_reader
-        pipeline_metrics = None if reader is None else reader.get_pipeline_metrics()
-        with self.diagnostic_lock:
-            snapshot = self.last_diagnostic
-            if snapshot is None:
-                return
-            snapshot = self._diagnostic_with_current_state(
-                snapshot, pipeline_metrics, route_metrics, audio_source
-            )
-            self.last_diagnostic = snapshot
-        self.diagnostic_handler(snapshot)
 
     def _interrupt_speech(self) -> bool | None:
         stop = getattr(self.speech_backend, "stop", None)

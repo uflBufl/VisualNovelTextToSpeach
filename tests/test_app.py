@@ -11488,7 +11488,9 @@ class TrayApplicationTest(unittest.TestCase):
 
         pool = ManualThreadPool()
         controller = AppController(AppSettings())
-        controller.last_diagnostic = DiagnosticSnapshot(None, text="Current capture")
+        controller.commit_diagnostic_snapshot(
+            DiagnosticSnapshot(None, text="Current capture")
+        )
         tray_application = TrayApplication(
             self.application,
             AppSettings(),

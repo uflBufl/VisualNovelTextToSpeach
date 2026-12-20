@@ -615,7 +615,7 @@ class DiagnosticsTest(unittest.TestCase):
             diagnostic_handler=snapshots.append,
             model_asset_manager_factory=Mock,
         )
-        controller.last_diagnostic = DiagnosticSnapshot(None, text="Stable")
+        controller.commit_diagnostic_snapshot(DiagnosticSnapshot(None, text="Stable"))
 
         controller._capture_state_changed(False, 1.6)
 

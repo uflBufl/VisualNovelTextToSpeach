@@ -7,6 +7,7 @@ from threading import TIMEOUT_MAX
 from unittest.mock import Mock, patch
 
 from vntts.controller import AppController
+from vntts.diagnostics import DiagnosticSnapshot
 from vntts.live_replay_capture import main as capture_main
 from vntts.reading.live import (
     AdaptiveCapturePolicy,
@@ -243,7 +244,8 @@ class LiveConfigurationTest(unittest.TestCase):
             dialogue_matcher=Mock(),
             model_asset_manager_factory=Mock(),
         )
-        self.assertEqual(controller.capture_interval_ms, 200)
+        snapshot = controller.commit_diagnostic_snapshot(DiagnosticSnapshot(None))
+        self.assertEqual(snapshot.capture_interval_ms, 200)
 
     def test_default_and_equal_capture_cadences_keep_existing_policy(self):
         policy = AdaptiveCapturePolicy(base_interval=0.001)
