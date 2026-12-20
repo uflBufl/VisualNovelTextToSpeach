@@ -565,7 +565,7 @@ class CharacterVoicePanelTest(unittest.TestCase):
         details = self.panel.candidate_text
         self.assertEqual(details.heading.text(), "Game subtitle")
         self.assertEqual(details.body.text(), "The full original line.")
-        self.assertEqual(details.spoken_heading.text(), "Spoken words")
+        self.assertEqual(details.spoken_heading.text(), "Transcription")
         self.assertEqual(details.spoken.text(), "The verified original line.")
         for label in (details.body, details.spoken):
             label.setSelection(0, len(label.text()))

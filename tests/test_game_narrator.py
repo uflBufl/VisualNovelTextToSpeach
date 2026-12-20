@@ -1584,6 +1584,7 @@ class GameNarratorTest(unittest.TestCase):
         self.application.processEvents()
         table = panel.reference_table
         toggle = dialog.recording_details_button
+        self.assertEqual(toggle.text(), "Transcription")
         before = table.height()
         QTest.keyClick(toggle, Qt.Key.Key_Space)
         self.application.processEvents()

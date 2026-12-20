@@ -383,7 +383,7 @@ class GameNarratorDialog(QDialog):
         browser_layout.removeWidget(self.voice_panel.recording_results)
         self.recordings_label = QLabel()
         self.recordings_label.setBuddy(self.voice_panel.reference_search)
-        self.recording_details_button = QPushButton("Transcript")
+        self.recording_details_button = QPushButton("Transcription")
         self.recording_details_button.setAutoDefault(False)
         self.recording_details_button.setCheckable(True)
         self.recording_details_button.toggled.connect(self._show_recording_view)
@@ -404,9 +404,9 @@ class GameNarratorDialog(QDialog):
         expanded = toggle.isChecked()
         set_action_icon(toggle, "panel-right-active" if expanded else "panel-right")
         toggle.setToolTip(
-            "Hide transcript"
+            "Hide transcription"
             if expanded
-            else "Show the transcript for the selected recording on the right"
+            else "Show transcription for the selected recording on the right"
         )
         panel.recording_results.setVisible(browsing)
         self.content_scroll.setVisible(not browsing or expanded)

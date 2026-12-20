@@ -457,7 +457,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.assertTrue(panel.add_reference_transcript.isHidden())
             self.assertEqual(
                 panel.reference_transcript_label.text(),
-                "Spoken words",
+                "Transcription",
             )
             self.assertTrue(panel.candidate_text.isHidden())
             self.assertTrue(panel.current_voice_box.isHidden())
@@ -529,7 +529,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.assertEqual(panel.candidate_text.heading.text(), "Game subtitle")
             self.assertEqual(panel.candidate_text.body.text(), subtitle)
             self.assertEqual(panel.reference_transcript.toPlainText(), spoken)
-            self.assertEqual(panel.reference_transcript_label.text(), "Whisper draft")
+            self.assertEqual(panel.reference_transcript_label.text(), "Transcription")
             self.finish_task(pool.tasks.pop(0))
             preview = service.generate.call_args.args[1]
             self.assertEqual(preview.candidates[0].reference_transcript, spoken)
@@ -540,7 +540,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             panel.reference_transcript.setPlainText("Corrected by hand.")
             panel._refresh_sample_previews()
             self.assertEqual(cell.text(), subtitle)
-            self.assertEqual(panel.reference_transcript_label.text(), "Spoken words")
+            self.assertEqual(panel.reference_transcript_label.text(), "Transcription")
             self.assertEqual(
                 panel._current_entry()[0].reference_transcript, "Corrected by hand."
             )
@@ -562,14 +562,14 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.assertTrue(panel.reference_transcript.isHidden())
             self.assertEqual(panel.candidate_text.body.text(), subtitle)
             self.assertEqual(panel._current_entry()[0].reference_transcript, subtitle)
-            self.assertEqual(panel.subtitle_action.text(), "Edit spoken words")
+            self.assertEqual(panel.subtitle_action.text(), "Edit transcription")
             panel.subtitle_action.click()
             self.assertEqual(panel.reference_transcript.toPlainText(), subtitle)
             panel.reference_transcript.setPlainText("A manual correction.")
             panel.subtitle_action.click()
             select_reference(panel, 1)
             self.finish_task(pool.tasks.pop(0))
-            self.assertEqual(panel.reference_transcript_label.text(), "Whisper draft")
+            self.assertEqual(panel.reference_transcript_label.text(), "Transcription")
             select_reference(panel, 0)
             self.assertTrue(panel.reference_transcript.isHidden())
             panel.a_use.click()
@@ -733,6 +733,8 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                     self.assertIn(
                         "improve voice cloning", panel.candidate_text.body.text()
                     )
+                    self.assertIn("on this device", panel.candidate_text.body.text())
+                    self.assertNotIn("Whisper", panel.candidate_text.body.text())
                     panel.add_reference_transcript.click()
                     self.assertFalse(panel.reference_transcript.isHidden())
                     self.assertEqual(panel.reference_transcript.toPlainText(), "")
@@ -788,22 +790,36 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             panel.add_reference_transcript.click()
             service.reference_audio.assert_not_called()
             resolve.assert_not_called()
-            self.assertIn("Transcribing", panel.reference_transcript_label.text())
+            self.assertEqual(panel.reference_transcript_label.text(), "Transcription")
+            self.assertIn("Transcribing", panel.transcript_hint.text())
+            self.assertEqual(
+                panel.reference_transcript.accessibleDescription(),
+                panel.transcript_hint.text(),
+            )
             self.finish_task(pool.tasks.pop(0))
             self.assertFalse(defer.call_args.kwargs["for_cloning"])
             whisper.return_value.assert_called_once_with(
                 service.reference_audio.return_value.payload
             )
             self.assertEqual(panel.reference_transcript.toPlainText(), "Draft text.")
-            self.assertIn("Whisper draft", panel.reference_transcript_label.text())
+            self.assertEqual(panel.reference_transcript_label.text(), "Transcription")
+            self.assertEqual(
+                panel.reference_transcript.accessibleName(), "Transcription"
+            )
             panel.player.play_bytes.assert_not_called()
+            self.assertNotIn("Transcribing", panel.transcript_hint.text())
             panel.reference_transcript.setPlainText("Correct words.")
+            self.assertEqual(panel.reference_transcript_label.text(), "Transcription")
+            self.assertEqual(
+                panel.reference_transcript.accessibleName(), "Transcription"
+            )
             select_reference(panel, 1)
             panel.add_reference_transcript.click()
             self.finish_task(pool.tasks.pop(0))
             whisper.assert_called_once_with(resolve.return_value)
             select_reference(panel, 0)
             self.assertEqual(panel.reference_transcript.toPlainText(), "Correct words.")
+            self.assertEqual(panel.reference_transcript_label.text(), "Transcription")
             panel.a_play.click()
             self.finish_task(pool.tasks.pop(0))
             self.assertEqual(
@@ -862,8 +878,9 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             panel, pool, _ = self._draft_panel(Path(directory))
             panel.add_reference_transcript.click()
             self.finish_task(pool.tasks.pop(0))
-            self.assertIn("leave blank", panel.reference_transcript_label.text())
-            self.assertNotIn("internal detail", panel.reference_transcript_label.text())
+            self.assertEqual(panel.reference_transcript_label.text(), "Transcription")
+            self.assertIn("leave blank", panel.transcript_hint.text())
+            self.assertNotIn("internal detail", panel.transcript_hint.text())
             self.assertTrue(panel.reference_transcript.isEnabled())
             self.assertTrue(panel.a_use.isEnabled())
 
@@ -885,9 +902,11 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             self.finish_task(pool.tasks.pop(0))
             install.assert_not_called()
             service.reference_audio.assert_not_called()
-            self.assertIn("leave blank", panel.reference_transcript_label.text())
+            self.assertEqual(panel.reference_transcript_label.text(), "Transcription")
+            self.assertIn("leave blank", panel.transcript_hint.text())
             self.assertTrue(panel.a_use.isEnabled())
             panel.reference_transcript.setPlainText("Manual text")
+            self.assertNotIn("leave blank", panel.transcript_hint.text())
             self.assertEqual(
                 panel._current_entry()[0].reference_transcript, "Manual text"
             )
