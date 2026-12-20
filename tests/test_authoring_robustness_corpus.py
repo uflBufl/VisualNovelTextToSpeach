@@ -838,8 +838,11 @@ class AuthoringRobustnessCorpusTest(unittest.TestCase):
         transcriber._pipeline = decode
         short = _wav_bytes(np.ones(16_000))
         long = _wav_bytes(np.ones(16_000 * 8))
-        with self.assertRaises(WhisperDecodeLimit):
+        with self.assertRaises(WhisperDecodeLimit) as failure:
             transcriber(short)
+        self.assertEqual(
+            str(failure.exception), "Could not finish checking this recording."
+        )
         with self.assertRaises(WhisperDecodeLimit):
             transcriber.transcribe_many([long, short])
         self.assertEqual(transcriber.transcribe_many([long, long]), ["finished"] * 2)

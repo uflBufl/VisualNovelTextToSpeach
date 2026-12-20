@@ -36,9 +36,7 @@ class _WhisperDecodeBudget:
         # Returning True here would let the pipeline publish a partial transcript.
         self.remaining -= 1
         if self.remaining < 0:
-            raise WhisperDecodeLimit(
-                "Whisper could not finish checking this recording."
-            )
+            raise WhisperDecodeLimit("Could not finish checking this recording.")
         return False
 
 
