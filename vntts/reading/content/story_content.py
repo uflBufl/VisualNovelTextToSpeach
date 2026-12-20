@@ -8,10 +8,10 @@ from typing import Literal
 
 from vntts_artifacts.story_index import StoryIndexDocument
 
-from vntts.chapter_voice_preload import _validated_source_audio_coverage
 from vntts.games.reverse1999 import catalog as reverse_catalog
 from vntts.games.reverse1999.source_audio import pack_supplies_audio_policy
 from vntts.prepared_audio import PregenerationSetupError
+from vntts.reading.content.original_speech import validated_source_audio_coverage
 from vntts.reading.content.story_selections import StorySelection, story_selections
 
 
@@ -91,7 +91,7 @@ def selections_from_document(
     evidence_payload: bytes,
     binding: str | None,
 ) -> tuple[StorySelection, ...]:
-    coverage = _validated_source_audio_coverage(
+    coverage = validated_source_audio_coverage(
         document.path, document, evidence_payload=evidence_payload, game_id=binding
     )
     return story_selections(document, coverage)

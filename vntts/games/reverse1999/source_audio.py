@@ -69,24 +69,56 @@ def _extractor_policy() -> ModuleType:
     return cast(ModuleType, source_audio_policy)
 
 
+def _can_project_cues(record: Mapping[str, object]) -> bool:
+    """A primary recording is independent of the optional fallback cue list."""
+    if record.get("source_audio_status") == "available":
+        return True
+    cues = record.get("story_audio_cues", ())
+    if not isinstance(cues, (list, tuple)) or any(
+        not isinstance(cue, Mapping) for cue in cues
+    ):
+        return False
+    if not cues:
+        return True
+    # Only the selected voice cue needs an identity. Effects can omit these fields.
+    selected = _extractor_policy().effective_source_audio(record)
+    if selected is None:
+        return True
+    audio_id = selected.get("source_audio_id")
+    index = selected.get("cue_index")
+    return (
+        isinstance(audio_id, str)
+        and bool(audio_id.strip())
+        and type(index) is int
+        and index > 0
+    )
+
+
 def project_source_audio(
     record: Mapping[str, object], *, reverse_story: bool
-) -> Mapping[str, object]:
-    if not declares_source_audio(record, reverse_story=reverse_story):
-        return record
+) -> tuple[Mapping[str, object], bool]:
+    """Resolve the effective cue and its main-story status together."""
+    if not declares_source_audio(
+        record, reverse_story=reverse_story
+    ) or not _can_project_cues(record):
+        return record, False
     policy = _extractor_policy()
     source = policy.effective_source_audio(record)
-    if source is None or source is record:
-        return record
-    projected = dict(record)
-    policy.apply_main_story_source_audio_policy({}, [projected])
-    return projected
+    if source is None:
+        return record, False
+    if source is not record:
+        projected = dict(record)
+        policy.apply_main_story_source_audio_policy({}, [projected])
+        record = projected
+    return record, bool(policy.has_full_main_story_source_audio(record))
 
 
 def has_full_main_story_source_audio(
     record: Mapping[str, object], *, reverse_story: bool
 ) -> bool:
-    if not declares_source_audio(record, reverse_story=reverse_story):
+    if not declares_source_audio(
+        record, reverse_story=reverse_story
+    ) or not _can_project_cues(record):
         return False
     return bool(_extractor_policy().has_full_main_story_source_audio(record))
 
@@ -99,6 +131,8 @@ def apply_main_story_source_audio_policy(
         records = [record for record in records if _legacy_source(record)]
     if not any(declares_source_audio(record, reverse_story=True) for record in records):
         return False
+    if any(not _can_project_cues(record) for record in records):
+        raise StoryIndexError("Invalid source audio cue in story index")
     return bool(
         _extractor_policy().apply_main_story_source_audio_policy(metadata, records)
     )

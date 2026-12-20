@@ -3993,7 +3993,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                     "vntts.pregeneration.jobs.setup.load_verified_story_records"
                 ) as reload_dialogue,
                 patch(
-                    "vntts.pregeneration.jobs.setup._validated_source_audio_coverage"
+                    "vntts.pregeneration.jobs.setup.validated_source_audio_coverage"
                 ) as recheck_audio,
                 patch.object(
                     jobs, "create_or_resume", wraps=jobs.create_or_resume

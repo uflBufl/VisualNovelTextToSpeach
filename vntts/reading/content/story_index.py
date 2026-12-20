@@ -11,10 +11,7 @@ from time import perf_counter, process_time
 
 from vntts_artifacts.story_index import StoryIndexDocument, StoryIndexError
 
-from vntts.chapter_voice_preload import (
-    ChapterVoicePreloader,
-    _source_audio_evidence_payload,
-)
+from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.content_revision import ContentRevision, source_signature
 from vntts.dialogue_search import IndexedDialogueStore, MemoryDialogueStore
 from vntts.document_identity import sha256_file
@@ -26,6 +23,7 @@ from vntts.games.reverse1999.source_audio import (
 from vntts.prepared_audio import PregenerationSetupError
 from vntts.reading.content import story_cache, story_source
 from vntts.reading.content.catalog import ReadingCatalog
+from vntts.reading.content.original_speech import read_source_audio_evidence_bytes
 from vntts.reading.content.story_content import (
     GameContent,
     content_from_document,
@@ -71,7 +69,7 @@ def _inspect_story_index(
         size = path.stat().st_size
         checksum = sha256_file(path)
         if source_audio_evidence_payload is None:
-            source_audio_evidence_payload = _source_audio_evidence_payload(path)
+            source_audio_evidence_payload = read_source_audio_evidence_bytes(path)
         evidence_sha256 = hashlib.sha256(source_audio_evidence_payload).hexdigest()
         header = story_source.story_header(path)
         selected_snapshot = "selection_origin" in header
@@ -148,7 +146,7 @@ def open_reading_catalog(
     )
     if path.stat().st_size >= story_cache.story_catalog_minimum_bytes:
         evidence_sha256 = hashlib.sha256(
-            _source_audio_evidence_payload(path)
+            read_source_audio_evidence_bytes(path)
         ).hexdigest()
         owner = story_cache.open_indexed_dialogue(
             path, content, evidence_sha256, document
@@ -200,7 +198,7 @@ def load_verified_story_records(
     ):
         return story_source.load_verified_story_index_document(path, expected_sha256)
 
-    evidence = _source_audio_evidence_payload(path)
+    evidence = read_source_audio_evidence_bytes(path)
     evidence_sha256 = hashlib.sha256(evidence).hexdigest()
     try:
         locations = story_cache.record_locations(

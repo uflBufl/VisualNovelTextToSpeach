@@ -47,11 +47,6 @@ from vntts.authoring.generation_state import (
     generation_state_items,
     load_generation_state_from_snapshot,
 )
-from vntts.chapter_voice_preload import (
-    _has_authoritative_source_audio,
-    _source_audio_evidence_payload,
-    _validated_source_audio_coverage,
-)
 from vntts.cleanup import cleanup_on_exit
 from vntts.content_revision import reusable_file_signature
 from vntts.document_identity import sha256_file
@@ -80,6 +75,11 @@ from vntts.pregeneration.jobs.stall import GenerationStallWatchdog
 from vntts.pregeneration.jobs.voices import VoicePlan
 from vntts.prepared_audio import PregenerationSetupError
 from vntts.prepared_audio.live_fallback import supports_generation_seed
+from vntts.reading.content.original_speech import (
+    has_authoritative_source_audio,
+    read_source_audio_evidence_bytes,
+    validated_source_audio_coverage,
+)
 from vntts.reading.content.story_source import load_verified_story_index_document
 from vntts.speech.backends.fish.batch import fish_batch_capacity
 from vntts.speech.backends.fish.model import fish_gguf_requested
@@ -1488,7 +1488,7 @@ def _static_ready_line_ids(
         if sha256_file(story_index) != story_index_sha256:
             return ()
         evidence_sha256 = hashlib.sha256(
-            _source_audio_evidence_payload(story_index, strict=True)
+            read_source_audio_evidence_bytes(story_index, strict=True)
         ).hexdigest()
         return _cached_static_ready_line_ids(
             story_index, story_index_sha256, evidence_sha256
@@ -1504,12 +1504,12 @@ def _cached_static_ready_line_ids(
     story_index: Path, story_index_sha256: str, evidence_sha256: str
 ) -> tuple[str, ...]:
     story = load_verified_story_index_document(story_index, story_index_sha256)
-    evidence_payload = _source_audio_evidence_payload(story_index, strict=True)
+    evidence_payload = read_source_audio_evidence_bytes(story_index, strict=True)
     if hashlib.sha256(evidence_payload).hexdigest() != evidence_sha256:
         raise ValueError("Story audio evidence changed while it was being read")
     completion = story.metadata.get("source_audio_completion")
     completion_contract = completion if isinstance(completion, str) else None
-    authoritative_line_ids = _validated_source_audio_coverage(
+    authoritative_line_ids = validated_source_audio_coverage(
         story_index, story, evidence_payload=evidence_payload
     )
     return tuple(
@@ -1517,7 +1517,7 @@ def _cached_static_ready_line_ids(
         for record in story.records
         if not record.speakable
         or (
-            _has_authoritative_source_audio(
+            has_authoritative_source_audio(
                 record, completion_contract, authoritative_line_ids
             )
         )

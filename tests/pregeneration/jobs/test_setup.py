@@ -484,15 +484,17 @@ class PregenerationSetupTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             story = write_story_index(Path(directory))
             evidence = story.parent / "source-audio-semantic-evidence.json"
-            from vntts.chapter_voice_preload import _source_audio_evidence_payload
+            from vntts.reading.content.original_speech import (
+                read_source_audio_evidence_bytes,
+            )
 
             def capture_then_replace(path):
-                captured = _source_audio_evidence_payload(path)
+                captured = read_source_audio_evidence_bytes(path)
                 evidence.write_bytes(b"replacement after acquisition")
                 return captured
 
             with patch(
-                "vntts.reading.content.story_index._source_audio_evidence_payload",
+                "vntts.reading.content.story_index.read_source_audio_evidence_bytes",
                 side_effect=capture_then_replace,
             ):
                 captured = inspect_story_index(story)
@@ -514,14 +516,16 @@ class PregenerationSetupTest(unittest.TestCase):
             story = write_story_index(root / "content")
             evidence = story.parent / "source-audio-semantic-evidence.json"
             payload = evidence.read_bytes()
-            from vntts.chapter_voice_preload import _source_audio_evidence_payload
+            from vntts.reading.content.original_speech import (
+                read_source_audio_evidence_bytes,
+            )
 
             captures = 0
 
             def capture_then_remove(path):
                 nonlocal captures
                 captures += 1
-                captured = _source_audio_evidence_payload(path)
+                captured = read_source_audio_evidence_bytes(path)
                 if captures == 1:
                     evidence.unlink()
                 return captured
@@ -536,7 +540,7 @@ class PregenerationSetupTest(unittest.TestCase):
                     return_value=root / "data",
                 ),
                 patch(
-                    "vntts.pregeneration.jobs.setup._source_audio_evidence_payload",
+                    "vntts.pregeneration.jobs.setup.read_source_audio_evidence_bytes",
                     side_effect=capture_then_remove,
                 ),
             ):

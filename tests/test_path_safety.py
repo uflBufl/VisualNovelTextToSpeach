@@ -17,7 +17,6 @@ from tests.regular_file_fixtures import RegularFileGate, swap_at_acquisition
 from tests.symlink_support import symlink_or_skip
 from vntts import (
     asset_integrity,
-    chapter_voice_preload,
     game_audio_decoder,
     model_assets,
     path_safety,
@@ -56,6 +55,7 @@ from vntts.path_safety import (
 )
 from vntts.pregeneration.playback import audition
 from vntts.pregeneration.ui import audition as audition_ui
+from vntts.reading.content import original_speech
 from vntts.reading.speaker_corpus import LiveSpeakerCorpus
 from vntts.speech.runtime.ownership import read_record
 from vntts.voice_library import VoiceLibrary, VoiceLibraryError
@@ -650,13 +650,13 @@ class TextDocumentAdmissionTest(unittest.TestCase):
                 + '\n{"line_id": "line-1"}\n{"line_id": "line-2"}\n',
                 encoding="utf-8",
             )
-            extensions = chapter_voice_preload._load_source_audio_extensions(path)
+            extensions = original_speech.load_legacy_source_audio(path)
             self.assertEqual(set(extensions), {"line-1", "line-2"})
             cases = (
                 (game_content_importer, "_read_story_metadata", metadata, 1),
                 (reverse_catalog, "is_outdated", True, 1),
                 (legacy_import, "_load_jsonl_metadata_optional", metadata, 1),
-                (chapter_voice_preload, "_load_source_audio_extensions", extensions, 4),
+                (original_speech, "load_legacy_source_audio", extensions, 4),
             )
             for module, name, expected, steps in cases:
                 with self.subTest(reader=name):
@@ -697,16 +697,12 @@ class TextDocumentAdmissionTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "story-index.jsonl"
             path.write_text('{}\n{"line_id": "line-1"}\n', encoding="utf-8")
-            expected = chapter_voice_preload._load_source_audio_extensions(path)
+            expected = original_speech.load_legacy_source_audio(path)
             self.assertEqual(set(expected), {"line-1"})
             gate: RegularFileGate = {"path": path, "armed": True}
             with swap_at_acquisition(self, gate):
-                self.assertEqual(
-                    chapter_voice_preload._load_source_audio_extensions(path), {}
-                )
-            self.assertEqual(
-                chapter_voice_preload._load_source_audio_extensions(path), expected
-            )
+                self.assertEqual(original_speech.load_legacy_source_audio(path), {})
+            self.assertEqual(original_speech.load_legacy_source_audio(path), expected)
 
 
 class BoundedDocumentAdmissionTest(unittest.TestCase):

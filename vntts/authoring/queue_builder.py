@@ -48,13 +48,13 @@ from vntts.authoring.delivery import (
 )
 from vntts.authoring.missing_voice_policy import generation_voice_configured
 from vntts.authoring.publication import publication_errors
-from vntts.chapter_voice_preload import (
-    _has_authoritative_source_audio,
-    _validated_source_audio_coverage,
-)
 from vntts.document_identity import canonical_document_sha256, file_sha256
 from vntts.json_types import decode_json
 from vntts.path_safety import read_regular_bytes
+from vntts.reading.content.original_speech import (
+    has_authoritative_source_audio,
+    validated_source_audio_coverage,
+)
 from vntts.story_index_snapshot import load_story_index_snapshot
 from vntts.voices import synthesis_character_for_line, voice_manifest_entries_at_path
 
@@ -175,7 +175,7 @@ def plan_generation_queue(
 
     selected_collection_ids = _selected_collection_ids(document, collection_ids)
     completion_contract = document.metadata.get("source_audio_completion")
-    authoritative_source_lines = _validated_source_audio_coverage(
+    authoritative_source_lines = validated_source_audio_coverage(
         document_path, document
     )
     selected = tuple(
@@ -240,7 +240,7 @@ def plan_generation_queue(
         if not record.speakable:
             skipped_unspeakable += 1
             continue
-        source_covers_line = _has_authoritative_source_audio(
+        source_covers_line = has_authoritative_source_audio(
             record, completion_contract, authoritative_source_lines
         )
         if source_covers_line:

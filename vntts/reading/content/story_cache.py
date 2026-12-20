@@ -11,7 +11,6 @@ from pathlib import Path
 from vntts_artifacts.story_index import StoryIndexDocument
 
 from vntts.application_directories import get_local_data_directory
-from vntts.chapter_voice_preload import _source_audio_evidence_payload
 from vntts.document_fields import (
     nonnegative_int,
     optional_text,
@@ -21,12 +20,14 @@ from vntts.document_fields import (
 )
 from vntts.games import reverse1999
 from vntts.reading.content import story_source
+from vntts.reading.content.original_speech import read_source_audio_evidence_bytes
 from vntts.reading.content.story_content import GameContent, selections_from_document
 from vntts.reading.content.story_selections import StorySelection
 from vntts.reading.content.story_source import RowLocation, StoryContentChanged
 from vntts.story_catalog import DialogueCatalog, LazyLineIds, StoryCatalog
 
-story_catalog_schema_version = 18
+# Rebuild rows admitted before strict media identity and playback timeout checks.
+story_catalog_schema_version = 19
 story_catalog_minimum_bytes = 8 * 1024 * 1024
 _SELECTION_FIELDS = frozenset(field.name for field in fields(StorySelection))
 
@@ -156,7 +157,7 @@ def _recover_story_catalog_line_ids(
     selection_id: str,
     binding: str | None = None,
 ) -> tuple[str, ...]:
-    evidence_payload = _source_audio_evidence_payload(path)
+    evidence_payload = read_source_audio_evidence_bytes(path)
     if hashlib.sha256(evidence_payload).hexdigest() != evidence_sha256:
         raise StoryContentChanged(
             "Source audio evidence changed; refresh story content"
@@ -213,7 +214,7 @@ def _story_semantics_valid(
         load_source_audio_semantic_evidence,
     )
 
-    payload = _source_audio_evidence_payload(story.path)
+    payload = read_source_audio_evidence_bytes(story.path)
     if hashlib.sha256(payload).hexdigest() != evidence_sha256:
         return False
     try:

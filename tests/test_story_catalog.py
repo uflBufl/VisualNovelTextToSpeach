@@ -22,11 +22,9 @@ from tests.symlink_support import symlink_or_skip
 from vntts import story_catalog
 from vntts.dialogue_search import projection_may_match, text_projection
 from vntts.path_safety import open_regular_binary
-from vntts.pregeneration.jobs.setup import (
-    PregenerationJobStore,
-    _source_audio_evidence_payload,
-)
+from vntts.pregeneration.jobs.setup import PregenerationJobStore
 from vntts.prepared_audio import PregenerationSetupError
+from vntts.reading.content.original_speech import read_source_audio_evidence_bytes
 from vntts.reading.content.story_cache import story_catalog_schema_version
 from vntts.reading.content.story_index import inspect_story_index
 from vntts.reading.content.story_source import (
@@ -1221,7 +1219,7 @@ class StoryCatalogTest(unittest.TestCase):
             "schema_version": story_catalog_schema_version,
             "source_story_index_sha256": self.first.story_index_sha256,
             "source_audio_semantic_evidence_sha256": hashlib.sha256(
-                _source_audio_evidence_payload(self.path)
+                read_source_audio_evidence_bytes(self.path)
             ).hexdigest(),
             "game": self.first.game,
             "game_id": self.first.game_id,

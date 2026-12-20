@@ -693,14 +693,16 @@ class StoryCatalog:
             ChapterVoicePreloader,
             _normalize,
             _normalize_exact_text,
-            _source_audio_evidence_payload,
         )
         from vntts.dialog import is_symbol_only_text
+        from vntts.reading.content.original_speech import (
+            read_source_audio_evidence_bytes,
+        )
 
         evidence_path = story.path.with_name("source-audio-semantic-evidence.json")
         evidence_signature = _file_signature(evidence_path)
         if (
-            hashlib.sha256(_source_audio_evidence_payload(story.path)).hexdigest()
+            hashlib.sha256(read_source_audio_evidence_bytes(story.path)).hexdigest()
             != document["source_audio_semantic_evidence_sha256"]
         ):
             raise StoryCatalogError("Story catalog source evidence changed")
@@ -903,11 +905,13 @@ class DialogueCatalog:
         self._lock = threading.Lock()
         self._closed = False
         try:
-            from vntts.chapter_voice_preload import _source_audio_evidence_payload
+            from vntts.reading.content.original_speech import (
+                read_source_audio_evidence_bytes,
+            )
 
             if (
                 hashlib.sha256(
-                    _source_audio_evidence_payload(self.source_path)
+                    read_source_audio_evidence_bytes(self.source_path)
                 ).hexdigest()
                 != evidence_sha256
             ):

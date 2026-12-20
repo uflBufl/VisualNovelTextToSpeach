@@ -1823,7 +1823,7 @@ class PregenerationInputStoreTest(unittest.TestCase):
                         side_effect=AssertionError("reparsed projection"),
                     ),
                     patch(
-                        "vntts.pregeneration.jobs.pack._validated_source_audio_coverage",
+                        "vntts.pregeneration.jobs.pack.validated_source_audio_coverage",
                         side_effect=AssertionError("rechecked projection"),
                     ),
                 ):

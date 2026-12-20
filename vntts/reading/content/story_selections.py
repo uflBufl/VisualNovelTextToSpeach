@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from vntts_artifacts.story_index import StoryIndexDocument, StoryIndexRecord
 
-from vntts.chapter_voice_preload import _has_authoritative_source_audio
+from vntts.reading.content.original_speech import has_authoritative_source_audio
 
 _MAP_CONTENT_TITLES = {"note": "Map notes", "dialogue": "Map conversations"}
 
@@ -230,7 +230,7 @@ def _selection_from_records(
     original = tuple(
         record
         for record in speakable
-        if _has_authoritative_source_audio(record, completion_contract, coverage)
+        if has_authoritative_source_audio(record, completion_contract, coverage)
     )
     original_ids = {record.line_id for record in original}
     generation = tuple(

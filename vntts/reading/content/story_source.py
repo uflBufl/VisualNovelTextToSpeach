@@ -11,10 +11,10 @@ from pathlib import Path
 
 from vntts_artifacts.story_index import StoryIndexDocument
 
-from vntts.chapter_voice_preload import _source_audio_evidence_payload
 from vntts.document_identity import sha256_file
 from vntts.json_types import decode_json
 from vntts.path_safety import open_regular_binary, open_regular_text, read_regular_bytes
+from vntts.reading.content.original_speech import read_source_audio_evidence_bytes
 from vntts.story_index_snapshot import load_story_index_snapshot
 
 PathInput = str | os.PathLike[str]
@@ -166,7 +166,7 @@ def assert_story_records_current(
     if sha256_file(path) != expected_sha256:
         raise StoryContentChanged("Story content changed while it was being read")
     if (
-        hashlib.sha256(_source_audio_evidence_payload(path)).hexdigest()
+        hashlib.sha256(read_source_audio_evidence_bytes(path)).hexdigest()
         != evidence_sha256
     ):
         raise StoryContentChanged(

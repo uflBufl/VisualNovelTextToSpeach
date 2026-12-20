@@ -55,11 +55,6 @@ from vntts.authoring.generation_state import (
     load_generation_state_from_snapshot,
     load_stable_generation_queue,
 )
-from vntts.chapter_voice_preload import (
-    _has_authoritative_source_audio,
-    _source_audio_evidence_payload,
-    _validated_source_audio_coverage,
-)
 from vntts.directory_publication import (
     AtomicPublicationError,
     rename_directory_no_replace,
@@ -103,6 +98,11 @@ from vntts.pregeneration.jobs.setup import (
     generation_resources_from_snapshot,
 )
 from vntts.prepared_audio import PregenerationSetupError
+from vntts.reading.content.original_speech import (
+    has_authoritative_source_audio,
+    read_source_audio_evidence_bytes,
+    validated_source_audio_coverage,
+)
 from vntts.reading.content.story_content import GameContent, story_game_id
 from vntts.reading.content.story_index import load_verified_story_records
 from vntts.reading.content.story_source import load_verified_story_index_document
@@ -247,7 +247,7 @@ class StoryAudioInspector:
                     "Story content changed. Refresh the story list and retry."
                 ) from error
             _raise_if_cancelled(self.cancel_event)
-            authorized = _validated_source_audio_coverage(
+            authorized = validated_source_audio_coverage(
                 self.content.story_index, source, game_id=self.content.game_id
             )
             if self._source is None:
@@ -616,7 +616,7 @@ def _story_audio_pack(
             explicit,
             story,
             {record.line_id: record for record in story.records},
-            _validated_source_audio_coverage(
+            validated_source_audio_coverage(
                 imported.story_index, story, game_id=imported.pack.game_id
             ),
             library,
@@ -655,7 +655,7 @@ def _story_audio_route(
         saved is not None
         and (record.line_id, record.text_sha256, record.speaker, record.chapter)
         == (saved.line_id, saved.text_sha256, saved.speaker, saved.chapter)
-        and _has_authoritative_source_audio(
+        and has_authoritative_source_audio(
             record,
             source.metadata.get("source_audio_completion"),
             source_audio_coverage,
@@ -668,7 +668,7 @@ def _story_audio_route(
     coverage = (
         pack.source_audio_coverage if saved is not None else source_audio_coverage
     )
-    if _has_authoritative_source_audio(
+    if has_authoritative_source_audio(
         effective, completion_document.metadata.get("source_audio_completion"), coverage
     ):
         return "original"
@@ -719,7 +719,7 @@ class _ForecastStory:
     def original_lines(self, *, game_id: str) -> frozenset[str]:
         story = self.document
         evidence = (
-            _source_audio_evidence_payload(story.path)
+            read_source_audio_evidence_bytes(story.path)
             if "source_audio_semantics" in story.metadata
             else None
         )
@@ -728,7 +728,7 @@ class _ForecastStory:
         previous = self._original
         if previous is not None and previous[0] == key:
             return previous[1]
-        coverage = _validated_source_audio_coverage(
+        coverage = validated_source_audio_coverage(
             story.path, story, evidence_payload=evidence, game_id=game_id
         )
         completion = story.metadata.get("source_audio_completion")
@@ -736,7 +736,7 @@ class _ForecastStory:
             record.line_id
             for record in story.records
             if record.speakable
-            and _has_authoritative_source_audio(record, completion, coverage)
+            and has_authoritative_source_audio(record, completion, coverage)
         )
         self._original = key, original
         return original
@@ -2112,7 +2112,7 @@ def _load_existing(
     ):
         if type(declared) is not int or declared != actual:
             raise OfflinePackError("Existing offline pack route counts changed")
-    source_audio_coverage = _validated_source_audio_coverage(
+    source_audio_coverage = validated_source_audio_coverage(
         imported.story_index, story, game_id=imported.pack.game_id
     )
     pack = _StoryAudioPack(

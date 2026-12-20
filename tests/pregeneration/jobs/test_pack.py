@@ -1821,7 +1821,7 @@ class OfflinePackPublisherTest(unittest.TestCase):
                     write_story_index_document(path, metadata, [source | fields])
                     content = inspect_story_index(path)
                     with patch(
-                        "vntts.pregeneration.jobs.pack._validated_source_audio_coverage",
+                        "vntts.pregeneration.jobs.pack.validated_source_audio_coverage",
                         return_value=({"source-only": "full"} if authoritative else {}),
                     ):
                         coverage = inspect_story_audio(

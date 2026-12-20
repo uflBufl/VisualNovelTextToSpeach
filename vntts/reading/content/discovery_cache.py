@@ -7,12 +7,12 @@ from dataclasses import replace
 from pathlib import Path
 
 from vntts import path_safety
-from vntts.chapter_voice_preload import _source_audio_evidence_payload
 from vntts.content_revision import source_signature
 from vntts.dialogue_search import DialogueStore, MemoryDialogueStore
 from vntts.document_identity import sha256_file
 from vntts.reading.content import snapshot, story_index
 from vntts.reading.content.catalog import ReadingCatalog
+from vntts.reading.content.original_speech import read_source_audio_evidence_bytes
 from vntts.reading.content.story_source import has_selection_origin
 from vntts.reading.sequence.cursor import LiveSequencePlan, load_live_sequence_snapshot
 from vntts.story_catalog import StoryCatalogError
@@ -120,7 +120,7 @@ class DiscoveryCache:
         signature = source_signature(path)
         evidence = path.with_name("source-audio-semantic-evidence.json")
         evidence_signature = snapshot.path_signature(evidence)
-        evidence_payload = _source_audio_evidence_payload(path)
+        evidence_payload = read_source_audio_evidence_bytes(path)
         key = game, expected_hash, hashlib.sha256(evidence_payload).hexdigest()
         catalog = self._stories.get(key)
         if catalog is None:

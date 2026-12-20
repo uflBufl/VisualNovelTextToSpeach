@@ -9,11 +9,11 @@ from tempfile import TemporaryDirectory
 
 
 class ReadingImportTest(unittest.TestCase):
-    def test_story_selection_and_source_reads_load_without_the_sqlite_catalog(self):
+    def test_story_inputs_load_without_the_sqlite_catalog_or_chapter_matcher(self):
         self.run_probe("""
-from vntts.reading.content import story_content, story_selections, story_source
+from vntts.reading.content import original_speech, story_content, story_selections, story_source
 
-for name in ("vntts.story_catalog", "vntts.reading.content.story_cache",
+for name in ("vntts.chapter_voice_preload", "vntts.story_catalog", "vntts.reading.content.story_cache",
              "vntts.reading.content.story_index"):
     if name in sys.modules:
         raise AssertionError(f"Story inputs loaded {name}")

@@ -1379,7 +1379,7 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
             )
 
             with patch(
-                "vntts.pregeneration.jobs.generation._validated_source_audio_coverage",
+                "vntts.pregeneration.jobs.generation.validated_source_audio_coverage",
                 return_value={"original": "full"},
             ):
                 progress = OfflineGenerationWorker().inspect_progress(inputs)
@@ -1506,14 +1506,16 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
             checksum = sha256_file(story)
             evidence = story.parent / "source-audio-semantic-evidence.json"
             payload = evidence.read_bytes()
-            from vntts.chapter_voice_preload import _source_audio_evidence_payload
+            from vntts.reading.content.original_speech import (
+                read_source_audio_evidence_bytes,
+            )
 
             captures = 0
 
             def capture_then_remove(path, **kwargs):
                 nonlocal captures
                 captures += 1
-                captured = _source_audio_evidence_payload(path, **kwargs)
+                captured = read_source_audio_evidence_bytes(path, **kwargs)
                 if captures == 1:
                     evidence.unlink()
                 return captured
@@ -1521,7 +1523,7 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
             _cached_static_ready_line_ids.cache_clear()
             self.addCleanup(_cached_static_ready_line_ids.cache_clear)
             with patch(
-                "vntts.pregeneration.jobs.generation._source_audio_evidence_payload",
+                "vntts.pregeneration.jobs.generation.read_source_audio_evidence_bytes",
                 side_effect=capture_then_remove,
             ):
                 self.assertEqual(_static_ready_line_ids(story, checksum), ())
@@ -2400,7 +2402,7 @@ class OfflineGenerationWorkerTest(unittest.TestCase):
                 target = (
                     "vntts.pregeneration.jobs.generation.sha256_file"
                     if failure == "story"
-                    else "vntts.chapter_voice_preload.read_regular_bytes"
+                    else "vntts.reading.content.original_speech.read_regular_bytes"
                 )
                 with (
                     patch(

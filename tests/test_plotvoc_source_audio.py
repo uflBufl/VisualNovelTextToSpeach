@@ -1,4 +1,5 @@
 import unittest
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,7 +13,7 @@ from vntts.authoring.queue_builder import plan_generation_queue
 from vntts.chapter_voice_preload import ChapterVoicePreloader
 from vntts.games.reverse1999.importer import Reverse1999GameImporter
 from vntts.reading.content.dialogue_store import PreparedDialogueStore
-from vntts.reading.content.story_index import open_reading_catalog
+from vntts.reading.content.story_index import inspect_story_index, open_reading_catalog
 from vntts.source_audio_semantics import (
     reset_stale_source_audio_semantics,
     source_audio_semantics_need_migration,
@@ -90,6 +91,71 @@ def plotvoc_story(root, *, timed=False, kind="main_story", wait=None):
 
 
 class PlotVocSourceAudioTests(unittest.TestCase):
+    def test_unrelated_effect_without_an_id_does_not_hide_the_voice_cue(self):
+        with TemporaryDirectory() as directory:
+            story = plotvoc_story(Path(directory))
+            rows = [record.to_record() for record in story.records]
+            rows[2]["story_audio_cues"].append(
+                {
+                    "source_audio_status": "available",
+                    "source_bank": "sfx.bnk",
+                    "source_event": "other_effect",
+                }
+            )
+            write_story_index_document(story.path, story.metadata, rows)
+            preloader = ChapterVoicePreloader.load_optional(story.path)
+            line = preloader.line_for_id(rows[2]["line_id"])
+            self.assertTrue(line.has_original_speech)
+            self.assertEqual(line.source_audio_id, "610018168")
+
+    def test_bad_optional_cue_cannot_replace_or_hide_a_primary_original(self):
+        with TemporaryDirectory() as directory:
+            story = plotvoc_story(Path(directory))
+            rows = [record.to_record() for record in story.records]
+            cue = rows[2]["story_audio_cues"][0]
+            del cue["source_audio_id"]
+            for damaged in (None, [42], [cue]):
+                with self.subTest(damaged=damaged):
+                    rows[1].update(
+                        source_audio_status="available", story_audio_cues=damaged
+                    )
+                    rows[2]["story_audio_cues"] = damaged
+                    write_story_index_document(story.path, story.metadata, rows)
+                    preloader = ChapterVoicePreloader.load_optional(story.path)
+                    self.assertTrue(
+                        preloader.line_for_id(rows[1]["line_id"]).has_original_speech
+                    )
+                    self.assertFalse(
+                        preloader.line_for_id(rows[2]["line_id"]).has_original_speech
+                    )
+
+    def test_invalid_wait_preserves_untimed_main_story_in_memory_and_sqlite(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            story = plotvoc_story(root, timed=True, wait=10**400)
+            for indexed in (True, False):
+                with (
+                    self.subTest(indexed=indexed),
+                    patch(
+                        "vntts.reading.content.story_cache.story_catalog_minimum_bytes",
+                        0 if indexed else story.path.stat().st_size + 1,
+                    ),
+                    patch(
+                        "vntts.reading.content.story_cache.get_local_data_directory",
+                        return_value=root,
+                    ),
+                ):
+                    catalog = open_reading_catalog(story.path)
+                    with catalog.store.catalog if indexed else nullcontext():
+                        line = catalog.store.line_for_id("reverse1999:100631:59")
+                        self.assertTrue(line.has_original_speech)
+                        self.assertFalse(line.has_full_source_audio)
+                        self.assertIsNone(line.source_audio_duration_seconds)
+                    summary = inspect_story_index(story.path)
+                    self.assertEqual(
+                        sum(row.original_audio_lines for row in summary.selections), 1
+                    )
+
     def test_old_untimed_catalog_excludes_main_plotvoc_before_duration_is_ready(self):
         with TemporaryDirectory() as directory:
             story = plotvoc_story(Path(directory))

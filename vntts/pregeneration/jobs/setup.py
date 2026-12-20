@@ -30,11 +30,6 @@ from vntts.application_directories import (
 )
 from vntts.authoring.generation_lease import BulkGenerationError
 from vntts.authoring.generation_queue import GenerationQueueIndex
-from vntts.chapter_voice_preload import (
-    _has_authoritative_source_audio,
-    _source_audio_evidence_payload,
-    _validated_source_audio_coverage,
-)
 from vntts.content_revision import SourceSignature, reusable_file_signature
 from vntts.document_fields import (
     nonnegative_int,
@@ -50,6 +45,11 @@ from vntts.generation_database import read_completed_queue_ids
 from vntts.generation_database import state_path as generation_state_path
 from vntts.prepared_audio import PregenerationSetupError
 from vntts.prepared_audio.store import PreparedAudioStore
+from vntts.reading.content.original_speech import (
+    has_authoritative_source_audio,
+    read_source_audio_evidence_bytes,
+    validated_source_audio_coverage,
+)
 from vntts.reading.content.story_content import GameContent
 from vntts.reading.content.story_index import (
     inspect_story_index,
@@ -226,7 +226,7 @@ def _cached_story_index(
     extractor_available: bool,
     game_id: str | None = None,
 ) -> GameContent:
-    evidence_payload = _source_audio_evidence_payload(path)
+    evidence_payload = read_source_audio_evidence_bytes(path)
     if hashlib.sha256(evidence_payload).hexdigest() != evidence_sha256:
         raise PregenerationSetupError(
             "Story audio evidence changed while it was being inspected. Refresh to retry."
@@ -300,7 +300,7 @@ def discover_game_content(
                     str(path),
                     provider_id,
                     checksum,
-                    hashlib.sha256(_source_audio_evidence_payload(path)).hexdigest(),
+                    hashlib.sha256(read_source_audio_evidence_bytes(path)).hexdigest(),
                     reverse1999.extractor_available(),
                     game_id,
                 )
@@ -551,7 +551,7 @@ class _PreparationDialogue:
 
     @cached_property
     def to_voice(self) -> tuple[StoryIndexRecord, ...]:
-        coverage = _validated_source_audio_coverage(
+        coverage = validated_source_audio_coverage(
             self.story.path,
             self.story,
             evidence_payload=self.evidence,
@@ -562,7 +562,7 @@ class _PreparationDialogue:
             record
             for record in self.selected
             if record.speakable
-            and not _has_authoritative_source_audio(record, completion, coverage)
+            and not has_authoritative_source_audio(record, completion, coverage)
         )
 
 
@@ -601,7 +601,9 @@ class PregenerationJobStore(PreparedAudioStore):
             ) from error
         binding = story.metadata.get("source_audio_semantics")
         evidence = (
-            _source_audio_evidence_payload(path) if isinstance(binding, dict) else None
+            read_source_audio_evidence_bytes(path)
+            if isinstance(binding, dict)
+            else None
         )
         bound = evidence is None or hashlib.sha256(evidence).hexdigest() == binding.get(
             "evidence_sha256"

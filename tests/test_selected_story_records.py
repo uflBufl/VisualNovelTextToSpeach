@@ -11,11 +11,11 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from tests.story_fixtures import write_story_index, write_verified_source_story
-from vntts.chapter_voice_preload import _validated_source_audio_coverage
 from vntts.document_identity import sha256_file
 from vntts.path_safety import open_regular_binary
 from vntts.pregeneration.jobs.pack import StoryAudioInspector
 from vntts.pregeneration.jobs.setup import PregenerationJobStore
+from vntts.reading.content.original_speech import validated_source_audio_coverage
 from vntts.reading.content.story_cache import save_story_catalog
 from vntts.reading.content.story_index import (
     inspect_story_index,
@@ -343,7 +343,7 @@ print(json.dumps([record.line_id for record in document.records]))
         write_verified_source_story(source)
         content = inspect_story_index(source)
         whole = load_verified_story_index_document(source, content.story_index_sha256)
-        expected = _validated_source_audio_coverage(source, whole)
+        expected = validated_source_audio_coverage(source, whole)
         line_ids = (whole.records[0].line_id,)
         cached_story_index_document.cache_clear()
         with patch(
@@ -354,7 +354,7 @@ print(json.dumps([record.line_id for record in document.records]))
                 source, content.story_index_sha256, line_ids
             )
         self.assertEqual(
-            _validated_source_audio_coverage(source, selected),
+            validated_source_audio_coverage(source, selected),
             {line_id: expected[line_id] for line_id in line_ids if line_id in expected},
         )
 
@@ -376,7 +376,7 @@ print(json.dumps([record.line_id for record in document.records]))
                 source, content.story_index_sha256, (rows[1]["line_id"],)
             )
         self.assertGreaterEqual(canonical.call_count, 1)
-        self.assertEqual(_validated_source_audio_coverage(source, selected), {})
+        self.assertEqual(validated_source_audio_coverage(source, selected), {})
 
 
 if __name__ == "__main__":

@@ -58,10 +58,6 @@ from vntts.authoring.source_reference_bindings import (
     retired_source_reference_variants_from_manifest,
 )
 from vntts.authoring.workspace_foundation import contained_regular_file
-from vntts.chapter_voice_preload import (
-    _has_authoritative_source_audio,
-    _validated_source_audio_coverage,
-)
 from vntts.cleanup import temporary_directory as owned_temporary_directory
 from vntts.directory_publication import rename_directory_no_replace, staged_directory
 from vntts.document_identity import (
@@ -75,6 +71,10 @@ from vntts.path_safety import (
     copy_regular_file,
     no_replace_destination,
     read_regular_bytes,
+)
+from vntts.reading.content.original_speech import (
+    has_authoritative_source_audio,
+    validated_source_audio_coverage,
 )
 from vntts.story_index_snapshot import load_story_index_snapshot
 from vntts.voices import load_voice_manifest, voice_manifest_entries_at_path
@@ -2358,10 +2358,10 @@ def _record_review_decision(
 def _queue_items_by_character(story: StoryIndexDocument) -> QueueItemsByCharacter:
     values: QueueItemsByCharacter = {}
     completion_contract = story.metadata.get("source_audio_completion")
-    authoritative_source_lines = _validated_source_audio_coverage(story.path, story)
+    authoritative_source_lines = validated_source_audio_coverage(story.path, story)
     for record in story.records:
         record_portrait = record.producer_fields.get("portrait")
-        if not record.speakable or _has_authoritative_source_audio(
+        if not record.speakable or has_authoritative_source_audio(
             record, completion_contract, authoritative_source_lines
         ):
             continue

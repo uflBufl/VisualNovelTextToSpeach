@@ -188,7 +188,7 @@ class SelectedSnapshotPackTest(unittest.TestCase):
                 side_effect=AssertionError("reloaded dialogue"),
             ),
             patch(
-                "vntts.pregeneration.jobs.setup._validated_source_audio_coverage",
+                "vntts.pregeneration.jobs.setup.validated_source_audio_coverage",
                 side_effect=AssertionError("rechecked originals"),
             ),
         ):

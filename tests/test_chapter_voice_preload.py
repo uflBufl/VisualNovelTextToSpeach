@@ -1359,7 +1359,7 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
                 ) as load_document,
                 patch("vntts.chapter_voice_preload.load_story_index") as load_legacy,
                 patch(
-                    "vntts.chapter_voice_preload._load_source_audio_extensions"
+                    "vntts.reading.content.original_speech.load_legacy_source_audio"
                 ) as reparse_extensions,
             ):
                 preloader = ChapterVoicePreloader.load_optional(path)
@@ -1421,11 +1421,37 @@ class ChapterVoicePreloaderTest(unittest.TestCase):
             ),
         )
 
-    def test_source_audio_numeric_overflow_is_ignored_without_rejecting_huge_ratios(
+    def test_invalid_source_audio_timing_is_ignored_without_rejecting_huge_ratios(
         self,
     ):
         for label, fields, expected_duration in (
             ("duration overflow", {"source_audio_duration_seconds": 10**400}, None),
+            ("wait overflow", {"source_audio_wait_seconds": 10**400}, None),
+            ("unusable timeout", {"source_audio_wait_seconds": 1e100}, None),
+            (
+                "wrong decoder type",
+                {"source_audio_duration_decoder": {"name": "WEM"}},
+                None,
+            ),
+            ("floating point media ID", {"available_media_ids": [70.0]}, None),
+            (
+                "boolean media ID",
+                {
+                    "source_audio_duration_media_id": 1,
+                    "source_media_ids": [True],
+                    "available_media_ids": [1],
+                },
+                None,
+            ),
+            (
+                "sample ratio underflow",
+                {
+                    "source_audio_duration_seconds": 1e-7,
+                    "source_audio_duration_sample_count": 1,
+                    "source_audio_duration_sample_rate": 10**400,
+                },
+                None,
+            ),
             (
                 "sample count overflow",
                 {"source_audio_duration_sample_count": 10**400},

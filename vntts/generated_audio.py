@@ -94,6 +94,7 @@ from vntts.prepared_audio.projection import (
     runtime_progress_live_fallback_entries,
     runtime_progress_manifest_entries,
 )
+from vntts.reading.content.original_speech import SOURCE_AUDIO_COMPLETION_MARGIN_SECONDS
 from vntts.settings import (
     audio_source_policies,
     default_audio_source_policy,
@@ -102,8 +103,6 @@ from vntts.settings import (
 from vntts.speech.contracts import SpeechBackend, SpeechBackendCapabilities
 from vntts.speech.profiles import validate_speed, validate_volume
 from vntts.voices import is_narrator, is_unattributed_speaker, synthesis_character
-
-SOURCE_AUDIO_COMPLETION_MARGIN_SECONDS = 0.35
 
 
 def _allows_partial_source_audio_lead(text: str) -> bool:

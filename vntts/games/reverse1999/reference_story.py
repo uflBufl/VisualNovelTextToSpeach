@@ -10,10 +10,10 @@ from pathlib import Path
 from vntts_artifacts.story_index import StoryIndexError
 
 from vntts.application_directories import get_local_data_directory
-from vntts.chapter_voice_preload import _source_audio_evidence_payload
 from vntts.content_revision import SourceSignature, source_signature
 from vntts.games.reverse1999 import extractor_available
 from vntts.path_safety import open_regular_binary
+from vntts.reading.content.original_speech import read_source_audio_evidence_bytes
 from vntts.reading.content.story_cache import story_catalog_path
 from vntts.story_catalog import StoryCatalog
 from vntts.voices import is_narrator, synthesis_character_for_line
@@ -76,7 +76,7 @@ def _catalog(path: Path, signature: SourceSignature) -> tuple[StoryCatalog, str,
     from r1999extractor.index_checksums import verified_index_sha256
 
     checksum = verified_index_sha256(path, signature)
-    evidence = hashlib.sha256(_source_audio_evidence_payload(path)).hexdigest()
+    evidence = hashlib.sha256(read_source_audio_evidence_bytes(path)).hexdigest()
     return StoryCatalog(story_catalog_path(checksum, evidence)), checksum, evidence
 
 

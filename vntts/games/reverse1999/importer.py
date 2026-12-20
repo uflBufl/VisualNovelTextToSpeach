@@ -35,11 +35,6 @@ from vntts_artifacts.voice_manifest import normalize_character_name
 from vntts.advisory_lock import AdvisoryLockBusyError
 from vntts.application_directories import get_config_directory, get_local_data_directory
 from vntts.bounded_cache import BoundedCache
-from vntts.chapter_voice_preload import (
-    _has_authoritative_source_audio,
-    _validated_source_audio_coverage,
-    _verified_source_audio_timing,
-)
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.content_revision import ContentRevision, SourceSignature, source_signature
 from vntts.document_identity import (
@@ -59,6 +54,12 @@ from vntts.path_safety import (
     read_regular_text,
 )
 from vntts.prepared_audio import PregenerationSetupError
+from vntts.reading.content.original_speech import (
+    has_authoritative_source_audio,
+    has_source_media_identity,
+    validated_source_audio_coverage,
+    verified_source_audio_timing,
+)
 from vntts.reading.content.story_content import GameContent
 from vntts.reading.content.story_index import inspect_story_index
 from vntts.reading.content.story_source import load_verified_story_index_document
@@ -1121,7 +1122,7 @@ class Reverse1999GameImporter:
                 return False
             if (
                 measured.source_audio_status == "available"
-                and _verified_source_audio_timing(
+                and verified_source_audio_timing(
                     measured.document,
                     completion_contract=str(
                         timed.metadata.get("source_audio_completion") or ""
@@ -1198,7 +1199,7 @@ class Reverse1999GameImporter:
             record.line_id in selected
             and record.source_audio_status == "available"
             and not has_full_main_story_source_audio(record.document)
-            and self._has_exact_source_audio_timing(record)
+            and has_source_media_identity(record.document)
             and record.document.get("source_audio_completeness") == "unknown"
             for record in timed_document.records
         )
@@ -1377,7 +1378,7 @@ class Reverse1999GameImporter:
         )
         if any(
             has_full_main_story_source_audio(record.document)
-            and _verified_source_audio_timing(
+            and verified_source_audio_timing(
                 record.document,
                 completion_contract=str(
                     document.metadata.get("source_audio_completion") or ""
@@ -1405,7 +1406,7 @@ class Reverse1999GameImporter:
             if record.line_id in selected
             and record.source_audio_status == "available"
             and not has_full_main_story_source_audio(record.document)
-            and Reverse1999GameImporter._has_exact_source_audio_timing(record)
+            and has_source_media_identity(record.document)
         )
         return bool(selected_source_records) and all(
             record.document.get("source_audio_completeness") != "unknown"
@@ -1419,17 +1420,6 @@ class Reverse1999GameImporter:
                 or record.document.get("source_audio_semantic_evidence_entry_id")
             )
             for record in selected_source_records
-        )
-
-    @staticmethod
-    def _has_exact_source_audio_timing(record: StoryIndexRecord) -> bool:
-        document = record.document
-        media_id = document.get("source_audio_duration_media_id")
-        media_sha256 = document.get("source_audio_duration_media_sha256")
-        return (
-            isinstance(media_id, int)
-            and not isinstance(media_id, bool)
-            and is_lowercase_sha256(media_sha256)
         )
 
     @classmethod
@@ -2440,7 +2430,7 @@ def _candidate_roles(
             f"Unable to inspect selected character voices: {error}"
         ) from error
     selected = set(job.selected_line_ids)
-    authoritative_source_lines = _validated_source_audio_coverage(story_index, document)
+    authoritative_source_lines = validated_source_audio_coverage(story_index, document)
     source_completion = document.metadata.get("source_audio_completion")
     requested: dict[str, str] = {}
     for record in document.records:
@@ -2451,7 +2441,7 @@ def _candidate_roles(
         normalized = normalize_character_name(character)
         if (
             record.line_id in selected
-            and not _has_authoritative_source_audio(
+            and not has_authoritative_source_audio(
                 record, source_completion, authoritative_source_lines
             )
             and record.speakable

@@ -417,7 +417,7 @@ class AuthoringQueueBuilderTest(unittest.TestCase):
             )
 
             with patch(
-                "vntts.authoring.queue_builder._validated_source_audio_coverage",
+                "vntts.authoring.queue_builder.validated_source_audio_coverage",
                 return_value={"line-1": "partial"},
             ):
                 document = load_story_index_document(story_path)
