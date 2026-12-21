@@ -23,6 +23,8 @@ class WindowsCiDiagnosticsTest(unittest.TestCase):
     def setUp(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text("utf-8")
         job = yaml.safe_load(workflow)["jobs"]["windows-unit-tests"]
+        self.assertFalse(job["strategy"]["fail-fast"])
+        self.assertEqual(job["strategy"]["matrix"]["part"], ["early", "late"])
         steps = {s.get("name"): s for s in job["steps"]}
         primary = steps["Run Windows unit tests"]
         collector = steps["Report Windows unit test failure"]
@@ -30,10 +32,9 @@ class WindowsCiDiagnosticsTest(unittest.TestCase):
         failure_after_tests = f"failure() && steps.{primary['id']}.outcome == 'failure'"
         self.assertEqual(collector["if"], failure_after_tests)
         self.assertEqual(artifact["if"], failure_after_tests)
+        self.assertIn("${{ matrix.part }}", artifact["with"]["name"])
         self.assertNotIn("continue-on-error", primary)
-        self.command = (
-            "uv run --frozen python scripts/run_ci_unittests.py discover -s tests"
-        )
+        self.command = "uv run --frozen python scripts/run_ci_unittests.py --windows-part ${{ matrix.part }}"
         self.primary = primary["run"]
         self.collector = collector["run"]
         self.assertEqual(self.primary.count(self.command), 1)
@@ -152,8 +153,15 @@ class WindowsCiDiagnosticsTest(unittest.TestCase):
         notice = (
             "::notice title=Unittest timing::Windows qt-catalog completed in 46 seconds"
         )
+        remainder = notice.replace("qt-catalog", "remainder-5")
         self.env["CI_DIAGNOSTIC_FIXTURE"] = "\n".join(
-            (notice, f"{notice} {CANARY}", f"::notice::{CANARY}")
+            (
+                notice,
+                remainder,
+                notice.replace("qt-catalog", "remainder-9"),
+                f"{notice} {CANARY}",
+                f"::notice::{CANARY}",
+            )
         )
         invocation = "& " + " ".join(
             "'" + str(value).replace("'", "''") + "'"
@@ -161,7 +169,9 @@ class WindowsCiDiagnosticsTest(unittest.TestCase):
         )
         result = self._run(self.primary.replace(self.command, invocation))
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(result.stdout.strip(), notice)
+        # The helper repeats the payload on stderr. Stream interleaving may
+        # vary, but each approved notice should be forwarded only once.
+        self.assertCountEqual(result.stdout.splitlines(), [notice, remainder])
 
     def test_each_failure_excludes_expected_logs_and_buffered_stdout(self):
         public = ROOT / "scripts/run_ci_unittests.py"
@@ -316,6 +326,37 @@ class WindowsCiDiagnosticsTest(unittest.TestCase):
             "::error title=Windows unit tests failed::"
             "Running Windows unittest shard remainder: 4000 tests; "
             "Windows unittest shard remainder exceeded 900 seconds",
+        )
+
+    def test_timeout_and_failure_use_their_own_shard_even_if_the_next_one_passes(self):
+        module = "tests.test_windows_ci_diagnostics"
+        stalled = "test_primary_preserves_native_status_and_both_streams"
+        failed = "test_primary_only_replays_fixed_success_timing_notice"
+        self.log.write_text(
+            "Running Windows unittest shard remainder-4: 1200 tests\n"
+            f"{stalled} ({module}.WindowsCiDiagnosticsTest.{stalled}) ... \n"
+            "Windows unittest shard remainder-4 exceeded 900 seconds\n"
+            "Windows unittest shard remainder-4 exited 124 after 900 seconds\n"
+            "Running Windows unittest shard remainder-5: 1220 tests\n"
+            f"{'=' * 70}\nFAIL: {failed} ({module}.WindowsCiDiagnosticsTest.{failed})\n"
+            f"AssertionError: {CANARY}\n{'-' * 70}\nRan 1220 tests in 0.1s\n"
+            "Windows unittest shard remainder-5 exited 1 after 1 seconds\n"
+            "Running Windows unittest shard remainder: 1400 tests\n",
+            encoding="utf-8",
+        )
+        report = self._run(self.collector)
+        self.assertEqual(report.returncode, 0)
+        self.assertEqual(
+            self._active_annotations(report.stdout),
+            [
+                "::error title=Windows unit tests failed::"
+                "Running Windows unittest shard remainder-4: 1200 tests; "
+                "Windows unittest shard remainder-4 exceeded 900 seconds; "
+                "Windows unittest shard remainder-4 exited 124 after 900 seconds; "
+                f"last-test={module}.{stalled}",
+                "::error title=Windows unit tests failed::"
+                f"failed-test={module}.{failed}; AssertionError",
+            ],
         )
 
     def test_unreadable_source_reports_only_fixed_collector_failure(self):

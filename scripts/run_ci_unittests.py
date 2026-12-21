@@ -11,6 +11,7 @@ import tempfile
 import time
 import unittest
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from itertools import pairwise
 from pathlib import Path
 from subprocess import run as run_process
 from typing import TextIO
@@ -26,6 +27,10 @@ if __name__ == "__main__" and not __package__:
 
 from scripts.macos_test_crash_report import copy_macos_test_crash_report  # noqa: E402
 
+# Each half of the Windows suite used to take over 12 minutes before UI
+# tests. Keep each subprocess well inside its 15-minute watchdog.
+WINDOWS_REMAINDER_SHARDS = 6
+
 SHARD_TIMEOUTS = {
     system: {
         "qt-app": ui_timeout,
@@ -35,7 +40,12 @@ SHARD_TIMEOUTS = {
         "qt-pregeneration": ui_timeout,
         # Each catalog packet also renders its mapped neighboring surfaces.
         "qt-catalog": 900,
-        "remainder-1": 900,
+        **{
+            f"remainder-{index}": 900
+            for index in range(
+                1, WINDOWS_REMAINDER_SHARDS if system == "Windows" else 2
+            )
+        },
         "remainder": 900,
     }
     for system, ui_timeout in (("Darwin", 180), ("Linux", 300), ("Windows", 300))
@@ -124,6 +134,25 @@ def _isolate_module(test_ids: Sequence[str], module: str) -> tuple[_TestIds, _Te
     isolated = tuple(value for value in test_ids if value.startswith(module + "."))
     isolated_set = set(isolated)
     return isolated, tuple(value for value in test_ids if value not in isolated_set)
+
+
+def _remainder_shards(system: str, ids: _TestIds) -> tuple[tuple[str, _TestIds], ...]:
+    # Keep small selections cheap. Discovery orders cases by module, so move
+    # each cut back to the start of its module to preserve shared fixtures.
+    count = WINDOWS_REMAINDER_SHARDS if system == "Windows" and len(ids) > 3000 else 2
+    cuts = [0]
+    for index in range(1, count):
+        cut = len(ids) * index // count
+        if cut:
+            module = ids[cut].rsplit(".", 2)[0]
+            while cut and ids[cut - 1].rsplit(".", 2)[0] == module:
+                cut -= 1
+        cuts.append(cut)
+    cuts.append(len(ids))
+    return tuple(
+        (f"remainder-{index}" if index < count else "remainder", ids[start:end])
+        for index, (start, end) in enumerate(pairwise(cuts), 1)
+    )
 
 
 def _write_safe_report(lines: Sequence[str]) -> None:
@@ -377,9 +406,15 @@ def _run_shard(system: str, name: str, inventory: Path) -> int:
 
 
 def _run_sharded_full_discovery(
-    system: str, selected_modules: Sequence[str] | None = None
+    system: str,
+    selected_modules: Sequence[str] | None = None,
+    *,
+    windows_part: str | None = None,
 ) -> int:
     suite = unittest.defaultTestLoader.discover("tests", top_level_dir=".")
+    if unittest.defaultTestLoader.errors:
+        print(*unittest.defaultTestLoader.errors, sep="\n", file=sys.stderr)
+        return 2
     test_ids = tuple(value.id() for value in _flatten_suite(suite))
     if selected_modules is not None:
         missing = [
@@ -393,7 +428,9 @@ def _run_sharded_full_discovery(
                 file=sys.stderr,
             )
             return 2
-    return _run_discovered_shards(system, test_ids, selected_modules)
+    return _run_discovered_shards(
+        system, test_ids, selected_modules, windows_part=windows_part
+    )
 
 
 def _run_local_module_shards(system: str, modules: Sequence[str]) -> int:
@@ -418,6 +455,7 @@ def _run_discovered_shards(
     selected_modules: Sequence[str] | None = None,
     *,
     require_all: bool = True,
+    windows_part: str | None = None,
 ) -> int:
     try:
         app_ids, asset_ids, ocr_ids, remainder_ids = partition_ui_test_ids(
@@ -438,29 +476,23 @@ def _run_discovered_shards(
         catalog_ids, remainder_ids = _isolate_module(
             remainder_ids, "tests.test_ui_catalog"
         )
-        early_ids: _TestIds = ()
-        if remainder_ids:
-            # Keep module fixtures together even when a local selection reaches
-            # most of the suite. A single module stays in the final shard.
-            middle_module = remainder_ids[len(remainder_ids) // 2].rsplit(".", 2)[0]
-            boundary = next(
-                i
-                for i, test in enumerate(remainder_ids)
-                if test.rsplit(".", 2)[0] == middle_module
-            )
-            early_ids, remainder_ids = (
-                remainder_ids[:boundary],
-                remainder_ids[boundary:],
-            )
-        shards = (
+        remainder = _remainder_shards(system, remainder_ids)
+        middle = len(remainder) // 2
+        ui = (
             *app_shards,
             ("qt-assets", asset_ids),
             ("qt-ocr", ocr_ids),
             ("qt-pregeneration", pregeneration_ids),
-            ("qt-catalog", catalog_ids),
-            ("remainder-1", early_ids),
-            ("remainder", remainder_ids),
         )
+        catalog = (("qt-catalog", catalog_ids),)
+        # Both Windows runners derive the same plan from full discovery.
+        # The catalog renders enough surfaces to balance the other UI suites.
+        if windows_part == "early":
+            shards = (*ui, *remainder[:middle])
+        elif windows_part == "late":
+            shards = (*catalog, *remainder[middle:])
+        else:
+            shards = (*ui, *catalog, *remainder)
         if selected_modules is not None:
             prefixes = tuple(f"{module}." for module in selected_modules)
             shards = tuple(
@@ -487,12 +519,12 @@ def _run_discovered_shards(
                 _write_safe_report((f"- {finished}.",))
             if status:
                 print(finished)
-                if name == "remainder-1":
-                    early_status = status
+                if name.startswith("remainder-"):
+                    early_status = early_status or status
                     continue
                 return status
             if (
-                name in {"qt-catalog", "remainder-1", "remainder"}
+                (name == "qt-catalog" or name.startswith("remainder"))
                 and require_all
                 and selected_modules is None
                 and os.environ.get("GITHUB_ACTIONS")
@@ -520,6 +552,14 @@ def _run_child_shard(timeout: int, inventory: str) -> int:
 
 def main(arguments: list[str] | None = None) -> int:
     arguments = sys.argv[1:] if arguments is None else arguments
+    if arguments[:1] == ["--windows-part"]:
+        if (
+            len(arguments) != 2
+            or arguments[1] not in ("early", "late")
+            or platform.system() != "Windows"
+        ):
+            return 2
+        return _run_sharded_full_discovery("Windows", windows_part=arguments[1])
     if arguments[:1] == ["--shard"]:
         if len(arguments) != 3:
             return 2

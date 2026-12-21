@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 from scripts.run_ci_unittests import (
     SHARD_TIMEOUTS,
+    WINDOWS_REMAINDER_SHARDS,
     _flatten_suite,
     _isolate_module,
     _report_test_failures,
@@ -47,10 +48,65 @@ class CiUnitTestRunnerTest(unittest.TestCase):
             patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": "", "VNTTS_TEST_REPORT": ""})
         )
 
-    def test_repository_discovery_has_no_testcase_import_aliases(self):
+    def test_windows_parts_cover_unique_repository_discovery_once(self):
         suite = unittest.defaultTestLoader.discover("tests", top_level_dir=".")
         test_ids = [test.id() for test in _flatten_suite(suite)]
         self.assertEqual(len(test_ids), len(set(test_ids)))
+        parts = {}
+
+        def run(system, name, path):
+            self.assertIn(name, SHARD_TIMEOUTS[system])
+            self.assertNotIn(name, parts[part])
+            parts[part][name] = json.loads(path.read_text())
+            return 124 if name == "remainder-2" else 0
+
+        with (
+            patch("scripts.run_ci_unittests.platform.system", return_value="Windows"),
+            patch.object(unittest.defaultTestLoader, "discover", return_value=suite),
+            patch("scripts.run_ci_unittests._run_shard", side_effect=run),
+            redirect_stdout(StringIO()),
+        ):
+            for part, expected in (("early", 124), ("late", 0)):
+                parts[part] = {}
+                self.assertEqual(main(["--windows-part", part]), expected)
+
+        self.assertIn("qt-app", parts["early"])
+        self.assertIn("qt-catalog", parts["late"])
+        self.assertTrue(parts["early"].keys().isdisjoint(parts["late"]))
+        shards = parts["early"] | parts["late"]
+        self.assertCountEqual(
+            [case for ids in shards.values() for case in ids], test_ids
+        )
+        remaining = [
+            ids for name, ids in shards.items() if name.startswith("remainder")
+        ]
+        self.assertEqual(len(remaining), WINDOWS_REMAINDER_SHARDS)
+        modules = set()
+        for ids in remaining:
+            group = {case.rsplit(".", 2)[0] for case in ids}
+            self.assertTrue(group.isdisjoint(modules))
+            modules.update(group)
+        self.assertEqual(
+            [case for ids in remaining for case in ids],
+            [case for case in test_ids if case.rsplit(".", 2)[0] in modules],
+        )
+
+    def test_invalid_or_incomplete_windows_discovery_cannot_run_a_partial_suite(self):
+        with (
+            patch("scripts.run_ci_unittests.platform.system", return_value="Windows"),
+            patch.object(
+                unittest.defaultTestLoader, "discover", return_value=[]
+            ) as discover,
+            patch.object(unittest.defaultTestLoader, "errors", ["broken test import"]),
+            patch("scripts.run_ci_unittests._run_shard") as run,
+            redirect_stderr(StringIO()) as errors,
+        ):
+            for arguments in ([], ["unknown"], ["early", "late"]):
+                self.assertEqual(main(["--windows-part", *arguments]), 2)
+            discover.assert_not_called()
+            self.assertEqual(main(["--windows-part", "early"]), 2)
+            self.assertIn("broken test import", errors.getvalue())
+            run.assert_not_called()
 
     @unittest.skipUnless(sys.platform == "darwin", "exercises a native macOS shard")
     def test_failed_shard_bundle_replays_original_test_order(self):

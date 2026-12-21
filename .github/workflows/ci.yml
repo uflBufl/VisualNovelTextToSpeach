@@ -165,6 +165,10 @@ jobs:
   windows-unit-tests:
     runs-on: windows-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [early, late]
     env:
       QT_QPA_PLATFORM: offscreen
       PYTHONUTF8: "1"
@@ -179,12 +183,14 @@ jobs:
           python-version: "3.14"
 
       - name: Check runtime locks and binary wheels
+        if: matrix.part == 'early'
         run: python scripts/dependency_report.py
 
       - name: Install locked dependencies
         run: uv sync --group dev --frozen
 
       - name: Verify automatic game-audio decoder setup
+        if: matrix.part == 'late'
         run: uv run --frozen python -c "from vntts.game_audio_decoder import ensure_game_decoder; ensure_game_decoder(progress=print)"
 
       - name: Run Windows unit tests
@@ -197,13 +203,12 @@ jobs:
           $testLog = Join-Path $env:RUNNER_TEMP "windows-unit-tests.log"
           $report = Join-Path $env:RUNNER_TEMP "windows-unit-test-report.txt"
           Set-Content -LiteralPath $report -Value "Starting Windows unit tests"
-          uv run --frozen python scripts/run_ci_unittests.py discover -s tests *> $testLog
+          uv run --frozen python scripts/run_ci_unittests.py --windows-part ${{ matrix.part }} *> $testLog
           $testStatus = $LASTEXITCODE
-          if ($testStatus -eq 0) {
-            Get-Content -LiteralPath $testLog | Where-Object {
-              $_ -cmatch '^::notice title=Unittest timing::Windows (qt-catalog|remainder(?:-1)?) completed in [0-9]+ seconds$'
-            } | Write-Output
-          } else {
+          Get-Content -LiteralPath $testLog | Where-Object {
+            $_ -cmatch '^::notice title=Unittest timing::Windows (qt-catalog|remainder(?:-[1-5])?) completed in [0-9]+ seconds$'
+          } | Select-Object -Unique
+          if ($testStatus -ne 0) {
             Add-Content -LiteralPath $report -Value "Test runner exit code: ${testStatus}"
           }
           exit $testStatus
@@ -231,78 +236,88 @@ jobs:
             $repoPythonFiles = @(git -C $env:GITHUB_WORKSPACE ls-files -- '*.py')
             $workspacePattern = [regex]::Escape($env:GITHUB_WORKSPACE.TrimEnd([char[]]'\/'))
             $framePattern = '^\s+File "' + $workspacePattern + '[\\/]([A-Za-z0-9_./\\-]+\.py)", line ([0-9]+),? in .*$'
-            $shardPattern = '(qt-app|qt-app-2|qt-assets|qt-ocr|qt-pregeneration|qt-catalog|remainder(?:-1)?)'
+            $shardPattern = '(?:qt-app|qt-app-2|qt-assets|qt-ocr|qt-pregeneration|qt-catalog|remainder(?:-[1-5])?)'
             $exceptionPattern = '^(AssertionError|AttributeError|FileNotFoundError|ImportError|' +
               'IndexError|KeyError|MemoryError|ModuleNotFoundError|OSError|OverflowError|' +
               'PermissionError|RecursionError|RuntimeError|TimeoutError|TypeError|' +
               'UnicodeDecodeError|UnicodeEncodeError|ValueError|ZeroDivisionError)(:|$)'
-            $terminalContext = [Collections.Generic.List[string]]::new()
             $terminalPatterns = @(
               ('^Running Windows unittest shard ' + $shardPattern + ': [0-9]+ tests\r?$'),
               ('^Windows unittest shard ' + $shardPattern + ' exceeded [0-9]+ seconds\r?$'),
               ('^Windows unittest shard ' + $shardPattern + ' exited -?[0-9]{1,11} after [0-9]{1,10} seconds\r?$'),
               '^Ran [0-9]+ exact discovered tests once in [0-9]+ shards\r?$'
             )
-            foreach ($pattern in $terminalPatterns) {
-              $states = [regex]::Matches($testOutput, $pattern, [Text.RegularExpressions.RegexOptions]::Multiline, [TimeSpan]::FromSeconds(2))
-              if ($states.Count) { $terminalContext.Add($states[-1].Value.TrimEnd([char]13)) }
-            }
-            $testName = '(?<method>test_[A-Za-z0-9_]+) \((?<module>tests\.[A-Za-z0-9_.]+)\.[A-Za-z0-9_]+\.\k<method>\)'
-            $failureSections = [regex]::Matches($testOutput, '(?ms)^={70}\r?\n(?:FAIL|ERROR): .*?(?=^={70}\r?$|^-{70}\r?\nRan [0-9]+ tests?\b|\z)')
-            $contextOutputs = if ($failureSections.Count) {
-              $testPattern = '\A={70}\r?\n(?:FAIL|ERROR): ' + $testName
-              $testLabel = 'failed-test'
-              @($failureSections | ForEach-Object { $_.Value })
-            } else {
-              $testPattern = '^' + $testName + ' \.\.\.'
-              $testLabel = 'last-test'
-              @($testOutput)
-            }
-            foreach ($contextOutput in $contextOutputs) {
-              $context = [Collections.Generic.List[string]]::new()
-              if (-not $failureSections.Count) { $context.AddRange($terminalContext) }
-              $testMatches = [regex]::Matches($contextOutput, $testPattern, [Text.RegularExpressions.RegexOptions]::Multiline, [TimeSpan]::FromSeconds(2))
-              $lookupTimer = [Diagnostics.Stopwatch]::StartNew()
-              for ($index = $testMatches.Count - 1; $index -ge 0 -and $lookupTimer.Elapsed.TotalSeconds -lt 2; $index--) {
-                $testMatch = $testMatches[$index]
-                $module = $testMatch.Groups['module'].Value
-                $method = $testMatch.Groups['method'].Value
-                $testPath = $module.Replace('.', '/') + '.py'
-                if ($repoPythonFiles -ccontains $testPath) {
-                  $source = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE $testPath) -Raw
-                  if ($source -cmatch ('(?m)^\s+(?:async )?def ' + [regex]::Escape($method) + '\(')) {
-                    $context.Add("${testLabel}=${module}.${method}")
-                    break
-                  }
-                }
+            # A timed-out process can be followed by other successful shards.
+            # Attribute its last test and stack to the same shard as the exit.
+            $blocks = [regex]::Split($testOutput, ('(?m)(?=' + $terminalPatterns[0] + ')'))
+            $failures = @($blocks | Where-Object {
+              $_ -cmatch ('(?m)^Windows unittest shard ' + $shardPattern + ' (?:exceeded [0-9]+ seconds|exited -?[1-9][0-9]{0,10} after [0-9]{1,10} seconds)\r?$') -or
+                $_ -cmatch '(?m)^={70}\r?\n(?:FAIL|ERROR): '
+            })
+            if (-not $failures.Count) { $failures = @($blocks[-1]) }
+            foreach ($shardOutput in $failures) {
+              $terminalContext = [Collections.Generic.List[string]]::new()
+              foreach ($pattern in $terminalPatterns) {
+                $states = [regex]::Matches($shardOutput, $pattern, [Text.RegularExpressions.RegexOptions]::Multiline, [TimeSpan]::FromSeconds(2))
+                if ($states.Count) { $terminalContext.Add($states[-1].Value.TrimEnd([char]13)) }
               }
-              foreach ($line in ($contextOutput -split '\r?\n')) {
-                if ($line -match $framePattern) {
-                  $repoPath = $Matches[1].Replace('\', '/')
-                  $lineNumber = 0
-                  if (($repoPythonFiles -contains $repoPath) -and [int]::TryParse($Matches[2], [ref]$lineNumber)) {
-                    $stage = 'read-source'
-                    $sourceLines = @(Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE $repoPath)).Count
-                    $stage = 'collect-context'
-                    if ($lineNumber -ge 1 -and $lineNumber -le $sourceLines) {
-                      $context.Add("${repoPath}:${lineNumber}")
+              $testName = '(?<method>test_[A-Za-z0-9_]+) \((?<module>tests\.[A-Za-z0-9_.]+)\.[A-Za-z0-9_]+\.\k<method>\)'
+              $failureSections = [regex]::Matches($shardOutput, '(?ms)^={70}\r?\n(?:FAIL|ERROR): .*?(?=^={70}\r?$|^-{70}\r?\nRan [0-9]+ tests?\b|\z)')
+              $contextOutputs = if ($failureSections.Count) {
+                $testPattern = '\A={70}\r?\n(?:FAIL|ERROR): ' + $testName
+                $testLabel = 'failed-test'
+                @($failureSections | ForEach-Object { $_.Value })
+              } else {
+                $testPattern = '^' + $testName + ' \.\.\.'
+                $testLabel = 'last-test'
+                @($shardOutput)
+              }
+              foreach ($contextOutput in $contextOutputs) {
+                $context = [Collections.Generic.List[string]]::new()
+                if (-not $failureSections.Count) { $context.AddRange($terminalContext) }
+                $testMatches = [regex]::Matches($contextOutput, $testPattern, [Text.RegularExpressions.RegexOptions]::Multiline, [TimeSpan]::FromSeconds(2))
+                $lookupTimer = [Diagnostics.Stopwatch]::StartNew()
+                for ($index = $testMatches.Count - 1; $index -ge 0 -and $lookupTimer.Elapsed.TotalSeconds -lt 2; $index--) {
+                  $testMatch = $testMatches[$index]
+                  $module = $testMatch.Groups['module'].Value
+                  $method = $testMatch.Groups['method'].Value
+                  $testPath = $module.Replace('.', '/') + '.py'
+                  if ($repoPythonFiles -ccontains $testPath) {
+                    $source = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE $testPath) -Raw
+                    if ($source -cmatch ('(?m)^\s+(?:async )?def ' + [regex]::Escape($method) + '\(')) {
+                      $context.Add("${testLabel}=${module}.${method}")
+                      break
                     }
                   }
-                } elseif ($line -match $exceptionPattern) {
-                  $context.Add($Matches[1])
-                } elseif ($line -match '^(?:Fatal Python error|Windows fatal exception): (Aborted|Segmentation fault|Access violation)$') {
-                  $context.Add($Matches[1])
                 }
+                foreach ($line in ($contextOutput -split '\r?\n')) {
+                  if ($line -match $framePattern) {
+                    $repoPath = $Matches[1].Replace('\', '/')
+                    $lineNumber = 0
+                    if (($repoPythonFiles -contains $repoPath) -and [int]::TryParse($Matches[2], [ref]$lineNumber)) {
+                      $stage = 'read-source'
+                      $sourceLines = @(Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE $repoPath)).Count
+                      $stage = 'collect-context'
+                      if ($lineNumber -ge 1 -and $lineNumber -le $sourceLines) {
+                        $context.Add("${repoPath}:${lineNumber}")
+                      }
+                    }
+                  } elseif ($line -match $exceptionPattern) {
+                    $context.Add($Matches[1])
+                  } elseif ($line -match '^(?:Fatal Python error|Windows fatal exception): (Aborted|Segmentation fault|Access violation)$') {
+                    $context.Add($Matches[1])
+                  }
+                }
+                $summary = if ($context.Count) {
+                  ($context | Select-Object -Unique) -join '; '
+                } else {
+                  'no structured failure context'
+                }
+                $summary = $summary.Substring(0, [Math]::Min(3500, $summary.Length))
+                $stage = 'report'
+                Add-Content -LiteralPath (Join-Path $env:RUNNER_TEMP "windows-unit-test-report.txt") -Value $summary
+                Write-Output "::error title=Windows unit tests failed::${summary}"
               }
-              $summary = if ($context.Count) {
-                ($context | Select-Object -Unique) -join '; '
-              } else {
-                'no structured failure context'
-              }
-              $summary = $summary.Substring(0, [Math]::Min(3500, $summary.Length))
-              $stage = 'report'
-              Add-Content -LiteralPath (Join-Path $env:RUNNER_TEMP "windows-unit-test-report.txt") -Value $summary
-              Write-Output "::error title=Windows unit tests failed::${summary}"
             }
           } catch {
             $category = 'Other'
@@ -318,7 +333,7 @@ jobs:
         if: failure() && steps.windows_unit_tests.outcome == 'failure'
         uses: actions/upload-artifact@v6
         with:
-          name: windows-unit-test-report
+          name: windows-unit-test-report-${{ matrix.part }}
           path: ${{ runner.temp }}/windows-unit-test-report.txt
           if-no-files-found: warn
 
