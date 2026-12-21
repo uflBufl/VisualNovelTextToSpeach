@@ -2,11 +2,11 @@ from collections.abc import Callable, Iterable
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from contextlib import ExitStack
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from functools import partial
 from threading import TIMEOUT_MAX, Condition, Event, Lock, RLock
 from time import monotonic
-from typing import ParamSpec, Protocol, TypeAlias, TypeVar
+from typing import ParamSpec, Protocol, TypeVar
 from uuid import uuid4
 
 from vntts.audio.control import PlaybackPause
@@ -29,13 +29,24 @@ from vntts.reading.limits import (
     positive_wait_seconds,
     wait_timeout_seconds,
 )
+from vntts.reading.live_ocr.contracts import (
+    CanonicalDialogRoute,
+    CanonicalRecognition,
+    CapturePolicy,
+    DialogObservationDecision,
+    DialogRoute,
+    Observation,
+    RecognizedDialog,
+    ScreenObservation,
+    SilentDialogRoute,
+)
+from vntts.reading.live_ocr.worker import LiveOCRWorker
 from vntts.reading.notices import ReadingNotices
 from vntts.reading.observation import (
     ReadingObservation,
     observation_for,
 )
 from vntts.reading.pipeline.ocr import (
-    TrackerAdmissionDiagnostics,
     frame_capture_evidence,
 )
 from vntts.reading.pipeline.recorder import PipelineRecorder
@@ -43,36 +54,8 @@ from vntts.reading.session import ReadingSession
 from vntts.reading.speech_queue.scheduler import LiveSpeechQueue
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 
-Observation: TypeAlias = tuple[str | None, str]
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
-
-
-@dataclass(frozen=True)
-class RecognizedDialog:
-    character: str
-    text: str
-    line_id: str | None
-    exact_match: bool = True
-    allow_unheard_replacement: bool = True
-    observed_text: str | None = field(default=None, compare=False, repr=False)
-
-
-@dataclass(frozen=True)
-class ScreenObservation:
-    text: str
-    uncertain: bool
-    is_active: Callable[[], bool] = field(repr=False, compare=False)
-    reader: "LiveDialogReader" = field(repr=False, compare=False)
-
-
-@dataclass(frozen=True)
-class _CanonicalRecognition:
-    dialog: RecognizedDialog
-    run_id: str
-    epoch: int
-    is_current: Callable[[int], bool]
-    observations: int = 1
 
 
 class _Executor(Protocol):
@@ -83,33 +66,6 @@ class _Executor(Protocol):
         *arguments: _P.args,
         **keywords: _P.kwargs,
     ) -> Future[_R]: ...
-
-
-class _CapturePolicy(Protocol):
-    fast_interval: float
-
-    def observe(
-        self, character: str | None, text: str | None, *, focused: bool = True
-    ) -> float: ...
-
-
-@dataclass(frozen=True)
-class SilentDialogRoute:
-    """A cursor-owned visible dialogue event that intentionally has no speech."""
-
-    event_id: str
-
-
-@dataclass(frozen=True)
-class CanonicalDialogRoute:
-    """A cursor-owned line whose text was not established by this frame's OCR."""
-
-    character: str
-    text: str
-
-
-DialogRoute: TypeAlias = SilentDialogRoute | CanonicalDialogRoute | Observation
-DialogObservationDecision: TypeAlias = DialogRoute | bool | None
 
 
 def _drain_reported_worker(
@@ -229,7 +185,7 @@ class LiveDialogReader:
         prepare_ocr: Callable[[Event], None] | None = None,
         capture_state_changed: Callable[[bool, float], None] | None = None,
         playback_state_changed: Callable[[], object] | None = None,
-        adaptive_policy_factory: Callable[..., _CapturePolicy] = AdaptiveCapturePolicy,
+        adaptive_policy_factory: Callable[..., CapturePolicy] = AdaptiveCapturePolicy,
         adaptive_options: dict[str, object] | None = None,
         auto_advance: Callable[[], object] | None = None,
         require_visible_auto_advance: bool = False,
@@ -306,9 +262,6 @@ class LiveDialogReader:
         self._playback_audio: tuple[str, str, str] = ("", "", "")
         self.notices = ReadingNotices(self)
         self.controls = PlaybackControls(self)
-        self.last_observation: Observation | None = None
-        self.last_accepted_observation: DialogRoute | None = None
-        self.deferred_observation: Observation | None = None
         self.focus_probe_failed = False
         self._reset_frame_observations()
         self.frames = ReaderFrames()
@@ -325,6 +278,7 @@ class LiveDialogReader:
         self.ocr_uncertain = ocr_uncertain or (lambda _error, _is_current: None)
 
     def _reset_frame_observations(self) -> None:
+        self._clear_observation_route()
         self._screen_observation_serial = 0
         self._fully_observed_dialog: RecognizedDialog | None = None
         self._late_ocr_identity: SpeechChunk | None = None
@@ -336,9 +290,7 @@ class LiveDialogReader:
             return screen
         self._fully_observed_dialog = None
         self._late_ocr_identity = None
-        self.last_observation = None
-        self.last_accepted_observation = None
-        self.deferred_observation = None
+        self._clear_observation_route()
         self.advance.invalidate_route_locked()
         return screen
 
@@ -504,9 +456,6 @@ class LiveDialogReader:
             self.active_generation = 0
             self._explicit_generation_offset = 0
             self.suppressed_generation = None
-            self.last_observation = None
-            self.last_accepted_observation = None
-            self.deferred_observation = None
             self._reset_speech_history()
             self.focus_probe_failed = False
             self.advance.restart_locked()
@@ -712,8 +661,7 @@ class LiveDialogReader:
             self.frames.uncertain = True
             self.advance.discard_retry_locked()
             self.frames.invalidate_locked()
-            self.last_observation = None
-            self.last_accepted_observation = None
+            self._clear_observation_route()
             # Retain navigation intent; dispatch still needs fresh accepted OCR.
 
     def allow_unheard_replacement(self, chunk: SpeechChunk) -> bool:
@@ -748,7 +696,7 @@ class LiveDialogReader:
     def _replace_unheard_candidate(
         self,
         tracker: IncrementalDialogTracker,
-        recognition: _CanonicalRecognition | None,
+        recognition: CanonicalRecognition | None,
         character: str | None,
         text: str,
     ) -> list[SpeechChunk] | None:
@@ -756,24 +704,13 @@ class LiveDialogReader:
             recognition is None
             or recognition.dialog.line_id is None
             or not recognition.dialog.allow_unheard_replacement
-            or (
-                not recognition.dialog.exact_match
-                and recognition.observations < tracker.stability_frames
-            )
-            or (character, text)
-            != (
-                recognition.dialog.character,
-                recognition.dialog.text,
-            )
+            or not recognition.stable_for(tracker.stability_frames)
+            or not recognition.matches(character, text)
         ):
             return None
         with self.state_lock:
             context = FrameContext.capture_locked(self)
-        if (
-            recognition.run_id != context.run_id
-            or recognition.epoch != context.epoch
-            or not recognition.is_current(context.epoch)
-        ):
+        if not recognition.current_for(context.run_id, context.epoch):
             return None
         with ExitStack() as cleanup, self.pause_condition:
             candidate = self.unheard_candidate
@@ -1100,14 +1037,9 @@ class LiveDialogReader:
             base_interval=self.interval_seconds,
             **self.adaptive_options,
         )
-        admission = TrackerAdmissionDiagnostics(self.pipeline.report)
-        try:
-            self._consume_ocr_frames(stop_event, tracker, policy, admission)
-        finally:
-            admission.finish()
+        tracker = LiveOCRWorker(self, tracker, policy).consume_frames(stop_event)
         self.pipeline.ocr.progress("flushing")
         if not self.stop_event.is_set() and not self.is_shutting_down:
-            tracker = self.reading_session.tracker if self.reading_session else tracker
             self.pipeline.ocr.call(
                 "scheduling-flush",
                 self._schedule_tracked_chunks,
@@ -1116,309 +1048,23 @@ class LiveDialogReader:
             )
         self.pipeline.ocr.progress("finished")
 
-    def _consume_ocr_frames(
-        self,
-        stop_event: Event,
-        tracker: IncrementalDialogTracker,
-        policy: _CapturePolicy,
-        admission: TrackerAdmissionDiagnostics,
+    def _update_capture_policy(
+        self, policy: CapturePolicy, observation: Observation
     ) -> None:
-        session: ReadingSession | None = None
-        self.reading_session = None
-        cached_canonical: _CanonicalRecognition | None = None
-        while True:
-            self.pipeline.ocr.progress("waiting-for-frame")
-            with ExitStack() as reports, self.pause_condition:
-                while not self.frames.pending and not stop_event.is_set():
-                    self.pause_condition.wait(timeout=self.interval_seconds)
-                if stop_event.is_set():
-                    break
-                snapshot = self.frames.latest
-                frame = snapshot.frame
-                screen = self._observe_frame_layout_locked(frame)
-                retry = self.advance.retry
-                retry_observed = False
-                previous_tracker = tracker
-                layout = screen.tracked_layout
-                if layout is not None:
-                    if session is None:
-                        session = ReadingSession(
-                            tracker, self.tracker_factory, self.tracker_options
-                        )
-                        self.reading_session = session
-                    tracker = session.select(layout)
-                if tracker is not previous_tracker:
-                    cached_canonical = None
-                    self._set_generation_locked(
-                        tracker.generation + self._explicit_generation_offset, reports
-                    )
-            try:
-                with self.state_lock:
-                    awaiting_post_advance_dialog = (
-                        self.advance.awaiting_dialogue_locked()
-                    )
-                purpose = self.pipeline.ocr.call(
-                    "reading-purpose", screen.ocr_purpose, self.ocr_purpose
-                )
-                if purpose is None:
-                    admission.observe(
-                        tracker,
-                        self.run_id,
-                        "visual",
-                        snapshot,
-                        "visual-only",
-                    )
-                    self.pipeline.ocr.call(
-                        "observing-frame",
-                        self.frame_observed,
-                        snapshot,
-                        "locked-visual-only",
-                    )
-                    continue
-                observation = self._recognize_current_frame(snapshot, purpose, policy)
-                if observation is None:
-                    continue
-                previous_canonical = cached_canonical
-                cached_canonical = (
-                    observation
-                    if isinstance(observation, _CanonicalRecognition)
-                    else None
-                )
-                if (
-                    cached_canonical is not None
-                    and previous_canonical is not None
-                    and cached_canonical.dialog == previous_canonical.dialog
-                    and cached_canonical.run_id == previous_canonical.run_id
-                    and cached_canonical.epoch == previous_canonical.epoch
-                ):
-                    cached_canonical = replace(
-                        cached_canonical,
-                        observations=previous_canonical.observations + 1,
-                    )
-                character, text = (
-                    (observation.dialog.character, observation.dialog.text)
-                    if isinstance(observation, _CanonicalRecognition)
-                    else observation
-                )
-                route_kind = "ocr"
-                self._record_route_observation(snapshot, route_kind)
-                if awaiting_post_advance_dialog:
-                    self.pipeline.ocr.call(
-                        "tracking-transition", tracker.expect_new_dialog
-                    )
-                _, observed_at = frame_capture_evidence(frame)
-                if observed_at is None:
-                    observed_at = snapshot.captured_at
-                if observed_at is None:
-                    observed_at = monotonic()
-                tracker.record_observation(character or "Narrator", text, observed_at)
-                self.pipeline.ocr.progress("routing")
-                if (
-                    cached_canonical is not None
-                    and not cached_canonical.dialog.exact_match
-                    and cached_canonical.observations < tracker.stability_frames
-                ):
-                    admission.observe(
-                        tracker,
-                        self.run_id,
-                        route_kind,
-                        snapshot,
-                        "waiting-stability",
-                    )
-                    interval = self.pipeline.ocr.call(
-                        "updating-policy", policy.observe, character, text, focused=True
-                    )
-                    with self.state_lock:
-                        self.next_capture_interval = interval
-                    continue
-                self.pipeline.ocr.call(
-                    "observing-transition",
-                    self.advance.observe_text,
-                    character,
-                    text,
-                )
-                if not text:
-                    self.pipeline.ocr.call(
-                        "tracking-empty", tracker.observe, character or "Narrator", ""
-                    )
-                    self.advance.update_ready(tracker, self.active_generation)
-                silent_id = screen.silent_event_id
-                routed_observation = (
-                    SilentDialogRoute(silent_id)
-                    if silent_id
-                    else self.pipeline.ocr.call(
-                        "routing-observation", self._report_observation, character, text
-                    )
-                )
-                if routed_observation is None:
-                    admission.observe(
-                        tracker,
-                        self.run_id,
-                        route_kind,
-                        snapshot,
-                        "routing-held",
-                    )
-                    interval = self.pipeline.ocr.call(
-                        "updating-policy", policy.observe, character, text, focused=True
-                    )
-                    with self.state_lock:
-                        self.next_capture_interval = interval
-                    continue
-                if isinstance(routed_observation, SilentDialogRoute):
-                    silent_route = routed_observation
-                    character, text = None, ""
-                elif isinstance(routed_observation, CanonicalDialogRoute):
-                    silent_route = None
-                    character = routed_observation.character
-                    text = routed_observation.text
-                else:
-                    silent_route = None
-                    character, text = routed_observation
-                frame_already_routed, cached_canonical = self._bind_observed_route(
-                    tracker,
-                    character,
-                    text,
-                    cached_canonical,
-                    snapshot,
-                )
-                line_id = (
-                    self.pipeline.ocr.call(
-                        "resolving-line", self.line_id_resolver, character, text
-                    )
-                    if silent_route is None
-                    else None
-                )
-                if (
-                    session is not None
-                    and session.adjacent_tracker is not None
-                    and silent_route is None
-                ):
-                    canonical_id = line_id
-                    if (
-                        canonical_id is None
-                        and cached_canonical is not None
-                        and (character, text)
-                        == (
-                            cached_canonical.dialog.character,
-                            cached_canonical.dialog.text,
-                        )
-                        and cached_canonical.run_id == self.run_id
-                        and cached_canonical.epoch == self.frames.epoch
-                        and cached_canonical.is_current(self.frames.epoch)
-                    ):
-                        canonical_id = cached_canonical.dialog.line_id
-                    previous_tracker = tracker
-                    tracker = session.coalesce(text, canonical_id)
-                    if tracker is not previous_tracker:
-                        character = tracker.character or character
-                        tracker.record_observation(
-                            character or "Narrator", text, observed_at
-                        )
-                if not frame_already_routed:
-                    self.pipeline.ocr.call(
-                        "publishing-route",
-                        self.frame_routed,
-                        snapshot,
-                        route_kind,
-                        character,
-                        text,
-                    )
-                replacement = (
-                    self._replace_unheard_candidate(
-                        tracker, cached_canonical, character, text
-                    )
-                    if silent_route is None
-                    and not isinstance(routed_observation, CanonicalDialogRoute)
-                    else None
-                )
-                if silent_route is not None:
-                    self.pipeline.ocr.call(
-                        "tracking-silent", tracker.observe_silent, silent_route.event_id
-                    )
-                    chunks: list[SpeechChunk] | None = []
-                elif replacement is not None:
-                    chunks = replacement
-                else:
-                    chunks = self._track_routed_dialog(
-                        tracker,
-                        character,
-                        text,
-                        cached_canonical,
-                        line_id,
-                    )
-                admission.observe(tracker, self.run_id, route_kind, snapshot)
-                if chunks is not None:
-                    self.pipeline.ocr.call(
-                        "scheduling-speech",
-                        self._schedule_tracked_chunks,
-                        tracker,
-                        chunks,
-                    )
-                interval = self.pipeline.ocr.call(
-                    "updating-policy", policy.observe, character, text, focused=True
-                )
-                with self.state_lock:
-                    self.next_capture_interval = interval
-                    needs_frame = (
-                        self.advance.frame_request is not None or retry is not None
-                    )
-                if needs_frame:
-                    retry_observed = self.advance.observe_frame(
-                        snapshot,
-                        retry=retry,
-                        dialog=self._retry_dialog(tracker, observation),
-                    )
-            except Exception as error:
-                self.pipeline.ocr.call("reporting-error", self.report_error, error)
-                with self.state_lock:
-                    self.next_capture_interval = self.interval_seconds
-            finally:
-                with self.pause_condition:
-                    # Including early exits for hidden, uncertain, incomplete or
-                    # stale frames. A later return to the same words cannot rearm it.
-                    if retry is not None and not retry_observed:
-                        self.advance.discard_retry_locked(retry)
-                    self.frames.processed_version = snapshot.version
-                    self.pause_condition.notify_all()
-
-    @staticmethod
-    def _retry_dialog(
-        tracker: IncrementalDialogTracker,
-        observation: Observation | _CanonicalRecognition,
-    ) -> RecognizedDialog | None:
-        if not tracker.is_idle_complete():
-            return None
-        character: str | None
-        if isinstance(observation, _CanonicalRecognition):
-            dialog = observation.dialog
-            if (
-                not dialog.exact_match
-                or dialog.line_id != tracker.canonical_line_id
-                or (
-                    dialog.observed_text is not None
-                    and " ".join(dialog.observed_text.split()) != dialog.text
-                )
-            ):
-                return None
-            character, text = dialog.character, dialog.text
-        else:
-            character, text = observation
-        if (
-            not character
-            or not text
-            or (character, text) != (tracker.character, tracker.committed_text)
-        ):
-            return None
-        return RecognizedDialog(character, text, tracker.canonical_line_id)
+        interval = self.pipeline.ocr.call(
+            "updating-policy", policy.observe, *observation, focused=True
+        )
+        with self.state_lock:
+            self.next_capture_interval = interval
 
     def _bind_observed_route(
         self,
         tracker: IncrementalDialogTracker,
         character: str | None,
         text: str,
-        canonical: _CanonicalRecognition | None,
+        canonical: CanonicalRecognition | None,
         snapshot: FrameSnapshot,
-    ) -> tuple[bool, _CanonicalRecognition | None]:
+    ) -> tuple[bool, CanonicalRecognition | None]:
         tracker_character = "Narrator" if character is None and text else character
         with self.state_lock:
             already_routed = snapshot.same_capture(self.frames.routed)
@@ -1440,8 +1086,7 @@ class LiveDialogReader:
             previous_epoch = self.frames.epoch
             if (
                 canonical is not None
-                and (character, text)
-                == (canonical.dialog.character, canonical.dialog.text)
+                and canonical.matches(character, text)
                 and self._recognition_state_refusal_locked(
                     snapshot, canonical.epoch, canonical.run_id
                 )
@@ -1462,107 +1107,92 @@ class LiveDialogReader:
         tracker: IncrementalDialogTracker,
         character: str | None,
         text: str,
-        canonical: _CanonicalRecognition | None,
+        canonical: CanonicalRecognition | None,
         line_id: str | None,
     ) -> list[SpeechChunk] | None:
-        if (
-            line_id is None
-            and canonical is not None
-            and (character, text)
-            == (
-                canonical.dialog.character,
-                canonical.dialog.text,
-            )
-        ):
-            with self.state_lock:
-                epoch = self.frames.epoch
-            current_identity = (
-                canonical.run_id == self.run_id
-                and canonical.epoch == epoch
-                and canonical.is_current(epoch)
-            )
-            with self.state_lock:
-                pending_correction = bool(
-                    canonical.dialog.line_id is not None
-                    and canonical.dialog.allow_unheard_replacement
-                    and tracker.canonical_line_id is None
-                    and tracker.committed_text
-                    and tracker._texts_are_related(tracker.committed_text, text)
-                    and self.active_generation not in self.pcm_admitted_generations
-                    and self.speech.has_raw_dialogue_locked(self.active_generation)
-                )
-            if current_identity and not pending_correction:
-                if canonical.dialog.line_id is None:
-                    return self.pipeline.ocr.call(
-                        "tracking-complete",
-                        tracker.observe_complete,
-                        canonical.dialog.character,
-                        text,
-                    )
-                if (
-                    canonical.dialog.line_id in tracker.accepted_line_ids
-                    and canonical.dialog.line_id != tracker.canonical_line_id
-                ):
-                    return None
-                previous_id = tracker.canonical_line_id
-                chunks = self.pipeline.ocr.call(
-                    "tracking-identified",
-                    tracker.observe_identified,
-                    canonical.dialog.character,
-                    text,
-                    canonical.dialog.line_id,
-                    exact=True,
-                )
-                if (
-                    not chunks
-                    and previous_id is None
-                    and tracker.canonical_line_id == canonical.dialog.line_id
-                    and tracker.committed_text == text
-                ):
-                    # The tracker corrected an already spoken OCR line. Retain
-                    # its identity for fresh visual checks only. The playback
-                    # and its history must still describe what was heard.
-                    with self.state_lock:
-                        generation = (
-                            tracker.generation + self._explicit_generation_offset
-                        )
-                        accepted = tuple(self.speech.dialogue_locked(generation))
-                        if (
-                            generation == self.active_generation
-                            and len(accepted) == 1
-                            and accepted[0].line_id is None
-                            and accepted[0].character == character
-                        ):
-                            self._late_ocr_identity = replace(
-                                accepted[0], text=text, line_id=canonical.dialog.line_id
-                            )
-                return chunks
-            else:
-                return None
-        elif line_id is None:
-            tracker_character = "Narrator" if character is None else character
-            return self.pipeline.ocr.call(
-                "tracking-dialogue",
-                tracker.observe,
-                tracker_character,
-                text,
-            )
-        else:
+        ocr = self.pipeline.ocr
+        if line_id is not None:
             assert character is not None
-            return self.pipeline.ocr.call(
+            return ocr.call(
                 "tracking-canonical",
                 tracker.observe_canonical,
                 character,
                 text,
                 line_id,
             )
+        if canonical is None or not canonical.matches(character, text):
+            tracker_character = "Narrator" if character is None else character
+            return ocr.call(
+                "tracking-dialogue", tracker.observe, tracker_character, text
+            )
+
+        with self.state_lock:
+            epoch = self.frames.epoch
+        if not canonical.current_for(self.run_id, epoch):
+            return None
+        dialog = canonical.dialog
+        if dialog.line_id is None:
+            return ocr.call(
+                "tracking-complete", tracker.observe_complete, dialog.character, text
+            )
+        if (
+            dialog.line_id in tracker.accepted_line_ids
+            and dialog.line_id != tracker.canonical_line_id
+        ):
+            return None
+        with self.state_lock:
+            if (
+                dialog.allow_unheard_replacement
+                and tracker.canonical_line_id is None
+                and tracker.committed_text
+                and tracker._texts_are_related(tracker.committed_text, text)
+                and self.active_generation not in self.pcm_admitted_generations
+                and self.speech.has_raw_dialogue_locked(self.active_generation)
+            ):
+                return None
+
+        previous_id = tracker.canonical_line_id
+        chunks = ocr.call(
+            "tracking-identified",
+            tracker.observe_identified,
+            dialog.character,
+            text,
+            dialog.line_id,
+            exact=True,
+        )
+        if (
+            not chunks
+            and previous_id is None
+            and tracker.canonical_line_id == dialog.line_id
+            and tracker.committed_text == text
+        ):
+            self._remember_late_ocr_identity(tracker, dialog)
+        return chunks
+
+    def _remember_late_ocr_identity(
+        self, tracker: IncrementalDialogTracker, dialog: RecognizedDialog
+    ) -> None:
+        # A late correction changes fresh visual checks only. Playback history
+        # must still describe the audio that was actually heard.
+        with self.state_lock:
+            generation = tracker.generation + self._explicit_generation_offset
+            accepted = tuple(self.speech.dialogue_locked(generation))
+            if (
+                generation == self.active_generation
+                and len(accepted) == 1
+                and accepted[0].line_id is None
+                and accepted[0].character == dialog.character
+            ):
+                self._late_ocr_identity = replace(
+                    accepted[0], text=dialog.text, line_id=dialog.line_id
+                )
 
     def _recognize_current_frame(
         self,
         snapshot: FrameSnapshot,
         purpose: str,
-        policy: _CapturePolicy,
-    ) -> Observation | _CanonicalRecognition | None:
+        policy: CapturePolicy,
+    ) -> Observation | CanonicalRecognition | None:
         recognition_owner = self.pipeline.ocr.call(
             "reading-owner", self.stable_frame_owner
         )
@@ -1624,17 +1254,13 @@ class LiveDialogReader:
                 self.pipeline.ocr.call(
                     "reporting-uncertainty", self.ocr_uncertain, uncertainty, is_current
                 )
-                interval = self.pipeline.ocr.call(
-                    "updating-policy", policy.observe, None, "", focused=True
-                )
-                with self.state_lock:
-                    self.next_capture_interval = interval
+                self._update_capture_policy(policy, (None, ""))
                 attempt.outcome = "uncertain"
                 return None
             # Accepted here means current OCR evidence, not tracker/speech admission.
             attempt.outcome = "accepted"
             if isinstance(recognized, RecognizedDialog):
-                return _CanonicalRecognition(
+                return CanonicalRecognition(
                     recognized,
                     recognition_run_id,
                     recognition_epoch,
@@ -1708,34 +1334,34 @@ class LiveDialogReader:
         if generation > 0:
             self.pipeline.generation_locked(generation, reports)
 
+    def _clear_observation_route(self) -> None:
+        self.last_observation: Observation | None = None
+        self.last_accepted_observation: DialogRoute | None = None
+
     def _report_observation(
         self, character: str | None, text: str
     ) -> DialogRoute | None:
         if character is None and not text:
             if self.last_observation is not None:
-                decision = self.dialog_observed("Narrator", "")
-                if decision is False:
-                    self.deferred_observation = (None, "")
-                    self.last_accepted_observation = None
+                self.last_accepted_observation = None
+                if self.dialog_observed("Narrator", "") is False:
                     return None
-            self.last_observation = None
-            self.last_accepted_observation = None
-            self.deferred_observation = None
+            self._clear_observation_route()
             return (None, "")
         observation = (character, " ".join((text or "").split()))
         if (
             observation == self.last_observation
-            and observation != self.deferred_observation
+            and self.last_accepted_observation is not None
         ):
-            return self.last_accepted_observation or observation
+            return self.last_accepted_observation
+        # A deferred or failed callback must be retried even for identical OCR.
         self.last_observation = observation
+        self.last_accepted_observation = None
         if text:
             with self.state_lock:
                 self.pipeline.text_visible_locked()
         decision = self.dialog_observed(*observation)
         if decision is False:
-            self.deferred_observation = observation
-            self.last_accepted_observation = None
             return None
         routed: DialogRoute
         if isinstance(decision, (SilentDialogRoute, CanonicalDialogRoute)):
@@ -1744,7 +1370,6 @@ class LiveDialogReader:
             routed = (decision[0], " ".join((decision[1] or "").split()))
         else:
             routed = observation
-        self.deferred_observation = None
         self.last_accepted_observation = routed
         return routed
 

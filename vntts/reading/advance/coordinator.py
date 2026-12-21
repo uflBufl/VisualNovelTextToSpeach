@@ -27,7 +27,8 @@ from vntts.reading_diagnostics import retain_visual_wait_frames
 from vntts.support_timeline_acquisition import CONTINUATION_GATE_REASONS
 
 if TYPE_CHECKING:
-    from vntts.reading.live import LiveDialogReader, RecognizedDialog
+    from vntts.reading.live import LiveDialogReader
+    from vntts.reading.live_ocr.contracts import RecognizedDialog
     from vntts.reading.tracking import IncrementalDialogTracker
 
 

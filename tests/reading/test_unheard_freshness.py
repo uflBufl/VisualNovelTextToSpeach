@@ -6,7 +6,8 @@ from unittest.mock import Mock
 
 from tests.reading.test_live import FakeClock, QueuedExecutor
 from vntts.reading.frames import FrameSnapshot
-from vntts.reading.live import LiveDialogReader, RecognizedDialog
+from vntts.reading.live import LiveDialogReader
+from vntts.reading.live_ocr.contracts import RecognizedDialog
 from vntts.reading.tracking import IncrementalDialogTracker
 
 

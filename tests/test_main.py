@@ -78,11 +78,8 @@ from vntts.reading.audio_routes import (
 from vntts.reading.audio_routing import PreparedLiveChunkRoutes
 from vntts.reading.dialogue import ChapterDialogue, ChapterMatch
 from vntts.reading.frames import FrameSnapshot, ReaderFrames
-from vntts.reading.live import (
-    CanonicalDialogRoute,
-    LiveDialogReader,
-    SilentDialogRoute,
-)
+from vntts.reading.live import LiveDialogReader
+from vntts.reading.live_ocr.contracts import CanonicalDialogRoute, SilentDialogRoute
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.sequence.contracts import SequenceEventLease
 from vntts.reading.sequence.cursor import (

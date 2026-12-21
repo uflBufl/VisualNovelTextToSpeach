@@ -89,10 +89,10 @@ from vntts.reading.content.snapshot import PreparedAudioSnapshot
 from vntts.reading.diagnostics import ReadingDiagnostics
 from vntts.reading.dialogue_playback import ReadingDialoguePlayback
 from vntts.reading.frames import FrameSnapshot
-from vntts.reading.live import (
+from vntts.reading.live import LiveDialogReader
+from vntts.reading.live_ocr.contracts import (
     CanonicalDialogRoute,
     DialogObservationDecision,
-    LiveDialogReader,
     ScreenObservation,
     SilentDialogRoute,
 )

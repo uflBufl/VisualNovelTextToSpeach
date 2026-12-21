@@ -14,7 +14,7 @@ from vntts.reading.dialogue import (
     StoryMatchingCancelled,
     StoryObservationMatch,
 )
-from vntts.reading.live import SilentDialogRoute
+from vntts.reading.live_ocr.contracts import SilentDialogRoute
 from vntts.reading.recognition import StoryObservationLease
 from vntts.reading.sequence.contracts import SequenceCursor, SequenceEventLease
 from vntts.reading.sequence.cursor import (

@@ -3,7 +3,7 @@ from dataclasses import replace
 from threading import Event, Thread
 from time import monotonic
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from tests.reading.test_live import FakeClock, ManualTimerScheduler, QueuedExecutor
 from vntts.controller import AppController
@@ -13,7 +13,8 @@ from vntts.ocr.screen_text import ScreenTextDetection, TextLine
 from vntts.reading.advance.request import AutoAdvanceAttempt
 from vntts.reading.documents import ReadingDocument
 from vntts.reading.frames import FrameSnapshot
-from vntts.reading.live import LiveDialogReader, RecognizedDialog
+from vntts.reading.live import LiveDialogReader
+from vntts.reading.live_ocr.contracts import RecognizedDialog
 from vntts.reading.tracking import IncrementalDialogTracker
 from vntts.settings import AppSettings
 
@@ -194,6 +195,42 @@ class LiveLayoutsTest(unittest.TestCase):
             self.speech.run_next().result()
             self.playback.run_next().result()
         self.assertEqual(self.played, ["First.", "Next."])
+
+    def test_layout_initialization_failure_releases_capture_for_the_next_frame(self):
+        self.push("First.")
+        failure = RuntimeError("layout tracker failed")
+        self.tracker_factory.side_effect = [failure, IncrementalDialogTracker()]
+        self.reader.report_error = Mock()
+
+        self.push("Missed.", kind="caption")
+        self.reader.report_error.assert_called_once_with(failure)
+        self.assertFalse(self.reader.frames.pending)
+
+        frame = self.push("Recovered.", kind="caption")
+        self.assertEqual(self.recognized, [frame])
+        self.assertIs(self.reader.frames.routed.frame, frame)
+
+    def test_explicit_silent_event_reroutes_identical_ocr_in_the_same_layout(self):
+        text = "The same visible words."
+        before, after = "Before the pause.", "After the pause."
+        dialog_observed = Mock(side_effect=[("Narrator", before), ("Narrator", after)])
+        self.reader.dialog_observed = dialog_observed
+        line_ids = {before: "before-pause", after: "after-pause"}
+        self.reader.line_id_resolver = lambda _character, text: line_ids.get(text)
+
+        self.push(text, kind="anecdote")
+        self.push("...", kind="anecdote", silent_id="pause")
+        dialog_observed.assert_called_once_with("Narrator", text)
+
+        self.push(text, kind="anecdote")
+        self.assertEqual(
+            dialog_observed.call_args_list,
+            [call("Narrator", text), call("Narrator", text)],
+        )
+        self.assertEqual(
+            [chunk.text for chunk in self.reader.speech.accepted.values()],
+            [before, after],
+        )
 
     def test_expired_timer_rearms_after_a_transient_silent_reply(self):
         reader = self.reader
@@ -802,6 +839,51 @@ class LiveLayoutsTest(unittest.TestCase):
         self.assertEqual(
             [chunk.line_id for chunk in self.reader.speech.accepted.values()],
             ["same-source-line"],
+        )
+
+    def test_fuzzy_canonical_observation_waits_for_stability_in_the_new_layout(self):
+        self.reader.ocr_purpose = lambda: "legacy"
+        text = "The complete dialogue."
+        self.reader.recognize_frame = lambda frame: RecognizedDialog(
+            "Narrator", text, "line", exact_match=False, observed_text=frame.text
+        )
+
+        self.push("The complete dialog.", layout_id="lower")
+        self.assertIsNone(self.reader.frames.routed.frame)
+        self.push("The complete dialog.", kind="caption", layout_id="lower")
+        self.assertIsNone(self.reader.frames.routed.frame)
+        self.assertEqual(self.reader.speech.accepted, {})
+
+        confirmed = self.push(
+            "The complele dialogue.", kind="caption", layout_id="lower"
+        )
+        self.assertIs(self.reader.frames.routed.frame, confirmed)
+        self.assertEqual(
+            [
+                (chunk.line_id, chunk.text)
+                for chunk in self.reader.speech.accepted.values()
+            ],
+            [("line", text)],
+        )
+
+    def test_fuzzy_observations_with_different_line_ids_do_not_confirm_each_other(self):
+        line_id = "first-line"
+        self.reader.recognize_frame = lambda frame: RecognizedDialog(
+            "Narrator", frame.text, line_id, exact_match=False
+        )
+        text = "The same visible words."
+
+        self.push(text, kind="caption")
+        line_id = "second-line"
+        self.push(text, kind="caption")
+        self.assertIsNone(self.reader.frames.routed.frame)
+        self.assertEqual(self.reader.speech.accepted, {})
+
+        confirmed = self.push(text, kind="caption")
+        self.assertIs(self.reader.frames.routed.frame, confirmed)
+        self.assertEqual(
+            [chunk.line_id for chunk in self.reader.speech.accepted.values()],
+            ["second-line"],
         )
 
     def test_changing_coalesced_caption_does_not_replace_suspended_dialogue(self):

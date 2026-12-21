@@ -33,7 +33,8 @@ from vntts.reading.audio_routes import (
     SourceAudioRoute,
 )
 from vntts.reading.dialogue import ChapterDialogue
-from vntts.reading.live import LiveDialogReader, RecognizedDialog
+from vntts.reading.live import LiveDialogReader
+from vntts.reading.live_ocr.contracts import RecognizedDialog
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.sequence.contracts import SequenceEventLease
 from vntts.reading.sequence.cursor import (

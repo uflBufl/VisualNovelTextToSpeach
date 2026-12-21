@@ -9,7 +9,8 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from vntts.reading.frames import Frame, FrameContext
-    from vntts.reading.live import LiveDialogReader, RecognizedDialog
+    from vntts.reading.live import LiveDialogReader
+    from vntts.reading.live_ocr.contracts import RecognizedDialog
 
 
 @dataclass(frozen=True)

@@ -10,7 +10,8 @@ from tests.reading.test_live import QueuedExecutor
 from vntts.audio.control import pcm_admission_context
 from vntts.audio.output import resolve_audio_output
 from vntts.reading.frames import FrameSnapshot
-from vntts.reading.live import LiveDialogReader, RecognizedDialog
+from vntts.reading.live import LiveDialogReader
+from vntts.reading.live_ocr.contracts import RecognizedDialog
 from vntts.reading.tracking import IncrementalDialogTracker
 
 OLD = "turer places the manu on the desk."

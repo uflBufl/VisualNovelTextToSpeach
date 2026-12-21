@@ -132,7 +132,8 @@ from vntts.reading.audio_routes import (  # noqa: E402
 )
 from vntts.reading.content.story_content import GameContent  # noqa: E402
 from vntts.reading.frames import FrameSnapshot  # noqa: E402
-from vntts.reading.live import LiveDialogReader, ScreenObservation  # noqa: E402
+from vntts.reading.live import LiveDialogReader  # noqa: E402
+from vntts.reading.live_ocr.contracts import ScreenObservation  # noqa: E402
 from vntts.reading.sequence.status import (
     LiveSequenceStatus,  # noqa: E402
     SequenceUnavailableReason,  # noqa: E402

@@ -65,7 +65,7 @@ from vntts.reading.audio_routes import (
     SourceAudioRoute,
 )
 from vntts.reading.dialogue import ChapterDialogue
-from vntts.reading.live import RecognizedDialog
+from vntts.reading.live_ocr.contracts import RecognizedDialog
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.tracking import IncrementalDialogTracker
 from vntts.settings import AppSettings

@@ -8,7 +8,7 @@ from tests import test_controller_transition_observation as sequence_fixtures
 from tests.reading.test_live import AutoAdvanceFakeFrameHarness, FakeDialogueFrame
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus
 from vntts.reading.frames import FrameSnapshot
-from vntts.reading.live import RecognizedDialog
+from vntts.reading.live_ocr.contracts import RecognizedDialog
 
 
 class NavigationDispatchTest(unittest.TestCase):

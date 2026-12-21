@@ -5,7 +5,7 @@ from unittest.mock import patch
 from tests.reading.test_live import AutoAdvanceFakeFrameHarness
 from vntts.dialog_capture import OCRUncertainError
 from vntts.ocr.result import OCRResult
-from vntts.reading.live import RecognizedDialog
+from vntts.reading.live_ocr.contracts import RecognizedDialog
 
 
 class UncertainNavigationTest(unittest.TestCase):

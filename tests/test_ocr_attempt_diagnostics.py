@@ -1,6 +1,5 @@
 import unittest
 from dataclasses import replace
-from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -8,10 +7,8 @@ from vntts.dialog_capture import OCRUncertainError
 from vntts.ocr.result import OCRResult
 from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.frames import FrameSnapshot
-from vntts.reading.live import (
-    LiveDialogReader,
-    RecognizedDialog,
-)
+from vntts.reading.live import LiveDialogReader
+from vntts.reading.live_ocr.contracts import RecognizedDialog
 from vntts.reading.pipeline.ocr import TrackerAdmissionDiagnostics
 from vntts.reading.tracking import IncrementalDialogTracker
 
@@ -356,27 +353,30 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
         self.reader.tracker_factory = lambda **_: tracker
         self.reader.adaptive_policy_factory = lambda **_: self.policy
 
-        def consume(stop, current, policy, admission):
-            current.observe("Narrator", "private dialogue")
-            admission.observe(
-                current,
-                self.reader.run_id,
-                "cached",
-                FrameSnapshot(self.frame, version=7),
-            )
-            self.now += 1
-            admission.observe(
-                current,
-                self.reader.run_id,
-                "cached",
-                FrameSnapshot(self.frame, version=8),
-            )
-            stop.set()
-            self.reader.stop_event.set()
+        def update_policy(*_args, **_kwargs):
+            if self.reader.frames.latest.version == self.snapshot.version:
+                self.now += 1
+                with self.reader.pause_condition:
+                    self.reader.frames.publish_locked(
+                        self.frame,
+                        fingerprint="pixels",
+                        visible=True,
+                        complete=False,
+                        captured_at=self.now,
+                    )
+            else:
+                self.reader.stop_event.set()
+            return 0.1
 
-        self.reader._consume_ocr_frames = consume
+        self.policy.observe.side_effect = update_policy
+        self.reader.dialog_observed = Mock(return_value=False)
+        self.reader.report_error.side_effect = lambda _: self.reader.stop_event.set()
         self.reader._schedule_tracked_chunks = Mock()
-        self.reader._run_ocr(Event())
+        self.reader._run_ocr(self.reader.stop_event)
+        self.reader.report_error.assert_not_called()
+        self.assertFalse(self.reader.frames.pending)
         self.reader._schedule_tracked_chunks.assert_not_called()
+        self.assertEqual(self.events[-1][0][0], "tracker-admission")
         self.assertEqual(self.events[-1][1]["phase"], "summary")
+        self.assertEqual(self.events[-1][1]["reason"], "routing-held")
         self.assertEqual(self.events[-1][1]["observations"], 2)

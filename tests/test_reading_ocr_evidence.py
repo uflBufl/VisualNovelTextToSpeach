@@ -16,7 +16,7 @@ from vntts.dialog_capture import CapturedDialogFrame, recognize_screenshot_resul
 from vntts.ocr.corrections import OCRCorrectionDictionary
 from vntts.ocr.result import OCRResult
 from vntts.reading.dialogue import ChapterDialogue
-from vntts.reading.live import RecognizedDialog
+from vntts.reading.live_ocr.contracts import RecognizedDialog
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading_diagnostics import retain_ocr_resolution
 from vntts.settings import AppSettings

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from vntts.dialog import ocr_texts_equivalent
 
 if TYPE_CHECKING:
-    from vntts.reading.live import Observation
+    from vntts.reading.live_ocr.contracts import Observation
 
 
 @dataclass(frozen=True, slots=True)

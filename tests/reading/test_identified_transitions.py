@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from tests.reading.test_live import AutoAdvanceFakeFrameHarness
-from vntts.reading.live import RecognizedDialog
+from vntts.reading.live_ocr.contracts import RecognizedDialog
 from vntts.reading.tracking import IncrementalDialogTracker
 
 

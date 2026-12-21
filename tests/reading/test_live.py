@@ -21,14 +21,13 @@ from vntts.reading.audio_routes import AudioRouteTrace, GeneratedAudioRoute
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.documents import ReadingDocument
 from vntts.reading.frames import FrameSnapshot
-from vntts.reading.live import (
-    AdaptiveCapturePolicy,
+from vntts.reading.live import AdaptiveCapturePolicy, LiveDialogReader
+from vntts.reading.live_ocr.contracts import (
     CanonicalDialogRoute,
-    LiveDialogReader,
     RecognizedDialog,
     SilentDialogRoute,
 )
-from vntts.reading.pipeline.ocr import TrackerAdmissionDiagnostics
+from vntts.reading.live_ocr.worker import LiveOCRWorker
 from vntts.reading.speech_queue.capacity import AdaptiveSpeechBackpressure
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 
@@ -156,14 +155,12 @@ def process_advance_ocr(reader, *, text="Hello."):
     tracker = IncrementalDialogTracker(complete_dialogue_only=True)
     tracker.observe_canonical("Alice", "Hello.", "current-line")
     tracker.generation = reader.active_generation
-    reader.tracker_factory = lambda **_options: tracker
     reader.recognize_frame = Mock(return_value=("Alice", text))
 
     def observe(*_args, **_options):
         loop_stop.set()
         return reader.interval_seconds
 
-    reader.adaptive_policy_factory = lambda **_options: SimpleNamespace(observe=observe)
     with reader.pause_condition:
         latest = reader.frames.latest
         reader.frames.publish_locked(
@@ -173,11 +170,8 @@ def process_advance_ocr(reader, *, text="Hello."):
             visible=latest.visible,
             complete=latest.complete,
         )
-    admission = TrackerAdmissionDiagnostics(reader.pipeline.report)
-    reader._consume_ocr_frames(
-        loop_stop, tracker, SimpleNamespace(observe=observe), admission
-    )
-    admission.finish()
+    worker = LiveOCRWorker(reader, tracker, SimpleNamespace(observe=observe))
+    worker.consume_frames(loop_stop)
 
 
 class FakeDialogueFrame(dict):
@@ -1057,6 +1051,39 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
             harness.push("Rhiannon", text, background="changing")
         self.assertEqual(harness.advance_calls, [1])
         self.assertEqual(harness.errors, [])
+
+    def test_unreadable_frame_ends_retry_before_the_original_words_return(self):
+        harness = self._waiting_for_advance()
+        harness.timer_scheduler.fire_next("_confirmation_expired")
+        reader = harness.reader
+        self.assertIsNotNone(reader.advance.retry)
+        failure = RuntimeError("layout unavailable")
+
+        class UnreadableFrame:
+            @property
+            def layout_kind(self):
+                raise failure
+
+        with reader.pause_condition:
+            reader.frames.publish_locked(
+                UnreadableFrame(),
+                fingerprint=None,
+                captured_at=monotonic(),
+                visible=True,
+                complete=False,
+            )
+            reader.pause_condition.notify_all()
+            self.assertTrue(
+                reader.pause_condition.wait_for(
+                    lambda: not reader.frames.pending, timeout=1
+                )
+            )
+            self.assertIsNone(reader.advance.retry)
+
+        for background in ("returned", "held"):
+            harness.push("Rhiannon", "I, erhm ...", background=background)
+        self.assertEqual(harness.advance_calls, [1])
+        self.assertEqual(harness.errors, [failure])
 
     def test_retry_cannot_cross_a_capture_or_control_change(self):
         for change in ("capture", "focus", "owner", "pause", "disabled"):
@@ -4829,6 +4856,32 @@ class LiveDialogReaderTest(unittest.TestCase):
         )
         dialog_observed.assert_called_once_with("OCR name", "Wrong line.")
 
+    def test_failed_route_is_retried_without_reusing_the_previous_decision(self):
+        old = ("Alice", "First decision.")
+        new = ("Bob", "Next decision.")
+        route = Mock(side_effect=[old, RuntimeError("routing failed"), new])
+        reader = self.create_reader(dialog_observed=route)
+        self.assertEqual(reader._report_observation("OCR", "First"), old)
+
+        with self.assertRaisesRegex(RuntimeError, "routing failed"):
+            reader._report_observation("OCR", "Next")
+
+        self.assertEqual(reader._report_observation("OCR", "Next"), new)
+        self.assertEqual(reader._report_observation("OCR", "Next"), new)
+        self.assertEqual(
+            route.call_args_list,
+            [call("OCR", "First"), call("OCR", "Next"), call("OCR", "Next")],
+        )
+
+    def test_rejected_clear_does_not_authorize_raw_ocr_on_return(self):
+        route = Mock(side_effect=[("Alice", "First."), False, False])
+        reader = self.create_reader(dialog_observed=route)
+        reader._report_observation("OCR", "Same")
+
+        self.assertIsNone(reader._report_observation(None, ""))
+        self.assertIsNone(reader._report_observation("OCR", "Same"))
+        route.assert_called_with("OCR", "Same")
+
     def test_rejected_observation_has_no_tracker_identity(self):
         reader = self.create_reader(dialog_observed=Mock(return_value=False))
 
@@ -4914,15 +4967,52 @@ class LiveDialogReaderTest(unittest.TestCase):
         reader.capture_frame.assert_not_called()
         reader.focus_probe.assert_called_once()
 
+    def test_end_of_capture_flushes_only_the_final_layout_tracker(self):
+        end = Event()
+        first, last = IncrementalDialogTracker(), IncrementalDialogTracker()
+        first.flush = Mock(return_value=[])
+        last.flush = Mock(return_value=[])
+        reader = self.create_reader(tracker_factory=Mock(side_effect=[first, last]))
+        reader.report_error.side_effect = lambda _: end.set()
+        reader.frames.latest = FrameSnapshot(
+            SimpleNamespace(layout_kind="dialogue"), version=1, visible=True
+        )
+
+        def hold_frame(*_args):
+            if reader.frames.latest.version == 1:
+                with reader.pause_condition:
+                    reader.frames.publish_locked(
+                        SimpleNamespace(layout_kind="caption"),
+                        fingerprint=None,
+                        captured_at=monotonic(),
+                        visible=True,
+                        complete=True,
+                    )
+            else:
+                end.set()
+            return False
+
+        reader.dialog_observed = hold_frame
+        reader._schedule_tracked_chunks = Mock()
+        reader._run_ocr(end)
+
+        reader.report_error.assert_not_called()
+        first.flush.assert_not_called()
+        last.flush.assert_called_once_with()
+        reader._schedule_tracked_chunks.assert_called_once_with(last, [])
+
     def test_ocr_worker_prepares_before_waiting_for_capture(self):
         prepare = Mock()
-        reader = self.create_reader(prepare_ocr=prepare)
-        with patch.object(reader, "_consume_ocr_frames") as consume:
-            consume.side_effect = lambda *_: prepare.assert_called_once_with(
-                reader.stop_event
-            )
-            reader._run_ocr(reader.stop_event)
-        consume.assert_called_once()
+
+        def create_tracker(**options):
+            prepare.assert_called_once_with(reader.stop_event)
+            return IncrementalDialogTracker(**options)
+
+        factory = Mock(side_effect=create_tracker)
+        reader = self.create_reader(prepare_ocr=prepare, tracker_factory=factory)
+        reader.stop_event.set()
+        reader._run_ocr(reader.stop_event)
+        factory.assert_called_once()
 
     def test_capture_state_callback_failure_does_not_stop_capture(self):
         stop_event = Event()

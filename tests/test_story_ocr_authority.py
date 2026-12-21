@@ -24,7 +24,7 @@ from vntts.ocr.worker import PersistentOCR
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_routes import GeneratedAudioRoute, SourceAudioRoute
 from vntts.reading.dialogue import ChapterDialogue, ChapterMatch
-from vntts.reading.live import RecognizedDialog
+from vntts.reading.live_ocr.contracts import RecognizedDialog
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.sequence.cursor import StoryCursorState
 from vntts.reading.snapshot import read_live_snapshot

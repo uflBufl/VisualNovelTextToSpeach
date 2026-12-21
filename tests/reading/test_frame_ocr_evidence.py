@@ -19,7 +19,7 @@ from vntts.ocr.corrections import OCRCorrectionDictionary
 from vntts.ocr.result import OCRResult
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.frames import FrameSnapshot
-from vntts.reading.live import RecognizedDialog, SilentDialogRoute
+from vntts.reading.live_ocr.contracts import RecognizedDialog, SilentDialogRoute
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.tracking import IncrementalDialogTracker
 from vntts.settings import AppSettings
