@@ -9,6 +9,17 @@ from tempfile import TemporaryDirectory
 
 
 class ReadingImportTest(unittest.TestCase):
+    def test_document_selection_is_independent_of_live_playback(self):
+        self.run_probe("""
+from vntts.reading.map_text import MapReader
+from vntts.reading.scene_documents import SceneDocuments
+
+for name in ("vntts.reading.document_playback", "vntts.reading.audio_backend",
+             "vntts.reading.live", "vntts.reading.speech"):
+    if name in sys.modules:
+        raise AssertionError(f"Recognizing a document loaded {name}")
+""")
+
     def test_recording_library_does_not_load_reading_or_playback_policy(self):
         self.run_probe("""
 from vntts.generated_audio import GeneratedAudioLibrary

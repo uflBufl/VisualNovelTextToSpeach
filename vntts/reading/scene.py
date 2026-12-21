@@ -12,8 +12,9 @@ from vntts.games.captions import select_caption
 from vntts.ocr.result import OCRResult
 from vntts.ocr.timeout import CancellationSignal, OCRPreviewCancelled
 from vntts.reading.dialogue import StoryMatchingCancelled
+from vntts.reading.document_playback import update_document_playback
 from vntts.reading.live import LiveDialogReader
-from vntts.reading.scene_documents import SceneDocuments, hold_document
+from vntts.reading.scene_documents import SceneDocuments
 
 if TYPE_CHECKING:
     from vntts.controller import AppController
@@ -117,7 +118,9 @@ class ReadingScene:
         enabled = request.settings.detect_anecdotes
         if enabled:
             app.anecdotes.observe(frame, cancelled=cancelled)
-        if held := hold_document(app, frame, cancelled=cancelled):
+        if held := update_document_playback(
+            app, request.reader, frame, cancelled=cancelled
+        ):
             return held
         if enabled:
             frame = app.anecdotes.hold_action(frame, cancelled=cancelled)
@@ -245,7 +248,7 @@ class ReadingScene:
             current = (
                 reader.open_document if isinstance(reader, LiveDialogReader) else None
             )
-            opened = sources.select(frame, detection, minimum, current)
+            opened = sources.select(frame, detection, minimum, current=current)
             app.recognition.require_current(request.lease)
             if opened is not None:
                 return opened, detection
