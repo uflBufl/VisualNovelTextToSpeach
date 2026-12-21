@@ -208,6 +208,24 @@ def _lookup_owner(tree: ast.Module, module: str, calls: list[ast.Call]) -> str:
     return module
 
 
+def _function_literals(statement: ast.stmt) -> set[ast.Constant]:
+    # Defaults, decorators and class bodies run at import time. A decorator
+    # can also call its function immediately, and a global can escape it.
+    if (
+        not isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef))
+        or statement.decorator_list
+    ):
+        return set()
+    literals = set()
+    for child in statement.body:
+        for node in ast.walk(child):
+            if isinstance(node, ast.Global):
+                return set()
+            if isinstance(node, ast.Constant):
+                literals.add(node)
+    return literals
+
+
 def _child_imports(
     code: str, module: str, known: set[str]
 ) -> Iterable[tuple[str, str]]:
@@ -259,6 +277,7 @@ def _imports(
     }
     nodes: list[ast.AST] = []
     literals: dict[ast.Constant, str] = {}
+    local_literals: set[ast.Constant] = set()
     for statement in statements:
         name = getattr(statement, "name", None)
         target = f"{module}:{name}" if name in definitions else module
@@ -268,6 +287,7 @@ def _imports(
             target = f"{module}:*"
         elif target != module:
             yield target, f"{module}:*"
+        has_reference = False
         for node in ast.walk(statement):
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 yield from _import_edges(node, package, target, known)
@@ -275,9 +295,13 @@ def _imports(
                 yield f"{module}:{node.id}", target
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 literals[node] = target
+                if node.value.startswith(SOURCE_DIRS) or "import " in node.value:
+                    has_reference = True
                 nodes.append(node)
             elif isinstance(node, (ast.ImportFrom, ast.Call, ast.List, ast.Tuple)):
                 nodes.append(node)
+        if target != module and has_reference:
+            local_literals.update(_function_literals(statement))
     calls = _loader_calls(nodes)
     commands, indirect_command = _command_arguments(nodes, known)
     inline_python = any(node.value == "-c" for node in literals)
@@ -297,12 +321,18 @@ def _imports(
             and not value.endswith(".py")
         ):
             continue
+        # A loader or -c may be in a different function from its module
+        # name. Keep detection file-wide, but follow callers of the string.
         if inline_python:
-            yield from _child_imports(value, module, known)
+            yield from _child_imports(
+                value, target if literal in local_literals else module, known
+            )
         if value.startswith(".github/workflows/"):
             yield value, module
         for name in _import_names(literal, package):
-            yield from _literal_edges(name, known, owner, runtime)
+            yield from _literal_edges(
+                name, known, target if literal in local_literals else owner, runtime
+            )
 
 
 def _changed_modules(changed: set[str]) -> tuple[set[str] | None, str | None]:

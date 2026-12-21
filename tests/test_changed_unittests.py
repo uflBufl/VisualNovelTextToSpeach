@@ -150,6 +150,84 @@ class ChangedUnittestsTest(unittest.TestCase):
             select_test_modules({"vntts/backend.py"}, modules), (consumers, None)
         )
 
+    def test_local_module_names_and_inline_probes_follow_only_their_callers(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        sources = {
+            "vntts.backend": "VALUE = 1",
+            "vntts.api": (
+                "import sys\n"
+                "from importlib import import_module as load\n"
+                "def fingerprint(): return sys.modules.get('vntts.backend')\n"
+                "async def direct(): return load('vntts.backend')\n"
+                "def command(): return ['python', '-c', 'from vntts.backend import VALUE']\n"
+                "def _bootstrap():\n"
+                "    name = 'vntts.backend'\n"
+                "    return f'from {name} import VALUE'\n"
+                "def probe(): return ['python', '-c', _bootstrap()]\n"
+                "def unrelated(): pass\n"
+            ),
+            "tests.test_backend": "import vntts.backend",
+            "tests.test_identity": "from vntts.api import fingerprint",
+            "tests.test_dynamic": "from vntts.api import direct",
+            "tests.test_command": "from vntts.api import command",
+            "tests.test_generated": "from vntts.api import probe",
+            "tests.test_whole": "import vntts.api",
+            "tests.test_unrelated": "from vntts.api import unrelated",
+        }
+        modules = {}
+        for module, source in sources.items():
+            path = root / f"{module}.py"
+            path.write_text(source)
+            modules[module] = path
+
+        self.assertEqual(
+            select_test_modules({"vntts/backend.py"}, modules),
+            (
+                [
+                    "tests.test_backend",
+                    "tests.test_command",
+                    "tests.test_dynamic",
+                    "tests.test_generated",
+                    "tests.test_identity",
+                    "tests.test_whole",
+                ],
+                None,
+            ),
+        )
+
+    def test_eager_and_shared_module_names_reach_every_named_import(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        modules = {
+            name: root / f"{name}.py"
+            for name in (
+                "vntts.backend",
+                "vntts.api",
+                "tests.test_backend",
+                "tests.test_consumer",
+            )
+        }
+        modules["vntts.backend"].write_text("VALUE = 1")
+        modules["tests.test_backend"].write_text("import vntts.backend")
+        modules["tests.test_consumer"].write_text("from vntts.api import read")
+        for binding in (
+            "class Config: backend = load('vntts.backend')",
+            "def unused(backend=load('vntts.backend')): pass",
+            "def call(fn): return fn()\n@call\ndef setup(): return load('vntts.backend')",
+            "def setup():\n    global NAME\n    NAME = 'vntts.backend'",
+            "COMMAND = ['python', '-c', 'import vntts.backend']",
+        ):
+            with self.subTest(binding=binding):
+                modules["vntts.api"].write_text(
+                    "from importlib import import_module as load\n"
+                    "NAME = 'sys'\n"
+                    f"{binding}\n"
+                    "def read(): return load(NAME)\n"
+                )
+                self.assertEqual(
+                    select_test_modules({"vntts/backend.py"}, modules),
+                    (["tests.test_backend", "tests.test_consumer"], None),
+                )
+
     def test_script_dependencies_reach_commands_and_main_but_not_library_imports(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         sources = {
