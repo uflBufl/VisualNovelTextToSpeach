@@ -167,8 +167,6 @@ class LiveUnheardReplacementTest(unittest.TestCase):
 
     def block_replacement(self, reader, old, barrier):
         attributes = {
-            "pause": ("paused", True),
-            "emergency": ("emergency_stopped", True),
             "suppressed": ("suppressed_generation", old.generation),
             "run": ("run_id", "other-run"),
             "owner": ("stable_frame_owner", lambda: "other"),
@@ -177,6 +175,10 @@ class LiveUnheardReplacementTest(unittest.TestCase):
         if barrier in attributes:
             name, value = attributes[barrier]
             setattr(reader, name, value)
+        elif barrier == "pause":
+            reader.toggle_pause()
+        elif barrier == "emergency":
+            reader.request_emergency_stop()
         elif barrier == "stop":
             reader.stop_event.set()
         elif barrier == "sealed":

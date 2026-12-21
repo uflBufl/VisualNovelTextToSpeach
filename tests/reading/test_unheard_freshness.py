@@ -117,7 +117,7 @@ class LiveUnheardFreshnessTest(unittest.TestCase):
         elif barrier == "stop":
             reader.stop_event.set()
         elif barrier == "pause":
-            reader.paused = True
+            reader.playback_pause.set_paused(True)
 
     def run_ocr_frames(self, reader, loop_stop):
         worker = Thread(target=reader._run_ocr, args=(loop_stop,), daemon=True)

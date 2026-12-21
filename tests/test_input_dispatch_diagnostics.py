@@ -209,7 +209,7 @@ class InputDispatchDiagnosticsTest(unittest.TestCase):
                 with self.ordinary() as (controller, harness, _, keys, _):
                     reader = harness.reader
                     if barrier == "pause":
-                        reader.paused = True
+                        reader.playback_pause.set_paused(True)
                     elif barrier == "stop":
                         reader.stop_event.set()
                     else:

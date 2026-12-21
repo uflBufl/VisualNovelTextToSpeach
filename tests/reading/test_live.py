@@ -2550,7 +2550,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         reader.current_chunk = chunk
         reader.record_playback_start(chunk)
         reader.speech.futures[pending] = chunk
-        reader.paused = True
+        reader.playback_pause.set_paused(True)
         reader.set_playback_audio(chunk, "Live TTS (pocket-tts)", "Alba")
         reader.set_playback_audio(
             SpeechChunk(3, "Alice", "Next."), "Next route", "Other voice"
@@ -2893,23 +2893,26 @@ class LiveDialogReaderTest(unittest.TestCase):
         self.assertTrue(reader.runtime_control_snapshot()["output_interrupted"])
 
     def test_pause_toggle_cannot_clear_a_new_output_interruption(self):
-        reader = self.create_reader(prepare_chunk=Mock())
         old = SpeechChunk(0, "Alice", "Old.")
-        current = SpeechChunk(0, "Alice", "Interrupted.")
-        self.assertTrue(reader.mark_output_interrupted(old))
+        for current in (old, SpeechChunk(0, "Alice", "Interrupted.")):
+            with self.subTest(same_chunk=current is old):
+                reader = self.create_reader(prepare_chunk=Mock())
+                self.assertTrue(reader.mark_output_interrupted(old))
 
-        def interrupt_during_admission(replay):
-            self.assertTrue(reader.mark_output_interrupted(current))
-            return replay
+                def interrupt_during_admission(replay):
+                    self.assertTrue(reader.mark_output_interrupted(current))
+                    return replay
 
-        reader.accept_chunk = interrupt_during_admission
-        reader.reject_chunk = Mock()
-        self.assertTrue(reader.toggle_pause())
-        self.assertIs(reader.output_interrupted_chunk, current)
-        self.assertTrue(reader.playback_pause.is_paused())
-        self.assertFalse(reader.speech.accepted)
-        reader.reject_chunk.assert_called_once()
-        reader.prepare_chunk.assert_not_called()
+                reader.accept_chunk = interrupt_during_admission
+                reader.reject_chunk = Mock()
+                self.assertTrue(reader.toggle_pause())
+                snapshot = reader.runtime_control_snapshot()
+                self.assertTrue(snapshot["output_interrupted"])
+                self.assertEqual(snapshot["speaking_text"], current.text)
+                self.assertTrue(reader.playback_pause.is_paused())
+                self.assertFalse(reader.speech.accepted)
+                reader.reject_chunk.assert_called_once()
+                reader.prepare_chunk.assert_not_called()
 
     def test_wait_includes_pending_playback_futures(self):
         reader = self.create_reader()
@@ -4100,7 +4103,7 @@ class LiveDialogReaderTest(unittest.TestCase):
                 chunk = reader.speech.admit(chunk)
                 reader.current_chunk = chunk
                 reader._set_generation(2)
-                reader.paused = True
+                reader.playback_pause.set_paused(True)
                 waiting = Event()
                 results = []
                 wait = reader.pause_condition.wait

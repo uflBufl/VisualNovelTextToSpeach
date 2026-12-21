@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
     from concurrent.futures import Future
 
+    from vntts.reading.controls import ReplayState
     from vntts.reading.live import LiveDialogReader
     from vntts.reading.tracking import SpeechChunk
 
@@ -144,7 +145,7 @@ class LiveSpeechQueue:
         )
 
     def admit(
-        self, chunk: SpeechChunk, *, interrupted: SpeechChunk | None = None
+        self, chunk: SpeechChunk, *, replay_state: ReplayState | None = None
     ) -> SpeechChunk | None:
         reader = self._reader
         key = chunk.playback_id
@@ -177,8 +178,8 @@ class LiveSpeechQueue:
                 and accepted.run_id == reader.run_id
                 and self._may_admit_locked(accepted)
             )
-            if valid and interrupted is not None:
-                valid = reader._resume_interrupted_locked(interrupted)
+            if valid and replay_state is not None:
+                valid = reader.controls.admit_replay_locked(replay_state)
             if valid:
                 self.accepted[key] = accepted
                 reader.advance.confirmed_origin_generation = None
@@ -186,7 +187,10 @@ class LiveSpeechQueue:
                     # Admission and FIFO insertion are one commit. A later line
                     # must never take the last preparation slot ahead of this one.
                     self._pending[key] = accepted
-                    if interrupted is not None:
+                    if (
+                        replay_state is not None
+                        and replay_state.interrupted is not None
+                    ):
                         self._pending.move_to_end(key, last=False)
                     reader.pipeline.sentence_ready_locked(accepted)
                     return accepted
@@ -255,7 +259,9 @@ class LiveSpeechQueue:
 
     def _interrupt(self) -> None:
         try:
-            self._reader._interrupt_speech()
+            self._reader.interrupt_speech()
+        except Exception as error:
+            self._reader.report_error(error)
         finally:
             with self._reader.state_lock:
                 self._interruptions -= 1

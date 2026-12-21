@@ -20,6 +20,7 @@ if TYPE_CHECKING:
         _Executor,
         _ExecutorFuture,
     )
+    from vntts.reading.live import LiveDialogReader
     from vntts.reading.recognition import StoryObservationLease
 
 from vntts.audio.observer import playback_started_context
@@ -1068,7 +1069,8 @@ class LiveSessionComponent:
         facts = controller.runtime_control_snapshot()
         if any(facts.get(name) is True for name in ("starting", "speaking", "queued")):
             return False
-        reader.resume_after_emergency()
+        if reader.emergency_stopped is True and not reader.resume_after_emergency():
+            return False
         accepted = schedule()
         if accepted:
             controller.status_handler("Reading current dialog")
@@ -1436,14 +1438,36 @@ class LiveSessionComponent:
         reader = controller.live_reader
         if reader is None:
             return False
-        if reader.paused is True and not system_output_available():
-            controller.status_handler(
-                "No audio output available. Connect an output to resume reading."
-            )
-            return True
+        if reader.paused is True:
+            self._resume_speech(reader, interrupted_only=False)
+            return reader.paused
         paused = reader.toggle_pause()
-        controller.status_handler("Speech paused" if paused else "Speech resumed")
+        if paused:
+            controller.status_handler("Speech paused")
         return bool(paused)
+
+    def _resume_speech(
+        self, reader: LiveDialogReader, *, interrupted_only: bool
+    ) -> bool:
+        controller = self.controller
+
+        def check_output() -> bool:
+            available = system_output_available()
+            if reader is not controller.live_reader or reader.emergency_stopped:
+                return False
+            if not available:
+                controller.status_handler(
+                    "No audio output available. Connect an output to resume reading."
+                )
+            return available
+
+        resumed = reader.controls.resume(
+            check_output, interrupted_only=interrupted_only
+        )
+        if resumed and not reader.paused and not reader.emergency_stopped:
+            controller.status_handler("Speech resumed")
+            return True
+        return False
 
     def skip_current_speech(self) -> bool:
         controller = self.controller
@@ -1466,7 +1490,7 @@ class LiveSessionComponent:
         if reader is None:
             return False
         if reader.runtime_control_snapshot().get("output_interrupted") is True:
-            return not self.toggle_speech_pause()
+            return self._resume_speech(reader, interrupted_only=True)
         repeated = reader.repeat_last()
         controller.status_handler(
             "Repeating last speech" if repeated else "No previous speech to repeat"

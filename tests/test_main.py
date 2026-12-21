@@ -3638,7 +3638,7 @@ class MainTest(unittest.TestCase):
                     elif barrier == "clear":
                         reader.clear_queue()
                     elif barrier == "pause":
-                        reader.paused = True
+                        reader.playback_pause.set_paused(True)
                     elif barrier == "stop":
                         reader.stop_event.set()
                     elif barrier == "shutdown":

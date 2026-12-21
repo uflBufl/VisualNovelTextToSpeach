@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import Mock, call
 
+from tests.reading.test_live import AutoAdvanceFakeFrameHarness
 from vntts.application_lifecycle import ApplicationLifecycle
 from vntts.player_session import PlayerSessionOwner
 from vntts.reading.stop import ReadingStopCoordinator, stop_reading
@@ -63,6 +64,19 @@ class ReadingStopTest(unittest.TestCase):
         self.stop.interrupt()
         self.stop.finish(True, None)
         self.assertFalse(self.stop.needs_stop(speaking=False, queued=False))
+
+    def test_stop_reusing_completed_action_does_not_require_another_worker(self):
+        reader = self.controller.live_reader = AutoAdvanceFakeFrameHarness().reader
+        action = Mock()
+        request = self.stop.before_action(action)
+        self.assertIsNone(self.stop.interrupt())
+        self.assertFalse(reader.resume_after_emergency())
+        reader.emergency_stop()
+        self.assertIs(self.stop.finish(True, None), request)
+        self.assertIsNone(self.stop.interrupt())
+        self.assertTrue(self.stop.dispatch(request))
+        action.assert_called_once_with()
+        self.assertTrue(reader.resume_after_emergency())
 
     def test_stale_worker_never_interrupts_or_drains_the_next_session(self):
         cancelled = Mock()

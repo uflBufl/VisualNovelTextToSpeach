@@ -415,6 +415,61 @@ class LiveQueueTransitionsTest(unittest.TestCase):
 
         self.assertEqual(self.played, ["first", "second", "second", "second"])
 
+    def test_output_loss_during_repeat_admission_only_replays_on_resume(self):
+        for resume_inside_admission in (False, True):
+            with self.subTest(resume_inside_admission=resume_inside_admission):
+                rejected = Mock()
+                attempts = []
+
+                def accept(chunk):
+                    if chunk.explicit_replay and chunk.resumed_part is None:
+                        self.assertFalse(reader.state_lock._is_owned())
+                        self.assertTrue(
+                            reader.mark_output_interrupted(reader.current_chunk)
+                        )
+                        if resume_inside_admission:
+                            self.assertFalse(reader.toggle_pause())
+                    return chunk
+
+                def play(chunk, prepared):
+                    self.played.append(prepared)
+                    if not chunk.explicit_replay:
+                        attempts.append(reader.repeat_last())
+                        return False
+                    return True
+
+                reader = self.create_reader(
+                    accept_chunk=accept, reject_chunk=rejected, play_prepared=play
+                )
+                reader.enqueue("Ada", "Interrupted.")
+                self.drain()
+
+                self.assertEqual(attempts, [False])
+                rejected.assert_called_once()
+                self.assertIs(
+                    reader.runtime_control_snapshot()["output_interrupted"],
+                    not resume_inside_admission,
+                )
+                if not resume_inside_admission:
+                    self.assertFalse(reader.toggle_pause())
+                    self.drain()
+                self.assertEqual(self.played, ["Interrupted.", "Interrupted."])
+                reader.report_error.assert_not_called()
+
+    def test_start_does_not_repeat_the_last_line_of_an_earlier_run(self):
+        reader = self.create_reader()
+        reader.enqueue("Ada", "Previous session.")
+        self.drain()
+        self.assertTrue(reader.start())
+        self.assertFalse(reader.repeat_last())
+        reader.enqueue("Ada", "Current session.")
+        self.drain()
+        self.assertTrue(reader.repeat_last())
+        self.drain()
+        self.assertEqual(
+            self.played, ["Previous session.", "Current session.", "Current session."]
+        )
+
     def test_interrupted_resume_replays_before_prepared_and_queued_speech(self):
         attempts = []
 

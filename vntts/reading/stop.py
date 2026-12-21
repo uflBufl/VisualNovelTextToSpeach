@@ -77,8 +77,6 @@ class ReadingStopCoordinator:
         if schedule is not None:
             schedule.request_cancel()
         reader = session.controller.live_reader
-        if reader is not None:
-            reader.request_emergency_stop()
         # A retained editor result can already be waiting for its UI turn.
         # Replacing that completed stop would strand the result.
         existing = self.running or self.pending
@@ -87,7 +85,11 @@ class ReadingStopCoordinator:
             and existing.include_speech
             and self.lifecycle.is_current(existing.generation)
         ):
+            if reader is not None:
+                reader.request_emergency_stop(reuse=True)
             return None
+        if reader is not None:
+            reader.request_emergency_stop()
         self.cancel_action()
         self.running = ReadingStop(session.generation, include_speech=True)
         self.needs_drain = True

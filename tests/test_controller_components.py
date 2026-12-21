@@ -141,19 +141,17 @@ class ControllerComponentsTest(unittest.TestCase):
         for available in (False, True):
             with self.subTest(available=available):
                 controller = AppController(AppSettings())
-                controller.live_reader = Mock()
-                controller.live_reader.paused = True
-                controller.live_reader.toggle_pause.return_value = False
+                reader = controller.live_reader = AutoAdvanceFakeFrameHarness().reader
+                reader.toggle_pause()
                 controller.status_handler = Mock()
                 with patch(
                     "vntts.controller_components.system_output_available",
                     return_value=available,
-                ):
+                ) as probe:
                     self.assertEqual(controller.toggle_speech_pause(), not available)
-                if available:
-                    controller.live_reader.toggle_pause.assert_called_once_with()
-                else:
-                    controller.live_reader.toggle_pause.assert_not_called()
+                probe.assert_called_once_with()
+                self.assertEqual(reader.playback_pause.is_paused(), not available)
+                self.assertFalse(reader.speech.accepted)
 
     def test_ordinary_pause_does_not_check_output_availability(self):
         controller = AppController(AppSettings())
@@ -169,24 +167,62 @@ class ControllerComponentsTest(unittest.TestCase):
         for available in (False, True):
             with self.subTest(available=available):
                 controller = AppController(AppSettings())
-                controller.live_reader = Mock()
-                controller.live_reader.paused = True
-                controller.live_reader.runtime_control_snapshot.return_value = {
-                    "paused": True,
-                    "output_interrupted": True,
-                }
-                controller.live_reader.toggle_pause.return_value = False
+                reader = controller.live_reader = AutoAdvanceFakeFrameHarness().reader
+                chunk = SpeechChunk(0, "Ada", "Interrupted.")
+                reader.last_spoken_chunk = chunk
+                self.assertTrue(reader.mark_output_interrupted(chunk))
                 controller.status_handler = Mock()
                 with patch(
                     "vntts.controller_components.system_output_available",
                     return_value=available,
-                ):
+                ) as probe:
                     self.assertEqual(controller.repeat_last_speech(), available)
+                probe.assert_called_once_with()
+                self.assertEqual(reader.paused, not available)
                 if available:
-                    controller.live_reader.toggle_pause.assert_called_once_with()
+                    (replay,) = reader.speech.accepted.values()
+                    self.assertTrue(replay.explicit_replay)
+                    self.assertEqual(replay.resumed_part, chunk.dialogue_part)
                 else:
-                    controller.live_reader.toggle_pause.assert_not_called()
-                controller.live_reader.repeat_last.assert_not_called()
+                    self.assertFalse(reader.speech.accepted)
+
+    def test_output_probe_cannot_resume_a_stopped_or_replaced_interruption(self):
+        for change in ("stop", "replace"):
+            for action in ("toggle_speech_pause", "repeat_last_speech"):
+                with self.subTest(change=change, action=action):
+                    controller = AppController(AppSettings())
+                    reader = controller.live_reader = (
+                        AutoAdvanceFakeFrameHarness().reader
+                    )
+                    self.assertTrue(
+                        reader.mark_output_interrupted(SpeechChunk(0, "Ada", "Old."))
+                    )
+                    controller.status_handler = Mock()
+
+                    def check_output():
+                        self.assertFalse(reader.state_lock._is_owned())
+                        if change == "stop":
+                            reader.emergency_stop()
+                        else:
+                            self.assertTrue(
+                                reader.mark_output_interrupted(
+                                    SpeechChunk(0, "Ada", "New.")
+                                )
+                            )
+                        return True
+
+                    with patch(
+                        "vntts.controller_components.system_output_available",
+                        side_effect=check_output,
+                    ) as probe:
+                        result = getattr(controller, action)()
+                    probe.assert_called_once_with()
+                    self.assertIs(
+                        result, action == "toggle_speech_pause" and change == "replace"
+                    )
+                    self.assertFalse(reader.speech.accepted)
+                    self.assertIs(reader.paused, change == "replace")
+                    controller.status_handler.assert_not_called()
 
     def test_screen_runtime_captures_without_focus_and_never_auto_advances(self):
         factory = Mock()
@@ -634,6 +670,26 @@ class ControllerComponentsTest(unittest.TestCase):
 
         controller.live_reader.resume_after_emergency.assert_not_called()
         controller.schedule_dialog_read.assert_not_called()
+
+    def test_read_once_waits_for_emergency_output_cleanup(self):
+        controller = AppController(AppSettings())
+        reader = controller.live_reader = AutoAdvanceFakeFrameHarness().reader
+        controller.schedule_dialog_read = Mock(is_running=False, return_value=True)
+        reader.request_emergency_stop()
+
+        self.assertFalse(controller.read_once())
+        controller.schedule_dialog_read.assert_not_called()
+        self.assertTrue(reader.emergency_stopped)
+
+        reader.emergency_stop()
+        reader.request_emergency_stop()
+        self.assertFalse(controller.read_once())
+        controller.schedule_dialog_read.assert_not_called()
+        reader.emergency_stop()
+        self.assertTrue(controller.read_once())
+        controller.schedule_dialog_read.assert_called_once_with()
+        self.assertFalse(reader.emergency_stopped)
+        self.assertTrue(reader.stop_event.is_set())
 
     def test_read_once_after_emergency_uses_fresh_voice_cancellation(self):
         controller = AppController(AppSettings())

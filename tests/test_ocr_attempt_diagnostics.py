@@ -116,7 +116,7 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
         self.assertTrue(self.screen_observations[-1].is_active())
         for barrier in ("clear", "pause", "stop", "run"):
             with self.subTest(barrier=barrier):
-                self.reader.paused = False
+                self.reader.playback_pause.set_paused(False)
                 self.reader.stop_event.clear()
                 self.events.clear()
                 self.recognize()
@@ -124,7 +124,7 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
                 if barrier == "clear":
                     self.reader.clear_queue()
                 elif barrier == "pause":
-                    self.reader.paused = True
+                    self.reader.playback_pause.set_paused(True)
                 elif barrier == "stop":
                     self.reader.stop_event.set()
                 else:
@@ -151,8 +151,8 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
                 self.events.clear()
                 self.screen_observations.clear()
                 self.reader.stop_event.clear()
-                self.reader.paused = False
-                self.reader.emergency_stopped = False
+                self.reader.playback_pause.set_paused(False)
+                self.reader.resume_after_emergency()
                 self.reader.shutdown_requested.clear()
                 self.focused = True
                 self.purpose = "legacy"
@@ -164,9 +164,11 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
                     if barrier == "stop":
                         self.reader.stop_event.set()
                     elif barrier == "pause":
-                        self.reader.paused = True
+                        self.reader.playback_pause.set_paused(True)
                     elif barrier == "emergency":
-                        self.reader.emergency_stopped = True
+                        self.reader.emergency_stop()
+                        # Isolate the emergency latch from capture cancellation.
+                        self.reader.stop_event.clear()
                     elif barrier == "shutdown":
                         self.reader.shutdown_requested.set()
                     elif barrier == "focus":

@@ -48,7 +48,7 @@ class LiveShutdownTest(unittest.TestCase):
                 reader.start()
                 self.assertTrue(captured.wait(1))
                 with reader.pause_condition:
-                    reader.paused = True
+                    reader.playback_pause.set_paused(True)
                     reader.active_generation = 3
                     reader.current_chunk = chunk = SpeechChunk(3, "Ada", "line")
                     reader.advance.timer = Mock()
@@ -115,7 +115,7 @@ class LiveShutdownTest(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=1) as executor:
             reader = create_reader()
             chunk = SpeechChunk(0, "Ada", "line")
-            reader.paused = True
+            reader.playback_pause.set_paused(True)
             reader.advance.timer = Mock()
             reader.advance.timer.cancel.side_effect = OSError("timer cancellation")
 
@@ -133,6 +133,62 @@ class LiveShutdownTest(unittest.TestCase):
                 self.assertTrue(reader.stop_event.is_set())
             finally:
                 reader.release_waiters()
+
+    def test_controls_keep_playback_paused_until_emergency_interruption(self):
+        for control in (
+            "stop",
+            "toggle_pause",
+            "release_waiters",
+            "resume_after_emergency",
+        ):
+            with self.subTest(control=control):
+                pauses_at_interruption = []
+                interrupt = Mock()
+                reader = create_reader(interrupt_speech=interrupt)
+                reader.capture_executor.submit.return_value = Future()
+                reader.ocr_executor.submit.return_value = Future()
+                self.assertTrue(reader.start())
+                chunk = SpeechChunk(reader.active_generation, "Ada", "line")
+                reader.current_chunk = chunk
+                self.assertTrue(reader.record_playback_start(chunk))
+                self.assertTrue(reader.toggle_pause())
+                pause = reader.playback_pause
+                interrupt.side_effect = lambda: pauses_at_interruption.append(
+                    pause.is_paused()
+                )
+
+                self.assertTrue(reader.request_emergency_stop())
+                getattr(reader, control)()
+
+                self.assertTrue(reader.emergency_stopped)
+                self.assertFalse(reader.is_playback_current(chunk))
+                self.assertTrue(reader.paused)
+                self.assertTrue(pause.is_paused())
+                interrupt.assert_not_called()
+
+                reader.emergency_stop()
+
+                self.assertEqual(pauses_at_interruption, [True])
+                self.assertFalse(reader.paused)
+                self.assertFalse(pause.is_paused())
+
+    def test_nested_emergency_cannot_resume_audio_during_device_stop(self):
+        pauses = []
+        interrupt = Mock()
+        reader = create_reader(interrupt_speech=interrupt)
+        reader.current_chunk = SpeechChunk(0, "Ada", "Still paused.")
+        self.assertTrue(reader.toggle_pause())
+
+        def stop_device():
+            if interrupt.call_count == 1:
+                reader.emergency_stop()
+                pauses.append(reader.playback_pause.is_paused())
+
+        interrupt.side_effect = stop_device
+        self.assertTrue(reader.emergency_stop())
+        self.assertEqual(pauses, [True])
+        interrupt.assert_called_once_with()
+        self.assertFalse(reader.paused)
 
     def test_terminal_shutdown_cannot_reopen_reader_after_shared_event_is_cleared(self):
         requested = Event()
@@ -161,6 +217,42 @@ class LiveShutdownTest(unittest.TestCase):
 
         reader.capture_executor.submit.assert_not_called()
         reader.ocr_executor.submit.assert_not_called()
+
+    def test_emergency_request_during_start_blocks_capture_until_explicit_restart(self):
+        for finish_during_start in (False, True):
+            with self.subTest(finish_during_start=finish_during_start):
+                reader = create_reader()
+                stop = reader.stop_event
+
+                # Starting releases old queue admissions outside the reader lock.
+                # A stop can both arrive and finish in that interval.
+                def release(_chunk):
+                    self.assertFalse(reader.state_lock._is_owned())
+                    if finish_during_start:
+                        reader.emergency_stop()
+                    else:
+                        reader.request_emergency_stop()
+
+                reader.reject_chunk = Mock(side_effect=release)
+                queued = reader.speech.admit(SpeechChunk(0, "Ada", "Previous line."))
+                self.assertIsNotNone(queued)
+                self.assertFalse(reader.start())
+                reader.reject_chunk.assert_called_once_with(queued)
+                self.assertTrue(stop.is_set())
+                self.assertIs(reader.stop_event, stop)
+                if not finish_during_start:
+                    self.assertFalse(reader.start())
+                    reader.emergency_stop()
+                reader.capture_executor.submit.assert_not_called()
+                reader.ocr_executor.submit.assert_not_called()
+
+                reader.capture_executor.submit.return_value = Future()
+                reader.ocr_executor.submit.return_value = Future()
+                self.assertTrue(reader.start())
+                self.assertTrue(reader.is_running)
+                self.assertTrue(stop.is_set())
+                self.assertIsNot(reader.stop_event, stop)
+                self.assertFalse(reader.stop_event.is_set())
 
     def test_late_generation_change_cannot_reenable_emergency_playback(self):
         reader = create_reader()

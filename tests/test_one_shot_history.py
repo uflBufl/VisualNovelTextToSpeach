@@ -32,7 +32,7 @@ from vntts.reading.audio_routes import (
 )
 from vntts.reading.audio_routing import PreparedLiveChunkRoutes
 from vntts.reading.live import LiveDialogReader
-from vntts.reading.stop import ReadingStopCoordinator
+from vntts.reading.stop import ReadingStopCoordinator, stop_reading
 from vntts.settings import AppSettings
 
 
@@ -223,8 +223,14 @@ class OneShotHistoryTests(unittest.TestCase):
             self.assertEqual(dialogs, [])
             self.assertFalse(speech.jobs)
             self.assertEqual(controller.history.snapshot(), [])
-            controller.schedule_dialog_read.cancel()
-            controller.schedule_dialog_read.wait()
+            self.assertFalse(controller.read_once())
+            request = stop.running
+            self.assertIsNotNone(request)
+            self.assertTrue(
+                stop_reading(
+                    stop.lifecycle.session, request.generation, request.include_speech
+                )
+            )
             stop.finish(True, None)
             self.assertTrue(controller.live_reader.stop_event.is_set())
             self.assertTrue(controller.read_once())

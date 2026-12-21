@@ -317,7 +317,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             with self.subTest(owner=owner):
                 controller, lines = self.controller()
                 reader = self.reader_harness(controller).reader
-                reader.paused = True
+                reader.playback_pause.set_paused(True)
                 line = lines[0]
                 controller._dialog_observed(line.speaker, line.text)
                 self.assertTrue(
@@ -568,7 +568,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         reader = self.reader_harness(controller).reader
         reader.active_generation = chunk.generation
         reader.speech.accepted[chunk.playback_id] = chunk
-        reader.paused = True
+        reader.playback_pause.set_paused(True)
         pending = PendingGeneratedAudioRoute(
             chunk.line_id,
             text_sha256(chunk.text),

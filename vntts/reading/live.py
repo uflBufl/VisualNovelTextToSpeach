@@ -15,6 +15,7 @@ from vntts.dialog import ocr_texts_equivalent
 from vntts.dialog_capture import OCRUncertainError
 from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.advance.coordinator import LiveAdvance
+from vntts.reading.controls import PlaybackControls
 from vntts.reading.documents import ReadingDocument
 from vntts.reading.frames import (
     Frame,
@@ -304,11 +305,7 @@ class LiveDialogReader:
         self.last_completed_chunk: SpeechChunk | None = None
         self._playback_audio: tuple[str, str, str] = ("", "", "")
         self.notices = ReadingNotices(self)
-        self.output_interrupted_chunk: SpeechChunk | None = None
-        self.output_interrupted_generation: int | None = None
-        self.paused = False
-        self.playback_pause = PlaybackPause()
-        self.emergency_stopped = False
+        self.controls = PlaybackControls(self)
         self.last_observation: Observation | None = None
         self.last_accepted_observation: DialogRoute | None = None
         self.deferred_observation: Observation | None = None
@@ -386,6 +383,18 @@ class LiveDialogReader:
         with self.state_lock:
             return self.capture_future is not None and not self.capture_future.done()
 
+    @property
+    def paused(self) -> bool:
+        return self.controls.pause.is_paused()
+
+    @property
+    def playback_pause(self) -> PlaybackPause:
+        return self.controls.pause
+
+    @property
+    def emergency_stopped(self) -> bool:
+        return self.controls.emergency_stopped
+
     def runtime_control_snapshot(self) -> dict[str, bool | str]:
         """Return the lock-consistent reading state used by all UI transports."""
         with self.state_lock:
@@ -396,9 +405,9 @@ class LiveDialogReader:
             audible = self._audible_playback
             if audible is not None and audible[0] is not chunk:
                 audible = None
-            interrupted = self._can_replay_output_interruption_locked()
-            if audible is None and interrupted:
-                chunk = self.output_interrupted_chunk
+            interruption = self.controls.replay_state_locked().interrupted
+            if audible is None and interruption is not None:
+                chunk = interruption
             elif audible is None and (chunk is not None or self.current_chunk is None):
                 # Preparing a new line must not replace the last spoken one.
                 chunk = self.last_completed_chunk
@@ -428,7 +437,7 @@ class LiveDialogReader:
                 ),
                 "reading_notice": message,
                 "queued": queued,
-                "output_interrupted": interrupted,
+                "output_interrupted": interruption is not None,
             }
 
     def record_playback_start(
@@ -472,8 +481,9 @@ class LiveDialogReader:
 
     def _start_capture(self, *, paused: bool) -> bool:
         with self.state_lock:
-            if self.is_shutting_down:
+            if self.is_shutting_down or self.controls.stop_pending:
                 return False
+            stop_serial = self.controls.stop_serial
             if self.capture_future is not None and not self.capture_future.done():
                 return False
             restarting = self.capture_future is not None or self.ocr_future is not None
@@ -485,13 +495,10 @@ class LiveDialogReader:
                 self.report_error(error)
                 return False
         with self.state_lock:
-            if self.is_shutting_down:
+            if self.is_shutting_down or not self.controls.restart_locked(
+                stop_serial, paused=paused
+            ):
                 return False
-            self.emergency_stopped = False
-            self.paused = paused
-            self.playback_pause = PlaybackPause()
-            if paused:
-                self.playback_pause.set_paused(True)
             self.stop_event = Event()
             self.run_id = uuid4().hex
             self.active_generation = 0
@@ -511,7 +518,7 @@ class LiveDialogReader:
         return True
 
     def _reset_speech_history(self) -> None:
-        self.output_interrupted_chunk = None
+        self.last_spoken_chunk = None
         self.speech.restart_locked()
         self.pcm_admitted_generations.clear()
 
@@ -555,25 +562,7 @@ class LiveDialogReader:
         )
 
     def stop(self) -> bool:
-        with self.state_lock:
-            if not any(
-                future is not None and not future.done()
-                for future in (self.capture_future, self.ocr_future)
-            ):
-                return False
-            self.stop_event.set()
-            self._fully_observed_dialog = None
-            self.frames.invalidate_locked()
-            self.paused = False
-            self.playback_pause.set_paused(False)
-            self.pause_condition.notify_all()
-            self.advance.stop_locked()
-            report = self.pipeline.event_locked(
-                "reading-control", self.active_generation, action="stop-capture"
-            )
-        self.speech.dispatch()
-        report()
-        return True
+        return self.controls.stop_capture()
 
     def toggle(self) -> bool:
         if self.is_running:
@@ -582,52 +571,37 @@ class LiveDialogReader:
         return self.start()
 
     def toggle_pause(self) -> bool:
-        with self.pause_condition:
-            interrupted = (
-                self.output_interrupted_chunk
-                if self.paused and self._can_replay_output_interruption_locked()
-                else None
-            )
-            if interrupted is None:
-                self._set_paused_locked(not self.paused)
-            report = self.pipeline.event_locked(
-                "reading-control",
-                self.active_generation,
-                action="pause" if interrupted is None and self.paused else "resume",
-            )
-        if interrupted is not None:
-            replay = self._new_replay_chunk(
-                interrupted, resumed_part=interrupted.dialogue_part
-            )
-            if self.speech.admit(replay, interrupted=interrupted) is None:
-                with self.state_lock:
-                    return self.paused
-        self.speech.dispatch()
-        if not self.paused:
-            self.advance.resume_confirmation()
-            self.advance.maybe_schedule()
-        report()
+        self.controls.change_pause()
         return self.paused
 
-    def _resume_interrupted_locked(self, interrupted: SpeechChunk) -> bool:
-        if (
-            not self.paused
-            or self.output_interrupted_chunk is not interrupted
-            or not self._can_replay_output_interruption_locked()
-        ):
-            return False
-        self._set_paused_locked(False)
-        return True
+    def skip_current(self) -> bool:
+        return self.controls.skip_current()
 
-    def _set_paused_locked(self, paused: bool) -> None:
-        self.output_interrupted_chunk = None
-        self.paused = paused
-        self.playback_pause.set_paused(paused)
-        if paused:
-            self.notices.interrupt_locked(pause=True)
-            self.frames.invalidate_locked()
-            self.advance.cancel_locked()
-        self.pause_condition.notify_all()
+    def mark_output_interrupted(self, chunk: SpeechChunk) -> bool:
+        return self.controls.mark_output_interrupted(chunk)
+
+    def repeat_last(self) -> bool:
+        return self.controls.repeat_last()
+
+    def shutdown(self) -> None:
+        """Seal this reader permanently before attempting fallible cancellation."""
+        with cleanup_on_exit(self.emergency_stop, description="Reader emergency stop"):
+            with self.pause_condition:
+                self.shutdown_started = True
+                self.controls.request_emergency_stop()
+
+    def request_emergency_stop(self, *, reuse: bool = False) -> bool:
+        return self.controls.request_emergency_stop(reuse=reuse)
+
+    def emergency_stop(self) -> bool:
+        return self.controls.emergency_stop()
+
+    def resume_after_emergency(self) -> bool:
+        return self.controls.resume_after_emergency()
+
+    def release_waiters(self) -> None:
+        with self.pause_condition:
+            self.controls.release_waiters_locked()
 
     def _explicit_generation(self, auto_advance_block_reason: str | None) -> int | None:
         with ExitStack() as reports, self.state_lock:
@@ -696,76 +670,6 @@ class LiveDialogReader:
         with self.state_lock:
             return epoch == self.frames.epoch
 
-    def skip_current(self) -> bool:
-        with ExitStack() as cleanup, self.pause_condition:
-            current = self.current_chunk
-            if current is None:
-                return False
-            self.speech.cancel_locked(current, cleanup)
-            self.speech.interrupt_locked(cleanup)
-            return True
-
-    def _can_replay_output_interruption_locked(self) -> bool:
-        chunk = self.output_interrupted_chunk
-        return (
-            chunk is not None
-            and self.output_interrupted_generation == self.active_generation
-            and chunk.run_id in (None, self.run_id)
-            and self.suppressed_generation != self.active_generation
-            and chunk.playback_id not in self.speech.cancelled
-            and not self.emergency_stopped
-            and not self.is_shutting_down
-            and not self.stop_event.is_set()
-        )
-
-    def mark_output_interrupted(self, chunk: SpeechChunk) -> bool:
-        with self.pause_condition:
-            if (
-                (
-                    chunk.generation != self.active_generation
-                    and self.current_chunk is not chunk
-                )
-                or self.stop_event.is_set()
-                or not self.is_playback_current(chunk)
-            ):
-                return False
-            self.output_interrupted_chunk = chunk
-            self.output_interrupted_generation = self.active_generation
-            self.paused = True
-            self.playback_pause.set_paused(True)
-            self.frames.invalidate_locked()
-            self.advance.cancel_locked()
-            self.pause_condition.notify_all()
-            return True
-
-    def repeat_last(self) -> bool:
-        with self.state_lock:
-            chunk = self.last_spoken_chunk
-            if (
-                chunk is None
-                or self._can_replay_output_interruption_locked()
-                or self.suppressed_generation == self.active_generation
-            ):
-                return False
-        self.speech.schedule([self._new_replay_chunk(chunk)])
-        return True
-
-    def _new_replay_chunk(
-        self, chunk: SpeechChunk, *, resumed_part: tuple[int, int | None] | None = None
-    ) -> SpeechChunk:
-        with self.state_lock:
-            return SpeechChunk(
-                self.active_generation,
-                chunk.character,
-                chunk.text,
-                line_id=chunk.line_id,
-                explicit_replay=True,
-                resumed_part=resumed_part,
-                prepared_audio=chunk.prepared_audio,
-                one_shot=chunk.one_shot,
-                anecdote=chunk.anecdote,
-            )
-
     def clear_queue(self, *, reason: str = "clear-queue") -> bool:
         with ExitStack() as cleanup:
             with self.pause_condition:
@@ -777,11 +681,10 @@ class LiveDialogReader:
         self.last_completed_chunk = None
         if self.reading_session is not None:
             self.reading_session.clear_playback()
-        self.output_interrupted_chunk = None
+        self.controls.discard_interruption_locked()
         cancelled_at = monotonic()
-        self.frames.invalidate_locked()
+        self.discard_observed_dialog_locked()
         self.notices.clear_locked()
-        self._fully_observed_dialog = None
         self.suppressed_generation = self.active_generation
         self.advance.block_layout_locked(self.active_generation)
         context = self.speech.diagnostic_context_locked()
@@ -799,6 +702,10 @@ class LiveDialogReader:
         )
         return cleared
 
+    def discard_observed_dialog_locked(self) -> None:
+        self._fully_observed_dialog = None
+        self.frames.invalidate_locked()
+
     def invalidate_observation(self) -> None:
         """Withhold visual continuation until fresh OCR rebinds the current owner."""
         with self.state_lock:
@@ -808,49 +715,6 @@ class LiveDialogReader:
             self.last_observation = None
             self.last_accepted_observation = None
             # Retain navigation intent; dispatch still needs fresh accepted OCR.
-
-    def shutdown(self) -> None:
-        """Seal this reader permanently before attempting fallible cancellation."""
-        with cleanup_on_exit(self.emergency_stop, description="Reader emergency stop"):
-            with self.pause_condition:
-                self.shutdown_started = True
-                self.stop_event.set()
-
-    def request_emergency_stop(self) -> bool:
-        """Revoke playback immediately and keep paused output silent until cleanup."""
-        with self.pause_condition:
-            was_running = (
-                self.capture_future is not None and not self.capture_future.done()
-            )
-            self.emergency_stopped = True
-            self.stop_event.set()
-            self.pause_condition.notify_all()
-            return was_running
-
-    def emergency_stop(self) -> bool:
-        with cleanup_on_exit(self.release_waiters, description="Reader waiter release"):
-            with self.state_lock:
-                was_running = self.request_emergency_stop()
-                report = self.pipeline.event_locked(
-                    "reading-control", self.active_generation, action="emergency-stop"
-                )
-            cleared = self.clear_queue(reason="emergency-stop")
-        report()
-        return was_running or cleared
-
-    def resume_after_emergency(self) -> bool:
-        with self.state_lock:
-            if self.is_shutting_down:
-                return False
-            was_stopped = self.emergency_stopped
-            self.emergency_stopped = False
-        return was_stopped
-
-    def release_waiters(self) -> None:
-        with self.pause_condition:
-            self.paused = False
-            self.playback_pause.set_paused(False)
-            self.pause_condition.notify_all()
 
     def allow_unheard_replacement(self, chunk: SpeechChunk) -> bool:
         """The route owner has qualified this chunk as raw live/no-match."""
@@ -1883,13 +1747,6 @@ class LiveDialogReader:
         self.deferred_observation = None
         self.last_accepted_observation = routed
         return routed
-
-    def _interrupt_speech(self) -> bool:
-        try:
-            return bool(self.interrupt_speech())
-        except Exception as error:
-            self.report_error(error)
-            return False
 
     def _schedule_tracked_chunks(
         self, tracker: IncrementalDialogTracker, chunks: Iterable[SpeechChunk]
