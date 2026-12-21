@@ -103,6 +103,7 @@ from vntts.reading.one_shot import DialogReadScheduler
 from vntts.reading.one_shot import (
     create_dialog_read_scheduler as create_dialog_read_scheduler,
 )
+from vntts.reading.pipeline.recorder import deliver_event
 from vntts.reading.prepared_audio import PreparedAudioSession
 from vntts.reading.recognition import StoryRecognition
 from vntts.reading.scene import ReadingScene
@@ -961,7 +962,7 @@ class AppController:
             return
         reader = self.live_reader
         health = (
-            reader.worker_health_snapshot()
+            reader.pipeline.ocr.snapshot()
             if isinstance(reader, LiveDialogReader)
             else {}
         )
@@ -1329,14 +1330,15 @@ class AppController:
                         reader.invalidate_observation()
                         context = reader.speech.diagnostic_context_locked()
                         cleanup.callback(
-                            reader._report_pipeline_event,
-                            "observation-invalidated",
-                            reader.active_generation,
-                            monotonic(),
-                            reason="ocr-uncertain",
-                            ocr_confidence=result.confidence,
-                            minimum_confidence=minimum_confidence,
-                            **context,
+                            reader.pipeline.event_locked(
+                                "observation-invalidated",
+                                reader.active_generation,
+                                monotonic(),
+                                reason="ocr-uncertain",
+                                ocr_confidence=result.confidence,
+                                minimum_confidence=minimum_confidence,
+                                **context,
+                            )
                         )
         confidence = format_ocr_confidence(result.confidence, minimum_confidence)
         areas = (
@@ -1367,7 +1369,7 @@ class AppController:
         return self._is_game_focused()
 
     def _auto_advance_dialog(
-        self, *, focus_verified: bool = False
+        self, *, focus_verified: bool = False, reports: ExitStack | None = None
     ) -> bool | AutoAdvanceAttempt:
         if (
             not self.settings.auto_advance_enabled
@@ -1380,16 +1382,22 @@ class AppController:
             return False
         if focus_verified:
             # SequenceAdvance already holds both locks and verified this request.
-            return self._send_advance_input()
+            assert reports is not None
+            return self._send_advance_input(reports)
         reader = self.live_reader
         visual_guard = self.navigation.advance.visual_guard(reader)
-        with reader.state_lock if reader is not None else nullcontext():
+        with (
+            ExitStack() as reports,
+            reader.state_lock if reader is not None else nullcontext(),
+        ):
             refusal = self.navigation.advance.refusal_locked(reader)
             if refusal is not None:
                 return refusal
             if reader is not self.live_reader or not visual_guard():
                 return AutoAdvanceAttempt(False, "visual-wait")
-            return replace(self._send_advance_input(), retry=self._auto_advance_dialog)
+            return replace(
+                self._send_advance_input(reports), retry=self._auto_advance_dialog
+            )
 
     def _input_focus_diagnostics(self, prefix: str) -> dict[str, object]:
         try:
@@ -1403,7 +1411,7 @@ class AppController:
         except Exception as error:
             return {f"{prefix}_focus_error_type": type(error).__name__}
 
-    def _send_advance_input(self) -> AutoAdvanceAttempt:
+    def _send_advance_input(self, reports: ExitStack) -> AutoAdvanceAttempt:
         reader = self.live_reader
         generation = reader.active_generation if reader is not None else 0
         dispatch_id = uuid4().hex
@@ -1437,12 +1445,20 @@ class AppController:
             if occurred_at is None:
                 occurred_at = monotonic()
             if isinstance(reader, LiveDialogReader):
-                reader._report_pipeline_event(
-                    "key-input", generation, occurred_at, **details
+                reports.callback(
+                    reader.pipeline.event_locked(
+                        "key-input", generation, occurred_at, **details
+                    )
                 )
             else:
-                self.pipeline_event_handler(
-                    "key-input", generation, occurred_at, **details
+                reports.callback(
+                    deliver_event,
+                    self.pipeline_event_handler,
+                    self.error_handler,
+                    "key-input",
+                    generation,
+                    occurred_at,
+                    **details,
                 )
 
         if isinstance(reader, LiveDialogReader):

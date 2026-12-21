@@ -531,9 +531,9 @@ class SequenceTransitions:
         if self._nav.prefix_confirmation_event_id != event.event_id:
             return
         self._nav.prefix_confirmation_event_id = None
-        record_full_text = getattr(app.live_reader, "record_canonical_full_text", None)
-        if callable(record_full_text) and line.line_id is not None:
-            record_full_text(line_id=line.line_id)
+        reader = app.live_reader
+        if reader is not None and line.line_id is not None:
+            reader.pipeline.canonical_full_text(line_id=line.line_id)
 
     def _report_prefix_gate_locked(self, reason: str, **details: object) -> None:
         app = self._app

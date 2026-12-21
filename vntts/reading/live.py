@@ -10,11 +10,9 @@ from typing import ParamSpec, Protocol, TypeAlias, TypeVar
 from uuid import uuid4
 
 from vntts.audio.control import PlaybackPause
-from vntts.audio.lifecycle import audio_lifecycle_context
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.dialog import ocr_texts_equivalent
 from vntts.dialog_capture import OCRUncertainError
-from vntts.numeric_values import optional_finite_number
 from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.advance.coordinator import LiveAdvance
 from vntts.reading.documents import ReadingDocument
@@ -29,6 +27,11 @@ from vntts.reading.observation import (
     ReadingObservation,
     observation_for,
 )
+from vntts.reading.pipeline.ocr import (
+    TrackerAdmissionDiagnostics,
+    frame_capture_evidence,
+)
+from vntts.reading.pipeline.recorder import PipelineRecorder
 from vntts.reading.session import ReadingSession
 from vntts.reading.speech_queue.scheduler import LiveSpeechQueue
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
@@ -85,91 +88,6 @@ class _CapturePolicy(Protocol):
     ) -> float: ...
 
 
-def _frame_capture_evidence(frame: Frame) -> tuple[str | None, float | None]:
-    try:
-        provenance = getattr(frame, "provenance", None)
-        capture_id = getattr(provenance, "capture_id", None)
-        captured_at = optional_finite_number(
-            getattr(provenance, "completed_monotonic", None)
-        )
-        return capture_id if isinstance(capture_id, str) else None, captured_at
-    except Exception:
-        return None, None
-
-
-class _TrackerAdmissionDiagnostics:
-    def __init__(self, report: Callable[..., object]) -> None:
-        self.report = report
-        self.identity: tuple[str, int, str, str] | None = None
-        self.started_at = self.last_at = 0.0
-        self.observations = 0
-        self.details: dict[str, object] = {}
-
-    def observe(
-        self,
-        tracker: IncrementalDialogTracker,
-        run_id: str,
-        route_kind: str,
-        frame: Frame,
-        frame_version: int,
-        reason: str | None = None,
-    ) -> None:
-        try:
-            tracker_reason = getattr(tracker, "admission_reason", None)
-            if not isinstance(tracker_reason, str):
-                return
-            details: dict[str, object] = {
-                "capture_id": _frame_capture_evidence(frame)[0],
-                "frame_version": frame_version,
-                "committed_characters": len(tracker.committed_text),
-                "latest_characters": len(tracker.latest_text),
-                "stable_characters": len(tracker.stable_text),
-                "transition_expected": tracker.transition_expected,
-            }
-            identity = run_id, tracker.generation, reason or tracker_reason, route_kind
-        except Exception:
-            return
-        now = monotonic()
-        changed = identity != self.identity
-        if changed:
-            self.finish()
-            self.identity = identity
-            self.started_at = now
-        self.last_at = now
-        self.observations += 1
-        self.details = details
-        if changed:
-            self._emit("started")
-
-    def _emit(self, phase: str) -> None:
-        assert self.identity is not None
-        run_id, generation, reason, route_kind = self.identity
-        try:
-            self.report(
-                "tracker-admission",
-                generation,
-                self.last_at,
-                run_id=run_id,
-                reason=reason,
-                route_kind=route_kind,
-                phase=phase,
-                observations=self.observations,
-                started_monotonic=self.started_at,
-                completed_monotonic=self.last_at,
-                span_ms=(self.last_at - self.started_at) * 1000,
-                **self.details,
-            )
-        except Exception:
-            pass
-
-    def finish(self) -> None:
-        if self.identity is not None and self.observations > 1:
-            # The summary includes the first observation; it is not another attempt.
-            self._emit("summary")
-        self.identity = None
-        self.observations = 0
-
-
 @dataclass(frozen=True)
 class SilentDialogRoute:
     """A cursor-owned visible dialogue event that intentionally has no speech."""
@@ -183,41 +101,6 @@ class CanonicalDialogRoute:
 
     character: str
     text: str
-
-
-@dataclass(frozen=True)
-class LivePipelineMetrics:
-    captured_frames: int = 0
-    replaced_frames: int = 0
-    recognized_frames: int = 0
-    reused_frames: int = 0
-    speech_queue_depth: int = 0
-    max_speech_queue_depth: int = 0
-    last_capture_at: float | None = None
-    last_ocr_at: float | None = None
-    last_ocr_capture_at: float | None = None
-    last_ocr_capture_id: str | None = None
-    last_ocr_frame_version: int | None = None
-    last_route_capture_at: float | None = None
-    last_route_capture_id: str | None = None
-    last_route_frame_version: int | None = None
-    last_route_ocr_at: float | None = None
-    last_route_kind: str | None = None
-    last_sentence_ready_at: float | None = None
-    last_synthesis_at: float | None = None
-    last_playback_at: float | None = None
-    last_auto_advance_at: float | None = None
-    last_auto_advance_dispatched_at: float | None = None
-    last_text_visible_at: float | None = None
-    last_ocr_stable_at: float | None = None
-    last_speaker_resolved_at: float | None = None
-    last_generation_started_at: float | None = None
-    last_first_pcm_at: float | None = None
-    last_first_pcm_generation: int | None = None
-    last_canonical_full_text_at: float | None = None
-    last_canonical_full_text_generation: int | None = None
-    last_playback_started_at: float | None = None
-    last_playback_completed_at: float | None = None
 
 
 DialogRoute: TypeAlias = SilentDialogRoute | CanonicalDialogRoute | Observation
@@ -401,13 +284,10 @@ class LiveDialogReader:
             terminal_timeout_seconds=auto_advance_terminal_timeout_seconds,
             state_changed=auto_advance_state_changed,
         )
-        self.pipeline_event_handler = pipeline_event_handler or (
-            lambda _stage, _generation, _occurred_at, **_details: None
-        )
         self.first_pcm_on_prepare = bool(first_pcm_on_prepare)
         self._initialize_worker_state(shutdown_requested)
         self.run_id = uuid4().hex
-        self.run_started_at = monotonic()
+        self.pipeline = PipelineRecorder(self, pipeline_event_handler)
         self.active_generation = 0
         self._explicit_generation_offset = 0
         self.suppressed_generation: int | None = None
@@ -416,7 +296,6 @@ class LiveDialogReader:
         self._audible_playback: tuple[SpeechChunk, str, str] | None = None
         self.unheard_candidate: SpeechChunk | None = None
         self.pcm_admitted_generations: set[int] = set()
-        self.current_chunk_pipeline_origins: dict[str, float | None] | None = None
         self.last_spoken_chunk: SpeechChunk | None = None
         self.last_completed_chunk: SpeechChunk | None = None
         self._playback_audio: tuple[str, str, str] = ("", "", "")
@@ -430,14 +309,11 @@ class LiveDialogReader:
         self.last_accepted_observation: DialogRoute | None = None
         self.deferred_observation: Observation | None = None
         self.focus_probe_failed = False
-        self.ocr_worker_stage = "not-started"
-        self.ocr_worker_progress_at = monotonic()
         self._reset_frame_observations()
         self.frame_route_epoch = 0
         self.frame_version = 0
         self.processed_frame_version = 0
         self.next_capture_interval = self.interval_seconds
-        self.pipeline_metrics = LivePipelineMetrics()
 
     def _initialize_recognition(
         self,
@@ -631,7 +507,6 @@ class LiveDialogReader:
                 self.playback_pause.set_paused(True)
             self.stop_event = Event()
             self.run_id = uuid4().hex
-            self.run_started_at = monotonic()
             self.active_generation = 0
             self._explicit_generation_offset = 0
             self.suppressed_generation = None
@@ -646,8 +521,7 @@ class LiveDialogReader:
             self.frame_version = 0
             self.processed_frame_version = 0
             self.next_capture_interval = self.interval_seconds
-            self.pipeline_metrics = LivePipelineMetrics()
-            self._ocr_progress("queued")
+            self.pipeline.restart_locked()
             self._submit_capture_workers()
         return True
 
@@ -709,10 +583,11 @@ class LiveDialogReader:
             self.playback_pause.set_paused(False)
             self.pause_condition.notify_all()
             self.advance.stop_locked()
+            report = self.pipeline.event_locked(
+                "reading-control", self.active_generation, action="stop-capture"
+            )
         self.speech.dispatch()
-        self._report_pipeline_event(
-            "reading-control", self.active_generation, action="stop-capture"
-        )
+        report()
         return True
 
     def toggle(self) -> bool:
@@ -730,6 +605,11 @@ class LiveDialogReader:
             )
             if interrupted is None:
                 self._set_paused_locked(not self.paused)
+            report = self.pipeline.event_locked(
+                "reading-control",
+                self.active_generation,
+                action="pause" if interrupted is None and self.paused else "resume",
+            )
         if interrupted is not None:
             replay = self._new_replay_chunk(
                 interrupted, resumed_part=interrupted.dialogue_part
@@ -741,11 +621,7 @@ class LiveDialogReader:
         if not self.paused:
             self.advance.resume_confirmation()
             self.advance.maybe_schedule()
-        self._report_pipeline_event(
-            "reading-control",
-            self.active_generation,
-            action="pause" if self.paused else "resume",
-        )
+        report()
         return self.paused
 
     def _resume_interrupted_locked(self, interrupted: SpeechChunk) -> bool:
@@ -926,16 +802,16 @@ class LiveDialogReader:
         self.advance.block_layout_locked(self.active_generation)
         context = self.speech.diagnostic_context_locked()
         cleared = self.speech.clear_locked(cleanup)
-        self._record_speech_metrics_locked()
         self.advance.clear_locked()
         # Capture the cause before cleanup can finish or replace current playback.
         cleanup.callback(
-            self._report_pipeline_event,
-            "queue-cancelled",
-            self.active_generation,
-            cancelled_at,
-            reason=reason,
-            **context,
+            self.pipeline.event_locked(
+                "queue-cancelled",
+                self.active_generation,
+                cancelled_at,
+                reason=reason,
+                **context,
+            )
         )
         return cleared
 
@@ -969,11 +845,13 @@ class LiveDialogReader:
 
     def emergency_stop(self) -> bool:
         with cleanup_on_exit(self.release_waiters, description="Reader waiter release"):
-            was_running = self.request_emergency_stop()
+            with self.state_lock:
+                was_running = self.request_emergency_stop()
+                report = self.pipeline.event_locked(
+                    "reading-control", self.active_generation, action="emergency-stop"
+                )
             cleared = self.clear_queue(reason="emergency-stop")
-        self._report_pipeline_event(
-            "reading-control", self.active_generation, action="emergency-stop"
-        )
+        report()
         return was_running or cleared
 
     def resume_after_emergency(self) -> bool:
@@ -1193,10 +1071,6 @@ class LiveDialogReader:
         if include_speech:
             self.speech.wait_until_idle(deadline)
 
-    def get_pipeline_metrics(self) -> LivePipelineMetrics:
-        with self.state_lock:
-            return self.pipeline_metrics
-
     def observe_one_shot(self, frame: Frame | None) -> None:
         """Publish the capture recognized by this read, even if diagnostics changed."""
         if frame is None:
@@ -1204,7 +1078,7 @@ class LiveDialogReader:
                 if not self.is_running:
                     self.observation_frame = None
             return
-        _, captured_at = _frame_capture_evidence(frame)
+        _, captured_at = frame_capture_evidence(frame)
         self._publish_frame(frame, captured_at, one_shot=True)
 
     def _publish_frame(
@@ -1224,17 +1098,11 @@ class LiveDialogReader:
             self.latest_frame_complete = complete
             self.frame_version += 1
             if one_shot:
-                self._record_ocr_completion(frame, self.frame_version, captured_at)
                 self._record_route_observation(
                     frame, self.frame_version, captured_at, "ocr"
                 )
                 return
-            metrics = self.pipeline_metrics
-            self.pipeline_metrics = replace(
-                metrics,
-                captured_frames=metrics.captured_frames + 1,
-                last_capture_at=monotonic(),
-            )
+            self.pipeline.captured_locked()
             self.pause_condition.notify_all()
 
     def _run_capture(self, stop_event: Event) -> None:
@@ -1299,27 +1167,6 @@ class LiveDialogReader:
         except Exception as error:
             self.report_error(error)
 
-    def _record_ocr_completion(
-        self,
-        frame: Frame | None = None,
-        frame_version: int | None = None,
-        captured_at: float | None = None,
-    ) -> None:
-        with self.state_lock:
-            metrics = self.pipeline_metrics
-            now = monotonic()
-            self.pipeline_metrics = replace(
-                metrics,
-                recognized_frames=metrics.recognized_frames + 1,
-                last_ocr_at=now,
-                last_ocr_capture_at=captured_at,
-                last_ocr_capture_id=getattr(
-                    getattr(frame, "provenance", None), "capture_id", None
-                ),
-                last_ocr_frame_version=frame_version,
-                last_speaker_resolved_at=now,
-            )
-
     def _record_route_observation(
         self,
         frame: Frame,
@@ -1329,31 +1176,21 @@ class LiveDialogReader:
     ) -> None:
         with self.state_lock:
             self.observation_frame = frame
-            self.pipeline_metrics = replace(
-                self.pipeline_metrics,
-                last_route_capture_at=captured_at,
-                last_route_capture_id=getattr(
-                    getattr(frame, "provenance", None), "capture_id", None
-                ),
-                last_route_frame_version=frame_version,
-                last_route_ocr_at=(
-                    self.pipeline_metrics.last_ocr_at
-                    if route_kind in {"ocr", "cached"}
-                    else None
-                ),
-                last_route_kind=route_kind,
-            )
+            self.pipeline.routed_locked(frame, frame_version, captured_at, route_kind)
 
     def _recognition_context_refusal(
         self, purpose: str, recognition_owner: str | None
     ) -> str | None:
-        if self._ocr_callback("validating-purpose", self._frame_ocr_purpose) != purpose:
+        if (
+            self.pipeline.ocr.call("validating-purpose", self._frame_ocr_purpose)
+            != purpose
+        ):
             return "ocr-purpose-changed"
-        if recognition_owner != self._ocr_callback(
+        if recognition_owner != self.pipeline.ocr.call(
             "validating-owner", self.stable_frame_owner
         ):
             return "ocr-owner-changed"
-        if not self._ocr_callback("validating-focus", self._is_focused):
+        if not self.pipeline.ocr.call("validating-focus", self._is_focused):
             return "ocr-focus-lost"
         return None
 
@@ -1409,90 +1246,51 @@ class LiveDialogReader:
             if diagnostics is not None:
                 diagnostics.update(
                     reason=reason,
-                    latest_capture_id=_frame_capture_evidence(self.latest_frame)[0],
+                    latest_capture_id=frame_capture_evidence(self.latest_frame)[0],
                     latest_frame_version=self.frame_version,
                 )
         return reason is None
 
-    def worker_health_snapshot(self) -> dict[str, object]:
-        with self.state_lock:
-            future = self.ocr_future
-            error = None
-            if future is None:
-                state = "not-started"
-            elif not future.done():
-                state = "running" if future.running() else "queued"
-            elif future.cancelled():
-                state = "cancelled"
-            else:
-                error = future.exception()
-                state = "failed" if error is not None else "finished"
-            return {
-                "worker_state": state,
-                "worker_stage": self.ocr_worker_stage,
-                "worker_error_type": type(error).__name__ if error else None,
-                "worker_progress_age_ms": round(
-                    (monotonic() - self.ocr_worker_progress_at) * 1000
-                ),
-                "worker_frame_version": self.processed_frame_version,
-                "latest_frame_version": self.frame_version,
-            }
-
-    def _ocr_progress(self, stage: str) -> None:
-        with self.state_lock:
-            self.ocr_worker_stage = stage
-            self.ocr_worker_progress_at = monotonic()
-
-    def _ocr_callback(
-        self,
-        stage: str,
-        callback: Callable[_P, _R],
-        *args: _P.args,
-        **kwargs: _P.kwargs,
-    ) -> _R:
-        self._ocr_progress(stage)
-        return callback(*args, **kwargs)
-
     def _run_ocr(self, stop_event: Event) -> None:
         if self.prepare_ocr is not None:
-            self._ocr_callback("preparing-ocr", self.prepare_ocr, stop_event)
-        tracker = self._ocr_callback(
+            self.pipeline.ocr.call("preparing-ocr", self.prepare_ocr, stop_event)
+        tracker = self.pipeline.ocr.call(
             "initializing-tracker", self.tracker_factory, **self.tracker_options
         )
-        policy = self._ocr_callback(
+        policy = self.pipeline.ocr.call(
             "initializing-policy",
             self.adaptive_policy_factory,
             base_interval=self.interval_seconds,
             **self.adaptive_options,
         )
-        admission = _TrackerAdmissionDiagnostics(self._report_pipeline_event)
+        admission = TrackerAdmissionDiagnostics(self.pipeline.report)
         try:
             self._consume_ocr_frames(stop_event, tracker, policy, admission)
         finally:
             admission.finish()
-        self._ocr_progress("flushing")
+        self.pipeline.ocr.progress("flushing")
         if not self.stop_event.is_set() and not self.is_shutting_down:
             tracker = self.reading_session.tracker if self.reading_session else tracker
-            self._ocr_callback(
+            self.pipeline.ocr.call(
                 "scheduling-flush",
                 self._schedule_tracked_chunks,
                 tracker,
-                self._ocr_callback("flushing-tracker", tracker.flush),
+                self.pipeline.ocr.call("flushing-tracker", tracker.flush),
             )
-        self._ocr_progress("finished")
+        self.pipeline.ocr.progress("finished")
 
     def _consume_ocr_frames(
         self,
         stop_event: Event,
         tracker: IncrementalDialogTracker,
         policy: _CapturePolicy,
-        admission: _TrackerAdmissionDiagnostics,
+        admission: TrackerAdmissionDiagnostics,
     ) -> None:
         session: ReadingSession | None = None
         self.reading_session = None
         cached_canonical: _CanonicalRecognition | None = None
         while True:
-            self._ocr_progress("waiting-for-frame")
+            self.pipeline.ocr.progress("waiting-for-frame")
             with ExitStack() as reports, self.pause_condition:
                 while (
                     self.processed_frame_version >= self.frame_version
@@ -1529,7 +1327,7 @@ class LiveDialogReader:
                     awaiting_post_advance_dialog = (
                         self.advance.awaiting_dialogue_locked()
                     )
-                purpose = self._ocr_callback(
+                purpose = self.pipeline.ocr.call(
                     "reading-purpose", screen.ocr_purpose, self.ocr_purpose
                 )
                 if purpose is None:
@@ -1541,7 +1339,7 @@ class LiveDialogReader:
                         recognition_version,
                         "visual-only",
                     )
-                    self._ocr_callback(
+                    self.pipeline.ocr.call(
                         "observing-frame",
                         self.frame_observed,
                         frame,
@@ -1584,21 +1382,20 @@ class LiveDialogReader:
                     else observation
                 )
                 route_kind = "ocr"
-                self._record_ocr_completion(
-                    frame, recognition_version, recognition_capture_at
-                )
                 self._record_route_observation(
                     frame, recognition_version, recognition_capture_at, route_kind
                 )
                 if awaiting_post_advance_dialog:
-                    self._ocr_callback("tracking-transition", tracker.expect_new_dialog)
-                _, observed_at = _frame_capture_evidence(frame)
+                    self.pipeline.ocr.call(
+                        "tracking-transition", tracker.expect_new_dialog
+                    )
+                _, observed_at = frame_capture_evidence(frame)
                 if observed_at is None:
                     observed_at = recognition_capture_at
                 if observed_at is None:
                     observed_at = monotonic()
                 tracker.record_observation(character or "Narrator", text, observed_at)
-                self._ocr_progress("routing")
+                self.pipeline.ocr.progress("routing")
                 if (
                     cached_canonical is not None
                     and not cached_canonical.dialog.exact_match
@@ -1612,20 +1409,20 @@ class LiveDialogReader:
                         recognition_version,
                         "waiting-stability",
                     )
-                    interval = self._ocr_callback(
+                    interval = self.pipeline.ocr.call(
                         "updating-policy", policy.observe, character, text, focused=True
                     )
                     with self.state_lock:
                         self.next_capture_interval = interval
                     continue
-                self._ocr_callback(
+                self.pipeline.ocr.call(
                     "observing-transition",
                     self.advance.observe_text,
                     character,
                     text,
                 )
                 if not text:
-                    self._ocr_callback(
+                    self.pipeline.ocr.call(
                         "tracking-empty", tracker.observe, character or "Narrator", ""
                     )
                     self.advance.update_ready(tracker, self.active_generation)
@@ -1633,7 +1430,7 @@ class LiveDialogReader:
                 routed_observation = (
                     SilentDialogRoute(silent_id)
                     if silent_id
-                    else self._ocr_callback(
+                    else self.pipeline.ocr.call(
                         "routing-observation", self._report_observation, character, text
                     )
                 )
@@ -1646,7 +1443,7 @@ class LiveDialogReader:
                         recognition_version,
                         "routing-held",
                     )
-                    interval = self._ocr_callback(
+                    interval = self.pipeline.ocr.call(
                         "updating-policy", policy.observe, character, text, focused=True
                     )
                     with self.state_lock:
@@ -1672,7 +1469,7 @@ class LiveDialogReader:
                     route_kind,
                 )
                 line_id = (
-                    self._ocr_callback(
+                    self.pipeline.ocr.call(
                         "resolving-line", self.line_id_resolver, character, text
                     )
                     if silent_route is None
@@ -1705,7 +1502,7 @@ class LiveDialogReader:
                             character or "Narrator", text, observed_at
                         )
                 if not frame_already_routed:
-                    self._ocr_callback(
+                    self.pipeline.ocr.call(
                         "publishing-route",
                         self.frame_routed,
                         frame,
@@ -1723,7 +1520,7 @@ class LiveDialogReader:
                     else None
                 )
                 if silent_route is not None:
-                    self._ocr_callback(
+                    self.pipeline.ocr.call(
                         "tracking-silent", tracker.observe_silent, silent_route.event_id
                     )
                     chunks: list[SpeechChunk] | None = []
@@ -1741,13 +1538,13 @@ class LiveDialogReader:
                     tracker, self.run_id, route_kind, frame, recognition_version
                 )
                 if chunks is not None:
-                    self._ocr_callback(
+                    self.pipeline.ocr.call(
                         "scheduling-speech",
                         self._schedule_tracked_chunks,
                         tracker,
                         chunks,
                     )
-                interval = self._ocr_callback(
+                interval = self.pipeline.ocr.call(
                     "updating-policy", policy.observe, character, text, focused=True
                 )
                 with self.state_lock:
@@ -1764,7 +1561,7 @@ class LiveDialogReader:
                         dialog=self._retry_dialog(tracker, observation),
                     )
             except Exception as error:
-                self._ocr_callback("reporting-error", self.report_error, error)
+                self.pipeline.ocr.call("reporting-error", self.report_error, error)
                 with self.state_lock:
                     self.next_capture_interval = self.interval_seconds
             finally:
@@ -1890,7 +1687,7 @@ class LiveDialogReader:
                 )
             if current_identity and not pending_correction:
                 if canonical.dialog.line_id is None:
-                    return self._ocr_callback(
+                    return self.pipeline.ocr.call(
                         "tracking-complete",
                         tracker.observe_complete,
                         canonical.dialog.character,
@@ -1902,7 +1699,7 @@ class LiveDialogReader:
                 ):
                     return None
                 previous_id = tracker.canonical_line_id
-                chunks = self._ocr_callback(
+                chunks = self.pipeline.ocr.call(
                     "tracking-identified",
                     tracker.observe_identified,
                     canonical.dialog.character,
@@ -1938,7 +1735,7 @@ class LiveDialogReader:
                 return None
         elif line_id is None:
             tracker_character = "Narrator" if character is None else character
-            return self._ocr_callback(
+            return self.pipeline.ocr.call(
                 "tracking-dialogue",
                 tracker.observe,
                 tracker_character,
@@ -1946,7 +1743,7 @@ class LiveDialogReader:
             )
         else:
             assert character is not None
-            return self._ocr_callback(
+            return self.pipeline.ocr.call(
                 "tracking-canonical",
                 tracker.observe_canonical,
                 character,
@@ -1965,26 +1762,21 @@ class LiveDialogReader:
         frame_version: int,
         captured_at: float | None,
     ) -> Observation | _CanonicalRecognition | None:
-        recognition_owner = self._ocr_callback("reading-owner", self.stable_frame_owner)
+        recognition_owner = self.pipeline.ocr.call(
+            "reading-owner", self.stable_frame_owner
+        )
         with self.state_lock:
             self.advance.check_owner_locked(recognition_owner)
             recognition_epoch = self.frame_route_epoch
             recognition_run_id = self.run_id
             recognition_queue_epoch = self.speech.epoch
             generation = self.active_generation
-        self._ocr_progress("recognizing")
-        started = monotonic()
-        capture_id, provenance_time = _frame_capture_evidence(frame)
-        captured_at = (
-            provenance_time
-            if provenance_time is not None
-            else optional_finite_number(captured_at)
-        )
-        outcome, reason, error_type = "error", None, None
-        freshness: dict[str, object] = {}
+        self.pipeline.ocr.progress("recognizing")
         uncertainty = None
         recognized: Observation | RecognizedDialog = (None, "")
-        try:
+        with self.pipeline.ocr.attempt(
+            recognition_run_id, generation, frame, frame_version, captured_at
+        ) as attempt:
             try:
                 recognized = self.recognize_frame(frame)
                 character, text = (
@@ -1993,13 +1785,14 @@ class LiveDialogReader:
                     else recognized
                 )
             except OCRPreviewCancelled as error:
-                outcome, error_type = "cancelled", type(error).__name__
+                attempt.outcome, attempt.error_type = "cancelled", type(error).__name__
                 return None
             except OCRUncertainError as error:
-                uncertainty = error
+                uncertainty = attempt.uncertainty = error
             finally:
-                ocr_call_ms = (monotonic() - started) * 1000
-            self._ocr_progress("validating-freshness")
+                attempt.call_finished()
+            freshness = attempt.freshness
+            self.pipeline.ocr.progress("validating-freshness")
 
             def is_current_at_epoch(epoch: int) -> bool:
                 return self._recognition_is_current(
@@ -2016,7 +1809,7 @@ class LiveDialogReader:
 
             is_current = partial(is_current_at_epoch, recognition_epoch)
             if not is_current():
-                outcome = "stale"
+                attempt.outcome = "stale"
                 return None
             self._publish_screen_observation(
                 uncertainty.result.text
@@ -2030,18 +1823,18 @@ class LiveDialogReader:
                 recognition_queue_epoch,
             )
             if uncertainty is not None:
-                self._ocr_callback(
+                self.pipeline.ocr.call(
                     "reporting-uncertainty", self.ocr_uncertain, uncertainty, is_current
                 )
-                interval = self._ocr_callback(
+                interval = self.pipeline.ocr.call(
                     "updating-policy", policy.observe, None, "", focused=True
                 )
                 with self.state_lock:
                     self.next_capture_interval = interval
-                outcome = "uncertain"
+                attempt.outcome = "uncertain"
                 return None
             # Accepted here means current OCR evidence, not tracker/speech admission.
-            outcome, reason = "accepted", "ocr-current"
+            attempt.outcome = "accepted"
             if isinstance(recognized, RecognizedDialog):
                 return _CanonicalRecognition(
                     recognized,
@@ -2050,37 +1843,6 @@ class LiveDialogReader:
                     is_current_at_epoch,
                 )
             return character, text
-        except BaseException as error:
-            error_type = type(error).__name__
-            raise
-        finally:
-            completed = monotonic()
-            refusal = freshness.pop("reason", None)
-            if outcome == "stale":
-                reason = refusal if isinstance(refusal, str) else "ocr-not-current"
-            self._report_pipeline_event(
-                "ocr-attempt",
-                generation,
-                completed,
-                run_id=recognition_run_id,
-                capture_id=capture_id,
-                frame_version=frame_version,
-                started_monotonic=started,
-                completed_monotonic=completed,
-                frame_age_ms=(started - captured_at) * 1000
-                if captured_at is not None
-                else None,
-                ocr_call_ms=ocr_call_ms,
-                attempt_ms=(completed - started) * 1000,
-                outcome=outcome,
-                reason=reason,
-                error_type=error_type,
-                ocr_confidence=uncertainty.result.confidence if uncertainty else None,
-                minimum_confidence=uncertainty.minimum_confidence
-                if uncertainty
-                else None,
-                **freshness,
-            )
 
     def _publish_screen_observation(
         self, text: str, uncertain: bool, run_id: str, queue_epoch: int
@@ -2102,7 +1864,7 @@ class LiveDialogReader:
                 )
 
         try:
-            self._ocr_callback(
+            self.pipeline.ocr.call(
                 "publishing-screen-observation",
                 self.screen_observed,
                 ScreenObservation(text, uncertain, is_active, self),
@@ -2149,56 +1911,12 @@ class LiveDialogReader:
             return
         self.notices.clear_locked()
         self.unheard_candidate = None
-        confirmed = self.advance.generation_changed_locked(previous)
-        self.pause_condition.notify_all()
         # State listeners can enter navigation, which takes its lock before
         # the reader lock. Finish the whole tracker update before reporting.
-        if confirmed is not None:
-            reports.callback(self.advance.report_confirmed, confirmed)
+        self.advance.generation_changed_locked(previous, reports)
+        self.pause_condition.notify_all()
         if generation > 0:
-            reports.callback(self._report_generation, generation, self.pipeline_metrics)
-
-    def _report_generation(self, generation: int, metrics: LivePipelineMetrics) -> None:
-        for stage, occurred_at in (
-            ("capture", metrics.last_route_capture_at or metrics.last_capture_at),
-            (
-                "ocr",
-                metrics.last_route_ocr_at
-                if metrics.last_route_kind is not None
-                else metrics.last_ocr_at,
-            ),
-            ("stable-text", monotonic()),
-        ):
-            if occurred_at is not None:
-                self._report_pipeline_event(
-                    stage,
-                    generation,
-                    occurred_at,
-                    capture_id=(
-                        metrics.last_ocr_capture_id
-                        if stage == "ocr"
-                        else metrics.last_route_capture_id
-                    ),
-                    frame_version=(
-                        metrics.last_ocr_frame_version
-                        if stage == "ocr"
-                        else metrics.last_route_frame_version
-                    ),
-                    visibility_provenance=(
-                        "canonical-visual-frame"
-                        if metrics.last_route_kind == "canonical"
-                        else "recognized-captured-frame"
-                    ),
-                )
-
-    def _chunk_context(self, chunk: SpeechChunk) -> dict[str, object]:
-        return {
-            "run_id": chunk.run_id or self.run_id,
-            "playback_id": chunk.playback_id,
-            "generation": chunk.generation,
-            "chunk_id": chunk.chunk_id,
-            "capture_id": chunk.capture_id,
-        }
+            self.pipeline.generation_locked(generation, reports)
 
     def _report_observation(
         self, character: str | None, text: str
@@ -2223,7 +1941,7 @@ class LiveDialogReader:
         self.last_observation = observation
         if text:
             with self.state_lock:
-                self._record_speech_metrics_locked(text_visible=True)
+                self.pipeline.text_visible_locked()
         decision = self.dialog_observed(*observation)
         if decision is False:
             self.deferred_observation = observation
@@ -2266,226 +1984,3 @@ class LiveDialogReader:
             self._set_generation_locked(generation, reports)
         self.speech.schedule(scheduled)
         self.advance.update_ready(tracker, generation)
-
-    def _report_pipeline_event(
-        self,
-        stage: str,
-        generation: int,
-        occurred_at: float | None = None,
-        **details: object,
-    ) -> None:
-        context = audio_lifecycle_context.get() or {}
-        if not context:
-            chunk = self.last_spoken_chunk
-            if (
-                chunk is not None
-                and chunk.generation == generation
-                and chunk.run_id == self.run_id
-                and stage
-                in {
-                    "key-input",
-                    "key-dispatch",
-                    "confirmed-next-dialogue",
-                    "auto-advance-withheld",
-                    "auto-advance-timeout",
-                    "reading-control",
-                }
-            ):
-                context = self._chunk_context(chunk)
-        if stage in {"key-dispatch", "confirmed-next-dialogue", "auto-advance-timeout"}:
-            with self.state_lock:
-                dispatch_id = self.advance.dispatch_id_locked(generation)
-            if dispatch_id is not None:
-                details.setdefault("dispatch_id", dispatch_id)
-        details = {
-            "run_id": self.run_id,
-            "run_started_at": self.run_started_at,
-            **context,
-            **details,
-        }
-        details.pop("generation", None)
-        try:
-            self.pipeline_event_handler(
-                stage,
-                generation,
-                monotonic() if occurred_at is None else occurred_at,
-                **details,
-            )
-        except Exception as error:
-            try:
-                self.report_error(error)
-            except Exception:
-                # Diagnostic sinks must not change reading or mask its failure.
-                pass
-
-    def _record_speech_metrics_locked(
-        self,
-        *,
-        sentence_ready: bool = False,
-        synthesis: bool = False,
-        playback: bool = False,
-        text_visible: bool = False,
-        generation_started: bool = False,
-        first_pcm: bool = False,
-        playback_started: bool = False,
-        playback_completed: bool = False,
-    ) -> None:
-        now = monotonic()
-        depth = self.speech.depth_locked()
-        metrics = self.pipeline_metrics
-        self.pipeline_metrics = replace(
-            metrics,
-            speech_queue_depth=depth,
-            max_speech_queue_depth=max(metrics.max_speech_queue_depth, depth),
-            last_sentence_ready_at=(
-                now if sentence_ready else metrics.last_sentence_ready_at
-            ),
-            last_synthesis_at=now if synthesis else metrics.last_synthesis_at,
-            last_playback_at=now if playback else metrics.last_playback_at,
-            last_text_visible_at=(
-                (
-                    metrics.last_ocr_capture_at
-                    if metrics.last_ocr_capture_at is not None
-                    else now
-                )
-                if text_visible
-                else metrics.last_text_visible_at
-            ),
-            last_speaker_resolved_at=(
-                now if text_visible else metrics.last_speaker_resolved_at
-            ),
-            last_ocr_stable_at=(now if sentence_ready else metrics.last_ocr_stable_at),
-            last_generation_started_at=(
-                now if generation_started else metrics.last_generation_started_at
-            ),
-            last_first_pcm_at=now if first_pcm else metrics.last_first_pcm_at,
-            last_first_pcm_generation=(
-                self.active_generation
-                if first_pcm
-                else metrics.last_first_pcm_generation
-            ),
-            last_playback_started_at=(
-                now if playback_started else metrics.last_playback_started_at
-            ),
-            last_playback_completed_at=(
-                now if playback_completed else metrics.last_playback_completed_at
-            ),
-        )
-
-    def record_first_pcm(
-        self,
-        timestamp: float | None = None,
-        *,
-        provenance: str = "measured",
-        chunk: SpeechChunk | None = None,
-    ) -> None:
-        occurred_at = monotonic() if timestamp is None else timestamp
-        with self.state_lock:
-            previous = self.pipeline_metrics
-            chunk = chunk or self.current_chunk
-            generation = (
-                chunk.generation if chunk is not None else self.active_generation
-            )
-            if provenance == "measured" and generation == self.active_generation:
-                self.pipeline_metrics = replace(
-                    previous,
-                    last_first_pcm_at=occurred_at,
-                    last_first_pcm_generation=generation,
-                )
-            origins = self.current_chunk_pipeline_origins or {
-                "from_text_visible_ms": previous.last_text_visible_at,
-                "from_ocr_stable_ms": previous.last_ocr_stable_at,
-                "from_generation_started_ms": previous.last_generation_started_at,
-                "from_playback_started_ms": previous.last_playback_started_at,
-            }
-            origins = dict(origins)
-            if (
-                chunk is not None
-                and not chunk.explicit_replay
-                and chunk.first_observed_at is not None
-            ):
-                # The last OCR update may already contain the entire typewriter line.
-                origins["from_text_visible_ms"] = chunk.first_observed_at
-            if previous.last_canonical_full_text_generation == generation:
-                origins["from_canonical_full_text_ms"] = (
-                    previous.last_canonical_full_text_at
-                )
-            canonical_full_at = (
-                previous.last_canonical_full_text_at
-                if previous.last_canonical_full_text_generation == generation
-                else None
-            )
-        details = (
-            {
-                "run_id": chunk.run_id or self.run_id,
-                "playback_id": chunk.playback_id,
-                "chunk_id": chunk.chunk_id,
-                "chunk_ordinal": chunk.ordinal,
-                "chunk_characters": len(chunk.text),
-                "explicit_replay": chunk.explicit_replay,
-            }
-            if chunk is not None
-            else {}
-        )
-        for name, origin in origins.items():
-            if origin is not None and origin <= occurred_at:
-                details[name] = round((occurred_at - origin) * 1000)
-        self._report_pipeline_event(
-            "first-pcm" if provenance == "measured" else "audio-onset-estimate",
-            generation,
-            occurred_at,
-            timing_provenance=provenance,
-            measurement="first-pcm-write-returned"
-            if provenance == "measured"
-            else "backend-offset-from-controller-dispatch",
-            **details,
-        )
-        if (
-            provenance == "measured"
-            and canonical_full_at is not None
-            and canonical_full_at > occurred_at
-        ):
-            self._report_pipeline_event(
-                "canonical-full-text",
-                generation,
-                canonical_full_at,
-                first_pcm_before_canonical_full_ms=round(
-                    (canonical_full_at - occurred_at) * 1000
-                ),
-            )
-
-    def record_canonical_full_text(
-        self,
-        *,
-        line_id: str | None = None,
-        timestamp: float | None = None,
-    ) -> bool:
-        """Record full-text confirmation after an early canonical prefix route."""
-        occurred_at = monotonic() if timestamp is None else timestamp
-        with self.state_lock:
-            generation = self.active_generation
-            if generation < 1:
-                return False
-            previous = self.pipeline_metrics
-            self.pipeline_metrics = replace(
-                previous,
-                last_canonical_full_text_at=occurred_at,
-                last_canonical_full_text_generation=generation,
-            )
-            first_pcm_at = (
-                previous.last_first_pcm_at
-                if previous.last_first_pcm_generation == generation
-                else None
-            )
-        details: dict[str, object] = {"line_id": line_id} if line_id is not None else {}
-        if first_pcm_at is not None and first_pcm_at <= occurred_at:
-            details["first_pcm_before_canonical_full_ms"] = round(
-                (occurred_at - first_pcm_at) * 1000
-            )
-        self._report_pipeline_event(
-            "canonical-full-text",
-            generation,
-            occurred_at,
-            **details,
-        )
-        return True

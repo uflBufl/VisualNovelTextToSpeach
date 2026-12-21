@@ -26,7 +26,7 @@ class SpeechWorkers:
 
     def prepare(self, chunk: SpeechChunk) -> object | None:
         reader = self._reader
-        token = audio_lifecycle_context.set(reader._chunk_context(chunk))
+        token = audio_lifecycle_context.set(reader.pipeline.chunk_context(chunk))
         try:
             return self._prepare(chunk)
         finally:
@@ -44,9 +44,9 @@ class SpeechWorkers:
             if not duplicate:
                 if chunk_id is not None:
                     self.prepared_ids.add(chunk_id)
-                reader._record_speech_metrics_locked(generation_started=True)
+                started = reader.pipeline.preparing_locked(chunk)
         if duplicate:
-            reader._report_pipeline_event(
+            reader.pipeline.report(
                 "duplicate-chunk-suppressed",
                 chunk.generation,
                 monotonic(),
@@ -55,7 +55,7 @@ class SpeechWorkers:
                 chunk_characters=len(chunk.text),
             )
             return None
-        reader._report_pipeline_event("generation-start", chunk.generation, monotonic())
+        reader.pipeline.report("generation-start", chunk.generation, started)
         for attempt in (1, 2):
             if not reader.wait_until_playable(chunk):
                 break
@@ -64,7 +64,7 @@ class SpeechWorkers:
             except Exception as error:
                 reader._report_worker_error(error)
             if attempt == 1 and reader.wait_until_playable(chunk):
-                reader._report_pipeline_event(
+                reader.pipeline.report(
                     "generation-start",
                     chunk.generation,
                     attempt=2,
@@ -89,7 +89,7 @@ class SpeechWorkers:
                 chunk.generation,
                 "Audio preparation failed after retry; restart reading to retry this dialogue",
             )
-        reader._report_pipeline_event(
+        reader.pipeline.report(
             "auto-advance-withheld",
             chunk.generation,
             attempt=2,
@@ -102,7 +102,7 @@ class SpeechWorkers:
 
     def play(self, chunk: SpeechChunk, prepared: object) -> None:
         reader = self._reader
-        token = audio_lifecycle_context.set(reader._chunk_context(chunk))
+        token = audio_lifecycle_context.set(reader.pipeline.chunk_context(chunk))
         admission_token = pcm_admission_context.set(
             PcmAdmission(lambda: reader.claim_first_pcm(chunk))
         )
@@ -131,22 +131,11 @@ class SpeechWorkers:
                 return
             reader.current_chunk = chunk
             reader.last_spoken_chunk = chunk
-            metrics = reader.pipeline_metrics
-            reader.current_chunk_pipeline_origins = {
-                "from_text_visible_ms": metrics.last_text_visible_at,
-                "from_ocr_stable_ms": metrics.last_ocr_stable_at,
-                "from_generation_started_ms": metrics.last_generation_started_at,
-                "from_playback_started_ms": monotonic(),
-                "from_canonical_full_text_ms": (
-                    metrics.last_canonical_full_text_at
-                    if metrics.last_canonical_full_text_generation == chunk.generation
-                    else None
-                ),
-            }
-            reader._record_speech_metrics_locked(playback_started=True)
-        reader._report_pipeline_event(
+            started = reader.pipeline.playback_started_locked(chunk)
+        reader.pipeline.report(
             "playback-start",
             chunk.generation,
+            started,
             measurement="dispatch",
             timing_provenance="measured",
         )
@@ -160,14 +149,7 @@ class SpeechWorkers:
                 PreparedPlayback,
             ),
         ):
-            reader._report_pipeline_event(
-                "first-pcm",
-                chunk.generation,
-                monotonic(),
-                chunk_id=chunk.chunk_id,
-                chunk_ordinal=chunk.ordinal,
-                chunk_characters=len(chunk.text),
-            )
+            reader.pipeline.prepared_pcm(chunk)
 
         def playback_started() -> None:
             reader.record_playback_start(chunk)
@@ -186,7 +168,7 @@ class SpeechWorkers:
             if completed:
                 reader.wait_until_playable(chunk)
             with reader.state_lock:
-                reader._record_speech_metrics_locked(playback_completed=True)
+                ended = reader.pipeline.playback_finished_locked(chunk, completed)
                 if reader.current_chunk is chunk:
                     # A short line can finish between two UI refreshes.
                     if completed and reader.is_playback_current(chunk):
@@ -194,12 +176,11 @@ class SpeechWorkers:
                         if reader.reading_session is not None:
                             reader.reading_session.finish_part(chunk)
                     reader.current_chunk = None
-                    reader.current_chunk_pipeline_origins = None
             reader.finish_audible_playback(chunk)
-            reader._report_pipeline_event(
+            reader.pipeline.report(
                 "playback-completion",
                 chunk.generation,
-                monotonic(),
+                ended,
                 chunk_id=chunk.chunk_id,
                 chunk_ordinal=chunk.ordinal,
                 chunk_characters=len(chunk.text),

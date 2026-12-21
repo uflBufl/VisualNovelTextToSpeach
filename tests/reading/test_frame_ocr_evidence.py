@@ -450,7 +450,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         self.reader.latest_frame_fingerprint = "source"
         self.reader.latest_frame_visible = True
         self.reader.frame_version = 1
-        self.reader.pipeline_event_handler = Mock()
+        self.reader.pipeline.handler = Mock()
         policy = Mock()
 
         def replace_capture(*_args, **_kwargs):
@@ -473,7 +473,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         policy.observe.assert_not_called()
         self.assertTrue(self.reader.frame_equivalent(anchor, source))
         self.assertFalse(self.reader.frame_equivalent(source, latest))
-        details = self.reader.pipeline_event_handler.call_args.kwargs
+        details = self.reader.pipeline.handler.call_args.kwargs
         self.assertEqual(details["outcome"], "stale")
         self.assertEqual(details["reason"], "ocr-capture-replaced-during-validation")
 

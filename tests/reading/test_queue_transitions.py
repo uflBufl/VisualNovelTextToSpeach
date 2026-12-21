@@ -2,7 +2,7 @@ import unittest
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack
 from threading import Event, Thread
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from tests.reading import test_live as live_tests
 from vntts.audio.control import playback_pause_context
@@ -81,6 +81,167 @@ class LiveQueueTransitionsTest(unittest.TestCase):
         self.drain()
         reader.wait(timeout_seconds=1)
         self.assertEqual(self.played, ["Paused.", "Later."])
+
+    def test_cancelled_queued_preparation_only_updates_queue_depth(self):
+        prepare = Mock()
+        reader = self.create_reader(prepare_chunk=prepare, first_pcm_on_prepare=True)
+        reader.enqueue("Ada", "Cancelled.")
+        pending = self.speech.jobs[0][0]
+        queued = reader.pipeline.snapshot()
+        self.assertEqual(queued.speech_queue_depth, 1)
+
+        self.assertTrue(reader.clear_queue())
+        self.drain()
+
+        self.assertTrue(pending.cancelled())
+        prepare.assert_not_called()
+        metrics = reader.pipeline.snapshot()
+        self.assertEqual(metrics.speech_queue_depth, 0)
+        self.assertEqual(metrics.max_speech_queue_depth, queued.max_speech_queue_depth)
+        self.assertIsNone(metrics.last_synthesis_at)
+        self.assertIsNone(metrics.last_first_pcm_at)
+        self.assertIsNone(metrics.last_first_pcm_generation)
+
+    def test_preparation_without_audio_does_not_record_synthesis_or_pcm(self):
+        for error in (None, RuntimeError("Preparation failed")):
+            with self.subTest(error=error):
+                prepare = Mock(return_value=None, side_effect=error)
+                reader = self.create_reader(
+                    prepare_chunk=prepare, first_pcm_on_prepare=True
+                )
+                reader.enqueue("Ada", "No audio.")
+                self.assertEqual(reader.pipeline.snapshot().speech_queue_depth, 1)
+
+                self.drain()
+
+                self.assertEqual(self.played, [])
+                metrics = reader.pipeline.snapshot()
+                self.assertEqual(metrics.speech_queue_depth, 0)
+                self.assertIsNone(metrics.last_synthesis_at)
+                self.assertIsNone(metrics.last_first_pcm_at)
+                self.assertIsNone(metrics.last_first_pcm_generation)
+
+    def test_older_preparation_does_not_record_first_pcm_for_newer_dialogue(self):
+        reader = self.create_reader(max_speech_jobs=1, first_pcm_on_prepare=True)
+        reader.enqueue("Ada", "Earlier.")
+        earlier_generation = reader.active_generation
+        reader.enqueue("Ada", "Later.")
+        later_generation = reader.active_generation
+
+        self.speech.run_next()
+        self.assertIn(
+            reader.pipeline.snapshot().last_first_pcm_generation,
+            (None, earlier_generation),
+        )
+        self.playback.run_next()
+        self.assertEqual(self.played, ["Earlier."])
+        self.assertIn(
+            reader.pipeline.snapshot().last_first_pcm_generation,
+            (None, earlier_generation),
+        )
+
+        self.drain()
+        self.assertEqual(self.played, ["Earlier.", "Later."])
+        metrics = reader.pipeline.snapshot()
+        self.assertEqual(metrics.last_first_pcm_generation, later_generation)
+        self.assertEqual(metrics.speech_queue_depth, 0)
+
+    def test_prefetch_keeps_visibility_and_preparation_times_per_playback(self):
+        events = []
+
+        def report(stage, generation, timestamp, **details):
+            if stage == "first-pcm":
+                events.append(details)
+
+        reader = self.create_reader(
+            max_speech_jobs=2,
+            first_pcm_on_prepare=False,
+            pipeline_event_handler=report,
+            play_prepared=lambda chunk, audio: reader.pipeline.first_pcm(chunk=chunk),
+        )
+        reader._set_generation(1)
+        first = SpeechChunk(1, "Ada", "First.", ordinal=1)
+        second = SpeechChunk(1, "Ada", "Second.", ordinal=2)
+
+        with patch("vntts.reading.pipeline.recorder.monotonic") as clock:
+            for start, chunk in ((10.0, first), (12.0, second)):
+                clock.return_value = start
+                reader._report_observation(chunk.character, chunk.text)
+                reader.speech.schedule([chunk])
+                clock.return_value = start + 1
+                self.speech.run_next()
+
+            self.assertEqual(events, [])
+            clock.return_value = 14.0
+            self.playback.run_next()
+            clock.return_value = 15.0
+            self.playback.run_next()
+
+        self.assertEqual(
+            [
+                (
+                    event["playback_id"],
+                    event["from_text_visible_ms"],
+                    event["from_ocr_stable_ms"],
+                    event["from_generation_started_ms"],
+                )
+                for event in events
+            ],
+            [
+                (first.playback_id, 4000, 4000, 3000),
+                (second.playback_id, 3000, 3000, 2000),
+            ],
+        )
+        self.assertEqual(reader.pipeline.snapshot().speech_queue_depth, 0)
+
+        reader.pipeline.first_pcm(16.0, chunk=reader.speech.accepted[first.playback_id])
+        self.assertEqual(events[-1]["playback_id"], first.playback_id)
+        self.assertNotIn("from_generation_started_ms", events[-1])
+        self.assertEqual(reader.pipeline.snapshot().last_first_pcm_at, 15.0)
+
+    def test_interruption_preserves_onset_measured_before_player_returns(self):
+        for interrupt in ("clear_queue", "skip_current"):
+            with self.subTest(interrupt=interrupt):
+                events = []
+
+                def play(chunk, audio):
+                    if chunk.ordinal == 1:
+                        getattr(reader, interrupt)()
+                        reader.pipeline.first_pcm(14.5, chunk=chunk)
+                        return False
+                    return True
+
+                reader = self.create_reader(
+                    max_speech_jobs=2,
+                    first_pcm_on_prepare=False,
+                    play_prepared=play,
+                    pipeline_event_handler=lambda stage, *args, **details: (
+                        events.append((stage, details))
+                    ),
+                )
+                reader._set_generation(1)
+                with patch("vntts.reading.pipeline.recorder.monotonic") as clock:
+                    clock.return_value = 9.0
+                    reader.speech.schedule(
+                        [
+                            SpeechChunk(1, "Ada", "First.", ordinal=1),
+                            SpeechChunk(1, "Ada", "Next.", ordinal=2),
+                        ]
+                    )
+                    clock.return_value = 10.0
+                    self.speech.run_next()
+                    clock.return_value = 12.0
+                    self.speech.run_next()
+                    clock.return_value = 14.0
+                    self.drain()
+
+                (onset,) = [data for stage, data in events if stage == "first-pcm"]
+                self.assertEqual(onset["from_generation_started_ms"], 4500)
+                self.assertEqual(reader.pipeline.snapshot().speech_queue_depth, 0)
+                self.assertEqual(
+                    [stage for stage, _ in events].count("playback-start"),
+                    1 if interrupt == "clear_queue" else 2,
+                )
 
     def test_inline_executors_drain_long_batches_without_holding_reader_lock(self):
         locks = []

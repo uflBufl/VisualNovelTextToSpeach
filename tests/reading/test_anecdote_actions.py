@@ -1,4 +1,5 @@
 import unittest
+from contextlib import ExitStack
 from dataclasses import replace
 from threading import Event
 from types import SimpleNamespace
@@ -453,10 +454,7 @@ class AnecdoteActionsTest(unittest.TestCase):
 
     def test_normal_typing_only_prompts_for_unknown_action_after_timeout(self):
         self.controller.anecdotes.script.hints = {}
-        self.reader.advance.pending = PendingAdvance(1)
-        self.reader.pipeline_metrics = replace(
-            self.reader.pipeline_metrics, last_auto_advance_dispatched_at=100.0
-        )
+        self.reader.advance.pending = PendingAdvance(1, dispatched_at=100.0)
         pending = replace(
             self.frame,
             layout_id="anecdote",
@@ -906,32 +904,33 @@ class AnecdoteActionsTest(unittest.TestCase):
                 ),
             ) as click,
             patch("vntts.controller.DialogueAdvancer") as key,
+            ExitStack() as reports,
         ):
-            attempt = self.controller._send_advance_input()
+            attempt = self.controller._send_advance_input(reports)
             self.assertFalse(attempt)
             self.assertEqual(attempt.reason, "click-window-list-unavailable")
             self.assertTrue(attempt.retryable_before_dispatch)
             click.assert_called_once()
             target.selected_window = SimpleNamespace(title="Another window")
-            attempt = self.controller._send_advance_input()
+            attempt = self.controller._send_advance_input(reports)
             self.assertFalse(attempt)
             self.assertEqual(attempt.reason, "click-game-window-mismatch")
             target.selected_window.title = "Reverse: 1999"
             self.reader.latest_frame = replace(
                 self.reader.latest_frame, provenance=None
             )
-            attempt = self.controller._send_advance_input()
+            attempt = self.controller._send_advance_input(reports)
             self.assertFalse(attempt)
             self.assertEqual(attempt.reason, "click-incomplete-frame")
             self.controller.settings = self.controller.settings.updated(
                 detect_anecdotes=False
             )
-            attempt = self.controller._send_advance_input()
+            attempt = self.controller._send_advance_input(reports)
             self.assertFalse(attempt)
             self.assertEqual(attempt.reason, "layout-navigation-disabled")
             click.assert_called_once()
             key.assert_not_called()
             self.reader.latest_frame = replace(self.frame, layout_kind="dialogue")
-            self.assertTrue(self.controller._send_advance_input())
+            self.assertTrue(self.controller._send_advance_input(reports))
             key.return_value.advance.assert_called_once_with()
             click.assert_called_once()

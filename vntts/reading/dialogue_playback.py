@@ -192,7 +192,7 @@ class ReadingDialoguePlayback:
         app.audio_diagnostics.report_playback(chunk, outcome, lead_ms)
         onset = outcome.onset_observation(started)
         if onset is not None:
-            reader.record_first_pcm(onset[0], provenance=onset[1], chunk=chunk)
+            reader.pipeline.first_pcm(onset[0], provenance=onset[1], chunk=chunk)
         raise_playback_failure(outcome)
         if outcome.generation_limited:
             app.status_handler(

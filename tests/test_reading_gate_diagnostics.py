@@ -81,7 +81,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
         reader.advance.callback.assert_called_once()
         self.assertIs(reader.routed_frame, latest)
         self.assertEqual(reader.routed_frame_fingerprint, b"latest")
-        event = reader.pipeline_event_handler.call_args.kwargs
+        event = reader.pipeline.handler.call_args.kwargs
         self.assertIs(event["routed_frame_equivalent"], True)
         self.assertGreaterEqual(event["frame_equivalence_ms"], 0)
 
@@ -153,7 +153,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
             reader.advance.request(3)
             process_advance_ocr(reader)
         reader.advance.callback.assert_not_called()
-        event = reader.pipeline_event_handler.call_args.kwargs
+        event = reader.pipeline.handler.call_args.kwargs
         self.assertEqual(event["reason"], "game-focus-lost-before-dispatch")
         self.assertIs(event["focused"], False)
 
@@ -183,7 +183,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
             reader.advance.maybe_schedule()
         timer.assert_not_called()
         reader.advance.callback.assert_not_called()
-        event = reader.pipeline_event_handler.call_args.kwargs
+        event = reader.pipeline.handler.call_args.kwargs
         self.assertEqual(event["reason"], "schedule-precondition")
         self.assertIs(event["observation_uncertain"], True)
         self.assertEqual(event["dialog_ready_generation"], 3)
@@ -200,7 +200,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
             ):
                 events.append(details)
 
-        reader.pipeline_event_handler = record
+        reader.pipeline.handler = record
         with (
             patch("vntts.reading.advance.coordinator.Timer"),
             patch("vntts.reading.advance.coordinator.monotonic") as clock,
@@ -229,7 +229,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
                 self.assertIsNone(reader.advance.pending_generation)
                 self.assertIsNone(reader.advance.failed_generation)
                 self.assertEqual(
-                    reader.pipeline_event_handler.call_args.kwargs["reason"], reason
+                    reader.pipeline.handler.call_args.kwargs["reason"], reason
                 )
 
     def test_visual_wait_evidence_survives_ordinary_timeline_eviction(self):
@@ -425,7 +425,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
         reader.frame_equivalent = lambda *_: True
         reader.advance.request(3)
         process_advance_ocr(reader)
-        event = reader.pipeline_event_handler.call_args.kwargs
+        event = reader.pipeline.handler.call_args.kwargs
         self.assertEqual(event["reason"], "callback-blocked")
         self.assertNotIn("PRIVATE", repr(event))
         self.assertEqual(reader.advance.failed_generation, 3)

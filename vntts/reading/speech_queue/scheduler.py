@@ -123,7 +123,7 @@ class LiveSpeechQueue:
             or next(iter(self._pending.values()), None)
             or next(iter(self.futures.values()), self._submitting)
         )
-        context = {} if chunk is None else reader._chunk_context(chunk)
+        context = {} if chunk is None else reader.pipeline.chunk_context(chunk)
         context.pop("generation", None)
         return dict(
             context,
@@ -159,7 +159,7 @@ class LiveSpeechQueue:
                 chunk,
                 run_id=reader.run_id,
                 capture_id=chunk.capture_id
-                or reader.pipeline_metrics.last_route_capture_id,
+                or reader.pipeline.snapshot().last_route_capture_id,
             )
         # The controller may need the story lock, which precedes the reader lock.
         try:
@@ -188,21 +188,21 @@ class LiveSpeechQueue:
                     self._pending[key] = accepted
                     if interrupted is not None:
                         self._pending.move_to_end(key, last=False)
-                    reader._record_speech_metrics_locked(sentence_ready=True)
+                    reader.pipeline.sentence_ready_locked(accepted)
                     return accepted
                 self.completed.add(key)
                 self._withdraw_locked(accepted)
+                report = reader.pipeline.event_locked(
+                    "late-chunk-suppressed",
+                    accepted.generation,
+                    chunk_id=accepted.chunk_id,
+                    chunk_ordinal=accepted.ordinal,
+                    chunk_characters=len(accepted.text),
+                )
         reader.reject_chunk(accepted)
         if not valid:
             return None
-        reader._report_pipeline_event(
-            "late-chunk-suppressed",
-            accepted.generation,
-            monotonic(),
-            chunk_id=accepted.chunk_id,
-            chunk_ordinal=accepted.ordinal,
-            chunk_characters=len(accepted.text),
-        )
+        report()
         return accepted
 
     def schedule(self, chunks: Iterable[SpeechChunk]) -> None:
@@ -223,6 +223,7 @@ class LiveSpeechQueue:
         self.cancelled.add(key)
         self._pending.pop(key, None)
         self.prepared.pop(key, None)
+        self._reader.pipeline.discard_locked(chunk)
         if self._withdraw_locked(chunk):
             self._release_on_exit(cleanup, chunk)
         for future, pending in self.futures.items():
@@ -291,6 +292,7 @@ class LiveSpeechQueue:
         had_pending = bool(self._pending)
         self._pending.clear()
         self.prepared.clear()
+        reader.pipeline.clear_locked()
         if reader.current_chunk is not None:
             self.cancelled.add(reader.current_chunk.playback_id)
         reader.pause_condition.notify_all()
@@ -374,6 +376,7 @@ class LiveSpeechQueue:
             return
         self.completed.add(chunk.playback_id)
         self._pending.pop(chunk.playback_id, None)
+        self._reader.pipeline.discard_locked(chunk)
 
     def _submit(self, chunk: SpeechChunk, prepared: object | None) -> None:
         reader = self._reader
@@ -389,7 +392,6 @@ class LiveSpeechQueue:
             with reader.state_lock:
                 release = self._withdraw_locked(chunk)
                 self._complete_locked(chunk)
-                reader._record_speech_metrics_locked()
             self._report_result(chunk, release, error)
             return
         with reader.state_lock:
@@ -397,7 +399,8 @@ class LiveSpeechQueue:
             if prepared is not None:
                 self.playback_future = future
             stale = self._pending.get(chunk.playback_id) is not chunk
-            reader._record_speech_metrics_locked()
+            if stale:
+                reader.pipeline.queue_changed_locked()
         future.add_done_callback(
             self._preparation_finished if prepared is None else self._playback_finished
         )
@@ -435,13 +438,10 @@ class LiveSpeechQueue:
                 and reader.is_playback_current(chunk)
             ):
                 self.prepared[chunk.playback_id] = prepared
+                reader.pipeline.synthesized_locked()
             else:
                 self._complete_locked(chunk)
                 release = self._withdraw_locked(chunk)
-            if chunk.run_id in (None, reader.run_id):
-                reader._record_speech_metrics_locked(
-                    synthesis=True, first_pcm=reader.first_pcm_on_prepare
-                )
         try:
             self._report_result(chunk, release, error)
         finally:
@@ -457,8 +457,6 @@ class LiveSpeechQueue:
                 self.playback_future = None
             self._complete_locked(chunk)
             release = (cancelled or error is not None) and self._withdraw_locked(chunk)
-            if chunk.run_id in (None, reader.run_id):
-                reader._record_speech_metrics_locked(playback=True)
         try:
             self._report_result(chunk, release, error)
         finally:

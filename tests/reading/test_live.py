@@ -26,8 +26,8 @@ from vntts.reading.live import (
     LiveDialogReader,
     RecognizedDialog,
     SilentDialogRoute,
-    _TrackerAdmissionDiagnostics,
 )
+from vntts.reading.pipeline.ocr import TrackerAdmissionDiagnostics
 from vntts.reading.speech_queue.capacity import AdaptiveSpeechBackpressure
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 
@@ -170,7 +170,7 @@ def process_advance_ocr(reader, *, text="Hello."):
     if reader.latest_frame is None:
         reader.latest_frame = object()
     reader.frame_version += 1
-    admission = _TrackerAdmissionDiagnostics(reader._report_pipeline_event)
+    admission = TrackerAdmissionDiagnostics(reader.pipeline.report)
     reader._consume_ocr_frames(
         loop_stop, tracker, SimpleNamespace(observe=observe), admission
     )
@@ -842,7 +842,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
 
             self.assertEqual(len(harness.played), 1)
             self.assertIsNotNone(
-                harness.reader.get_pipeline_metrics().last_playback_completed_at
+                harness.reader.pipeline.snapshot().last_playback_completed_at
             )
             self.assertEqual(
                 len(harness.timer_scheduler.pending("request")),
@@ -1105,9 +1105,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
             )
             self.assertEqual(harness.reader.advance.pending_generation, 1)
             self.assertIsNone(harness.reader.advance.failed_generation)
-            self.assertIsNone(
-                harness.reader.get_pipeline_metrics().last_auto_advance_at
-            )
+            self.assertIsNone(harness.reader.pipeline.snapshot().last_auto_advance_at)
             self.assertEqual(harness.advance_calls, [1])
 
             def timeout_during_recognition(frame):
@@ -1151,9 +1149,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
             self.assertEqual(harness.states[-1], ("failed", 1, 1))
             self.assertEqual(harness.reader.advance.failed_generation, 1)
             self.assertIsNone(harness.reader.advance.pending_generation)
-            self.assertIsNone(
-                harness.reader.get_pipeline_metrics().last_auto_advance_at
-            )
+            self.assertIsNone(harness.reader.pipeline.snapshot().last_auto_advance_at)
             self.assertEqual(harness.advance_calls, [1])
             self.assertEqual(harness.errors, [])
 
@@ -2061,11 +2057,11 @@ class LiveDialogReaderTest(unittest.TestCase):
 
     def test_worker_health_distinguishes_future_states_and_consumed_frame(self):
         reader = self.create_reader()
-        self.assertEqual(reader.worker_health_snapshot()["worker_state"], "not-started")
+        self.assertEqual(reader.pipeline.ocr.snapshot()["worker_state"], "not-started")
         reader.processed_frame_version = 7
         reader.frame_version = 12
-        with patch("vntts.reading.live.monotonic", return_value=10.0):
-            reader._ocr_progress("recognizing")
+        with patch("vntts.reading.pipeline.ocr.monotonic", return_value=10.0):
+            reader.pipeline.ocr.progress("recognizing")
         for expected in ("queued", "running", "finished", "failed", "cancelled"):
             with self.subTest(state=expected):
                 future = Future()
@@ -2078,8 +2074,8 @@ class LiveDialogReaderTest(unittest.TestCase):
                 elif expected == "cancelled":
                     future.cancel()
                 reader.ocr_future = future
-                with patch("vntts.reading.live.monotonic", return_value=11.0):
-                    health = reader.worker_health_snapshot()
+                with patch("vntts.reading.pipeline.ocr.monotonic", return_value=11.0):
+                    health = reader.pipeline.ocr.snapshot()
                 self.assertEqual(health["worker_state"], expected)
                 self.assertEqual(health["worker_stage"], "recognizing")
                 self.assertEqual(health["worker_progress_age_ms"], 1000)
@@ -2113,13 +2109,13 @@ class LiveDialogReaderTest(unittest.TestCase):
         reader.capture_future.set_result(None)
         reader.ocr_future = Future()
         reader.ocr_future.set_result(None)
-        reader._ocr_progress("finished")
+        reader.pipeline.ocr.progress("finished")
         reader.frame_version = reader.processed_frame_version = 42
         previous_run = reader.run_id
 
-        with patch("vntts.reading.live.monotonic", return_value=20.0):
+        with patch("vntts.reading.pipeline.ocr.monotonic", return_value=20.0):
             self.assertTrue(reader.start())
-            health = reader.worker_health_snapshot()
+            health = reader.pipeline.ocr.snapshot()
 
         self.assertNotEqual(reader.run_id, previous_run)
         self.assertEqual(health["worker_state"], "queued")
@@ -2154,7 +2150,7 @@ class LiveDialogReaderTest(unittest.TestCase):
                 self.assertTrue(reader.start())
                 self.assertTrue(blocked.wait(timeout=1))
                 self.assertEqual(reader.capture_frame.call_count, 1)
-                health = reader.worker_health_snapshot()
+                health = reader.pipeline.ocr.snapshot()
                 self.assertEqual(health["worker_state"], "running")
                 self.assertEqual(health["worker_stage"], "reading-purpose")
                 self.assertGreater(
@@ -2309,7 +2305,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         )
         first = SimpleNamespace(provenance=SimpleNamespace(capture_id="capture-a"))
         second = SimpleNamespace(provenance=SimpleNamespace(capture_id="capture-b"))
-        reader._record_ocr_completion(first, 1, 10)
+        reader._record_route_observation(first, 1, 10, "ocr")
         reader._record_route_observation(second, 2, 20, "canonical")
         reader._set_generation(2)
         reader.speech.schedule([SpeechChunk(2, "Narrator", "canonical")])
@@ -2329,16 +2325,34 @@ class LiveDialogReaderTest(unittest.TestCase):
         )
         old = SpeechChunk(1, "Alice", "Old line", run_id=reader.run_id)
         reader.active_generation = 2
-        reader.pipeline_metrics = replace(
-            reader.pipeline_metrics, last_first_pcm_at=20, last_first_pcm_generation=2
-        )
-        reader.record_first_pcm(10, chunk=old)
+        reader.pipeline.first_pcm(20)
+        reader.pipeline.first_pcm(10, chunk=old)
         self.assertEqual(events[-1][0][1], 1)
         self.assertEqual(events[-1][1]["playback_id"], old.playback_id)
-        self.assertEqual(reader.pipeline_metrics.last_first_pcm_at, 20)
-        reader.record_first_pcm(30, provenance="estimated")
+        self.assertEqual(reader.pipeline.snapshot().last_first_pcm_at, 20)
+        reader.pipeline.first_pcm(30, provenance="estimated")
         self.assertEqual(events[-1][0][0], "audio-onset-estimate")
-        self.assertEqual(reader.pipeline_metrics.last_first_pcm_at, 20)
+        self.assertEqual(reader.pipeline.snapshot().last_first_pcm_at, 20)
+
+    def test_late_pcm_cannot_borrow_a_restarted_run_with_the_same_generation(self):
+        events = []
+        reader = self.create_reader(
+            pipeline_event_handler=lambda stage, generation, timestamp, **details: (
+                events.append((stage, details))
+            )
+        )
+        reader.active_generation = 1
+        old = SpeechChunk(1, "Ada", "Old line.", run_id="previous-run")
+        reader.pipeline.canonical_full_text(timestamp=20)
+        reader.pipeline.first_pcm(21)
+        reader.pipeline.first_pcm(19, chunk=old)
+
+        self.assertEqual(reader.pipeline.snapshot().last_first_pcm_at, 21)
+        stage, details = events[-1]
+        self.assertEqual(stage, "first-pcm")
+        self.assertEqual(details["run_id"], old.run_id)
+        self.assertNotIn("run_started_at", details)
+        self.assertNotIn("from_canonical_full_text_ms", details)
 
     def test_restarted_reader_uses_fresh_run_and_replays_have_distinct_attempts(self):
         capture, ocr = QueuedExecutor(), QueuedExecutor()
@@ -2473,8 +2487,10 @@ class LiveDialogReaderTest(unittest.TestCase):
                         errors, [] if error_type is OCRPreviewCancelled else [failure]
                     )
                     self.assertIsNone(reader.ocr_future.exception())
-                    self.assertEqual(reader.ocr_worker_stage, "finished")
-                    self.assertEqual(reader.get_pipeline_metrics().recognized_frames, 0)
+                    self.assertEqual(
+                        reader.pipeline.ocr.snapshot()["worker_stage"], "finished"
+                    )
+                    self.assertEqual(reader.pipeline.snapshot().recognized_frames, 0)
                     tracker.observe.assert_not_called()
                     tracker.flush.assert_not_called()
 
@@ -2513,7 +2529,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         )
         self.assertEqual(errors, [])
         tracker.observe.assert_called_once_with("Alice", "Next line.")
-        self.assertEqual(reader.get_pipeline_metrics().recognized_frames, 1)
+        self.assertEqual(reader.pipeline.snapshot().recognized_frames, 1)
 
     def test_runtime_control_snapshot_reports_actual_playback_capabilities(self):
         reader = self.create_reader()
@@ -2998,7 +3014,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         prepare_chunk.assert_called_once_with(chunk)
         play_prepared.assert_called_once_with(chunk, "prepared audio")
         self.assertEqual(reader.last_spoken_chunk, chunk)
-        metrics = reader.get_pipeline_metrics()
+        metrics = reader.pipeline.snapshot()
         self.assertIsNotNone(metrics.last_generation_started_at)
         self.assertIsNotNone(metrics.last_first_pcm_at)
         self.assertIsNotNone(metrics.last_playback_started_at)
@@ -3182,9 +3198,9 @@ class LiveDialogReaderTest(unittest.TestCase):
     def test_streaming_backend_records_first_pcm_from_backend_callback(self):
         reader = self.create_reader(first_pcm_on_prepare=False)
 
-        reader.record_first_pcm(123.5)
+        reader.pipeline.first_pcm(123.5)
 
-        self.assertEqual(reader.get_pipeline_metrics().last_first_pcm_at, 123.5)
+        self.assertEqual(reader.pipeline.snapshot().last_first_pcm_at, 123.5)
 
     def test_first_pcm_reports_pipeline_latency_breakdown(self):
         events = []
@@ -3196,15 +3212,20 @@ class LiveDialogReaderTest(unittest.TestCase):
         )
         reader.active_generation = 3
         reader.current_chunk = SpeechChunk(3, "Alice", "Hello.", ordinal=1)
-        reader.pipeline_metrics = replace(
-            reader.pipeline_metrics,
-            last_text_visible_at=10.0,
-            last_ocr_stable_at=10.25,
-            last_generation_started_at=10.5,
-            last_playback_started_at=10.75,
-        )
+        with (
+            reader.state_lock,
+            patch("vntts.reading.pipeline.recorder.monotonic") as clock,
+        ):
+            clock.return_value = 10.0
+            reader.pipeline.text_visible_locked()
+            clock.return_value = 10.25
+            reader.pipeline.sentence_ready_locked(reader.current_chunk)
+            clock.return_value = 10.5
+            reader.pipeline.preparing_locked(reader.current_chunk)
+            clock.return_value = 10.75
+            reader.pipeline.playback_started_locked(reader.current_chunk)
 
-        reader.record_first_pcm(11.0)
+        reader.pipeline.first_pcm(11.0)
 
         details = events[-1][3]
         self.assertEqual(details["from_text_visible_ms"], 1000)
@@ -3219,12 +3240,15 @@ class LiveDialogReaderTest(unittest.TestCase):
                 events.append(details)
             )
         )
-        reader.pipeline_metrics = replace(
-            reader.pipeline_metrics, last_text_visible_at=10.5
-        )
+        reader.active_generation = 3
+        with (
+            reader.state_lock,
+            patch("vntts.reading.pipeline.recorder.monotonic", return_value=10.5),
+        ):
+            reader.pipeline.text_visible_locked()
         chunk = SpeechChunk(3, "Ada", "Hello.", first_observed_at=9.0)
-        reader.record_first_pcm(11.0, chunk=chunk)
-        reader.record_first_pcm(11.0, chunk=replace(chunk, explicit_replay=True))
+        reader.pipeline.first_pcm(11.0, chunk=chunk)
+        reader.pipeline.first_pcm(11.0, chunk=replace(chunk, explicit_replay=True))
         self.assertEqual(
             [event["from_text_visible_ms"] for event in events], [2000, 500]
         )
@@ -3234,12 +3258,12 @@ class LiveDialogReaderTest(unittest.TestCase):
         reader = None
 
         def play_prepared(_chunk, _prepared):
-            with reader.state_lock:
-                reader.pipeline_metrics = replace(
-                    reader.pipeline_metrics,
-                    last_text_visible_at=10.9,
-                )
-            reader.record_first_pcm(11.0)
+            with (
+                reader.state_lock,
+                patch("vntts.reading.pipeline.recorder.monotonic", return_value=10.9),
+            ):
+                reader.pipeline.text_visible_locked()
+            reader.pipeline.first_pcm(11.0)
 
         reader = self.create_reader(
             first_pcm_on_prepare=False,
@@ -3251,14 +3275,14 @@ class LiveDialogReaderTest(unittest.TestCase):
             ),
         )
         reader.active_generation = 3
-        reader.pipeline_metrics = replace(
-            reader.pipeline_metrics,
-            last_text_visible_at=10.0,
-            last_generation_started_at=10.5,
-        )
         chunk = SpeechChunk(3, "Alice", "Hello.", ordinal=1)
-
-        with patch("vntts.reading.speech_queue.workers.monotonic", return_value=10.75):
+        with patch("vntts.reading.pipeline.recorder.monotonic") as clock:
+            with reader.state_lock:
+                clock.return_value = 10.0
+                reader.pipeline.text_visible_locked()
+                clock.return_value = 10.5
+                reader.pipeline.preparing_locked(chunk)
+            clock.return_value = 10.75
             reader.speech.workers.play(chunk, "prepared")
 
         details = next(event[3] for event in events if event[0] == "first-pcm")
@@ -3276,8 +3300,8 @@ class LiveDialogReaderTest(unittest.TestCase):
         )
         reader.active_generation = 3
 
-        reader.record_first_pcm(10.0)
-        reader.record_canonical_full_text(line_id="story:3", timestamp=10.4)
+        reader.pipeline.first_pcm(10.0)
+        reader.pipeline.canonical_full_text(line_id="story:3", timestamp=10.4)
 
         full_text = next(event for event in events if event[0] == "canonical-full-text")
         self.assertEqual(full_text[1], 3)
@@ -3294,8 +3318,8 @@ class LiveDialogReaderTest(unittest.TestCase):
         )
         reader.active_generation = 3
 
-        reader.record_canonical_full_text(timestamp=10.0)
-        reader.record_first_pcm(10.25)
+        reader.pipeline.canonical_full_text(timestamp=10.0)
+        reader.pipeline.first_pcm(10.25)
 
         first_pcm = next(event for event in events if event[0] == "first-pcm")
         self.assertEqual(first_pcm[3]["from_canonical_full_text_ms"], 250)
@@ -3310,8 +3334,8 @@ class LiveDialogReaderTest(unittest.TestCase):
         )
         reader.active_generation = 3
 
-        reader.record_canonical_full_text(timestamp=10.4)
-        reader.record_first_pcm(10.0)
+        reader.pipeline.canonical_full_text(timestamp=10.4)
+        reader.pipeline.first_pcm(10.0)
 
         full_text = [event for event in events if event[0] == "canonical-full-text"]
         self.assertEqual(full_text[-1][3]["first_pcm_before_canonical_full_ms"], 400)
@@ -3341,8 +3365,11 @@ class LiveDialogReaderTest(unittest.TestCase):
             ),
         )
 
-        reader.speech.workers.play(SpeechChunk(1, "Alice", "Hello."), route)
+        reader.prepare_chunk = Mock(return_value=route)
+        reader.speech.schedule([SpeechChunk(1, "Alice", "Hello.")])
 
+        self.assertIsNone(reader.pipeline.snapshot().last_first_pcm_at)
+        self.assertIsNone(reader.pipeline.snapshot().last_playback_at)
         self.assertNotIn("first-pcm", events)
         self.assertIn("playback-completion", events)
 
@@ -3350,9 +3377,8 @@ class LiveDialogReaderTest(unittest.TestCase):
         reader = self.create_reader()
 
         reader._report_observation("Alice", "Visible text")
-        with reader.state_lock:
-            reader._record_speech_metrics_locked(sentence_ready=True)
-        metrics = reader.get_pipeline_metrics()
+        reader.speech.admit(SpeechChunk(1, "Alice", "Visible text"))
+        metrics = reader.pipeline.snapshot()
 
         self.assertIsNotNone(metrics.last_text_visible_at)
         self.assertIsNotNone(metrics.last_speaker_resolved_at)
@@ -3374,17 +3400,15 @@ class LiveDialogReaderTest(unittest.TestCase):
         auto_advance.assert_called_once_with()
         self.assertEqual(reader.advance.last_dispatched_generation, 3)
         self.assertEqual(reader.advance.pending_generation, 3)
-        self.assertIsNone(reader.get_pipeline_metrics().last_auto_advance_at)
-        self.assertIsNotNone(
-            reader.get_pipeline_metrics().last_auto_advance_dispatched_at
-        )
+        self.assertIsNone(reader.pipeline.snapshot().last_auto_advance_at)
+        self.assertIsNotNone(reader.pipeline.snapshot().last_auto_advance_dispatched_at)
         timer.return_value.start.assert_called_once_with()
         state_changed.assert_called_once_with("dispatched", 3, 1)
 
         reader._set_generation(4)
 
         self.assertIsNone(reader.advance.pending_generation)
-        self.assertIsNotNone(reader.get_pipeline_metrics().last_auto_advance_at)
+        self.assertIsNotNone(reader.pipeline.snapshot().last_auto_advance_at)
         state_changed.assert_called_with("confirmed", 3, 1)
 
     def test_timeout_without_fresh_ocr_never_sends_a_second_key(self):
@@ -4714,7 +4738,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         self.assertEqual(
             [c.text for c in tuple(reader.speech.waiting_locked())], ["Three.", "Four."]
         )
-        self.assertEqual(reader.get_pipeline_metrics().speech_queue_depth, 4)
+        self.assertEqual(reader.pipeline.snapshot().speech_queue_depth, 4)
 
         futures[0].set_result(None)
 
@@ -4942,7 +4966,7 @@ class LiveDialogReaderTest(unittest.TestCase):
                 reader.stop()
         reader.report_error.assert_called_once_with(failure)
         reader.recognize_frame.assert_called_once_with("current frame")
-        self.assertEqual(reader.get_pipeline_metrics().captured_frames, 1)
+        self.assertEqual(reader.pipeline.snapshot().captured_frames, 1)
 
     def test_capture_waits_for_ocr_and_full_admission_before_next_frame(self):
         operations = []
@@ -4993,8 +5017,8 @@ class LiveDialogReaderTest(unittest.TestCase):
                 for stage in ("capture", "ocr", "admission")
             ],
         )
-        self.assertEqual(reader.pipeline_metrics.replaced_frames, 0)
-        self.assertEqual(reader.pipeline_metrics.recognized_frames, 3)
+        self.assertEqual(reader.pipeline.snapshot().replaced_frames, 0)
+        self.assertEqual(reader.pipeline.snapshot().recognized_frames, 3)
 
     def test_ocr_failure_releases_capture_handoff_for_next_cycle(self):
         from types import SimpleNamespace
@@ -5035,7 +5059,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         self.assertEqual(captured, [1, 2])
         self.assertEqual(errors, [failure])
         self.assertEqual(reader.processed_frame_version, 2)
-        self.assertEqual(reader.pipeline_metrics.recognized_frames, 1)
+        self.assertEqual(reader.pipeline.snapshot().recognized_frames, 1)
 
     def test_ocr_drops_frame_replaced_during_recognition(self):
         stop_event = Event()
@@ -5277,7 +5301,7 @@ class LiveDialogReaderTest(unittest.TestCase):
                 unittest.mock.call("first frame after auto advance"),
             ],
         )
-        metrics = reader.get_pipeline_metrics()
+        metrics = reader.pipeline.snapshot()
         self.assertEqual(metrics.recognized_frames, 3)
         self.assertEqual(metrics.reused_frames, 0)
 

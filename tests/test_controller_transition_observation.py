@@ -295,7 +295,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                     if event == "playback-start":
                         reader.skip_current()
 
-                reader.pipeline_event_handler = skip_at_dispatch
+                reader.pipeline.handler = skip_at_dispatch
                 reader.enqueue(line.speaker, line.text, line_id=line.line_id)
                 (lease,) = controller.navigation.admitted_chunks
                 if stage == "sealed":
@@ -1028,7 +1028,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                         )
                         self.assertFalse(harness.speech_executor.jobs)
                         controller._auto_advance_dialog.assert_called_once_with(
-                            focus_verified=True
+                            focus_verified=True, reports=ANY
                         )
                         self.assertEqual(harness.errors, [])
                     finally:
@@ -1314,7 +1314,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 symbols("Ada", "...")
                 symbols("Ada", "...")
                 controller._auto_advance_dialog.assert_called_once_with(
-                    focus_verified=True
+                    focus_verified=True, reports=ANY
                 )
                 self.assertFalse(harness.speech_executor.jobs)
                 self.assertEqual(harness.played, [])
@@ -1401,7 +1401,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                     "Ada", lines[1].text, background="full", fingerprint="full"
                 )
                 controller._auto_advance_dialog.assert_called_once_with(
-                    focus_verified=True
+                    focus_verified=True, reports=ANY
                 )
                 self.assertEqual(harness.played, [lines[1].text])
                 controller.audio_routing.reserve_prefix.assert_called_once_with(
@@ -1453,7 +1453,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 self.assertEqual(harness.played, [lines[1].text])
                 self.assertTrue(controller.navigation.advance.dispatch())
                 controller._auto_advance_dialog.assert_called_once_with(
-                    focus_verified=True
+                    focus_verified=True, reports=ANY
                 )
                 self.assertEqual(harness.errors, [])
             finally:
@@ -1635,7 +1635,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 self.assertIsNone(reader.current_chunk)
                 self.assertTrue(controller.navigation.advance.dispatch())
                 controller._auto_advance_dialog.assert_called_once_with(
-                    focus_verified=True
+                    focus_verified=True, reports=ANY
                 )
                 self.assertEqual(harness.errors, [])
             finally:

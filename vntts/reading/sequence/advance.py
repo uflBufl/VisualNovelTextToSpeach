@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from dataclasses import replace
 from functools import partial
 from time import monotonic
@@ -15,6 +15,7 @@ from vntts.reading.advance.request import (
 )
 from vntts.reading.auto_advance_policy import auto_advance_allowed
 from vntts.reading.live import LiveDialogReader
+from vntts.reading.pipeline.recorder import deliver_event
 from vntts.reading.sequence.contracts import SequenceEventLease
 from vntts.reading.sequence.cursor import StoryCursorError, StoryCursorState
 
@@ -45,7 +46,8 @@ class SequenceAdvance:
         self, *, retry_lease: SequenceEventLease | None = None
     ) -> AutoAdvanceAttempt:
         app = self._app
-        with self._nav.lock:
+        # Notify in input order once both the cursor and the reader are unlocked.
+        with ExitStack() as authorization, ExitStack() as reports, self._nav.lock:
             cursor = self._nav.cursor
             if (
                 cursor is None
@@ -85,7 +87,9 @@ class SequenceAdvance:
                     or not visual_guard()
                 ):
                     return AutoAdvanceAttempt(False, "visual-wait")
-                advanced = app._auto_advance_dialog(focus_verified=True)
+                advanced = app._auto_advance_dialog(
+                    focus_verified=True, reports=reports
+                )
                 if not advanced:
                     return (
                         advanced
@@ -115,12 +119,17 @@ class SequenceAdvance:
                 self._nav.publish_status()
                 return AutoAdvanceAttempt(False, "cursor-dispatch-failed")
             self._nav.prefix_dispatch_lease = lease
-            generation = (
-                app.live_reader.active_generation if app.live_reader is not None else 0
+            context = (
+                {"run_id": reader.run_id}
+                if isinstance(reader, LiveDialogReader)
+                else {}
             )
-            app.pipeline_event_handler(
+            authorization.callback(
+                deliver_event,
+                app.pipeline_event_handler,
+                app.error_handler,
                 "sequence-key-dispatch-authorized",
-                generation,
+                reader.active_generation if reader is not None else 0,
                 monotonic(),
                 event_id=snapshot.current_event_id,
                 line_id=snapshot.current_line_id,
@@ -129,6 +138,7 @@ class SequenceAdvance:
                 dispatch_id=advanced.dispatch_id
                 if isinstance(advanced, AutoAdvanceAttempt)
                 else None,
+                **context,
             )
             self._nav.publish_status()
             successor = cursor.deterministic_visual_successor()

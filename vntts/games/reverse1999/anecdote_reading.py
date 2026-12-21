@@ -94,12 +94,13 @@ class AnecdoteReading:
             if not known_action and not possible_modal:
                 # The next entry stays pending while the game types it. Only
                 # suggest an unknown action after the full transition timeout.
-                sent = reader.pipeline_metrics.last_auto_advance_dispatched_at
+                pending = reader.advance.pending
                 if (
                     frame.layout_id != "anecdote"
-                    or reader.advance.pending_generation != generation
-                    or sent is None
-                    or monotonic() - sent < reader.advance.terminal_timeout_seconds
+                    or pending is None
+                    or pending.generation != generation
+                    or monotonic() - pending.dispatched_at
+                    < reader.advance.terminal_timeout_seconds
                 ):
                     return frame
             waiting = (

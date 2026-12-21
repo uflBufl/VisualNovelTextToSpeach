@@ -649,7 +649,9 @@ class ReplayPipelineRecorder:
 class ReplayAppController(AppController):
     replay_frame_source: ReplayFrameSource
 
-    def _auto_advance_dialog(self, *, focus_verified: bool = False) -> bool:
+    def _auto_advance_dialog(
+        self, *, focus_verified: bool = False, reports: ExitStack | None = None
+    ) -> bool:
         return self.replay_frame_source.advance()
 
 
@@ -954,13 +956,13 @@ class LiveReplayRunner:
                 dict(trace.support_fields()) | {"generation": chunk.generation}
             )
             occurred_at = monotonic()
-            reader._report_pipeline_event(
+            reader.pipeline.report(
                 "route-decision",
                 chunk.generation,
                 occurred_at,
                 **trace.support_details(),
             )
-            reader._report_pipeline_event(
+            reader.pipeline.report(
                 "voice-resolution",
                 chunk.generation,
                 occurred_at,
@@ -993,8 +995,8 @@ class LiveReplayRunner:
                 reader.speech.seal(chunk.generation)
             onset = outcome.onset_observation(playback_started)
             if onset is not None:
-                reader.record_first_pcm(onset[0], provenance=onset[1], chunk=chunk)
-            reader._report_pipeline_event(
+                reader.pipeline.first_pcm(onset[0], provenance=onset[1], chunk=chunk)
+            reader.pipeline.report(
                 "playback-outcome",
                 chunk.generation,
                 monotonic(),
@@ -1416,7 +1418,7 @@ class LiveReplayRunner:
                     )
             reader.stop()
             reader.wait()
-            metrics = reader.get_pipeline_metrics()
+            metrics = reader.pipeline.snapshot()
             final_cursor = controller.navigation.cursor
             if final_cursor is None:
                 raise RuntimeError(

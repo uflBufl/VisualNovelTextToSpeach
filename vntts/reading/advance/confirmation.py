@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from time import monotonic
 from typing import TYPE_CHECKING
 
 from vntts.dialog import ocr_texts_equivalent
@@ -30,6 +31,7 @@ class PendingAdvance:
     progress_at: float | None = None
     typing: bool = False
     hidden: bool = False
+    dispatched_at: float = field(default_factory=monotonic)
 
     def observe_text(self, character: str | None, text: str, now: float) -> None:
         if not text:

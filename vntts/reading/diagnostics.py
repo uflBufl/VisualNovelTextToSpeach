@@ -14,7 +14,8 @@ if TYPE_CHECKING:
     from vntts.controller import AppController
     from vntts.reading.audio_diagnostics import DiagnosticRouteMetrics
     from vntts.reading.audio_routes import AudioRouteTrace
-    from vntts.reading.live import LiveDialogReader, LivePipelineMetrics
+    from vntts.reading.live import LiveDialogReader
+    from vntts.reading.pipeline.timing import LivePipelineMetrics
     from vntts.reading.tracking import SpeechChunk
 
 
@@ -108,7 +109,7 @@ class ReadingDiagnostics:
     def _pipeline(self) -> LivePipelineMetrics | None:
         # The reader acquires its own state lock. Never nest it inside ours.
         reader = self._app.live_reader
-        return None if reader is None else reader.get_pipeline_metrics()
+        return None if reader is None else reader.pipeline.snapshot()
 
     def _with_runtime(
         self, snapshot: DiagnosticSnapshot, pipeline: LivePipelineMetrics | None

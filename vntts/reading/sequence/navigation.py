@@ -277,7 +277,7 @@ class ReadingNavigation:
         recognized_frames = 0
         live_reader = getattr(app, "live_reader", None)
         if live_reader is not None:
-            recognized_frames = live_reader.get_pipeline_metrics().recognized_frames
+            recognized_frames = live_reader.pipeline.snapshot().recognized_frames
         if state in {
             StoryCursorState.UNSYNCHRONIZED,
             StoryCursorState.ANCHORING,

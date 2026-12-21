@@ -3739,7 +3739,9 @@ class MainTest(unittest.TestCase):
         reader.frame_equivalent.assert_called_once_with(
             reader.routed_frame, reader.latest_frame
         )
-        controller._auto_advance_dialog.assert_called_once_with(focus_verified=True)
+        controller._auto_advance_dialog.assert_called_once_with(
+            focus_verified=True, reports=ANY
+        )
 
     def test_ordinary_final_dispatch_rechecks_changed_and_equivalent_frames(self):
         for equivalent in (False, True):
@@ -3835,7 +3837,9 @@ class MainTest(unittest.TestCase):
             reader._run_ocr(stopped_worker)
 
         reader.speech_executor.submit.assert_not_called()
-        controller._auto_advance_dialog.assert_called_once_with(focus_verified=True)
+        controller._auto_advance_dialog.assert_called_once_with(
+            focus_verified=True, reports=ANY
+        )
         self.assertIn(lease, controller.navigation.advance_leases)
         self.assertEqual(cursor.state, StoryCursorState.WAITING_TRANSITION)
         reader.report_error.assert_not_called()
@@ -3952,7 +3956,7 @@ class MainTest(unittest.TestCase):
 
         pending.add_done_callback(lambda _future: cleanup("future"))
         reader.interrupt_speech = lambda: cleanup("interrupt")
-        reader.pipeline_event_handler = lambda *_args, **_details: cleanup("event")
+        reader.pipeline.handler = lambda *_args, **_details: cleanup("event")
         controller._ocr_uncertain(
             OCRResult("Narrator", "noise", 0, "test", 1),
             60,
@@ -4218,9 +4222,9 @@ class MainTest(unittest.TestCase):
         controller.dialogue_playback.play(
             SpeechChunk(2, "Narrator", "text"), controller.speech_backend.prepared
         )
-        controller.live_reader.record_first_pcm.assert_called_once()
+        controller.live_reader.pipeline.first_pcm.assert_called_once()
         self.assertEqual(
-            controller.live_reader.record_first_pcm.call_args.args, (123.456,)
+            controller.live_reader.pipeline.first_pcm.call_args.args, (123.456,)
         )
 
     def test_reloading_sequence_plan_clears_prefix_transition_ownership(self):
@@ -4867,7 +4871,9 @@ class MainTest(unittest.TestCase):
             StoryCursorState.WAITING_TRANSITION,
         )
         self.assertFalse(callback())
-        controller._auto_advance_dialog.assert_called_once_with(focus_verified=True)
+        controller._auto_advance_dialog.assert_called_once_with(
+            focus_verified=True, reports=ANY
+        )
         self.assertEqual(pipeline[-1][0][0], "sequence-key-dispatch-authorized")
 
         self.assertFalse(
@@ -6738,7 +6744,7 @@ class MainTest(unittest.TestCase):
 
         controller.navigation.transitions.observe(line.speaker, "A complete line with")
         self.assertEqual(controller.navigation.prefix_confirmation_event_id, "event-1")
-        controller.live_reader.record_canonical_full_text.assert_not_called()
+        controller.live_reader.pipeline.canonical_full_text.assert_not_called()
 
         observed = controller.navigation.transitions.observe(line.speaker, canonical)
 
@@ -6746,7 +6752,7 @@ class MainTest(unittest.TestCase):
         self.assertIsNone(controller.navigation.prefix_confirmation_event_id)
         self.assertEqual(controller.navigation.cursor.current_event_id, "event-1")
         controller.navigation.transitions.observe(line.speaker, canonical)
-        controller.live_reader.record_canonical_full_text.assert_called_once_with(
+        controller.live_reader.pipeline.canonical_full_text.assert_called_once_with(
             line_id="reverse1999:1:83",
         )
 
@@ -7990,7 +7996,7 @@ class MainTest(unittest.TestCase):
 
         controller.dialogue_playback.play(chunk, controller.speech_backend.prepared)
 
-        timestamp = controller.live_reader.record_first_pcm.call_args.args[0]
+        timestamp = controller.live_reader.pipeline.first_pcm.call_args.args[0]
         self.assertIsInstance(timestamp, float)
 
     def test_interrupted_typed_playback_blocks_auto_advance_and_does_not_seal(self):
@@ -8832,7 +8838,7 @@ class MainTest(unittest.TestCase):
                 self.assertEqual(outcome.status, PlaybackStatus.COMPLETED)
                 self.assertIsNone(outcome.onset_observation(1.0))
                 self.assertTrue(controller.dialogue_playback.play(chunk, prepared))
-                reader.record_first_pcm.assert_not_called()
+                reader.pipeline.first_pcm.assert_not_called()
                 controller.settings = replace(
                     controller.settings, live_sequence_mode="audio-auto"
                 )
@@ -8882,7 +8888,7 @@ class MainTest(unittest.TestCase):
             controller.navigation.cursor.completed_playback_event_id, "event-1"
         )
         self.assertFalse(controller.dialogue_playback.play(chunk, prepared))
-        controller.live_reader.record_first_pcm.assert_not_called()
+        controller.live_reader.pipeline.first_pcm.assert_not_called()
         controller.live_reader.speech.seal.assert_called_once_with(1)
         self.assertEqual(backend.prepare_calls, [])
         self.assertEqual(backend.play_calls, [])

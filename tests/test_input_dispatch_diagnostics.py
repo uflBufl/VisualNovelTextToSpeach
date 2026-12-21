@@ -36,6 +36,7 @@ class InputDispatchDiagnosticsTest(unittest.TestCase):
         def record(stage, generation, occurred_at, **details):
             if stage == "key-input":
                 self.assertFalse(state["pressed"])
+                self.assertFalse(harness.reader.state_lock._is_owned())
                 if broken_sink:
                     raise RuntimeError("PRIVATE diagnostic sink failure")
             events.append((stage, generation, details))
@@ -73,7 +74,7 @@ class InputDispatchDiagnosticsTest(unittest.TestCase):
         )
         controller.live_reader = harness.reader
         harness.reader.advance.callback = controller._auto_advance_dialog
-        harness.reader.pipeline_event_handler = record
+        harness.reader.pipeline.handler = record
         with (
             patch(
                 "vntts.reading.advance.coordinator.Timer",
@@ -125,6 +126,30 @@ class InputDispatchDiagnosticsTest(unittest.TestCase):
                 in {"key-input", "key-dispatch", "confirmed-next-dialogue"}
             ]
             self.assertEqual({e["dispatch_id"] for e in stored}, ids)
+            self.assertEqual(harness.errors, [])
+
+    def test_confirmation_keeps_dispatch_when_a_new_line_listener_resets_advance(self):
+        with self.ordinary() as (_, harness, events, _, _):
+            harness.fire_advance()
+            reader = harness.reader
+            original = reader.pipeline.handler
+            dispatch = next(
+                data for stage, _, data in events if stage == "key-dispatch"
+            )
+
+            def reset_on_successor(stage, *args, **details):
+                if stage == "stable-text":
+                    with reader.state_lock:
+                        reader.advance.restart_locked()
+                original(stage, *args, **details)
+
+            reader.pipeline.handler = reset_on_successor
+            reader._set_generation(reader.active_generation + 1)
+            confirmed = next(
+                data for stage, _, data in events if stage == "confirmed-next-dialogue"
+            )
+            self.assertEqual(confirmed["dispatch_id"], dispatch["dispatch_id"])
+            self.assertEqual(confirmed["playback_id"], dispatch["playback_id"])
             self.assertEqual(harness.errors, [])
 
     def test_timeout_keeps_native_dispatch_id_without_a_second_key(self):
@@ -216,10 +241,18 @@ class InputDispatchDiagnosticsTest(unittest.TestCase):
             lease, PlaybackOutcome(PlaybackStatus.COMPLETED, 1.0, audio_source="live")
         )
         controller._is_game_focused = lambda: True
+        reader = controller.live_reader = AutoAdvanceFakeFrameHarness().reader
+        reader.advance.require_visible = False
         events = []
-        controller.pipeline_event_handler = lambda *args, **details: events.append(
-            (args, details)
-        )
+        locks = []
+
+        def record(*args, **details):
+            locks.append(
+                (reader.state_lock._is_owned(), controller.navigation.lock._is_owned())
+            )
+            events.append((args, details))
+
+        controller.pipeline_event_handler = reader.pipeline.handler = record
 
         def construct(_key, **options):
             def advance():
@@ -238,7 +271,11 @@ class InputDispatchDiagnosticsTest(unittest.TestCase):
             for e in events
             if e[0][0] in {"key-input", "sequence-key-dispatch-authorized"}
         ]
-        self.assertEqual(len(matching), 2)
+        self.assertEqual(
+            [event[0][0] for event in matching],
+            ["key-input", "sequence-key-dispatch-authorized"],
+        )
+        self.assertEqual(set(locks), {(False, False)})
         self.assertEqual({e[1]["dispatch_id"] for e in matching}, {outcome.dispatch_id})
 
 

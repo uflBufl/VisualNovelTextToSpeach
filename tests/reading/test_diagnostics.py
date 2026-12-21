@@ -11,7 +11,7 @@ from vntts.reading.audio_routes import (
     LiveTTSRoute,
     PendingGeneratedAudioRoute,
 )
-from vntts.reading.live import LivePipelineMetrics
+from vntts.reading.pipeline.timing import LivePipelineMetrics
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
 
@@ -25,7 +25,7 @@ class ReadingDiagnosticsTest(unittest.TestCase):
             status_handler=Mock(),
         )
         self.reader = self.app.live_reader = Mock(run_id="run", active_generation=1)
-        self.reader.get_pipeline_metrics.return_value = LivePipelineMetrics()
+        self.reader.pipeline.snapshot.return_value = LivePipelineMetrics()
         self.app.pipeline_event_handler = Mock()
         self.chunk = SpeechChunk(1, "Ada", "Hello.", run_id="run", capture_id="frame")
         self.route = LiveTTSRoute(
@@ -127,7 +127,7 @@ class ReadingDiagnosticsTest(unittest.TestCase):
 
         def play(*_args, **_kwargs):
             self.app._capture_state_changed(False, 1.6)
-            self.reader.get_pipeline_metrics.return_value = LivePipelineMetrics(
+            self.reader.pipeline.snapshot.return_value = LivePipelineMetrics(
                 speech_queue_depth=1, max_speech_queue_depth=2
             )
             self.app.diagnostics.refresh()

@@ -9,15 +9,17 @@ from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.live import (
     LiveDialogReader,
     RecognizedDialog,
-    _TrackerAdmissionDiagnostics,
 )
+from vntts.reading.pipeline.ocr import TrackerAdmissionDiagnostics
 from vntts.reading.tracking import IncrementalDialogTracker
 
 
 class OCRAttemptDiagnosticsTest(unittest.TestCase):
     def setUp(self):
         self.now = 10.0
-        self.clock = patch("vntts.reading.live.monotonic", side_effect=lambda: self.now)
+        self.clock = patch(
+            "vntts.reading.pipeline.ocr.monotonic", side_effect=lambda: self.now
+        )
         self.clock.start()
         self.addCleanup(self.clock.stop)
         self.events = []
@@ -250,7 +252,7 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
                 self.assertNotIn("private error text", repr(event))
 
     def test_broken_diagnostics_and_error_reporter_preserve_result_and_error(self):
-        self.reader.pipeline_event_handler = Mock(side_effect=ValueError("sink"))
+        self.reader.pipeline.handler = Mock(side_effect=ValueError("sink"))
         self.reader.screen_observed = Mock(side_effect=ValueError("screen sink"))
         self.reader.report_error = Mock(side_effect=ValueError("reporter"))
         self.assertEqual(self.recognize(), ("Narrator", "private dialogue"))
@@ -284,9 +286,7 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
 
     def test_custom_tracker_and_failing_diagnostic_sink_cannot_abort_admission(self):
         for tracker in (Mock(), SimpleNamespace(admission_reason="empty")):
-            reporter = _TrackerAdmissionDiagnostics(
-                Mock(side_effect=ValueError("sink"))
-            )
+            reporter = TrackerAdmissionDiagnostics(Mock(side_effect=ValueError("sink")))
             reporter.observe(tracker, "run", "visual", self.frame, 7, "visual-only")
             reporter.finish()
         tracker = IncrementalDialogTracker()
@@ -297,7 +297,7 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
     def test_tracker_wait_coalesces_cached_observations_and_flushes_once(self):
         tracker = IncrementalDialogTracker(clock=lambda: self.now)
         tracker.observe("Narrator", "private dialogue")
-        reporter = _TrackerAdmissionDiagnostics(self.reader._report_pipeline_event)
+        reporter = TrackerAdmissionDiagnostics(self.reader.pipeline.report)
         for i in range(2000):
             self.now = 10 + i * 0.1
             reporter.observe(tracker, self.reader.run_id, "cached", self.frame, i)
@@ -315,7 +315,7 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
     def test_tracker_run_and_route_changes_are_separate_spans(self):
         tracker = IncrementalDialogTracker(clock=lambda: self.now)
         tracker.observe("Narrator", "private dialogue")
-        reporter = _TrackerAdmissionDiagnostics(self.reader._report_pipeline_event)
+        reporter = TrackerAdmissionDiagnostics(self.reader.pipeline.report)
         for run_id, route in [
             ("first", "ocr"),
             ("first", "cached"),

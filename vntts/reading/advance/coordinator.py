@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import replace
+from contextlib import ExitStack
 from threading import Timer
 from time import monotonic
 from typing import TYPE_CHECKING
@@ -183,25 +183,26 @@ class LiveAdvance:
             self.block_reason = str(reason).strip() or None
         return True
 
-    def _confirm_locked(self) -> None:
-        reader = self._reader
+    def _confirm_locked(self, pending: PendingAdvance, reports: ExitStack) -> None:
         self._end_wait_locked()
-        reader.pipeline_metrics = replace(
-            reader.pipeline_metrics, last_auto_advance_at=monotonic()
+        reports.callback(
+            self.report_state, "confirmed", pending.generation, pending.attempt
+        )
+        reports.callback(
+            self._reader.pipeline.confirmed_locked(pending.generation, pending.attempt)
         )
 
     def confirm_pending(self) -> bool:
         """Confirm a sent input from cursor-owned visual evidence."""
-        with self._reader.state_lock:
+        with ExitStack() as reports, self._reader.state_lock:
             pending = self.pending
             if pending is None:
                 return False
             self.cancel_locked()
-            self._confirm_locked()
-        self.report_confirmed(pending)
+            self._confirm_locked(pending, reports)
         return True
 
-    def generation_changed_locked(self, previous: int) -> PendingAdvance | None:
+    def generation_changed_locked(self, previous: int, reports: ExitStack) -> None:
         self.confirmed_origin_generation = None
         self.failed_generation = None
         self._click_recheck_generation = None
@@ -215,23 +216,11 @@ class LiveAdvance:
             # Layout trackers can change before the cursor identifies a successor.
             # Keep the confirmation deadline without repeating the original key.
             self.retry = None
-            return None
-        confirmed = None
+            return
         if pending is not None and pending.generation == previous:
             self.confirmed_origin_generation = previous
-            self._confirm_locked()
-            confirmed = pending
+            self._confirm_locked(pending, reports)
         self.cancel_locked()
-        return confirmed
-
-    def report_confirmed(self, pending: PendingAdvance) -> None:
-        self._reader._report_pipeline_event(
-            "confirmed-next-dialogue",
-            pending.generation,
-            monotonic(),
-            attempt=pending.attempt,
-        )
-        self.report_state("confirmed", pending.generation, pending.attempt)
 
     def invalidate_route_locked(self) -> None:
         self.ready_generation = None
@@ -390,7 +379,7 @@ class LiveAdvance:
             if len(self._gate_reports) > 16:
                 oldest = next(iter(self._gate_reports))
                 del self._gate_reports[oldest]
-        reader._report_pipeline_event(
+        reader.pipeline.report(
             "auto-advance-withheld",
             generation,
             now,
@@ -843,28 +832,28 @@ class LiveAdvance:
                     request.owner,
                     AdvanceRetry.context(reader.latest_frame),
                 )
+            dispatched_at = monotonic()
             self.pending = PendingAdvance(
                 generation,
                 attempt,
                 requires_cursor_confirmation=receipt.requires_cursor_confirmation,
                 origin=reader.last_observation,
+                dispatched_at=dispatched_at,
             )
-            reader.pipeline_metrics = replace(
-                reader.pipeline_metrics,
-                last_auto_advance_dispatched_at=monotonic(),
-            )
+            reader.pipeline.dispatched_locked(dispatched_at)
             if reader.paused:
                 # Resume monitors the existing press without retrying it.
                 return
             timer = self._arm_confirmation_locked(self.pending)
-        reader._report_pipeline_event(
-            "key-dispatch",
-            generation,
-            monotonic(),
-            attempt=attempt,
-            routed_frame_equivalent=bool(same_routed),
-            frame_equivalence_ms=frame_equivalence_ms,
-        )
+            report = reader.pipeline.event_locked(
+                "key-dispatch",
+                generation,
+                dispatched_at,
+                attempt=attempt,
+                routed_frame_equivalent=bool(same_routed),
+                frame_equivalence_ms=frame_equivalence_ms,
+            )
+        report()
         self.report_state("dispatched", generation, attempt)
         timer.start()
 
@@ -949,7 +938,7 @@ class LiveAdvance:
             serial = self.timer_serial
         focused = reader._is_focused()
         now = monotonic()
-        with reader.state_lock:
+        with ExitStack() as reports, reader.state_lock:
             # Pause and resume can replace the timer for the same attempt.
             # Commit the next deadline or timeout before releasing the lock.
             if serial != self.timer_serial or not self._confirmation_current_locked(
@@ -959,10 +948,12 @@ class LiveAdvance:
             state, timer = self._resolve_confirmation_locked(
                 pending, terminal=terminal, focused=focused, now=now
             )
-        if timer is None:
-            reader._report_pipeline_event(
-                "auto-advance-timeout", generation, now, attempt=attempt
-            )
+            if timer is None:
+                reports.callback(
+                    reader.pipeline.event_locked(
+                        "auto-advance-timeout", generation, now, attempt=attempt
+                    )
+                )
         if state is not None:
             self.report_state(state, generation, attempt)
         if timer is not None:
@@ -981,15 +972,13 @@ class LiveAdvance:
             return None, self._arm_confirmation_locked(pending, terminal=terminal)
 
         reader = self._reader
-        dispatched_at = reader.pipeline_metrics.last_auto_advance_dispatched_at
         result = pending.check(
             now=now,
             terminal=terminal,
             hidden=(
                 not reader.latest_frame_visible
                 and reader.latest_frame_captured_at is not None
-                and dispatched_at is not None
-                and reader.latest_frame_captured_at > dispatched_at
+                and reader.latest_frame_captured_at > pending.dispatched_at
             ),
             returning_frame=reader.latest_frame_visible
             and reader.processed_frame_version < reader.frame_version,

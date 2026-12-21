@@ -111,6 +111,27 @@ class NavigationDispatchTest(unittest.TestCase):
                     self.assertIsNone(harness.reader.advance.retry)
                     self.send_key.assert_called_once_with()
 
+    def test_diagnostic_failure_after_a_key_preserves_its_confirmation(self):
+        controller, harness, lines = self.session()
+        failure = RuntimeError("Timeline unavailable")
+
+        def broken_sink(stage, *args, **details):
+            if stage == "sequence-key-dispatch-authorized":
+                raise failure
+
+        controller.pipeline_event_handler.side_effect = broken_sink
+        controller.error_handler = Mock(
+            side_effect=RuntimeError("Reporter unavailable")
+        )
+        self.dispatch(controller, harness, lines[0], lambda send: send())
+
+        controller.error_handler.assert_called_once_with(failure)
+        advance = harness.reader.advance
+        self.assertEqual(advance.pending_generation, harness.reader.active_generation)
+        self.assertTrue(advance.confirm_pending())
+        self.assertFalse(harness.timer_scheduler.pending("_confirmation_expired"))
+        self.send_key.assert_called_once_with()
+
     def test_replacing_sender_revokes_an_in_flight_sequence_request(self):
         controller, harness, lines = self.session()
         reader = harness.reader

@@ -64,7 +64,7 @@ class TimelineAcquisitionTest(unittest.TestCase):
             path = Path(directory) / "journal.jsonl"
             log.start_acquisition(path)
             controller._record_capture_provenance(provenance)
-            reader._report_pipeline_event("ocr-attempt", 1, 1.2, capture_id=capture_id)
+            reader.pipeline.report("ocr-attempt", 1, 1.2, capture_id=capture_id)
             log.stop_acquisition()
             journal = [
                 entry for entry in read_journal(path) if entry["kind"] == "event"
