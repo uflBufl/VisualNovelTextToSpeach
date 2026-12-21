@@ -108,11 +108,7 @@ class AnecdoteReading:
                 and not reader.current_chunk
                 and not reader.speech_futures
                 and not reader.deferred_chunks
-                and (
-                    reader.reading_notice is None
-                    or reader.reading_notice[:3]
-                    != (reader.run_id, reader.queue_epoch, generation)
-                )
+                and not reader.notices.has_notice
             )
         # A repeated heading can lack a canonical ID. A possible action
         # can suppress modal OCR but cannot authorize a click or pick a line.
@@ -297,7 +293,7 @@ class AnecdoteReading:
         else:
             return False
         notice = message + " Reading resumes with the next entry."
-        reader.set_reading_notice(
+        reader.notices.set_message(
             generation,
             notice,
             cancelled=cancelled,

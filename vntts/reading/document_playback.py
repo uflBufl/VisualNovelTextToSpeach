@@ -27,12 +27,13 @@ def update_document_playback(
     """Keep dialogue on hold while a document owns the live reader."""
     if not isinstance(reader, LiveDialogReader):
         return None
-    previous = reader.open_document
+    notices = reader.notices
+    previous = notices.open_document
     document = frame.document
     if document is not None:
         if previous is not None and document != previous:
-            reader.dismiss_document(cancelled=cancelled)
-        reader.show_document(
+            notices.dismiss_document(cancelled=cancelled)
+        notices.show_document(
             document, partial(_read_document, app, document), cancelled=cancelled
         )
         return frame
@@ -43,10 +44,10 @@ def update_document_playback(
     if (
         not frame.anecdote_active
         and frame.layout_id != "map"
-        and reader.hold_document(cancelled=cancelled)
+        and notices.hold_document(cancelled=cancelled)
     ):
         return frame.as_pending("anecdote" if previous.kind == "letter" else "map")
-    reader.dismiss_document(cancelled=cancelled)
+    notices.dismiss_document(cancelled=cancelled)
     return None
 
 

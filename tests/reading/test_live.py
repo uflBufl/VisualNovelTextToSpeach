@@ -10,6 +10,7 @@ from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import DEFAULT, Mock, call, patch
 
+from vntts.audio.control import pcm_admission_context
 from vntts.capture.screenshot import ScreenCaptureError
 from vntts.dialog import ocr_texts_equivalent
 from vntts.dialog_capture import OCRError
@@ -17,6 +18,7 @@ from vntts.generated_audio import GeneratedAudioReference, PreparedGeneratedAudi
 from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.audio_routes import AudioRouteTrace, GeneratedAudioRoute
 from vntts.reading.dialogue import ChapterDialogue
+from vntts.reading.documents import ReadingDocument
 from vntts.reading.live import (
     AdaptiveCapturePolicy,
     AdaptiveSpeechBackpressure,
@@ -2628,7 +2630,7 @@ class LiveDialogReaderTest(unittest.TestCase):
             with self.subTest(expire=expire):
                 reader = self.create_reader()
                 reader.active_generation = 3
-                reader.set_reading_notice(3, message)
+                reader.notices.set_message(3, message)
                 self.assertEqual(
                     reader.runtime_control_snapshot()["reading_notice"], message
                 )
@@ -2636,15 +2638,68 @@ class LiveDialogReaderTest(unittest.TestCase):
                 self.assertEqual(
                     reader.runtime_control_snapshot()["reading_notice"], ""
                 )
-        reader.set_reading_notice(2, "A stale callback")
+        reader.notices.set_message(2, "A stale callback")
         self.assertEqual(reader.runtime_control_snapshot()["reading_notice"], "")
 
     def test_late_notice_cannot_restore_cleared_generation_attention(self):
         reader = self.create_reader()
         reader.active_generation = 3
         reader.clear_queue()
-        reader.set_reading_notice(3, "A late auto advance failure")
+        reader.notices.set_message(3, "A late auto advance failure")
         self.assertEqual(reader.runtime_control_snapshot()["reading_notice"], "")
+
+    def test_returning_to_the_same_hint_text_cannot_restore_its_audio(self):
+        playback = QueuedExecutor()
+        reader = self.create_reader(playback_executor=playback)
+        observed = []
+
+        def announce(current):
+            observed.append(current())
+            for message in ("Tap", "Wait", "Tap"):
+                reader.notices.set_message(0, message, announce=announce)
+                observed.append(current())
+            pcm_admission_context.get().admit()
+            observed.append("stale audio admitted")
+
+        reader.notices.set_message(0, "Tap", announce=announce)
+        playback.run_next().result()
+        self.assertEqual(observed, [True, True, False, False])
+        self.assertEqual(reader.runtime_control_snapshot()["reading_notice"], "Tap")
+        self.assertFalse(playback.jobs)
+
+    def test_clear_during_focus_check_prevents_notice_synthesis(self):
+        playback = QueuedExecutor()
+
+        def probe():
+            reader.clear_queue()
+            return True
+
+        reader = self.create_reader(playback_executor=playback, focus_probe=probe)
+        announce = Mock()
+        reader.notices.set_message(0, "Tap", announce=announce)
+        playback.run_next().result()
+        announce.assert_not_called()
+        self.assertFalse(reader.runtime_control_snapshot()["reading_notice"])
+
+    def test_clearing_paused_document_keeps_pending_audio_in_wait(self):
+        playback = QueuedExecutor()
+        reader = self.create_reader(playback_executor=playback)
+        document = ReadingDocument("one", "Letter", "Dear Ada.")
+        read = Mock()
+        reader.notices.show_document(document, read, cancelled=lambda: False)
+        self.assertTrue(reader.runtime_control_snapshot()["speaking"])
+        reader.toggle_pause()
+        self.assertFalse(reader.runtime_control_snapshot()["speaking"])
+        self.assertIs(reader.notices.open_document, document)
+
+        self.assertTrue(reader.clear_queue())
+        self.assertIsNone(reader.notices.open_document)
+        reader.wait(timeout_seconds=0, include_speech=False)
+        with self.assertRaises(FutureTimeoutError):
+            reader.wait(timeout_seconds=0)
+        playback.run_next().result()
+        reader.wait(timeout_seconds=0)
+        read.assert_not_called()
 
     def test_runtime_snapshot_does_not_expose_cancelled_or_previous_run_text(self):
         reader = self.create_reader()

@@ -114,7 +114,7 @@ class MapPlaybackTest(unittest.TestCase):
         with patch.object(self.detector, "detect", side_effect=detect):
             with self.assertRaises(OCRPreviewCancelled):
                 self.controller._capture_live_frame()
-        self.assertIsNone(self.reader.open_document)
+        self.assertIsNone(self.reader.notices.open_document)
         self.assertFalse(self.playback.jobs)
         self.live.assert_not_called()
         self.reader.auto_advance.assert_not_called()
@@ -130,7 +130,7 @@ class MapPlaybackTest(unittest.TestCase):
         ):
             frame = self.capture(line(letter.title, y=0.2), line(letter.text, y=0.82))
         self.assertEqual(frame.layout_id, "anecdote")
-        self.assertIs(self.reader.open_document, letter)
+        self.assertIs(self.reader.notices.open_document, letter)
         self.assertFalse(frame.navigation_allowed)
         self.playback.run_next().result()
         self.assertEqual(self.live.call_args.args[:2], ("Narrator", letter.text))
@@ -212,7 +212,7 @@ class MapPlaybackTest(unittest.TestCase):
             fresh = self.capture(*visible)
 
         self.assertIs(fresh.document, letter)
-        self.assertIs(self.reader.open_document, letter)
+        self.assertIs(self.reader.notices.open_document, letter)
         self.assertFalse(fresh.navigation_allowed)
         self.playback.run_next().result()
         self.assertEqual(self.live.call_args.args[:2], ("Narrator", letter.text))
@@ -237,7 +237,7 @@ class MapPlaybackTest(unittest.TestCase):
         )
         self.assertEqual(preview.text, inspected.document.text)
         self.assertIn(self.note[1].text, preview.text)
-        self.assertIsNone(self.reader.open_document)
+        self.assertIsNone(self.reader.notices.open_document)
         self.assertFalse(self.playback.jobs)
 
     def test_offline_voice_preference_does_not_change_live_ocr(self):
@@ -250,21 +250,23 @@ class MapPlaybackTest(unittest.TestCase):
         self.detector.detect.side_effect = detect
         frame = self.controller._capture_live_frame()
         self.assertIsNotNone(frame.document)
-        self.assertIs(self.reader.open_document, frame.document)
+        self.assertIs(self.reader.notices.open_document, frame.document)
 
     def test_old_note_cannot_enter_the_next_generation_during_handoff(self):
-        show = self.reader.show_document
+        show = self.reader.notices.show_document
 
         def advance_then_show(*args, **kwargs):
             self.reader._set_generation(self.reader.active_generation + 1)
             show(*args, **kwargs)
 
         with (
-            patch.object(self.reader, "show_document", side_effect=advance_then_show),
+            patch.object(
+                self.reader.notices, "show_document", side_effect=advance_then_show
+            ),
             self.assertRaises(OCRPreviewCancelled),
         ):
             self.capture(line(self.note[1].text))
-        self.assertIsNone(self.reader.open_document)
+        self.assertIsNone(self.reader.notices.open_document)
         self.assertFalse(self.playback.jobs)
         self.assertIsNotNone(self.capture(line(self.note[1].text)).document)
         self.assertTrue(self.playback.jobs)
@@ -284,7 +286,7 @@ class MapPlaybackTest(unittest.TestCase):
             self.assertEqual(frame.layout_kind, "pending")
             self.assertEqual(frame.layout_id, "map")
         self.assertIsNone(self.detector.detect.call_args.kwargs["dialogue_region"])
-        self.assertEqual(self.reader.open_document.rows, self.note)
+        self.assertEqual(self.reader.notices.open_document.rows, self.note)
         self.playback.run_next().result()
         self.capture(line(self.note[1].text))
         self.assertEqual(
@@ -295,7 +297,7 @@ class MapPlaybackTest(unittest.TestCase):
         self.reader.auto_advance.assert_not_called()
         self.capture()
         self.capture()
-        self.assertIsNone(self.reader.open_document)
+        self.assertIsNone(self.reader.notices.open_document)
         self.capture(line(self.note[2].text))
         self.assertEqual(len(self.playback.jobs), 1)
 
@@ -316,10 +318,10 @@ class MapPlaybackTest(unittest.TestCase):
             ),
         ):
             self.capture(line(self.note[1].text))
-            self.assertIsNotNone(self.reader.open_document)
+            self.assertIsNotNone(self.reader.notices.open_document)
             for _ in range(2):
                 frame = self.capture(*controls)
-                self.assertIsNone(self.reader.open_document)
+                self.assertIsNone(self.reader.notices.open_document)
                 self.assertEqual(frame.layout_id, "map")
                 self.assertEqual(frame.layout_kind, "pending")
                 self.assertIsNone(frame.recognized_result)
@@ -442,7 +444,7 @@ class MapPlaybackTest(unittest.TestCase):
         document = self.capture(line(self.note[1].text)).document
         self.playback.run_next().result()
 
-        self.assertIs(self.reader.open_document, document)
+        self.assertIs(self.reader.notices.open_document, document)
         backend.play_route.assert_called_once()
         self.assertTrue(backend.play_route.call_args.kwargs["playback_guard"]())
         first = self.note[0]
@@ -490,7 +492,7 @@ class MapPlaybackTest(unittest.TestCase):
             ordinary = self.capture(line("Our train leaves in an hour.", y=0.85))
             self.assertEqual(ordinary.layout_kind, "dialogue")
             self.assertIs(ordinary.image, self.frame.image)
-        self.assertIsNone(self.reader.open_document)
+        self.assertIsNone(self.reader.notices.open_document)
         self.assertFalse(self.playback.jobs)
 
     def test_disabled_map_requires_story_evidence_for_repeated_caption_text(self):
@@ -520,7 +522,7 @@ class MapPlaybackTest(unittest.TestCase):
                 self.assertEqual(frame.layout_kind, "caption")
                 self.assertEqual(frame.recognized_result.text, text)
                 self.assertIsNone(frame.document)
-        self.assertIsNone(self.reader.open_document)
+        self.assertIsNone(self.reader.notices.open_document)
         self.assertFalse(self.playback.jobs)
 
     def test_selected_map_line_cannot_borrow_caption_permission_from_story_copy(self):
@@ -587,7 +589,7 @@ class MapPlaybackTest(unittest.TestCase):
 
     def test_one_time_read_keeps_the_exact_rows_in_a_single_manual_generation(self):
         self.read_once(line(self.note[1].text))
-        self.assertIsNone(self.reader.open_document)
+        self.assertIsNone(self.reader.notices.open_document)
         self.assertFalse(self.playback.jobs)
         self.live.assert_not_called()
         observed = self.reader.observation_frame
@@ -626,7 +628,7 @@ class MapPlaybackTest(unittest.TestCase):
         self.assertEqual(self.preview(fragment).text, document.text)
         menu = self.preview(line("On the pier"), line("Read the log"))
         self.assertEqual(menu.profile, "layout-pending")
-        self.assertIs(self.reader.open_document, document)
+        self.assertIs(self.reader.notices.open_document, document)
         self.assertEqual(self.reader.active_generation, generation)
         self.assertEqual(self.playback.jobs, queued)
         self.reader.interrupt_speech.assert_not_called()
@@ -645,4 +647,4 @@ class MapPlaybackTest(unittest.TestCase):
         self.assertEqual(note.profile, "map-note")
         self.assertEqual(note.text, "\n".join(r.text for r in self.note))
         self.assertFalse(self.playback.jobs)
-        self.assertIsNone(self.reader.open_document)
+        self.assertIsNone(self.reader.notices.open_document)

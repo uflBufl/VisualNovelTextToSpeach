@@ -1,4 +1,3 @@
-import logging
 from collections import deque
 from collections.abc import Callable, Iterable
 from concurrent.futures import Future
@@ -18,7 +17,6 @@ from vntts.audio.control import (
     PlaybackPause,
     pcm_admission_context,
     playback_pause_context,
-    stream_guard_context,
 )
 from vntts.audio.lifecycle import audio_lifecycle_context
 from vntts.audio.observer import observe_playback_start
@@ -26,8 +24,9 @@ from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.dialog import ocr_texts_equivalent
 from vntts.dialog_capture import OCRUncertainError
 from vntts.numeric_values import optional_finite_number
-from vntts.ocr.timeout import OCRPreviewCancelled, check_cancelled
+from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.documents import ReadingDocument
+from vntts.reading.notices import ReadingNotices
 from vntts.reading.observation import (
     PLAIN_DIALOGUE,
     ReadingObservation,
@@ -716,12 +715,7 @@ class LiveDialogReader:
         self.last_spoken_chunk: SpeechChunk | None = None
         self.last_completed_chunk: SpeechChunk | None = None
         self._playback_audio: tuple[str, str, str] = ("", "", "")
-        self.reading_notice: tuple[str, int, int, str] | None = None
-        self._notice_future: Future[None] | None = None
-        self._notice_interrupted = False
-        self._open_document: tuple[str, int, int, ReadingDocument] | None = None
-        self._document_observation_missing = False
-        self._document_playback_attempted = False
+        self.notices = ReadingNotices(self)
         self.output_interrupted_chunk: SpeechChunk | None = None
         self.output_interrupted_generation: int | None = None
         self.cancelled_chunk_ids: set[str] = set()
@@ -862,13 +856,7 @@ class LiveDialogReader:
                 chunk = self.last_completed_chunk
             playback_id, source, voice = self._playback_audio
             has_audio = chunk is not None and chunk.playback_id == playback_id
-            document = self.open_document
-            reading_document = (
-                document is not None
-                and self._notice_future is not None
-                and not self._notice_interrupted
-                and not self.paused
-            )
+            message, document, reading_document = self.notices.snapshot_locked()
             if document is not None:
                 speaker, text = document.speaker, document.text
                 has_audio = False
@@ -890,12 +878,7 @@ class LiveDialogReader:
                     not self.stop_event.is_set()
                     and observation_for(self.latest_frame).anecdote_active
                 ),
-                "reading_notice": (
-                    self.reading_notice[3]
-                    if self.reading_notice is not None
-                    and self._notice_current_locked(self.reading_notice[:3])
-                    else ""
-                ),
+                "reading_notice": message,
                 "queued": queued,
                 "output_interrupted": interrupted,
             }
@@ -930,191 +913,6 @@ class LiveDialogReader:
         with self.state_lock:
             if self.current_chunk is chunk and self.is_playback_current(chunk):
                 self._playback_audio = (chunk.playback_id, source, voice)
-
-    def _notice_current_locked(self, scope: tuple[str, int, int]) -> bool:
-        return (
-            scope == (self.run_id, self.queue_epoch, self.active_generation)
-            and self.active_generation != self.suppressed_generation
-            and not self.stop_event.is_set()
-            and not self.emergency_stopped
-            and not self.is_shutting_down
-        )
-
-    def set_reading_notice(
-        self,
-        generation: int,
-        message: str,
-        *,
-        announce: Callable[[Callable[[], bool]], object] | None = None,
-        cancelled: Callable[[], bool] | None = None,
-    ) -> None:
-        with self.state_lock:
-            check_cancelled(cancelled)
-            scope = (self.run_id, self.queue_epoch, generation)
-            if not self._notice_current_locked(scope):
-                return
-            if self._open_document is not None and self._open_document[:3] == scope:
-                return
-            previous = self.reading_notice
-            self.reading_notice = (*scope, message)
-            # Dispatch, modal detection and confirmation timeouts can all
-            # describe the same interaction. Only the first one gets audio.
-            if (
-                announce is None
-                or (previous is not None and previous[:3] == scope)
-                or self.paused
-                or self._notice_future is not None
-                or self.speech_futures
-                or self.deferred_chunks
-            ):
-                return
-            self._queue_notice_locked(self.reading_notice, announce)
-
-    def show_document(
-        self,
-        document: ReadingDocument,
-        read: Callable[[Callable[[], bool]], object],
-        *,
-        cancelled: Callable[[], bool],
-    ) -> None:
-        """Read a manually opened document once, without consuming a story entry."""
-        with self.state_lock:
-            # A capture may have waited here while a new generation took over.
-            # Poll the observation without acquiring the navigation lock.
-            check_cancelled(cancelled)
-            scope = (self.run_id, self.queue_epoch, self.active_generation)
-            identity = (*scope, document)
-            if not self._notice_current_locked(scope):
-                return
-            if self._open_document == identity:
-                self._document_observation_missing = False
-                if self._document_playback_attempted or self._notice_future is not None:
-                    return
-            if (
-                self.paused
-                or self.current_chunk
-                or self.speech_futures
-                or self.deferred_chunks
-            ):
-                return
-            if self._notice_future is not None:
-                # The player opened it while the optional hint was speaking.
-                # Wait for the shared output device and confirm on a fresh frame.
-                self._notice_interrupted = True
-                return
-            self._open_document = identity
-            self._document_observation_missing = False
-            self._document_playback_attempted = False
-            self.reading_notice = (
-                *scope,
-                document.notice,
-            )
-            self._queue_notice_locked(self.reading_notice, read)
-
-    @property
-    def open_document(self) -> ReadingDocument | None:
-        with self.state_lock:
-            document = self._open_document
-            if document is not None and self._notice_current_locked(document[:3]):
-                return document[3]
-        return None
-
-    def hold_document(self, *, cancelled: Callable[[], bool]) -> bool:
-        """Tolerate one inconclusive frame without treating it as dismissal."""
-        with self.state_lock:
-            check_cancelled(cancelled)
-            if self.open_document is None or self._document_observation_missing:
-                return False
-            self._document_observation_missing = True
-            return True
-
-    def dismiss_document(self, *, cancelled: Callable[[], bool]) -> None:
-        with self.state_lock:
-            check_cancelled(cancelled)
-            document = self._open_document
-            if document is None:
-                return
-            self._open_document = None
-            if not self._notice_current_locked(document[:3]):
-                return
-            self.reading_notice = (*document[:3], "")
-            self._notice_interrupted = True
-            playing = self._notice_future is not None
-        if playing:
-            self._interrupt_speech()
-
-    def _queue_notice_locked(
-        self,
-        notice: tuple[str, int, int, str],
-        announce: Callable[[Callable[[], bool]], object],
-    ) -> None:
-        self._notice_interrupted = False
-        try:
-            future = self.playback_executor.submit(self._play_notice, notice, announce)
-        except RuntimeError:
-            logging.getLogger(__name__).warning(
-                "Could not queue reading notice", exc_info=True
-            )
-            return
-        self._notice_future = future
-        future.add_done_callback(self._notice_finished)
-
-    def _play_notice(
-        self,
-        notice: tuple[str, int, int, str],
-        announce: Callable[[Callable[[], bool]], object],
-    ) -> None:
-        with self.state_lock:
-            is_document = (
-                self._open_document is not None
-                and self._open_document[:3] == notice[:3]
-            )
-
-        def current() -> bool:
-            with self.state_lock:
-                return (
-                    not self._notice_interrupted
-                    and (not self.paused or is_document)
-                    and self.reading_notice == notice
-                    and self._notice_current_locked(notice[:3])
-                )
-
-        # Share the audio device with dialogue, but never claim a dialogue
-        # chunk, record it in History, or trigger advancement on completion.
-        if not current() or not self._is_focused():
-            return
-        admission = PcmAdmission(current)
-        token = pcm_admission_context.set(admission)
-        guard_token = stream_guard_context.set(current)
-        pause_token = playback_pause_context.set(
-            self.playback_pause if is_document else None
-        )
-        try:
-            announce(current)
-        except PcmAdmissionRejected:
-            pass
-        except Exception:
-            if current():
-                logging.getLogger(__name__).warning(
-                    "Could not speak reading notice", exc_info=True
-                )
-        finally:
-            playback_pause_context.reset(pause_token)
-            stream_guard_context.reset(guard_token)
-            pcm_admission_context.reset(token)
-            if is_document:
-                with self.state_lock:
-                    if self.reading_notice == notice and (
-                        admission.admitted or current()
-                    ):
-                        # A focus interruption before PCM leaves the same open
-                        # document eligible when fresh capture resumes.
-                        self._document_playback_attempted = True
-
-    def _notice_finished(self, future: Future[None]) -> None:
-        with self.state_lock:
-            self._notice_future = None
-        self._schedule_deferred_if_possible()
 
     def start(self, *, paused: bool = False) -> bool:
         if not self.start_lock.acquire(blocking=False):
@@ -1361,10 +1159,7 @@ class LiveDialogReader:
                 self.paused = not self.paused
                 self.playback_pause.set_paused(self.paused)
                 if self.paused:
-                    if self._open_document is None or not self._notice_current_locked(
-                        self._open_document[:3]
-                    ):
-                        self._notice_interrupted = True
+                    self.notices.interrupt_locked(pause=True)
                     self.frame_route_epoch += 1
                     self._cancel_auto_advance_locked()
                 else:
@@ -1548,6 +1343,7 @@ class LiveDialogReader:
         cancelled_at = monotonic()
         self.frame_route_epoch += 1
         self.queue_epoch += 1
+        self.notices.clear_locked()
         self._fully_observed_dialog = None
         self.suppressed_generation = self.active_generation
         self._block_layout_advance_locked(self.active_generation)
@@ -1582,7 +1378,7 @@ class LiveDialogReader:
         self.pause_condition.notify_all()
         # Cancellation cannot stop running synthesis. Interrupt it after
         # attempting every queued future, outside the reader lock.
-        had_notice = self._notice_future is not None
+        had_notice = self.notices.future is not None
         if has_current_speech or futures or had_notice:
             cleanup.enter_context(
                 cleanup_on_exit(
@@ -1948,8 +1744,8 @@ class LiveDialogReader:
         while True:
             with self.state_lock:
                 speech_futures = tuple(self.speech_futures)
-                if self._notice_future is not None:
-                    speech_futures += (self._notice_future,)
+                if self.notices.future is not None:
+                    speech_futures += (self.notices.future,)
             if not speech_futures:
                 return
             for future in speech_futures:
@@ -2053,7 +1849,7 @@ class LiveDialogReader:
     def _notify_capture_state(self, focused: bool, interval: float) -> None:
         if not focused:
             with self.state_lock:
-                self._notice_interrupted = True
+                self.notices.interrupt_locked()
                 self._advance_retry = None
                 self.frame_route_epoch += 1
         try:
@@ -2946,6 +2742,7 @@ class LiveDialogReader:
             if self.suppressed_generation != generation:
                 self.suppressed_generation = None
             if changed:
+                self.notices.clear_locked()
                 self.unheard_candidate = None
                 self._confirmed_advance_origin_generation = None
                 self.failed_auto_advance_generation = None
@@ -4565,7 +4362,7 @@ class LiveDialogReader:
             while (
                 self.deferred_chunks
                 and not self.paused
-                and len(self.speech_futures) + (self._notice_future is not None)
+                and len(self.speech_futures) + (self.notices.future is not None)
                 < self.max_speech_jobs
             ):
                 chunk = self.deferred_chunks.popleft()

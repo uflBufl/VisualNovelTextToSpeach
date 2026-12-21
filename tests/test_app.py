@@ -14773,7 +14773,7 @@ class TrayApplicationTest(unittest.TestCase):
                     layout_id="anecdote", layout_kind=kind
                 )
                 notice = "Select a route. Reading resumes with the next entry."
-                reader.set_reading_notice(reader.active_generation, notice)
+                reader.notices.set_message(reader.active_generation, notice)
                 tray._refresh_speech_runtime()
                 self.assertFalse(tray.dashboard.anecdote_mode.isHidden())
                 self.assertEqual(tray.dashboard.anecdote_mode.text(), "Anecdote")

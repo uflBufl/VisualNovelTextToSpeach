@@ -1503,7 +1503,7 @@ class AppController:
                 "blocked": "Story position needs attention. Open Reading to resynchronize.",
             }
             if state in notices:
-                reader.set_reading_notice(_generation, notices[state])
+                reader.notices.set_message(_generation, notices[state])
         messages = {
             "focus-wait": "Auto advance is waiting; focus the selected game window",
             "dialogue-hidden": AUTO_ADVANCE_HIDDEN_STATUS,
@@ -1554,7 +1554,7 @@ class AppController:
                 generation == reader.active_generation
                 and generation == reader.auto_advance_blocked_generation
             ):
-                reader.set_reading_notice(
+                reader.notices.set_message(
                     generation,
                     "This line could not be prepared. Open Reading to check readiness or restart reading.",
                 )

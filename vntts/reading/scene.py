@@ -246,7 +246,9 @@ class ReadingScene:
         if sources.covers_dialogue:
             reader = request.reader
             current = (
-                reader.open_document if isinstance(reader, LiveDialogReader) else None
+                reader.notices.open_document
+                if isinstance(reader, LiveDialogReader)
+                else None
             )
             opened = sources.select(frame, detection, minimum, current=current)
             app.recognition.require_current(request.lease)

@@ -361,7 +361,7 @@ class AnecdoteActionsTest(unittest.TestCase):
             self.assertRaises(OCRPreviewCancelled),
         ):
             self.hold(self.frame)
-        self.assertIsNone(self.reader.reading_notice)
+        self.assertFalse(self.reader.notices.has_notice)
         self.assertFalse(self.playback.jobs)
 
     def test_muted_action_waits_with_text_only_until_next_entry(self):
@@ -651,13 +651,13 @@ class AnecdoteActionsTest(unittest.TestCase):
         with patch.object(self.controller.ocr, "_worker", return_value=detector):
             self.assertIs(observe(title, line).document, document)
             self.playback.run_next().result()
-            self.assertIs(self.reader.open_document, document)
+            self.assertIs(self.reader.notices.open_document, document)
             self.assertIs(observe(title, line).document, document)
             self.assertFalse(self.playback.jobs)
             self.assertEqual(self.announce.call_count, 2)
             observe()
             observe()
-            self.assertIsNone(self.reader.open_document)
+            self.assertIsNone(self.reader.notices.open_document)
 
     def test_open_letter_retries_on_refocus_if_audio_had_not_started(self):
         document = ReadingDocument("one", "Letter", "Dear Ada.")
@@ -671,7 +671,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         self.reader.focus_probe = Mock(return_value=False)
         self.hold(frame)
         self.playback.run_next().result()
-        self.assertIs(self.reader.open_document, document)
+        self.assertIs(self.reader.notices.open_document, document)
         self.announce.assert_not_called()
 
         self.reader.focus_probe.return_value = True
@@ -682,6 +682,59 @@ class AnecdoteActionsTest(unittest.TestCase):
         self.assertTrue(self.announce.call_args.args[2]())
         self.hold(frame)
         self.assertFalse(self.playback.jobs)
+
+    def test_new_letter_with_same_title_cannot_restore_previous_audio(self):
+        first = ReadingDocument("one", "Letter", "Dear Ada.")
+        second = ReadingDocument("two", "Letter", "Dear Alice.")
+        self.hold(self.frame.as_pending("anecdote", document=first))
+        self.playback.run_next().result()
+        first_current = self.announce.call_args.args[2]
+        self.assertTrue(first_current())
+        self.hold(replace(self.frame, layout_kind="anecdote"))
+        self.assertFalse(first_current())
+
+        self.hold(self.frame.as_pending("anecdote", document=second))
+        self.playback.run_next().result()
+        self.assertEqual(self.announce.call_args.args[:2], ("Narrator", second.text))
+        self.assertTrue(self.announce.call_args.args[2]())
+        self.assertFalse(first_current())
+
+    def test_document_preempts_queued_hint_and_waits_for_confirmation(self):
+        self.hold(self.frame)
+        document = ReadingDocument("one", "Letter", "Dear Ada.")
+        frame = self.frame.as_pending("anecdote", document=document)
+        self.hold(frame)
+        self.playback.run_next().result()
+        self.announce.assert_not_called()
+        self.assertFalse(self.playback.jobs)
+
+        self.hold(frame)
+        self.playback.run_next().result()
+        self.assertEqual(self.announce.call_args.args[:2], ("Narrator", document.text))
+        self.assertIs(self.reader.notices.open_document, document)
+
+    def test_refocus_retries_only_if_document_audio_did_not_start(self):
+        document = ReadingDocument("one", "Letter", "Dear Ada.")
+        frame = self.frame.as_pending("anecdote", document=document)
+        for admitted in (False, True):
+            with self.subTest(admitted=admitted):
+
+                def lose_focus(_character, _text, _current, *, started=admitted):
+                    if started:
+                        pcm_admission_context.get().admit()
+                    self.reader._notify_capture_state(False, 0.1)
+                    return False
+
+                self.announce.side_effect = lose_focus
+                self.hold(frame)
+                self.playback.run_next().result()
+                self.announce.side_effect = None
+                self.reader._notify_capture_state(True, 0.1)
+                self.hold(frame)
+                self.assertEqual(bool(self.playback.jobs), not admitted)
+                if not admitted:
+                    self.playback.run_next().result()
+                self.hold(replace(self.frame, layout_kind="anecdote"))
 
     def test_letter_hold_drops_unconfirmed_caption_and_input_evidence(self):
         document = ReadingDocument("one", "Letter", "Dear Ada.")
@@ -700,7 +753,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         self.assertIsNone(held.continue_point)
         self.assertIsNone(held.silent_event_id)
         self.assertFalse(held.navigation_allowed)
-        self.assertIs(self.reader.open_document, document)
+        self.assertIs(self.reader.notices.open_document, document)
 
     def test_closing_letter_stops_current_paragraph_and_does_not_advance(self):
         self.reader.interrupt_speech = Mock()
@@ -765,7 +818,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         self.reader.current_chunk = None
         self.hold(self.frame)
         self.announce.side_effect = RuntimeError("No narrator")
-        with self.assertLogs("vntts.reading.live", level="WARNING"):
+        with self.assertLogs("vntts.reading.notices", level="WARNING"):
             self.playback.run_next().result()
         self.hold(self.frame)
         self.assertFalse(self.playback.jobs)

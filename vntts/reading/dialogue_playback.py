@@ -219,7 +219,7 @@ class ReadingDialoguePlayback:
                 chunk.generation,
                 reason,
             ):
-                reader.set_reading_notice(
+                reader.notices.set_message(
                     chunk.generation,
                     "Wait for the original game voice to finish, then advance manually.",
                 )
