@@ -292,7 +292,7 @@ class AudioEventOmissionTests(unittest.TestCase):
         self.assertTrue(outcome.successful)
         self.assertIsInstance(selected, AudioEventOmissionRoute)
         self.assertTrue(played)
-        controller.live_reader.seal_generation.assert_called_once_with(1)
+        controller.live_reader.speech.seal.assert_called_once_with(1)
         self.assertEqual(outcome.audio_source, "audio-event-omission")
         live.prepare_playback.assert_not_called()
         self.assertEqual(base_state_after, base_state)

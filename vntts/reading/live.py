@@ -1,4 +1,3 @@
-from collections import deque
 from collections.abc import Callable, Iterable
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
@@ -10,15 +9,8 @@ from time import monotonic
 from typing import ParamSpec, Protocol, TypeAlias, TypeVar
 from uuid import uuid4
 
-from vntts.audio.control import (
-    PcmAdmission,
-    PcmAdmissionRejected,
-    PlaybackPause,
-    pcm_admission_context,
-    playback_pause_context,
-)
+from vntts.audio.control import PlaybackPause
 from vntts.audio.lifecycle import audio_lifecycle_context
-from vntts.audio.observer import observe_playback_start
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.dialog import ocr_texts_equivalent
 from vntts.dialog_capture import OCRUncertainError
@@ -26,6 +18,11 @@ from vntts.numeric_values import optional_finite_number
 from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.advance.coordinator import LiveAdvance
 from vntts.reading.documents import ReadingDocument
+from vntts.reading.limits import (
+    positive_count,
+    positive_wait_seconds,
+    wait_timeout_seconds,
+)
 from vntts.reading.notices import ReadingNotices
 from vntts.reading.observation import (
     PLAIN_DIALOGUE,
@@ -33,11 +30,7 @@ from vntts.reading.observation import (
     observation_for,
 )
 from vntts.reading.session import ReadingSession
-from vntts.reading.timeouts import (
-    positive_seconds,
-    positive_wait_seconds,
-    wait_timeout_seconds,
-)
+from vntts.reading.speech_queue.scheduler import LiveSpeechQueue
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 
 Frame: TypeAlias = object
@@ -231,18 +224,6 @@ DialogRoute: TypeAlias = SilentDialogRoute | CanonicalDialogRoute | Observation
 DialogObservationDecision: TypeAlias = DialogRoute | bool | None
 
 
-def _positive_count(value: object, name: str) -> int:
-    if isinstance(value, int):
-        count = int(value)
-    elif isinstance(value, float) and value.is_integer():
-        count = int(value)
-    else:
-        raise ValueError(f"{name} must be an integer")
-    if count < 1:
-        raise ValueError(f"{name} must be positive")
-    return count
-
-
 def _drain_reported_worker(
     future: Future[object], wait_for: Callable[[Future[object]], None]
 ) -> None:
@@ -256,43 +237,6 @@ def _drain_reported_worker(
     except Exception:
         # Failure was reported by the worker; still drain its paired worker.
         pass
-
-
-class AdaptiveSpeechBackpressure:
-    """Temporarily serialize speech after an output underrun."""
-
-    def __init__(
-        self,
-        *,
-        normal_jobs: int = 2,
-        cooldown_seconds: float = 10.0,
-        clock: Callable[[], float] = monotonic,
-    ) -> None:
-        self.normal_jobs = _positive_count(normal_jobs, "normal_jobs")
-        self.cooldown_seconds = positive_seconds(cooldown_seconds, "cooldown_seconds")
-        self.clock = clock
-        self.current_jobs = self.normal_jobs
-        self.last_underflow_at: float | None = None
-
-    def reset(self) -> int:
-        self.current_jobs = self.normal_jobs
-        self.last_underflow_at = None
-        return self.current_jobs
-
-    def observe_playback(self, *, underflowed: bool) -> tuple[int, bool]:
-        previous_jobs = self.current_jobs
-        now = self.clock()
-        if underflowed:
-            self.last_underflow_at = now
-            self.current_jobs = 1
-        elif (
-            self.current_jobs < self.normal_jobs
-            and self.last_underflow_at is not None
-            and now - self.last_underflow_at >= self.cooldown_seconds
-        ):
-            self.current_jobs = self.normal_jobs
-            self.last_underflow_at = None
-        return self.current_jobs, self.current_jobs != previous_jobs
 
 
 class AdaptiveCapturePolicy:
@@ -324,7 +268,7 @@ class AdaptiveCapturePolicy:
             else unfocused_interval,
             "unfocused_interval",
         )
-        self.unchanged_frames = _positive_count(unchanged_frames, "unchanged_frames")
+        self.unchanged_frames = positive_count(unchanged_frames, "unchanged_frames")
         self.last_observation: tuple[str, str] | None = None
         self.unchanged_count = 0
         self.was_focused = True
@@ -460,7 +404,6 @@ class LiveDialogReader:
         self.pipeline_event_handler = pipeline_event_handler or (
             lambda _stage, _generation, _occurred_at, **_details: None
         )
-        self.max_speech_jobs = max_speech_jobs
         self.first_pcm_on_prepare = bool(first_pcm_on_prepare)
         self._initialize_worker_state(shutdown_requested)
         self.run_id = uuid4().hex
@@ -468,7 +411,18 @@ class LiveDialogReader:
         self.active_generation = 0
         self._explicit_generation_offset = 0
         self.suppressed_generation: int | None = None
-        self._initialize_speech_queue()
+        self.speech = LiveSpeechQueue(self, max_jobs=max_speech_jobs)
+        self.current_chunk: SpeechChunk | None = None
+        self._audible_playback: tuple[SpeechChunk, str, str] | None = None
+        self.unheard_candidate: SpeechChunk | None = None
+        self.pcm_admitted_generations: set[int] = set()
+        self.current_chunk_pipeline_origins: dict[str, float | None] | None = None
+        self.last_spoken_chunk: SpeechChunk | None = None
+        self.last_completed_chunk: SpeechChunk | None = None
+        self._playback_audio: tuple[str, str, str] = ("", "", "")
+        self.notices = ReadingNotices(self)
+        self.output_interrupted_chunk: SpeechChunk | None = None
+        self.output_interrupted_generation: int | None = None
         self.paused = False
         self.playback_pause = PlaybackPause()
         self.emergency_stopped = False
@@ -484,34 +438,6 @@ class LiveDialogReader:
         self.processed_frame_version = 0
         self.next_capture_interval = self.interval_seconds
         self.pipeline_metrics = LivePipelineMetrics()
-
-    def _initialize_speech_queue(self) -> None:
-        self.speech_futures: dict[
-            Future[object | None] | Future[None], SpeechChunk
-        ] = {}
-        self.paused_chunks: list[SpeechChunk] = []
-        self.deferred_chunks: deque[SpeechChunk] = deque()
-        self.accepted_chunks: dict[str, SpeechChunk] = {}
-        self.queue_epoch = 0
-        self.pending_admission_ids: set[str] = set()
-        self.scheduled_playback_ids: set[str] = set()
-        self.completed_playback_ids: set[str] = set()
-        self.prepared_results: dict[Future, object] = {}
-        self.playback_future: Future | None = None
-        self.current_chunk: SpeechChunk | None = None
-        self._audible_playback: tuple[SpeechChunk, str, str] | None = None
-        self.unheard_candidate: SpeechChunk | None = None
-        self.pcm_admitted_generations: set[int] = set()
-        self.current_chunk_pipeline_origins: dict[str, float | None] | None = None
-        self.last_spoken_chunk: SpeechChunk | None = None
-        self.last_completed_chunk: SpeechChunk | None = None
-        self._playback_audio: tuple[str, str, str] = ("", "", "")
-        self.notices = ReadingNotices(self)
-        self.output_interrupted_chunk: SpeechChunk | None = None
-        self.output_interrupted_generation: int | None = None
-        self.cancelled_chunk_ids: set[str] = set()
-        self.prepared_chunk_ids: set[str] = set()
-        self.sealed_generations: set[int] = set()
 
     def _initialize_recognition(
         self,
@@ -578,14 +504,6 @@ class LiveDialogReader:
     def interval_seconds(self, value: float) -> None:
         self._interval_seconds = positive_wait_seconds(value, "interval_seconds")
 
-    @property
-    def max_speech_jobs(self) -> int:
-        return self._max_speech_jobs
-
-    @max_speech_jobs.setter
-    def max_speech_jobs(self, value: int) -> None:
-        self._max_speech_jobs = _positive_count(value, "max_speech_jobs")
-
     def _initialize_worker_state(self, shutdown_requested: Event | None) -> None:
         self.state_lock = RLock()
         self.start_lock = Lock()
@@ -608,10 +526,7 @@ class LiveDialogReader:
     def runtime_control_snapshot(self) -> dict[str, bool | str]:
         """Return the lock-consistent reading state used by all UI transports."""
         with self.state_lock:
-            active_futures = any(not future.done() for future in self.speech_futures)
-            queued = bool(
-                active_futures or self.paused_chunks or bool(self.deferred_chunks)
-            )
+            queued = self.speech.queued_locked()
             chunk = self.current_chunk
             if chunk is not None and not self.is_playback_current(chunk):
                 chunk = None
@@ -738,13 +653,7 @@ class LiveDialogReader:
 
     def _reset_speech_history(self) -> None:
         self.output_interrupted_chunk = None
-        self.prepared_chunk_ids.clear()
-        self.cancelled_chunk_ids.clear()
-        self.scheduled_playback_ids.clear()
-        self.completed_playback_ids.clear()
-        self.prepared_results.clear()
-        self.playback_future = None
-        self.sealed_generations.clear()
+        self.speech.restart_locked()
         self.pcm_admitted_generations.clear()
 
     def _submit_capture_workers(self) -> None:
@@ -776,12 +685,15 @@ class LiveDialogReader:
                 stop_event.set()
                 self.pause_condition.notify_all()
             if isinstance(error, Exception):
-                attempt_cleanup(
-                    partial(self.report_error, error),
-                    description="Reading worker failure reporting",
-                    primary_error=error,
-                )
+                self._report_worker_error(error)
             raise
+
+    def _report_worker_error(self, error: Exception) -> None:
+        attempt_cleanup(
+            partial(self.report_error, error),
+            description="Reading worker failure reporting",
+            primary_error=error,
+        )
 
     def stop(self) -> bool:
         with self.state_lock:
@@ -797,6 +709,7 @@ class LiveDialogReader:
             self.playback_pause.set_paused(False)
             self.pause_condition.notify_all()
             self.advance.stop_locked()
+        self.speech.dispatch()
         self._report_pipeline_event(
             "reading-control", self.active_generation, action="stop-capture"
         )
@@ -810,60 +723,21 @@ class LiveDialogReader:
 
     def toggle_pause(self) -> bool:
         with self.pause_condition:
-            queue_epoch = self.queue_epoch
-            interruption_marker = self.output_interrupted_chunk
             interrupted = (
                 self.output_interrupted_chunk
                 if self.paused and self._can_replay_output_interruption_locked()
                 else None
             )
-        replay = None
+            if interrupted is None:
+                self._set_paused_locked(not self.paused)
         if interrupted is not None:
-            replay = self._admit_chunk(
-                self._new_replay_chunk(
-                    interrupted, resumed_part=interrupted.dialogue_part
-                )
+            replay = self._new_replay_chunk(
+                interrupted, resumed_part=interrupted.dialogue_part
             )
-            if replay is None:
+            if self.speech.admit(replay, interrupted=interrupted) is None:
                 with self.state_lock:
                     return self.paused
-        with ExitStack() as cleanup:
-            with self.pause_condition:
-                if (
-                    self.queue_epoch != queue_epoch
-                    or self.output_interrupted_chunk is not interruption_marker
-                ) or (
-                    interrupted is not None
-                    and (
-                        not self.paused
-                        or not self._can_replay_output_interruption_locked()
-                    )
-                ):
-                    if replay is not None:
-                        self.cancelled_chunk_ids.add(replay.playback_id)
-                        cleanup.callback(self.reject_chunk, replay)
-                    return self.paused
-                if replay is not None:
-                    self.accepted_chunks = {
-                        replay.playback_id: replay,
-                        **self.accepted_chunks,
-                    }
-                self.output_interrupted_chunk = None
-                self.paused = not self.paused
-                self.playback_pause.set_paused(self.paused)
-                if self.paused:
-                    self.notices.interrupt_locked(pause=True)
-                    self.frame_route_epoch += 1
-                    self.advance.cancel_locked()
-                else:
-                    for chunk in self.paused_chunks:
-                        self._defer_chunk_locked(chunk)
-                    self.paused_chunks = []
-                self.pause_condition.notify_all()
-        if replay is not None:
-            self._schedule([replay])
-        self._schedule_prepared_if_possible()
-        self._schedule_deferred_if_possible()
+        self.speech.dispatch()
         if not self.paused:
             self.advance.resume_confirmation()
             self.advance.maybe_schedule()
@@ -873,6 +747,26 @@ class LiveDialogReader:
             action="pause" if self.paused else "resume",
         )
         return self.paused
+
+    def _resume_interrupted_locked(self, interrupted: SpeechChunk) -> bool:
+        if (
+            not self.paused
+            or self.output_interrupted_chunk is not interrupted
+            or not self._can_replay_output_interruption_locked()
+        ):
+            return False
+        self._set_paused_locked(False)
+        return True
+
+    def _set_paused_locked(self, paused: bool) -> None:
+        self.output_interrupted_chunk = None
+        self.paused = paused
+        self.playback_pause.set_paused(paused)
+        if paused:
+            self.notices.interrupt_locked(pause=True)
+            self.frame_route_epoch += 1
+            self.advance.cancel_locked()
+        self.pause_condition.notify_all()
 
     def _explicit_generation(self, auto_advance_block_reason: str | None) -> int | None:
         with ExitStack() as reports, self.state_lock:
@@ -890,7 +784,7 @@ class LiveDialogReader:
         generation = self._explicit_generation("map")
         if generation is None:
             return False
-        self._schedule(
+        self.speech.schedule(
             SpeechChunk(
                 generation,
                 row.speaker,
@@ -916,7 +810,7 @@ class LiveDialogReader:
         generation = self._explicit_generation(auto_advance_block_reason)
         if generation is None:
             return False
-        self._schedule(
+        self.speech.schedule(
             [
                 SpeechChunk(
                     generation,
@@ -943,15 +837,13 @@ class LiveDialogReader:
             return epoch == self.frame_route_epoch
 
     def skip_current(self) -> bool:
-        with self.pause_condition:
+        with ExitStack() as cleanup, self.pause_condition:
             current = self.current_chunk
-            has_current_speech = current is not None
-            if current is not None:
-                self.cancelled_chunk_ids.add(current.playback_id)
-                self.pause_condition.notify_all()
-        if has_current_speech:
-            self._interrupt_speech()
-        return has_current_speech
+            if current is None:
+                return False
+            self.speech.cancel_locked(current, cleanup)
+            self.speech.interrupt_locked(cleanup)
+            return True
 
     def _can_replay_output_interruption_locked(self) -> bool:
         chunk = self.output_interrupted_chunk
@@ -960,7 +852,7 @@ class LiveDialogReader:
             and self.output_interrupted_generation == self.active_generation
             and chunk.run_id in (None, self.run_id)
             and self.suppressed_generation != self.active_generation
-            and chunk.playback_id not in self.cancelled_chunk_ids
+            and chunk.playback_id not in self.speech.cancelled
             and not self.emergency_stopped
             and not self.is_shutting_down
             and not self.stop_event.is_set()
@@ -995,7 +887,7 @@ class LiveDialogReader:
                 or self.suppressed_generation == self.active_generation
             ):
                 return False
-        self._schedule([self._new_replay_chunk(chunk)])
+        self.speech.schedule([self._new_replay_chunk(chunk)])
         return True
 
     def _new_replay_chunk(
@@ -1026,52 +918,15 @@ class LiveDialogReader:
         if self.reading_session is not None:
             self.reading_session.clear_playback()
         self.output_interrupted_chunk = None
-        chunk = self.current_chunk or next(iter(self.speech_futures.values()), None)
-        context = {} if chunk is None else self._chunk_context(chunk)
-        context.pop("generation", None)
         cancelled_at = monotonic()
         self.frame_route_epoch += 1
-        self.queue_epoch += 1
         self.notices.clear_locked()
         self._fully_observed_dialog = None
         self.suppressed_generation = self.active_generation
         self.advance.block_layout_locked(self.active_generation)
-        futures = tuple(self.speech_futures)
-        for future in self.prepared_results:
-            self.speech_futures.pop(future, None)
-        self.prepared_results.clear()
-        had_paused_chunks = bool(self.paused_chunks)
-        had_deferred_chunk = bool(self.deferred_chunks)
-        self.paused_chunks = []
-        self.deferred_chunks.clear()
-        cancelled_chunks = tuple(self.accepted_chunks.values())
-        self.cancelled_chunk_ids.update(chunk.playback_id for chunk in cancelled_chunks)
-        self.accepted_chunks.clear()
-        for cancelled in cancelled_chunks:
-            cleanup.enter_context(
-                cleanup_on_exit(
-                    partial(self.reject_chunk, cancelled),
-                    description="Cancelled speech admission release",
-                )
-            )
-        current = self.current_chunk
-        has_current_speech = current is not None
-        if current is not None:
-            self.cancelled_chunk_ids.add(current.playback_id)
-        self.pause_condition.notify_all()
-        # Cancellation cannot stop running synthesis. Interrupt it after
-        # attempting every queued future, outside the reader lock.
-        had_notice = self.notices.future is not None
-        if has_current_speech or futures or had_notice:
-            cleanup.enter_context(
-                cleanup_on_exit(
-                    self._interrupt_speech, description="Speech interruption"
-                )
-            )
-        for future in reversed(futures):
-            cleanup.enter_context(
-                cleanup_on_exit(future.cancel, description="Queued speech cancellation")
-            )
+        context = self.speech.diagnostic_context_locked()
+        cleared = self.speech.clear_locked(cleanup)
+        self._record_speech_metrics_locked()
         self.advance.clear_locked()
         # Capture the cause before cleanup can finish or replace current playback.
         cleanup.callback(
@@ -1080,18 +935,9 @@ class LiveDialogReader:
             self.active_generation,
             cancelled_at,
             reason=reason,
-            speech_future_count=len(futures),
-            current_chunk_present=has_current_speech,
-            suppressed_generation=self.suppressed_generation,
             **context,
         )
-        return (
-            has_current_speech
-            or had_notice
-            or bool(futures)
-            or had_paused_chunks
-            or had_deferred_chunk
-        )
+        return cleared
 
     def invalidate_observation(self) -> None:
         """Withhold visual continuation until fresh OCR rebinds the current owner."""
@@ -1153,7 +999,7 @@ class LiveDialogReader:
                 or chunk.line_id is not None
                 or chunk.explicit_replay
                 or chunk.generation in self.pcm_admitted_generations
-                or chunk.playback_id in self.cancelled_chunk_ids
+                or chunk.playback_id in self.speech.cancelled
                 or self.suppressed_generation == chunk.generation
                 or self.stop_event.is_set()
                 or self.is_shutting_down
@@ -1204,7 +1050,7 @@ class LiveDialogReader:
             or not recognition.is_current(epoch)
         ):
             return None
-        with self.pause_condition:
+        with ExitStack() as cleanup, self.pause_condition:
             candidate = self.unheard_candidate
             if (
                 candidate is None
@@ -1220,28 +1066,20 @@ class LiveDialogReader:
                 or self.active_generation
                 != tracker.generation + self._explicit_generation_offset
                 or self.suppressed_generation == self.active_generation
-                or self.active_generation in self.sealed_generations
+                or self.active_generation in self.speech.sealed
                 or self.active_generation in self.pcm_admitted_generations
-                or candidate.playback_id in self.cancelled_chunk_ids
+                or candidate.playback_id in self.speech.cancelled
                 or tracker.canonical_line_id is not None
                 or tracker.committed_text != candidate.text
             ):
                 return None
-            self.cancelled_chunk_ids.add(candidate.playback_id)
+            self.speech.cancel_locked(candidate, cleanup)
             self.unheard_candidate = None
-            superseded = [
-                future
-                for future, chunk in self.speech_futures.items()
-                if chunk is candidate
-            ]
-            chunks = tracker.observe_canonical(
+            return tracker.observe_canonical(
                 recognition.dialog.character,
                 recognition.dialog.text,
                 recognition.dialog.line_id,
             )
-        for future in superseded:
-            future.cancel()
-        return chunks
 
     def wait_until_playable(
         self,
@@ -1253,14 +1091,7 @@ class LiveDialogReader:
             if cancellation is not None and cancellation():
                 return False
             with self.pause_condition:
-                if (
-                    self.paused
-                    and not self.emergency_stopped
-                    and not self.is_shutting_down
-                    and self._owns_chunk(chunk)
-                    and self.suppressed_generation != chunk.generation
-                    and chunk.playback_id not in self.cancelled_chunk_ids
-                ):
+                if self.paused and self.is_playback_current(chunk):
                     if cancellation is None:
                         self.pause_condition.wait()
                     else:
@@ -1274,14 +1105,13 @@ class LiveDialogReader:
             return (
                 not self.emergency_stopped
                 and not self.is_shutting_down
-                and self._owns_chunk(chunk)
+                and self.speech.owns_locked(chunk)
                 and (
-                    chunk.generation not in self.sealed_generations
+                    chunk.generation not in self.speech.sealed
                     or self.current_chunk is chunk
                     or chunk.explicit_replay
                 )
                 and self.suppressed_generation != chunk.generation
-                and chunk.playback_id not in self.cancelled_chunk_ids
             )
 
     def fully_observed_dialog(self) -> RecognizedDialog | None:
@@ -1326,74 +1156,13 @@ class LiveDialogReader:
             if generation is None:
                 return None
             current = {}
-            for chunk in self._dialogue_chunks(generation):
+            for chunk in self.speech.dialogue_locked(generation):
                 late = self._late_ocr_identity
                 if late is not None and late.playback_id == chunk.playback_id:
                     chunk = late
                 if chunk.line_id:
                     current[chunk.line_id, chunk.character, chunk.text] = chunk
             return next(iter(current.values())) if len(current) == 1 else None
-
-    def _dialogue_chunks(self, generation: int) -> Iterable[SpeechChunk]:
-        return (
-            chunk
-            for chunk in self.accepted_chunks.values()
-            if chunk.generation == generation
-            and chunk.run_id == self.run_id
-            and not chunk.explicit_replay
-            and chunk.playback_id not in self.cancelled_chunk_ids
-        )
-
-    def _owns_chunk(self, chunk: SpeechChunk) -> bool:
-        return (
-            chunk.run_id in (None, self.run_id)
-            and chunk.playback_id not in self.completed_playback_ids
-            and (
-                self.accepted_chunks.get(chunk.playback_id) is chunk
-                or chunk.generation == self.active_generation
-            )
-        )
-
-    def seal_generation(self, generation: int) -> bool:
-        """Suppress OCR suffix chunks after an exact full-line route completed."""
-        stale_futures = []
-        with self.pause_condition:
-            if generation != self.active_generation and not any(
-                chunk.generation == generation
-                for chunk in self.accepted_chunks.values()
-            ):
-                return False
-            self.sealed_generations.add(generation)
-            stale_ids = {
-                chunk.playback_id
-                for chunk in self.accepted_chunks.values()
-                if chunk is not self.current_chunk
-                and chunk.generation == generation
-                and not chunk.explicit_replay
-            }
-            self.completed_playback_ids.update(stale_ids)
-            self.cancelled_chunk_ids.update(stale_ids)
-            stale_futures = [
-                future
-                for future, chunk in self.speech_futures.items()
-                if chunk.playback_id in stale_ids
-            ]
-            self.paused_chunks = [
-                chunk
-                for chunk in self.paused_chunks
-                if chunk.playback_id not in stale_ids
-            ]
-            self.deferred_chunks = deque(
-                chunk
-                for chunk in self.deferred_chunks
-                if chunk.playback_id not in stale_ids
-            )
-            self.pause_condition.notify_all()
-        for future in stale_futures:
-            future.cancel()
-        self._schedule_prepared_if_possible()
-        self._schedule_deferred_if_possible()
-        return True
 
     def wait(
         self, *, timeout_seconds: float | None = None, include_speech: bool = True
@@ -1421,17 +1190,8 @@ class LiveDialogReader:
         for worker_future in (capture_future, ocr_future):
             if worker_future is not None:
                 _drain_reported_worker(worker_future, wait_for)
-        if not include_speech:
-            return
-        while True:
-            with self.state_lock:
-                speech_futures = tuple(self.speech_futures)
-                if self.notices.future is not None:
-                    speech_futures += (self.notices.future,)
-            if not speech_futures:
-                return
-            for future in speech_futures:
-                wait_for(future)
+        if include_speech:
+            self.speech.wait_until_idle(deadline)
 
     def get_pipeline_metrics(self) -> LivePipelineMetrics:
         with self.state_lock:
@@ -2126,11 +1886,7 @@ class LiveDialogReader:
                     and tracker.committed_text
                     and tracker._texts_are_related(tracker.committed_text, text)
                     and self.active_generation not in self.pcm_admitted_generations
-                    and any(
-                        chunk.generation == self.active_generation
-                        and chunk.line_id is None
-                        for chunk in self.speech_futures.values()
-                    )
+                    and self.speech.has_raw_dialogue_locked(self.active_generation)
                 )
             if current_identity and not pending_correction:
                 if canonical.dialog.line_id is None:
@@ -2167,7 +1923,7 @@ class LiveDialogReader:
                         generation = (
                             tracker.generation + self._explicit_generation_offset
                         )
-                        accepted = tuple(self._dialogue_chunks(generation))
+                        accepted = tuple(self.speech.dialogue_locked(generation))
                         if (
                             generation == self.active_generation
                             and len(accepted) == 1
@@ -2214,7 +1970,7 @@ class LiveDialogReader:
             self.advance.check_owner_locked(recognition_owner)
             recognition_epoch = self.frame_route_epoch
             recognition_run_id = self.run_id
-            recognition_queue_epoch = self.queue_epoch
+            recognition_queue_epoch = self.speech.epoch
             generation = self.active_generation
         self._ocr_progress("recognizing")
         started = monotonic()
@@ -2337,7 +2093,7 @@ class LiveDialogReader:
             with self.state_lock:
                 return bool(
                     self.run_id == run_id
-                    and self.queue_epoch == queue_epoch
+                    and self.speech.epoch == queue_epoch
                     and self._screen_observation_serial == serial
                     and not self.stop_event.is_set()
                     and not self.paused
@@ -2435,118 +2191,6 @@ class LiveDialogReader:
                     ),
                 )
 
-    def _admit_chunk(self, chunk: SpeechChunk) -> SpeechChunk | None:
-        with self.state_lock:
-            admitted = self.accepted_chunks.get(chunk.playback_id)
-            if admitted is not None:
-                return admitted
-            if (
-                chunk.playback_id in self.pending_admission_ids
-                or chunk.playback_id in self.cancelled_chunk_ids
-                or chunk.run_id not in (None, self.run_id)
-                or chunk.generation < self.active_generation
-                or self.suppressed_generation == chunk.generation
-                or self.emergency_stopped
-                or self.is_shutting_down
-            ):
-                return None
-            queue_epoch = self.queue_epoch
-            self.pending_admission_ids.add(chunk.playback_id)
-            chunk = replace(
-                chunk,
-                run_id=self.run_id,
-                capture_id=chunk.capture_id
-                or self.pipeline_metrics.last_route_capture_id,
-            )
-        # Controller callbacks may acquire the story lock.
-        playback_id = chunk.playback_id
-        try:
-            accepted = self.accept_chunk(chunk)
-        except BaseException:
-            with self.state_lock:
-                self.pending_admission_ids.discard(playback_id)
-            raise
-        with self.state_lock:
-            self.pending_admission_ids.discard(playback_id)
-            if accepted is None:
-                return None
-            chunk = accepted
-            rejected = (
-                queue_epoch != self.queue_epoch
-                or chunk.run_id != self.run_id
-                or chunk.generation < self.active_generation
-                or self.suppressed_generation == chunk.generation
-                or self.emergency_stopped
-                or self.is_shutting_down
-            )
-            if not rejected:
-                self.accepted_chunks[chunk.playback_id] = chunk
-                self.advance.confirmed_origin_generation = None
-        if rejected:
-            self.reject_chunk(chunk)
-            return None
-        return chunk
-
-    def _schedule(self, chunks: Iterable[SpeechChunk]) -> None:
-        for candidate in chunks:
-            chunk = self._admit_chunk(candidate)
-            if chunk is None:
-                continue
-            with self.pause_condition:
-                if (
-                    self.emergency_stopped
-                    or self.is_shutting_down
-                    or chunk.playback_id in self.cancelled_chunk_ids
-                    or chunk.playback_id in self.scheduled_playback_ids
-                ):
-                    continue
-                if (
-                    chunk.generation in self.sealed_generations
-                    and not chunk.explicit_replay
-                ):
-                    self.completed_playback_ids.add(chunk.playback_id)
-                    self._report_pipeline_event(
-                        "late-chunk-suppressed",
-                        chunk.generation,
-                        monotonic(),
-                        chunk_id=chunk.chunk_id,
-                        chunk_ordinal=chunk.ordinal,
-                        chunk_characters=len(chunk.text),
-                    )
-                    continue
-                if self.suppressed_generation == chunk.generation:
-                    continue
-                if self.paused:
-                    if not any(
-                        pending.playback_id == chunk.playback_id
-                        for pending in self.paused_chunks
-                    ):
-                        self.paused_chunks.append(chunk)
-                else:
-                    self._defer_chunk_locked(chunk)
-                self._record_speech_metrics_locked(sentence_ready=True)
-        self._schedule_prepared_if_possible()
-        self._schedule_deferred_if_possible()
-
-    def _speech_finished(self, future: Future[None]) -> None:
-        with self.state_lock:
-            chunk = self.speech_futures.pop(future, None)
-            if self.playback_future is future:
-                self.playback_future = None
-            if chunk is not None:
-                self.completed_playback_ids.add(chunk.playback_id)
-            self._record_speech_metrics_locked(playback=True)
-        self._schedule_prepared_if_possible()
-        self._schedule_deferred_if_possible()
-        self.advance.maybe_schedule()
-
-    def _prepare_if_current(self, chunk: SpeechChunk) -> object | None:
-        token = audio_lifecycle_context.set(self._chunk_context(chunk))
-        try:
-            return self._prepare_current_chunk(chunk)
-        finally:
-            audio_lifecycle_context.reset(token)
-
     def _chunk_context(self, chunk: SpeechChunk) -> dict[str, object]:
         return {
             "run_id": chunk.run_id or self.run_id,
@@ -2555,253 +2199,6 @@ class LiveDialogReader:
             "chunk_id": chunk.chunk_id,
             "capture_id": chunk.capture_id,
         }
-
-    def _prepare_current_chunk(self, chunk: SpeechChunk) -> object | None:
-        if not self.wait_until_playable(chunk):
-            return None
-        if chunk.chunk_id is not None:
-            with self.state_lock:
-                if chunk.chunk_id in self.prepared_chunk_ids:
-                    duplicate = True
-                else:
-                    self.prepared_chunk_ids.add(chunk.chunk_id)
-                    duplicate = False
-            if duplicate:
-                self._report_pipeline_event(
-                    "duplicate-chunk-suppressed",
-                    chunk.generation,
-                    monotonic(),
-                    chunk_id=chunk.chunk_id,
-                    chunk_ordinal=chunk.ordinal,
-                    chunk_characters=len(chunk.text),
-                )
-                return None
-        with self.state_lock:
-            self._record_speech_metrics_locked(generation_started=True)
-        self._report_pipeline_event("generation-start", chunk.generation, monotonic())
-        for attempt in (1, 2):
-            try:
-                return self.prepare_chunk(chunk)
-            except Exception as error:
-                self.report_error(error)
-            if attempt == 1 and self.wait_until_playable(chunk):
-                self._report_pipeline_event(
-                    "generation-start",
-                    chunk.generation,
-                    attempt=2,
-                    outcome="retrying",
-                    chunk_id=chunk.chunk_id,
-                )
-                continue
-            with self.state_lock:
-                self.prepared_chunk_ids.discard(chunk.chunk_id)
-            reason = (
-                "Audio preparation failed after retry; restart reading to retry "
-                "this dialogue"
-            )
-            if attempt == 2 and self.advance.block_generation(chunk.generation, reason):
-                self._report_pipeline_event(
-                    "auto-advance-withheld",
-                    chunk.generation,
-                    attempt=2,
-                    outcome="failed",
-                    reason="audio-preparation-failed",
-                    chunk_id=chunk.chunk_id,
-                )
-                self.advance.report_state("preparation-failed", chunk.generation, 2)
-            return None
-
-        return None
-
-    def _preparation_finished(self, future: Future[object | None]) -> None:
-        with self.state_lock:
-            chunk = self.speech_futures.get(future)
-            self._record_speech_metrics_locked(
-                synthesis=True,
-                first_pcm=self.first_pcm_on_prepare,
-            )
-        prepared = None
-        try:
-            if chunk is not None and not future.cancelled():
-                prepared = future.result()
-        except Exception as error:
-            self.report_error(error)
-        with self.state_lock:
-            if (
-                chunk is not None
-                and prepared is not None
-                and self._owns_chunk(chunk)
-                and chunk.playback_id not in self.cancelled_chunk_ids
-                and self.suppressed_generation != chunk.generation
-            ):
-                self.prepared_results[future] = prepared
-            else:
-                self.speech_futures.pop(future, None)
-                if chunk is not None:
-                    self.completed_playback_ids.add(chunk.playback_id)
-        self._schedule_prepared_if_possible()
-        self._schedule_deferred_if_possible()
-
-    def _schedule_prepared_if_possible(self) -> None:
-        with self.pause_condition:
-            for future in tuple(self.prepared_results):
-                pending = self.speech_futures.get(future)
-                if pending is None or (
-                    pending.playback_id in self.cancelled_chunk_ids
-                    or not self._owns_chunk(pending)
-                    or self.suppressed_generation == pending.generation
-                    or (
-                        pending.generation in self.sealed_generations
-                        and not pending.explicit_replay
-                    )
-                ):
-                    self.prepared_results.pop(future, None)
-                    self.speech_futures.pop(future, None)
-                    if pending is not None:
-                        self.completed_playback_ids.add(pending.playback_id)
-            if self.paused or self.playback_future is not None:
-                return
-            chunk = next(
-                (
-                    pending
-                    for pending in self.accepted_chunks.values()
-                    if pending.playback_id not in self.completed_playback_ids
-                    and pending.playback_id not in self.cancelled_chunk_ids
-                ),
-                None,
-            )
-            if chunk is None:
-                return
-            prepared_future = next(
-                (
-                    future
-                    for future, pending in self.speech_futures.items()
-                    if pending is chunk and future in self.prepared_results
-                ),
-                None,
-            )
-            if prepared_future is None:
-                return
-            prepared = self.prepared_results.pop(prepared_future)
-            self.speech_futures.pop(prepared_future, None)
-            failure = None
-            try:
-                future = self.playback_executor.submit(
-                    self._play_if_current, chunk, prepared
-                )
-            except Exception as error:
-                self.completed_playback_ids.add(chunk.playback_id)
-                failure = error
-            else:
-                self.playback_future = future
-                self.speech_futures[future] = chunk
-            self._record_speech_metrics_locked()
-        if failure is not None:
-            self.reject_chunk(chunk)
-            self.report_error(failure)
-            self._schedule_prepared_if_possible()
-            self._schedule_deferred_if_possible()
-        else:
-            future.add_done_callback(self._speech_finished)
-
-    def _play_if_current(self, chunk: SpeechChunk, prepared: object) -> None:
-        token = audio_lifecycle_context.set(self._chunk_context(chunk))
-        admission_token = pcm_admission_context.set(
-            PcmAdmission(lambda: self.claim_first_pcm(chunk))
-        )
-        pause_token = playback_pause_context.set(self.playback_pause)
-        try:
-            self._play_current_chunk(chunk, prepared)
-        finally:
-            playback_pause_context.reset(pause_token)
-            pcm_admission_context.reset(admission_token)
-            audio_lifecycle_context.reset(token)
-
-    def _play_current_chunk(self, chunk: SpeechChunk, prepared: object) -> None:
-        from vntts.audio.playback import PreparedPlayback
-        from vntts.reading.audio_routes import (
-            GeneratedAudioRoute,
-            LiveFallbackRoute,
-            LiveTTSRoute,
-            SourceAudioRoute,
-        )
-
-        if not self.wait_until_playable(chunk):
-            return
-        with self.state_lock:
-            self.current_chunk = chunk
-            self.last_spoken_chunk = chunk
-            metrics = self.pipeline_metrics
-            self.current_chunk_pipeline_origins = {
-                "from_text_visible_ms": metrics.last_text_visible_at,
-                "from_ocr_stable_ms": metrics.last_ocr_stable_at,
-                "from_generation_started_ms": metrics.last_generation_started_at,
-                "from_playback_started_ms": monotonic(),
-                "from_canonical_full_text_ms": (
-                    metrics.last_canonical_full_text_at
-                    if metrics.last_canonical_full_text_generation == chunk.generation
-                    else None
-                ),
-            }
-            self._record_speech_metrics_locked(playback_started=True)
-        self._report_pipeline_event(
-            "playback-start",
-            chunk.generation,
-            measurement="dispatch",
-            timing_provenance="measured",
-        )
-        if self.first_pcm_on_prepare and not isinstance(
-            prepared,
-            (
-                GeneratedAudioRoute,
-                LiveFallbackRoute,
-                LiveTTSRoute,
-                SourceAudioRoute,
-                PreparedPlayback,
-            ),
-        ):
-            self._report_pipeline_event(
-                "first-pcm",
-                chunk.generation,
-                monotonic(),
-                chunk_id=chunk.chunk_id,
-                chunk_ordinal=chunk.ordinal,
-                chunk_characters=len(chunk.text),
-            )
-
-        def playback_started() -> None:
-            self.record_playback_start(chunk)
-
-        completed = False
-        try:
-            with observe_playback_start(playback_started):
-                completed = self.play_prepared(chunk, prepared) is not False
-        except PcmAdmissionRejected:
-            pass
-        except Exception as error:
-            self.report_error(error)
-        finally:
-            if completed:
-                self.wait_until_playable(chunk)
-            with self.state_lock:
-                self._record_speech_metrics_locked(playback_completed=True)
-                if self.current_chunk is chunk:
-                    # A short line can finish between two UI refreshes.
-                    if completed and self.is_playback_current(chunk):
-                        self.last_completed_chunk = chunk
-                        if self.reading_session is not None:
-                            self.reading_session.finish_part(chunk)
-                    self.current_chunk = None
-                    self.current_chunk_pipeline_origins = None
-            self.finish_audible_playback(chunk)
-            self._report_pipeline_event(
-                "playback-completion",
-                chunk.generation,
-                monotonic(),
-                chunk_id=chunk.chunk_id,
-                chunk_ordinal=chunk.ordinal,
-                chunk_characters=len(chunk.text),
-            )
 
     def _report_observation(
         self, character: str | None, text: str
@@ -2867,7 +2264,7 @@ class LiveDialogReader:
                     for chunk in chunks
                 )
             self._set_generation_locked(generation, reports)
-        self._schedule(scheduled)
+        self.speech.schedule(scheduled)
         self.advance.update_ready(tracker, generation)
 
     def _report_pipeline_event(
@@ -2934,7 +2331,7 @@ class LiveDialogReader:
         playback_completed: bool = False,
     ) -> None:
         now = monotonic()
-        depth = len(self.speech_futures) + len(self.deferred_chunks)
+        depth = self.speech.depth_locked()
         metrics = self.pipeline_metrics
         self.pipeline_metrics = replace(
             metrics,
@@ -3092,57 +2489,3 @@ class LiveDialogReader:
             **details,
         )
         return True
-
-    def _defer_chunk_locked(self, chunk: SpeechChunk) -> None:
-        if not any(
-            pending.playback_id == chunk.playback_id for pending in self.deferred_chunks
-        ):
-            self.deferred_chunks.append(chunk)
-            admission_order = {
-                playback_id: index
-                for index, playback_id in enumerate(self.accepted_chunks)
-            }
-            self.deferred_chunks = deque(
-                sorted(
-                    self.deferred_chunks,
-                    key=lambda pending: admission_order[pending.playback_id],
-                )
-            )
-
-    def _schedule_deferred_if_possible(self) -> None:
-        callbacks = []
-        rejected = []
-        with self.pause_condition:
-            while (
-                self.deferred_chunks
-                and not self.paused
-                and len(self.speech_futures) + (self.notices.future is not None)
-                < self.max_speech_jobs
-            ):
-                chunk = self.deferred_chunks.popleft()
-                if (
-                    chunk.playback_id in self.scheduled_playback_ids
-                    or chunk.playback_id in self.cancelled_chunk_ids
-                    or not self._owns_chunk(chunk)
-                    or self.suppressed_generation == chunk.generation
-                    or self.emergency_stopped
-                    or self.is_shutting_down
-                ):
-                    continue
-                self.scheduled_playback_ids.add(chunk.playback_id)
-                try:
-                    future = self.speech_executor.submit(
-                        self._prepare_if_current, chunk
-                    )
-                except Exception as error:
-                    self.completed_playback_ids.add(chunk.playback_id)
-                    rejected.append((chunk, error))
-                else:
-                    self.speech_futures[future] = chunk
-                    callbacks.append(future)
-                self._record_speech_metrics_locked()
-        for future in callbacks:
-            future.add_done_callback(self._preparation_finished)
-        for chunk, rejected_error in rejected:
-            self.reject_chunk(chunk)
-            self.report_error(rejected_error)

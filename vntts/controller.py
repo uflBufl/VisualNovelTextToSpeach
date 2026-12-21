@@ -89,7 +89,6 @@ from vntts.reading.content.snapshot import PreparedAudioSnapshot
 from vntts.reading.diagnostics import ReadingDiagnostics
 from vntts.reading.dialogue_playback import ReadingDialoguePlayback
 from vntts.reading.live import (
-    AdaptiveSpeechBackpressure,
     CanonicalDialogRoute,
     DialogObservationDecision,
     LiveDialogReader,
@@ -122,6 +121,7 @@ from vntts.reading.speech import (
     TypedPlaybackBackend,
     play_typed_text,
 )
+from vntts.reading.speech_queue.capacity import AdaptiveSpeechBackpressure
 from vntts.reading.status import (
     FOCUS_LOST,
     FOCUS_LOST_WITH_ADVANCE,
@@ -1327,11 +1327,7 @@ class AppController:
                     if reader is not None and not transition_owned:
                         # Uncertain OCR cannot revoke speech admitted by a trusted frame.
                         reader.invalidate_observation()
-                        chunk = reader.current_chunk or next(
-                            iter(reader.speech_futures.values()), None
-                        )
-                        context = {} if chunk is None else reader._chunk_context(chunk)
-                        context.pop("generation", None)
+                        context = reader.speech.diagnostic_context_locked()
                         cleanup.callback(
                             reader._report_pipeline_event,
                             "observation-invalidated",
@@ -1340,9 +1336,6 @@ class AppController:
                             reason="ocr-uncertain",
                             ocr_confidence=result.confidence,
                             minimum_confidence=minimum_confidence,
-                            speech_future_count=len(reader.speech_futures),
-                            current_chunk_present=reader.current_chunk is not None,
-                            suppressed_generation=reader.suppressed_generation,
                             **context,
                         )
         confidence = format_ocr_confidence(result.confidence, minimum_confidence)

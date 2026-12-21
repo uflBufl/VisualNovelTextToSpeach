@@ -990,7 +990,7 @@ class LiveReplayRunner:
                     "Replay playback was interrupted or failed",
                 )
             if outcome.successful and isinstance(prepared, SourceAudioRoute):
-                reader.seal_generation(chunk.generation)
+                reader.speech.seal(chunk.generation)
             onset = outcome.onset_observation(playback_started)
             if onset is not None:
                 reader.record_first_pcm(onset[0], provenance=onset[1], chunk=chunk)

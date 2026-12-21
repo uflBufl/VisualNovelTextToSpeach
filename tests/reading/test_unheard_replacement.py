@@ -74,7 +74,7 @@ class LiveUnheardReplacementTest(unittest.TestCase):
         speech.run_next()
         speech.run_next()
         playback.run_next()
-        reader._play_if_current(old, OLD)
+        reader.speech.workers.play(old, OLD)
         self.assertEqual(writes, [FULL])
         self.assertIsNone(self.correct(reader, tracker, authority))
         self.assertEqual(tracker.observe_canonical("Narrator", FULL, "line"), [])
@@ -129,7 +129,7 @@ class LiveUnheardReplacementTest(unittest.TestCase):
             return original_play(chunk, prepared)
 
         reader.play_prepared = delayed_play
-        thread = Thread(target=reader._play_if_current, args=(old, OLD))
+        thread = Thread(target=reader.speech.workers.play, args=(old, OLD))
         thread.start()
         self.assertTrue(entered.wait(1))
         try:
@@ -161,7 +161,7 @@ class LiveUnheardReplacementTest(unittest.TestCase):
             gate.admit()  # Dialogue shares that authority.
 
         reader.play_prepared = play
-        reader._play_if_current(old, OLD)
+        reader.speech.workers.play(old, OLD)
         self.assertEqual(results, [None])
         self.assertIsNone(pcm_admission_context.get())
         self.assertIn(old.generation, reader.pcm_admitted_generations)
@@ -181,7 +181,7 @@ class LiveUnheardReplacementTest(unittest.TestCase):
         elif barrier == "stop":
             reader.stop_event.set()
         elif barrier == "sealed":
-            reader.sealed_generations.add(old.generation)
+            reader.speech.sealed.add(old.generation)
         elif barrier == "epoch":
             reader.frame_route_epoch += 1
         elif barrier == "frame":

@@ -1379,7 +1379,7 @@ class LiveSessionComponent:
         running = reader.toggle()
         if running:
             controller.next_live_narrator_fallback_names.clear()
-            reader.max_speech_jobs = controller.live_speech_backpressure.reset()
+            reader.speech.max_jobs = controller.live_speech_backpressure.reset()
         if not running:
             controller.ocr.cancel_pending()
         controller._set_backend_live_mode(running)

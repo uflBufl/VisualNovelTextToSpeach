@@ -584,7 +584,7 @@ class MapPlaybackTest(unittest.TestCase):
             )
         dialogue.assert_not_called()
         self.assertEqual(snapshot.preprocessing_profile, "layout-pending")
-        self.assertFalse(self.reader.accepted_chunks)
+        self.assertFalse(self.reader.speech.accepted)
         self.reader.advance.callback.assert_not_called()
 
     def test_one_time_read_keeps_the_exact_rows_in_a_single_manual_generation(self):
@@ -596,7 +596,7 @@ class MapPlaybackTest(unittest.TestCase):
         self.assertEqual(observed.layout_id, "map")
         self.assertEqual(observed.document.rows, self.note)
         self.assertIsNone(observed.canonical_image)
-        chunks = tuple(self.reader.accepted_chunks.values())
+        chunks = tuple(self.reader.speech.accepted.values())
         self.assertEqual([c.line_id for c in chunks], [r.line_id for r in self.note])
         self.assertTrue(
             all(

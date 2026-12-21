@@ -382,7 +382,7 @@ class LiveLayoutsTest(unittest.TestCase):
         self.reader.reading_session.tracker.preserve_full_dialogue = False
         self.push(text, kind="anecdote", allowed=True, complete=True)
         self.assertEqual(
-            [chunk.text for chunk in self.reader.accepted_chunks.values()],
+            [chunk.text for chunk in self.reader.speech.accepted.values()],
             ["The first sentence.", "The second sentence."],
         )
         return text, timers
@@ -501,7 +501,7 @@ class LiveLayoutsTest(unittest.TestCase):
         self.stable("A temporary caption.", kind="caption")
         self.assertEqual(len(self.recognized), 2)
         self.assertEqual(
-            [chunk.text for chunk in self.reader.accepted_chunks.values()],
+            [chunk.text for chunk in self.reader.speech.accepted.values()],
             ["A temporary caption."],
         )
         self.assertIsNone(self.reader.advance.ready_generation)
@@ -510,12 +510,12 @@ class LiveLayoutsTest(unittest.TestCase):
     def test_dialogue_caption_return_keeps_fifo_without_repeating_dialogue(self):
         self.reader.ocr_purpose = lambda: "legacy"
         self.stable("The lower dialogue.")
-        first = next(iter(self.reader.accepted_chunks.values()))
+        first = next(iter(self.reader.speech.accepted.values()))
         self.stable("A temporary caption.", kind="caption")
-        caption = list(self.reader.accepted_chunks.values())[-1]
+        caption = list(self.reader.speech.accepted.values())[-1]
         self.stable("The lower dialogue.")
         self.assertEqual(
-            [chunk.text for chunk in self.reader.accepted_chunks.values()],
+            [chunk.text for chunk in self.reader.speech.accepted.values()],
             ["The lower dialogue.", "A temporary caption."],
         )
         self.assertGreater(caption.generation, first.generation)
@@ -532,7 +532,7 @@ class LiveLayoutsTest(unittest.TestCase):
         self.stable("Repeated caption.", kind="caption")
         self.stable("The lower dialogue.")
         self.stable("Repeated caption.", kind="caption")
-        chunks = list(self.reader.accepted_chunks.values())
+        chunks = list(self.reader.speech.accepted.values())
         self.assertEqual(
             [chunk.text for chunk in chunks],
             ["Repeated caption.", "The lower dialogue.", "Repeated caption."],
@@ -781,7 +781,7 @@ class LiveLayoutsTest(unittest.TestCase):
         self.stable("The same visible words.", kind="caption")
         self.stable("The same visible words.")
         self.assertEqual(
-            [chunk.text for chunk in self.reader.accepted_chunks.values()],
+            [chunk.text for chunk in self.reader.speech.accepted.values()],
             ["The same visible words."],
         )
 
@@ -793,7 +793,7 @@ class LiveLayoutsTest(unittest.TestCase):
         self.push("The same visible words.")
         self.push("The same visible words.", kind="caption")
         self.assertEqual(
-            [chunk.line_id for chunk in self.reader.accepted_chunks.values()],
+            [chunk.line_id for chunk in self.reader.speech.accepted.values()],
             ["same-source-line"],
         )
 
@@ -810,7 +810,7 @@ class LiveLayoutsTest(unittest.TestCase):
         self.stable("A different caption.", kind="caption")
         self.stable("The unchanged lower dialogue.")
         self.assertEqual(
-            [chunk.text for chunk in self.reader.accepted_chunks.values()],
+            [chunk.text for chunk in self.reader.speech.accepted.values()],
             ["The unchanged lower dialogue.", "A different caption."],
         )
 
@@ -852,21 +852,21 @@ class LiveLayoutsTest(unittest.TestCase):
         self.push("The same visible words.")
         self.push("The same visible words.", kind="caption")
         self.assertEqual(
-            [chunk.line_id for chunk in self.reader.accepted_chunks.values()],
+            [chunk.line_id for chunk in self.reader.speech.accepted.values()],
             ["source:dialogue", "source:caption"],
         )
 
     def test_pending_detection_holds_admission_without_restarting_dialogue(self):
         self.reader.ocr_purpose = lambda: "legacy"
         self.stable("The lower dialogue.")
-        accepted = tuple(self.reader.accepted_chunks.values())
+        accepted = tuple(self.reader.speech.accepted.values())
         recognized = tuple(self.recognized)
         self.push("Unconfirmed text.", kind="pending", allowed=False)
         self.assertEqual(tuple(self.recognized), recognized)
-        self.assertEqual(tuple(self.reader.accepted_chunks.values()), accepted)
+        self.assertEqual(tuple(self.reader.speech.accepted.values()), accepted)
         self.assertFalse(self.reader.layout_navigation_allowed())
         self.stable("The lower dialogue.")
-        self.assertEqual(tuple(self.reader.accepted_chunks.values()), accepted)
+        self.assertEqual(tuple(self.reader.speech.accepted.values()), accepted)
 
     def test_initial_pending_frames_do_not_allocate_layout_trackers(self):
         self.push("Unconfirmed text.", kind="pending", allowed=False)
@@ -874,11 +874,11 @@ class LiveLayoutsTest(unittest.TestCase):
         self.assertIsNone(self.reader.reading_session)
         self.tracker_factory.assert_called_once()
         self.assertEqual(self.recognized, [])
-        self.assertEqual(self.reader.accepted_chunks, {})
+        self.assertEqual(self.reader.speech.accepted, {})
         self.stable("First confirmed caption.", kind="caption")
         self.tracker_factory.assert_called_once()
         self.assertEqual(
-            [chunk.text for chunk in self.reader.accepted_chunks.values()],
+            [chunk.text for chunk in self.reader.speech.accepted.values()],
             ["First confirmed caption."],
         )
 
@@ -891,7 +891,7 @@ class LiveLayoutsTest(unittest.TestCase):
 
         self.reader.recognize_frame = recognize
         self.push("A late caption.", kind="caption")
-        self.assertEqual(self.reader.accepted_chunks, {})
+        self.assertEqual(self.reader.speech.accepted, {})
         self.assertIsNone(self.reader.routed_frame)
         self.assertIsNone(self.reader.advance.ready_generation)
 
@@ -936,7 +936,7 @@ class LiveLayoutsTest(unittest.TestCase):
         self.push("Repeated caption.", kind="caption")
         self.push("The lower dialogue.")
         self.push("Repeated caption.", kind="caption")
-        chunks = list(self.reader.accepted_chunks.values())
+        chunks = list(self.reader.speech.accepted.values())
         self.assertEqual(
             [chunk.line_id for chunk in chunks],
             [
@@ -959,12 +959,12 @@ class LiveLayoutsTest(unittest.TestCase):
             self.reader.advance.callback = Mock()
             self.reader.advance.maybe_schedule()
             timer = scheduler.timers[-1]
-            admitted = tuple(self.reader.accepted_chunks.values())
+            admitted = tuple(self.reader.speech.accepted.values())
             self.push("A temporary caption.", kind="caption")
             timer.function(*timer.args)
             self.reader.advance.dispatch(self.reader.active_generation)
             self.reader.advance.callback.assert_not_called()
-            self.assertEqual(tuple(self.reader.accepted_chunks.values()), admitted)
+            self.assertEqual(tuple(self.reader.speech.accepted.values()), admitted)
 
     def test_same_id_permission_change_revokes_delayed_key_until_fresh_ocr(self):
         self.reader.ocr_purpose = lambda: "legacy"

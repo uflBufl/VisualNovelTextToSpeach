@@ -809,7 +809,7 @@ class AnecdoteActionsTest(unittest.TestCase):
             ("Narrator", 'Select "Left" or "Right" in the game.'),
         )
         self.assertIs(self.reader.last_completed_chunk, completed)
-        self.assertFalse(self.reader.completed_playback_ids)
+        self.assertFalse(self.reader.speech.completed)
         self.reader.advance.callback.assert_not_called()
 
     def test_manual_gesture_waits_for_dialogue_and_has_text_fallback(self):
@@ -838,14 +838,14 @@ class AnecdoteActionsTest(unittest.TestCase):
         )
         self.controller.anecdotes.script = hints
         self.reader.reading_session.tracker.canonical_line_id = next(iter(hints.hints))
-        self.reader.max_speech_jobs = 1
+        self.reader.speech.max_jobs = 1
         successor = SpeechChunk(2, "Ada", "Hello.")
         observed = []
 
         def announce(character, text, guard):
             observed.append((character, text, guard()))
             self.reader._set_generation(2)
-            self.reader._schedule([successor])
+            self.reader.speech.schedule([successor])
             observed.append((guard(), bool(self.synthesis.jobs)))
             pcm_admission_context.get().admit()
             observed.append("stale audio admitted")

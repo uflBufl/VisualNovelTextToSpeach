@@ -499,7 +499,7 @@ class RustAudioProtocolTest(unittest.TestCase):
                 controller.live_reader = reader
                 reader.active_generation = 1
                 try:
-                    reader._schedule([SpeechChunk(1, "Ada", "Hello.", ordinal=0)])
+                    reader.speech.schedule([SpeechChunk(1, "Ada", "Hello.", ordinal=0)])
                     self.assertTrue(started.wait(2))
                     self.assertTrue(reader.toggle_pause())
                     deadline = time.monotonic() + 1
@@ -518,7 +518,7 @@ class RustAudioProtocolTest(unittest.TestCase):
                     self.assertTrue(finished.get(timeout=2))
                     self.assertTrue(finished.empty())
                     self.assertEqual(worker.next_id, 1)
-                    self.assertIn(1, reader.sealed_generations)
+                    self.assertIn(1, reader.speech.sealed)
                     self.assertIsNone(reader.advance.blocked_generation)
                     self.assertEqual(errors, [])
                 finally:

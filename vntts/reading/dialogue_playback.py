@@ -188,7 +188,7 @@ class ReadingDialoguePlayback:
                     ),
                 )
             ):
-                reader.seal_generation(chunk.generation)
+                reader.speech.seal(chunk.generation)
         app.audio_diagnostics.report_playback(chunk, outcome, lead_ms)
         onset = outcome.onset_observation(started)
         if onset is not None:
@@ -348,7 +348,7 @@ class ReadingDialoguePlayback:
         reader = self._app.live_reader
         if reader is None:
             return
-        reader.max_speech_jobs = jobs
+        reader.speech.max_jobs = jobs
         if changed:
             self._app.status_handler(
                 "Audio underrun detected; live speech prefetch disabled temporarily"

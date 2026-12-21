@@ -155,7 +155,7 @@ class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
                 self.assertEqual(
                     controller.recognition.fully_observed_line_id(), lines[0].line_id
                 )
-                accepted = tuple(reader.accepted_chunks)
+                accepted = tuple(reader.speech.accepted)
                 for background in ("ocr-a", "ocr-b"):
                     harness.push(
                         "Ada",
@@ -164,7 +164,7 @@ class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
                         fingerprint="missing-last-letter",
                         expected=("Ada", self.text),
                     )
-                self.assertEqual(tuple(reader.accepted_chunks), accepted)
+                self.assertEqual(tuple(reader.speech.accepted), accepted)
                 self.assertFalse(reader.observation_uncertain)
                 self.assertEqual(reader.routed_frame_fingerprint, "missing-last-letter")
                 self.assertEqual(

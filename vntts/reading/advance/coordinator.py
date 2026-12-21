@@ -15,13 +15,13 @@ from vntts.reading.advance.request import (
     AutoAdvanceAttempt,
     FrameRequest,
 )
-from vntts.reading.observation import observation_for
-from vntts.reading.timeouts import (
+from vntts.reading.limits import (
     finite_seconds,
     nonnegative_seconds,
     positive_wait_seconds,
     thread_seconds,
 )
+from vntts.reading.observation import observation_for
 from vntts.reading_diagnostics import retain_visual_wait_frames
 from vntts.support_timeline_acquisition import CONTINUATION_GATE_REASONS
 
@@ -358,9 +358,7 @@ class LiveAdvance:
             "visible": reader.latest_frame_visible,
             "completion_cue": reader.latest_frame_complete,
             "observation_uncertain": reader.observation_uncertain,
-            "current_chunk_present": reader.current_chunk is not None,
-            "speech_future_count": len(reader.speech_futures),
-            "deferred_chunk_present": bool(reader.deferred_chunks),
+            **reader.speech.gate_details_locked(),
             "paused": reader.paused,
             "emergency_stopped": reader.emergency_stopped,
             "shutting_down": reader.is_shutting_down,
@@ -420,9 +418,7 @@ class LiveAdvance:
             and reader.suppressed_generation != generation
             and not reader.paused
             and not reader.stop_event.is_set()
-            and reader.current_chunk is None
-            and not reader.speech_futures
-            and not reader.deferred_chunks
+            and not reader.speech.busy_locked()
             and self._ready_locked()
         )
 
@@ -650,7 +646,7 @@ class LiveAdvance:
                     reader,
                     generation,
                     run_id,
-                    reader.queue_epoch,
+                    reader.speech.epoch,
                     self.timer_serial,
                     frame_version,
                     route_epoch,

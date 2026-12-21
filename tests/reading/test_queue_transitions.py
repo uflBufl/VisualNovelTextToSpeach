@@ -1,4 +1,6 @@
 import unittest
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import ExitStack
 from threading import Event, Thread
 from unittest.mock import Mock
 
@@ -49,13 +51,158 @@ class LiveQueueTransitionsTest(unittest.TestCase):
         self.assertEqual(self.played, ["Fresh."])
         self.assertEqual(rejected.call_args.args[0].text, "Old.")
 
+    def test_admitted_head_owns_the_only_slot_before_its_caller_dispatches(self):
+        reader = self.create_reader(max_speech_jobs=1)
+        first = SpeechChunk(1, "Ada", "First.")
+        second = SpeechChunk(1, "Ada", "Second.")
+        reader._set_generation(1)
+
+        # A second producer gets to dispatch between admission and the first
+        # producer returning from its batch.
+        def batch():
+            yield first
+            reader.speech.schedule([second])
+
+        reader.speech.schedule(batch())
+        self.assertEqual(len(self.speech.jobs), 1)
+        self.drain()
+        reader.wait(timeout_seconds=0)
+        self.assertEqual(self.played, ["First.", "Second."])
+
+    def test_capture_stop_drains_speech_accepted_while_paused(self):
+        reader = self.create_reader(max_speech_jobs=1)
+        reader.capture_future = Future()
+        reader.toggle_pause()
+        reader.enqueue("Ada", "Paused.")
+        self.assertFalse(self.speech.jobs)
+        self.assertTrue(reader.stop())
+        reader.capture_future.set_result(None)
+        reader.enqueue("Ada", "Later.")
+        self.drain()
+        reader.wait(timeout_seconds=1)
+        self.assertEqual(self.played, ["Paused.", "Later."])
+
+    def test_inline_executors_drain_long_batches_without_holding_reader_lock(self):
+        locks = []
+        played = []
+
+        def prepare(chunk):
+            locks.append(reader.state_lock._is_owned())
+            return chunk.text
+
+        def play(_chunk, audio):
+            locks.append(reader.state_lock._is_owned())
+            played.append(audio)
+
+        reader = live_tests.LiveDialogReaderTest().create_reader(
+            prepare_chunk=prepare, play_prepared=play, max_speech_jobs=1
+        )
+        lines = [str(n) for n in range(300)]
+        reader.speech.schedule(SpeechChunk(0, "Ada", line) for line in lines)
+        self.assertEqual(played, lines)
+        self.assertFalse(any(locks))
+        reader.report_error.assert_not_called()
+        reader.wait(timeout_seconds=0)
+
+    def test_clear_and_wait_during_executor_submission_cover_both_stages(self):
+        for stage in ("prepare", "play"):
+            with self.subTest(stage=stage):
+                interrupt, release = Mock(), Mock()
+                reader = self.create_reader(
+                    interrupt_speech=interrupt, reject_chunk=release
+                )
+                executor = self.speech if stage == "prepare" else self.playback
+                submitted, publish = Event(), Event()
+                original_submit = executor.submit
+
+                def submit(*args):
+                    future = original_submit(*args)
+                    submitted.set()
+                    if not publish.wait(2):
+                        raise TimeoutError("Submission was not released")
+                    return future
+
+                executor.submit = submit
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    if stage == "prepare":
+                        producer = pool.submit(reader.enqueue, "Ada", "Revoked.")
+                    else:
+                        reader.enqueue("Ada", "Revoked.")
+                        producer = pool.submit(self.speech.run_next)
+                    try:
+                        self.assertTrue(submitted.wait(2))
+                        self.assertTrue(reader.clear_queue())
+                        with self.assertRaises(TimeoutError):
+                            reader.wait(timeout_seconds=0)
+                        reader.enqueue("Ada", "Next.")
+                    finally:
+                        publish.set()
+                    producer.result(timeout=2)
+                self.assertTrue(executor.jobs[0][0].cancelled())
+                self.drain()
+                reader.wait(timeout_seconds=0)
+                interrupt.assert_called_once_with()
+                release.assert_called_once()
+                reader.report_error.assert_not_called()
+                self.assertEqual(self.played, ["Next."])
+
+    def test_fresh_speech_waits_for_the_previous_device_stop(self):
+        for action in ("clear", "skip"):
+            with self.subTest(action=action):
+                events = []
+
+                def stop():
+                    reader.enqueue("Ada", "Fresh.")
+                    events.append("device stopped")
+
+                def play(chunk, audio):
+                    if chunk.text == "Old.":
+                        reader.skip_current()
+                        return False
+                    self.played.append(audio)
+
+                reader = self.create_reader(interrupt_speech=stop, play_prepared=play)
+                submit = self.speech.submit
+
+                def trace_submit(fn, chunk):
+                    events.append(chunk.text)
+                    return submit(fn, chunk)
+
+                self.speech.submit = trace_submit
+                reader.enqueue("Ada", "Old.")
+                if action == "clear":
+                    reader.clear_queue()
+                self.drain()
+                self.assertEqual(events, ["Old.", "device stopped", "Fresh."])
+                self.assertEqual(self.played, ["Fresh."])
+                reader.report_error.assert_not_called()
+
+    def test_worker_failure_cannot_strand_successor_if_reporting_also_fails(self):
+        for stage in ("prepare", "play"):
+            with self.subTest(stage=stage):
+                report = Mock(side_effect=RuntimeError("Reporter closed"))
+                reader = self.create_reader(max_speech_jobs=1, report_error=report)
+                reader.enqueue("Ada", "Failed.")
+                reader.enqueue("Ada", "Fresh.")
+                if stage == "play":
+                    self.speech.run_next()
+                executor = self.speech if stage == "prepare" else self.playback
+                future, _, _ = executor.jobs.pop(0)
+                failure = RuntimeError("Worker failed")
+                with self.assertLogs("vntts.cleanup", level="ERROR"):
+                    future.set_exception(failure)
+                self.drain()
+                reader.wait(timeout_seconds=0)
+                report.assert_called_once_with(failure)
+                self.assertEqual(self.played, ["Fresh."])
+
     def test_repeated_scheduling_of_same_playback_identity_is_idempotent(self):
         reader = self.create_reader()
         chunk = SpeechChunk(1, "Ada", "Once.")
         reader._set_generation(1)
-        reader._schedule([chunk, chunk])
+        reader.speech.schedule([chunk, chunk])
         self.drain()
-        reader._schedule([chunk])
+        reader.speech.schedule([chunk])
         self.drain()
 
         self.assertEqual(self.played, ["Once."])
@@ -79,9 +226,9 @@ class LiveQueueTransitionsTest(unittest.TestCase):
     def test_prepared_first_line_survives_pause_ahead_of_second_preparation(self):
         reader = self.create_reader()
         reader._set_generation(1)
-        reader._schedule([SpeechChunk(1, "Ada", "First.", ordinal=1)])
+        reader.speech.schedule([SpeechChunk(1, "Ada", "First.", ordinal=1)])
         reader._set_generation(2)
-        reader._schedule([SpeechChunk(2, "Ada", "Second.", ordinal=1)])
+        reader.speech.schedule([SpeechChunk(2, "Ada", "Second.", ordinal=1)])
         self.speech.run_next()
 
         reader.toggle_pause()
@@ -98,7 +245,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
         reader.toggle_pause()
 
         self.assertTrue(reader.repeat_last())
-        reader.seal_generation(reader.active_generation)
+        reader.speech.seal(reader.active_generation)
         self.assertTrue(reader.repeat_last())
         self.assertEqual(self.speech.jobs, [])
         self.assertEqual(self.played, ["first", "second"])
@@ -130,6 +277,8 @@ class LiveQueueTransitionsTest(unittest.TestCase):
         self.assertTrue(reader.runtime_control_snapshot()["output_interrupted"])
         self.assertEqual(self.played, ["First."])
         reader.advance.callback.assert_not_called()
+        # Backpressure may have dropped the limit below the buffered backlog.
+        reader.speech.max_jobs = 1
         self.assertFalse(reader.toggle_pause())
         self.drain()
 
@@ -169,7 +318,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
             self.played.append((chunk.text, prepared))
             if len(self.played) == 1:
                 token = playback_pause_context.get()
-                playing = reader.playback_future
+                playing = reader.speech.playback_future
                 self.assertTrue(reader.toggle_pause())
                 try:
                     self.assertTrue(token.is_paused())
@@ -179,7 +328,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
                 finally:
                     self.assertFalse(reader.toggle_pause())
                 self.assertFalse(token.is_paused())
-                self.assertIs(reader.playback_future, playing)
+                self.assertIs(reader.speech.playback_future, playing)
 
         reader = self.create_reader(
             prepare_chunk=prepare, play_prepared=play, interrupt_speech=interrupt
@@ -234,14 +383,15 @@ class LiveQueueTransitionsTest(unittest.TestCase):
         reader = self.create_reader(max_speech_jobs=1, prepare_chunk=prepare)
         reader.enqueue("Ada", "Old.")
         self.speech.run_next()
-        old = next(iter(reader.accepted_chunks.values()))
-        reader.cancelled_chunk_ids.add(old.playback_id)
+        old = next(iter(reader.speech.accepted.values()))
+        with ExitStack() as cleanup, reader.state_lock:
+            reader.speech.cancel_locked(old, cleanup)
         reader.enqueue("Ada", "Fresh.")
         reader.toggle_pause()
         self.drain()
 
         self.assertEqual(self.played, ["Fresh."])
-        self.assertFalse(reader.speech_futures)
+        self.assertFalse(reader.speech.futures)
 
     def test_skip_stops_only_the_current_line_when_the_backend_cannot_interrupt(self):
         interrupt = Mock(return_value=False)
@@ -281,7 +431,9 @@ class LiveQueueTransitionsTest(unittest.TestCase):
 
         self.speech.run_next()
         self.assertTrue(pending.cancelled())
-        reader._schedule([SpeechChunk(reader.active_generation, "Ada", "Late suffix.")])
+        reader.speech.schedule(
+            [SpeechChunk(reader.active_generation, "Ada", "Late suffix.")]
+        )
         self.drain()
         self.assertEqual(self.played, [])
         interrupt.assert_called_once_with()
@@ -304,31 +456,31 @@ class LiveQueueTransitionsTest(unittest.TestCase):
         self.drain()
 
         self.assertEqual(self.played, ["Fresh."])
-        self.assertFalse(reader.speech_futures)
-        self.assertFalse(reader.prepared_results)
+        self.assertFalse(reader.speech.futures)
+        self.assertFalse(reader.speech.prepared)
 
     def test_cancelled_playback_identity_cannot_be_resurrected_after_callback(self):
         reader = self.create_reader()
         chunk = SpeechChunk(1, "Ada", "Cancelled.")
         reader._set_generation(1)
-        reader._schedule([chunk])
+        reader.speech.schedule([chunk])
         self.speech.run_next()
         reader.clear_queue()
         self.drain()
         reader._set_generation(2)
-        reader._schedule([chunk])
+        reader.speech.schedule([chunk])
         self.drain()
 
         self.assertEqual(self.played, [])
-        self.assertIn(chunk.playback_id, reader.cancelled_chunk_ids)
+        self.assertIn(chunk.playback_id, reader.speech.cancelled)
 
     def test_late_completed_playback_callback_cannot_replay_current_generation(self):
         reader = self.create_reader()
         reader.enqueue("Ada", "Once.")
         self.drain()
-        chunk = next(iter(reader.accepted_chunks.values()))
+        chunk = next(iter(reader.speech.accepted.values()))
 
-        reader._play_if_current(chunk, "late prepared audio")
+        reader.speech.workers.play(chunk, "late prepared audio")
 
         self.assertEqual(self.played, ["Once."])
 
@@ -352,7 +504,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
 
         self.assertEqual(self.played, ["Fresh."])
         self.assertEqual(rejected.call_args.args[0].text, "Rejected.")
-        self.assertFalse(reader.speech_futures)
+        self.assertFalse(reader.speech.futures)
 
     def test_rejected_playback_submission_releases_prepared_successor(self):
         rejected = Mock()
@@ -373,7 +525,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
 
         self.assertEqual(self.played, ["Fresh."])
         self.assertEqual(rejected.call_args.args[0].text, "Rejected.")
-        self.assertFalse(reader.speech_futures)
+        self.assertFalse(reader.speech.futures)
 
     def test_new_enqueue_during_acceptance_rejects_unaccepted_old_candidate(self):
         reader = None
@@ -396,7 +548,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
 
         def accept(chunk):
             if chunk.text == "Old.":
-                reader.seal_generation(chunk.generation)
+                reader.speech.seal(chunk.generation)
             return chunk
 
         reader = self.create_reader(accept_chunk=accept)
@@ -405,7 +557,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
         self.drain()
 
         self.assertEqual(self.played, ["Fresh."])
-        self.assertFalse(reader.speech_futures)
+        self.assertFalse(reader.speech.futures)
 
     def test_sealing_deferred_suffix_cannot_strand_next_accepted_line(self):
         reader = self.create_reader(max_speech_jobs=1)
@@ -413,34 +565,34 @@ class LiveQueueTransitionsTest(unittest.TestCase):
         def play(chunk, _prepared):
             self.played.append(chunk.text)
             if chunk.text == "First.":
-                reader.seal_generation(chunk.generation)
+                reader.speech.seal(chunk.generation)
 
         reader.play_prepared = play
         reader._set_generation(1)
-        reader._schedule([SpeechChunk(1, "Ada", "First.", ordinal=1)])
+        reader.speech.schedule([SpeechChunk(1, "Ada", "First.", ordinal=1)])
         suffix = SpeechChunk(1, "Ada", "OCR suffix.", ordinal=2)
-        reader._schedule([suffix])
+        reader.speech.schedule([suffix])
         reader.enqueue("Ada", "Next.")
         self.drain()
 
         self.assertEqual(self.played, ["First.", "Next."])
-        self.assertIn(suffix.playback_id, reader.completed_playback_ids)
-        self.assertFalse(reader.speech_futures)
+        self.assertIn(suffix.playback_id, reader.speech.completed)
+        self.assertFalse(reader.speech.futures)
 
     def test_sealing_paused_suffix_cannot_strand_next_accepted_line(self):
         reader = self.create_reader()
         reader.toggle_pause()
         reader._set_generation(1)
         suffix = SpeechChunk(1, "Ada", "OCR suffix.", ordinal=2)
-        reader._schedule([suffix])
+        reader.speech.schedule([suffix])
         reader.enqueue("Ada", "Next.")
 
-        reader.seal_generation(1)
+        reader.speech.seal(1)
         reader.toggle_pause()
         self.drain()
 
         self.assertEqual(self.played, ["Next."])
-        self.assertIn(suffix.playback_id, reader.completed_playback_ids)
+        self.assertIn(suffix.playback_id, reader.speech.completed)
 
     def test_all_accepted_lines_survive_capacity_pressure_in_order(self):
         reader = self.create_reader(max_speech_jobs=2)
@@ -449,8 +601,8 @@ class LiveQueueTransitionsTest(unittest.TestCase):
         self.drain()
 
         self.assertEqual(self.played, ["First.", "Second.", "Third.", "Fourth."])
-        self.assertFalse(reader.deferred_chunks)
-        self.assertFalse(reader.speech_futures)
+        self.assertFalse(tuple(reader.speech.waiting_locked()))
+        self.assertFalse(reader.speech.futures)
 
 
 if __name__ == "__main__":

@@ -116,7 +116,7 @@ class AdvanceRequest:
         return (
             reader.run_id == self.run_id
             and reader.active_generation == self.generation
-            and reader.queue_epoch == self.queue_epoch
+            and reader.speech.epoch == self.queue_epoch
             and not reader.stop_event.is_set()
             and not reader.is_shutting_down
             and not reader.emergency_stopped

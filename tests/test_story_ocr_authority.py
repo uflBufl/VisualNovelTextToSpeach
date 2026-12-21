@@ -494,7 +494,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                     line.speaker, line.text, background="playing", complete=True
                 )
             self.assertEqual(harness.advance_calls, [])
-            self.assertTrue(harness.reader.seal_generation(chunk.generation))
+            self.assertTrue(harness.reader.speech.seal(chunk.generation))
             return harness._play(chunk, prepared)
 
         harness.reader.recognize_frame = recognize
@@ -506,14 +506,14 @@ class StoryOCRAuthorityTest(unittest.TestCase):
             harness.start()
             self.addCleanup(harness.stop)
             harness.push(line.speaker, line.text, background="trusted")
-            chunk = next(iter(harness.reader.accepted_chunks.values()))
+            chunk = next(iter(harness.reader.speech.accepted.values()))
             self.assertEqual(
                 (chunk.character, chunk.text, chunk.line_id),
                 (line.speaker, line.text, line.line_id),
             )
             harness.finish_playback()
-            self.assertIn(chunk.playback_id, harness.reader.completed_playback_ids)
-            self.assertNotIn(chunk.playback_id, harness.reader.cancelled_chunk_ids)
+            self.assertIn(chunk.playback_id, harness.reader.speech.completed)
+            self.assertNotIn(chunk.playback_id, harness.reader.speech.cancelled)
             self.assertIsNone(harness.reader.current_chunk)
             raw = observed(line.text, dialogue_confidence=52.5)
             resolved = controller.recognition.resolve_result(raw).ocr_result
@@ -607,7 +607,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                     self.assertTrue(
                         reader.enqueue(line.speaker, line.text, line_id=line.line_id)
                     )
-                    chunk = next(iter(reader.accepted_chunks.values()))
+                    chunk = next(iter(reader.speech.accepted.values()))
                     resolved = controller.recognition.resolve_result(raw).ocr_result
                     self.assertTrue(resolved.source_text_confirmed)
                 if state == "stopped":
@@ -620,11 +620,11 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                 elif state == "old-generation":
                     reader._set_generation(reader.active_generation + 1)
                 elif state == "cancelled":
-                    reader.cancelled_chunk_ids.add(chunk.playback_id)
+                    reader.speech.cancelled.add(chunk.playback_id)
                 elif state == "replay-only":
                     reader.clear_queue()
                     reader._set_generation(reader.active_generation + 1)
-                    reader._schedule(
+                    reader.speech.schedule(
                         [
                             SpeechChunk(
                                 reader.active_generation,
@@ -642,7 +642,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                 elif state == "shutdown":
                     reader.shutdown()
                 elif state == "ambiguous-owner":
-                    reader._schedule(
+                    reader.speech.schedule(
                         [
                             SpeechChunk(
                                 reader.active_generation,

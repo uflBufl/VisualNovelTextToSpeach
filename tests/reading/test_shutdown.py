@@ -63,8 +63,8 @@ class LiveShutdownTest(unittest.TestCase):
                 playback = executor.submit(paused_playback)
                 self.assertTrue(waiting.wait(1))
                 with reader.pause_condition:
-                    reader.speech_futures[playback] = chunk
-                    playback.add_done_callback(reader._speech_finished)
+                    reader.speech.futures[playback] = chunk
+                    playback.add_done_callback(reader.speech._playback_finished)
                 with self.assertRaises(OSError) as caught:
                     reader.emergency_stop()
                 self.assertIs(caught.exception, primary)
@@ -91,7 +91,7 @@ class LiveShutdownTest(unittest.TestCase):
                 first, second = Future(), Future()
                 first.cancel = Mock(side_effect=RuntimeError("first future"))
                 chunk = SpeechChunk(3, "Ada", "line")
-                reader.speech_futures = {first: chunk, second: chunk}
+                reader.speech.futures = {first: chunk, second: chunk}
 
                 with self.assertRaises(type(primary)) as caught:
                     reader.emergency_stop()
@@ -147,7 +147,7 @@ class LiveShutdownTest(unittest.TestCase):
         self.assertFalse(reader.resume_after_emergency())
         self.assertFalse(reader.enqueue("Ada", "new line"))
         self.assertFalse(reader.wait_until_playable(chunk))
-        reader._schedule([chunk])
+        reader.speech.schedule([chunk])
         reader.capture_executor.submit.assert_not_called()
         reader.speech_executor.submit.assert_not_called()
 

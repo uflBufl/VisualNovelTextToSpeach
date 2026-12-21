@@ -14240,13 +14240,13 @@ class TrayApplicationTest(unittest.TestCase):
             ),
         )
         reader.current_chunk = SpeechChunk(0, "Alice", "Current speech")
-        reader.speech_futures[speech] = reader.current_chunk
-        reader.speech_futures[queued] = SpeechChunk(0, "Alice", "Queued speech")
+        reader.speech.futures[speech] = reader.current_chunk
+        reader.speech.futures[queued] = SpeechChunk(0, "Alice", "Queued speech")
 
         def speech_finished(future):
-            reader.speech_futures.pop(future, None)
             if future is speech:
                 reader.current_chunk = None
+            reader.speech._playback_finished(future)
 
         speech.add_done_callback(speech_finished)
         queued.add_done_callback(speech_finished)

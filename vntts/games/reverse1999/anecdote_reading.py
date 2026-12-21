@@ -105,9 +105,7 @@ class AnecdoteReading:
             waiting = (
                 completed is not None
                 and not reader.paused
-                and not reader.current_chunk
-                and not reader.speech_futures
-                and not reader.deferred_chunks
+                and not reader.speech.busy_locked()
                 and not reader.notices.has_notice
             )
         # A repeated heading can lack a canonical ID. A possible action

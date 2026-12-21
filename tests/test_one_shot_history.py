@@ -350,7 +350,7 @@ class OneShotHistoryTests(unittest.TestCase):
                 self.assertEqual(
                     reader.pipeline_metrics.last_route_capture_id, provenance.capture_id
                 )
-                (chunk,) = reader.accepted_chunks.values()
+                (chunk,) = reader.speech.accepted.values()
                 self.assertEqual(chunk.anecdote, layout_kind == "anecdote")
                 self.assertEqual(errors, [])
 

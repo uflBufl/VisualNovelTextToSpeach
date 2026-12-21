@@ -1,4 +1,4 @@
-"""Shared timing constraints for capture, auto advance and reader shutdown."""
+"""Shared bounds for live reader counts, timeouts and delays."""
 
 from threading import TIMEOUT_MAX
 
@@ -44,3 +44,15 @@ def wait_timeout_seconds(value: float) -> float:
     return thread_seconds(
         max(0.0, finite_seconds(timeout, "timeout_seconds")), "timeout_seconds"
     )
+
+
+def positive_count(value: object, name: str) -> int:
+    if isinstance(value, int):
+        count = int(value)
+    elif isinstance(value, float) and value.is_integer():
+        count = int(value)
+    else:
+        raise ValueError(f"{name} must be an integer")
+    if count < 1:
+        raise ValueError(f"{name} must be positive")
+    return count

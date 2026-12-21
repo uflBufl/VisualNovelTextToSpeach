@@ -78,7 +78,6 @@ from vntts.reading.audio_routes import (
 from vntts.reading.audio_routing import PreparedLiveChunkRoutes
 from vntts.reading.dialogue import ChapterDialogue, ChapterMatch
 from vntts.reading.live import (
-    AdaptiveSpeechBackpressure,
     CanonicalDialogRoute,
     LiveDialogReader,
     SilentDialogRoute,
@@ -95,6 +94,7 @@ from vntts.reading.sequence.status import (
     SequenceUnavailableReason,
     sequence_unavailable_notice,
 )
+from vntts.reading.speech_queue.capacity import AdaptiveSpeechBackpressure
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 from vntts.settings import AppSettings
 from vntts.speech.contracts import SpeechBackendCapabilities
@@ -3933,7 +3933,7 @@ class MainTest(unittest.TestCase):
         reader = self._sequence_reader(controller)
         reader.active_generation = 1
         pending = Future()
-        reader.speech_futures[pending] = SpeechChunk(1, "Narrator", "Line")
+        reader.speech.futures[pending] = SpeechChunk(1, "Narrator", "Line")
         cleanups = []
 
         def probe_locks():
@@ -4510,7 +4510,7 @@ class MainTest(unittest.TestCase):
             1, lines[0].speaker, lines[0].text, line_id=lines[0].line_id
         )
         reader.active_generation = 1
-        chunk = reader._admit_chunk(chunk)
+        chunk = reader.speech.admit(chunk)
         reader.current_chunk = chunk
         route = SourceAudioRoute(
             PreparedSourceAudioPassThrough(
@@ -4536,7 +4536,7 @@ class MainTest(unittest.TestCase):
             self.assertEqual(controller.navigation.terminal_routes, {})
             self.assertFalse(controller.navigation.cursor.can_auto_advance)
             self.assertIs(reader.current_chunk, chunk)
-            self.assertNotIn(chunk.playback_id, reader.completed_playback_ids)
+            self.assertNotIn(chunk.playback_id, reader.speech.completed)
             reader.toggle_pause()
             return True
 
@@ -4556,7 +4556,7 @@ class MainTest(unittest.TestCase):
         reader = self._sequence_reader(controller)
         controller.navigation.cursor.anchor_event("event-1")
         reader.active_generation = 1
-        chunk = reader._admit_chunk(
+        chunk = reader.speech.admit(
             SpeechChunk(1, lines[0].speaker, lines[0].text, line_id=lines[0].line_id)
         )
         reader.current_chunk = chunk
@@ -6942,7 +6942,7 @@ class MainTest(unittest.TestCase):
         )
         controller.voice_router = SimpleNamespace(registry=CharacterVoiceRegistry())
         reader = self._sequence_reader(controller)
-        chunk = reader._admit_chunk(SpeechChunk(1, "Selone", "A cancelled line."))
+        chunk = reader.speech.admit(SpeechChunk(1, "Selone", "A cancelled line."))
         self.assertIsNotNone(chunk)
         backend = StubTypedPlaybackBackend()
 
@@ -6970,7 +6970,7 @@ class MainTest(unittest.TestCase):
         self.assertTrue(reader.stop())
         reader.capture_future.set_result(None)
         self.assertTrue(reader.stop_event.is_set())
-        chunk = reader._admit_chunk(SpeechChunk(1, "Selone", "A one-time read."))
+        chunk = reader.speech.admit(SpeechChunk(1, "Selone", "A one-time read."))
         self.assertIsNotNone(chunk)
 
         controller.audio_routing.prepare_chunk(chunk)
@@ -7661,7 +7661,7 @@ class MainTest(unittest.TestCase):
         chunk = SpeechChunk(1, "Kamuta", "A line.")
 
         self.assertTrue(controller.dialogue_playback.play(chunk, prepared))
-        self.assertEqual(controller.live_reader.max_speech_jobs, 1)
+        self.assertEqual(controller.live_reader.speech.max_jobs, 1)
         self.assertIn("prefetch disabled", statuses[-1])
 
         controller.speech_backend.outcome = PlaybackOutcome(
@@ -7669,11 +7669,11 @@ class MainTest(unittest.TestCase):
         )
         now[0] = 9.0
         controller.dialogue_playback.play(chunk, prepared)
-        self.assertEqual(controller.live_reader.max_speech_jobs, 1)
+        self.assertEqual(controller.live_reader.speech.max_jobs, 1)
 
         now[0] = 10.0
         controller.dialogue_playback.play(chunk, prepared)
-        self.assertEqual(controller.live_reader.max_speech_jobs, 2)
+        self.assertEqual(controller.live_reader.speech.max_jobs, 2)
         self.assertIn("prefetch restored", statuses[-1])
 
     def test_source_audio_without_completion_blocks_auto_advance_actionably(self):
@@ -7932,7 +7932,7 @@ class MainTest(unittest.TestCase):
         )
 
         controller.live_reader.advance.block_generation.assert_not_called()
-        controller.live_reader.seal_generation.assert_called_once_with(7)
+        controller.live_reader.speech.seal.assert_called_once_with(7)
 
     def test_explicit_sequence_repeat_does_not_reopen_completed_cursor(self):
         controller = AppController(
@@ -7952,7 +7952,7 @@ class MainTest(unittest.TestCase):
         )
         self.assertTrue(controller.dialogue_playback.play(chunk, prepared))
         controller.navigation.playback.begin.assert_not_called()
-        controller.live_reader.seal_generation.assert_not_called()
+        controller.live_reader.speech.seal.assert_not_called()
         controller.live_reader.advance.block_generation.assert_not_called()
 
     def test_generated_audio_completion_seals_late_ocr_suffixes(self):
@@ -7972,7 +7972,7 @@ class MainTest(unittest.TestCase):
             )
         )
 
-        controller.live_reader.seal_generation.assert_called_once_with(9)
+        controller.live_reader.speech.seal.assert_called_once_with(9)
 
     def test_streaming_playback_records_reconstructed_first_pcm_timestamp(self):
         controller = AppController(AppSettings(), tts_factory=Mock())
@@ -8028,7 +8028,7 @@ class MainTest(unittest.TestCase):
         )
 
         self.assertFalse(result)
-        controller.live_reader.seal_generation.assert_not_called()
+        controller.live_reader.speech.seal.assert_not_called()
         controller.live_reader.advance.block_generation.assert_called_once()
 
     def test_interrupted_playback_after_first_pcm_seals_the_occurrence(self):
@@ -8060,7 +8060,7 @@ class MainTest(unittest.TestCase):
         )
 
         self.assertFalse(result)
-        controller.live_reader.seal_generation.assert_called_once_with(4)
+        controller.live_reader.speech.seal.assert_called_once_with(4)
         controller.live_reader.advance.block_generation.assert_called_once()
 
     def test_failed_typed_playback_blocks_auto_advance_before_error_surfaces(self):
@@ -8110,7 +8110,7 @@ class MainTest(unittest.TestCase):
                 SpeechChunk(4, "Rhiannon", "A line."), route
             )
 
-        controller.live_reader.seal_generation.assert_not_called()
+        controller.live_reader.speech.seal.assert_not_called()
         controller.live_reader.advance.block_generation.assert_called_once()
         outcome = next(
             event for event in timeline_events if event[0] == "playback-outcome"
@@ -8883,7 +8883,7 @@ class MainTest(unittest.TestCase):
         )
         self.assertFalse(controller.dialogue_playback.play(chunk, prepared))
         controller.live_reader.record_first_pcm.assert_not_called()
-        controller.live_reader.seal_generation.assert_called_once_with(1)
+        controller.live_reader.speech.seal.assert_called_once_with(1)
         self.assertEqual(backend.prepare_calls, [])
         self.assertEqual(backend.play_calls, [])
 

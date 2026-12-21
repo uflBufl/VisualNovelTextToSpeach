@@ -40,8 +40,8 @@ class LiveScopeBootstrapTest(unittest.TestCase):
             is_running=False,
             state_lock=RLock(),
             current_chunk=None,
-            speech_futures={},
         )
+        self.controller.live_reader.speech.diagnostic_context_locked.return_value = {}
         self.controller.voice_router = Mock()
         self.target = Mock(last_window=SimpleNamespace(handle=42, process_id=7))
         self.target.is_focused.return_value = True

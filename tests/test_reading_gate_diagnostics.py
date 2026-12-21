@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 from tests.reading.test_live import process_advance_ocr
 from vntts.reading.advance.request import AutoAdvanceAttempt
 from vntts.reading.live import LiveDialogReader
+from vntts.reading.tracking import SpeechChunk
 from vntts.support import GenerationTimelineLog
 from vntts.support_timeline_acquisition import TimelineAcquisition
 
@@ -98,8 +99,10 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
             lambda reader: setattr(reader, "emergency_stopped", True),
             lambda reader: setattr(reader, "is_shutting_down", True),
             lambda reader: setattr(reader, "current_chunk", object()),
-            lambda reader: reader.deferred_chunks.append(object()),
-            lambda reader: setattr(reader, "speech_futures", {object()}),
+            lambda reader: reader.speech.admit(SpeechChunk(3, "Ada", "Queued.")),
+            lambda reader: reader.speech.futures.update(
+                {object(): SpeechChunk(3, "Ada", "Playing.")}
+            ),
             lambda reader: setattr(reader.advance, "ready_generation", None),
             lambda reader: setattr(reader, "suppressed_generation", 3),
             lambda reader: reader.stop_event.set(),

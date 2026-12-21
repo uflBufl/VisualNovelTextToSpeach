@@ -86,8 +86,8 @@ class LiveUnheardFreshnessTest(unittest.TestCase):
         reader.latest_frame_fingerprint = "canonical glyphs"
         reader.latest_frame_visible = True
         reader.frame_version = 1
-        reader._schedule(initial)
-        candidate = next(iter(reader.speech_futures.values()))
+        reader.speech.schedule(initial)
+        candidate = next(iter(reader.speech.futures.values()))
         if qualify_before:
             self.assertTrue(reader.allow_unheard_replacement(candidate))
         self.run_ocr_frames(reader, loop_stop)

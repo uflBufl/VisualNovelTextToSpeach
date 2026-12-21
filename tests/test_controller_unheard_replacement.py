@@ -309,7 +309,7 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
         play_dialogue.assert_not_called()
         controller.live_reader.mark_output_interrupted.assert_called_once_with(chunk)
         controller.live_reader.advance.block_generation.assert_called_once()
-        controller.live_reader.seal_generation.assert_not_called()
+        controller.live_reader.speech.seal.assert_not_called()
 
     def test_pcm_admission_rejection_is_interruption_for_dialogue_and_announcement(
         self,

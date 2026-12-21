@@ -11,9 +11,9 @@ from vntts.diagnostics import DiagnosticSnapshot
 from vntts.live_replay_capture import main as capture_main
 from vntts.reading.live import (
     AdaptiveCapturePolicy,
-    AdaptiveSpeechBackpressure,
     LiveDialogReader,
 )
+from vntts.reading.speech_queue.capacity import AdaptiveSpeechBackpressure
 from vntts.settings import AppSettings
 
 
@@ -125,8 +125,13 @@ class LiveConfigurationTest(unittest.TestCase):
                 with self.subTest(
                     owner=factory.__name__, field=name, value_type=type(value).__name__
                 ):
-                    self.assertEqual(getattr(result, name), expected)
-                    self.assertIs(type(getattr(result, name)), int)
+                    count = (
+                        result.speech.max_jobs
+                        if factory is make_reader
+                        else getattr(result, name)
+                    )
+                    self.assertEqual(count, expected)
+                    self.assertIs(type(count), int)
 
     def test_runtime_updates_reject_invalid_values_without_replacing_state(self):
         reader = make_reader()
@@ -141,22 +146,23 @@ class LiveConfigurationTest(unittest.TestCase):
                 "delay_seconds",
                 (float("nan"), float("inf"), -1, TIMEOUT_MAX + 1),
             ),
-            (reader, "max_speech_jobs", (float("nan"), 1.5, 0)),
+            (reader.speech, "max_jobs", (float("nan"), 1.5, 0)),
         ):
             previous = getattr(owner, name)
             for value in values:
                 with self.subTest(field=name, value=value):
-                    with self.assertRaisesRegex(ValueError, name):
+                    field = "max_speech_jobs" if owner is reader.speech else name
+                    with self.assertRaisesRegex(ValueError, field):
                         setattr(owner, name, value)
                     self.assertEqual(getattr(owner, name), previous)
         reader.interval_seconds = 0.001
         reader.advance.delay_seconds = 0
-        reader.max_speech_jobs = 3
+        reader.speech.max_jobs = 3
         self.assertEqual(
             (
                 reader.interval_seconds,
                 reader.advance.delay_seconds,
-                reader.max_speech_jobs,
+                reader.speech.max_jobs,
             ),
             (0.001, 0, 3),
         )
