@@ -47,11 +47,14 @@ def successful_worker(connection, directory, *_paths):
         connection.send_bytes(b"done")
 
 
-def result_worker(connection, directory, *_paths, result):
+def result_worker(connection, directory, *_paths, results):
     connection.send_bytes(b"ready")
-    connection.recv_bytes(16)
-    (Path(directory) / "result.json").write_text(json.dumps(result))
-    connection.send_bytes(b"done")
+    path = Path(directory) / "result.json"
+    for result in results:
+        if connection.recv_bytes(16) != b"run":
+            return
+        path.write_text(json.dumps(result))
+        connection.send_bytes(b"done")
     connection.recv_bytes(16)
 
 
@@ -255,20 +258,27 @@ class TextDetectionWorkerTest(unittest.TestCase):
             self.assertNotEqual(self.owner.pid, old_pid)
 
     def test_failed_request_discards_cached_detection(self):
-        with patch.object(worker, "_worker_main", successful_worker):
-            self.owner.detect(self.image)
+        response = {"ok": True, "lines": []}
+        responses = (
+            response | {"dialogue_text_present": True},
+            response | {"dialogue_text_present": 0},
+        )
+        target = partial(result_worker, results=responses)
+        with patch.object(worker, "_worker_main", target):
+            self.assertEqual(
+                self.owner.detect(self.image), ScreenTextDetection((), True)
+            )
             old_pid = self.owner.pid
-            with patch.object(
-                worker,
-                "_read_detection_result",
-                side_effect=RuntimeError("Invalid response"),
-            ):
-                with self.assertRaisesRegex(RuntimeError, "Invalid response"):
-                    self.owner.detect(Image.new("RGB", self.image.size, "black"))
-            self.assertIsNone(self.owner._last_detection)
-            self.assertIsNone(self.owner.pid)
-            self.owner.detect(self.image)
-            self.assertNotEqual(self.owner.pid, old_pid)
+            directory = Path(self.owner._directory.name)
+            with self.assertRaisesRegex(RuntimeError, "Invalid dialogue text"):
+                self.owner.detect(Image.new("RGB", self.image.size, "black"))
+        self.assertIsNone(self.owner._last_detection)
+        self.assertIsNone(self.owner.pid)
+        self.assertIsNone(self.owner._directory)
+        self.assertFalse(directory.exists())
+        with patch.object(worker, "_worker_main", successful_worker):
+            self.assertEqual(self.owner.detect(self.image).lines[0].text, "Hello world")
+        self.assertNotEqual(self.owner.pid, old_pid)
 
     def test_serializes_allowed_and_covered_regions_separately(self):
         region = DialogRegion(0.1, 0.2, 0.7, 0.5)
@@ -416,25 +426,22 @@ class TextDetectionWorkerTest(unittest.TestCase):
             for presence in (True, False, None, 0, 1, "false", [], {})
         ]
         responses.append({"ok": True, "lines": []})
-        for result in responses:
-            with self.subTest(result=result):
-                self.owner.close()
-                self.owner = worker.TextDetectionWorker("det", "rec")
-                self.addCleanup(self.owner.close)
-                target = partial(result_worker, result=result)
-                with patch.object(worker, "_worker_main", target):
-                    if type(result.get("dialogue_text_present")) is bool:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "result.json"
+            for result in responses:
+                with self.subTest(result=result):
+                    path.write_text(json.dumps(result))
+                    presence = result.get("dialogue_text_present")
+                    if type(presence) is bool:
                         self.assertEqual(
-                            self.owner.detect(self.image),
-                            ScreenTextDetection((), result["dialogue_text_present"]),
+                            worker._read_detection_result(path, lambda: 1.0),
+                            ScreenTextDetection((), presence),
                         )
                     else:
                         with self.assertRaisesRegex(
                             RuntimeError, "Invalid dialogue text"
                         ):
-                            self.owner.detect(self.image)
-                        self.assertIsNone(self.owner.pid)
-                        self.assertIsNone(self.owner._directory)
+                            worker._read_detection_result(path, lambda: 1.0)
 
     def test_inference_timeout_reaps_process_and_next_request_recovers(self):
         with patch.object(worker, "_worker_main", hanging_worker):

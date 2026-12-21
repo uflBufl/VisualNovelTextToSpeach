@@ -2649,14 +2649,19 @@ class PregenerationInputStoreTest(unittest.TestCase):
             story = load_story_index_document(first_job.story_index)
             templates = {record.line_id: record.to_record() for record in story.records}
             records = []
-            for index in range(320):
-                changed = index % 160 < 10
+            # Each chapter has one changed recording, five reusable recordings
+            # and ten missing lines. The reusable set alone exceeds the identity
+            # call budget below, so per-line lookups still fail this test.
+            chapter_size = 16
+            for index in range(2 * chapter_size):
+                chapter, offset = divmod(index, chapter_size)
+                changed = offset == 0
                 record = dict(templates["rhiannon" if changed else "hotelier"])
                 record.pop("text_sha256", None)
                 record.update(
                     line_id=f"line-{index}",
-                    chapter=str(index // 160 + 1),
-                    sequence=index % 160 + 1,
+                    chapter=str(chapter + 1),
+                    sequence=offset + 1,
                     text=f"Chapter dialogue {index}.",
                 )
                 records.append(record)
@@ -2672,9 +2677,9 @@ class PregenerationInputStoreTest(unittest.TestCase):
             )
             store = PregenerationInputStore(jobs)
             for chapter in range(2):
+                start = chapter * chapter_size
                 selected = tuple(
-                    f"line-{index}"
-                    for index in range(chapter * 160, (chapter + 1) * 160)
+                    f"line-{index}" for index in range(start, start + chapter_size)
                 )
                 chapter_job = replace(
                     job, job_id=str(chapter + 1) * 24, selected_line_ids=selected
@@ -2687,12 +2692,12 @@ class PregenerationInputStoreTest(unittest.TestCase):
                 generate_prepared(
                     prepared,
                     PocketRenderer(),
-                    include_queue_ids=tuple(item.queue_id for item in queue.items[:60]),
+                    include_queue_ids=tuple(item.queue_id for item in queue.items[:6]),
                 )
             plan = plans.create(job, settings, manifest_path=manifest)
             combined = store.materialize(job, plan)
             changes = OfflinePackPublisher().inspect_changes(job, combined)
-            self.assertEqual((changes.reused, changes.new), (120, 200))
+            self.assertEqual((changes.reused, changes.new), (12, 20))
             centurion = CharacterVoiceRegistry.from_file(manifest).resolve("Centurion")
             revised = replace(
                 plan,
@@ -2719,18 +2724,23 @@ class PregenerationInputStoreTest(unittest.TestCase):
                 current = store.materialize(job, revised)
             self.assertLessEqual(identity.call_count, 8)
             changes = OfflinePackPublisher().inspect_changes(job, current)
-            self.assertEqual((changes.reused, changes.new), (100, 220))
+            self.assertEqual((changes.reused, changes.new), (10, 22))
             restarted = PregenerationInputStore(jobs).materialize(job, revised)
             changes = OfflinePackPublisher().inspect_changes(job, restarted)
-            self.assertEqual((changes.reused, changes.new), (100, 220))
+            self.assertEqual((changes.reused, changes.new), (10, 22))
             renderer = PocketRenderer()
             generate_prepared(restarted, renderer)
-            self.assertEqual(len(renderer.requests), 220)
-            self.assertEqual(
-                sum(request.voice == "Rhiannon" for request in renderer.requests), 20
+            self.assertEqual(len(renderer.requests), 22)
+            self.assertCountEqual(
+                [
+                    request.text
+                    for request in renderer.requests
+                    if request.voice == "Rhiannon"
+                ],
+                ["Chapter dialogue 0.", "Chapter dialogue 16."],
             )
             changes = OfflinePackPublisher().inspect_changes(job, restarted)
-            self.assertEqual((changes.reused, changes.new), (320, 0))
+            self.assertEqual((changes.reused, changes.new), (32, 0))
 
     def test_story_coverage_includes_verified_unpublished_partial_recordings(self):
         with TemporaryDirectory() as directory:

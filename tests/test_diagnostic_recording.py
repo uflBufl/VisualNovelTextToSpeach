@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 import psutil
 
+from vntts import diagnostic_recording
 from vntts.diagnostic_recording import (
     MAX_DIAGNOSTIC_MEDIA_BYTES,
     MAX_DIAGNOSTIC_SECONDS,
@@ -71,13 +72,24 @@ class NativeDiagnosticRecordingTest(unittest.TestCase):
             process.poll.return_value = process.returncode
             process.wait.return_value = process.returncode
             recording.processes.append((process, output))
-            recording._launched_at[output.name] = time.monotonic()
+            recording._launched_at[output.name] = diagnostic_recording.monotonic()
 
         return launch
 
-    def run_fake(self, recording, **kwargs):
+    def run_fake(self, recording, *, clock=None, **kwargs):
+        if clock is None:
+            clock = [100.0]
         commands = []
+
+        def wait(timeout):
+            if recording.cancelled.is_set():
+                return True
+            clock[0] += timeout
+            return False
+
         with (
+            patch.object(diagnostic_recording, "monotonic", new=lambda: clock[0]),
+            patch.object(recording.cancelled, "wait", new=wait),
             patch(
                 "vntts.diagnostic_recording.prepare_recorders",
                 return_value=(Path("/video"), Path("/tap")),
@@ -160,10 +172,7 @@ class NativeDiagnosticRecordingTest(unittest.TestCase):
             )
 
         recording.workers = workers
-        with patch(
-            "vntts.diagnostic_recording.monotonic", side_effect=lambda: clock[0]
-        ):
-            commands = self.run_fake(recording)
+        commands = self.run_fake(recording, clock=clock)
         self.assertEqual(len(commands), 3)
         self.assertEqual(float(commands[0][4]), 3600)
         self.assertEqual(float(commands[1][4]), 3600)
@@ -361,10 +370,7 @@ class NativeDiagnosticRecordingTest(unittest.TestCase):
             return ()
 
         recording.workers = workers
-        with patch(
-            "vntts.diagnostic_recording.monotonic", side_effect=lambda: clock[0]
-        ):
-            self.run_fake(recording)
+        self.run_fake(recording, clock=clock)
         report = recording.report()
         self.assertEqual(report["status"], "stopped")
         self.assertEqual(report["stop_reason"], "deadline")
@@ -473,12 +479,11 @@ class NativeDiagnosticRecordingTest(unittest.TestCase):
 
         recording.workers = workers
         with (
-            patch("vntts.diagnostic_recording.monotonic", side_effect=lambda: clock[0]),
             patch.object(self, "fake_launch", side_effect=launch_with_gap),
             patch.object(recording, "_stop_processes", side_effect=finalize) as stop,
             patch.object(recording, "_request_capture_stop") as stop_failed,
         ):
-            self.run_fake(recording)
+            self.run_fake(recording, clock=clock)
         stop.assert_called_once_with()
         stop_failed.assert_not_called()
         report = recording.report()
@@ -521,11 +526,8 @@ class NativeDiagnosticRecordingTest(unittest.TestCase):
             path.write_text(json.dumps(metadata))
 
         recording.workers = workers
-        with (
-            patch("vntts.diagnostic_recording.monotonic", side_effect=lambda: clock[0]),
-            patch.object(recording, "_stop_processes", side_effect=finalize),
-        ):
-            self.run_fake(recording)
+        with patch.object(recording, "_stop_processes", side_effect=finalize):
+            self.run_fake(recording, clock=clock)
         report = recording.report()
         self.assertEqual(report["status"], "degraded")
         self.assertEqual(report["qualification"], "partial")
@@ -574,11 +576,8 @@ class NativeDiagnosticRecordingTest(unittest.TestCase):
             return ()
 
         recording.workers = workers
-        with (
-            patch("vntts.diagnostic_recording.monotonic", side_effect=lambda: clock[0]),
-            patch.object(recording, "_request_capture_stop") as stop_failed,
-        ):
-            self.run_fake(recording)
+        with patch.object(recording, "_request_capture_stop") as stop_failed:
+            self.run_fake(recording, clock=clock)
         stop_failed.assert_not_called()
         report = recording.report()
         self.assertEqual(report["status"], "degraded")
@@ -694,10 +693,7 @@ class NativeDiagnosticRecordingTest(unittest.TestCase):
             return ()
 
         recording.workers = workers
-        with patch(
-            "vntts.diagnostic_recording.monotonic", side_effect=lambda: clock[0]
-        ):
-            self.run_fake(recording)
+        self.run_fake(recording, clock=clock)
         report = recording.report()
         self.assertEqual(report["status"], "stopped")
         self.assertEqual(report["stop_reason"], "requested_stop")
@@ -727,10 +723,7 @@ class NativeDiagnosticRecordingTest(unittest.TestCase):
             return ()
 
         recording.workers = workers
-        with patch(
-            "vntts.diagnostic_recording.monotonic", side_effect=lambda: clock[0]
-        ):
-            self.run_fake(recording)
+        self.run_fake(recording, clock=clock)
         report = recording.report()
         self.assertEqual(report["qualification"], "failed")
         self.assertEqual(
@@ -763,11 +756,8 @@ class NativeDiagnosticRecordingTest(unittest.TestCase):
             )
 
         recording.workers = workers
-        with (
-            patch("vntts.diagnostic_recording.monotonic", side_effect=lambda: clock[0]),
-            patch.object(recording, "_stop_processes", side_effect=finalize) as stop,
-        ):
-            self.run_fake(recording)
+        with patch.object(recording, "_stop_processes", side_effect=finalize) as stop:
+            self.run_fake(recording, clock=clock)
         stop.assert_called_once_with()
         report = recording.report()
         self.assertEqual(report["qualification"], "failed")
@@ -1128,6 +1118,7 @@ class NativeDiagnosticRecordingTest(unittest.TestCase):
     @unittest.skipUnless(hasattr(os, "killpg"), "Owned process groups require POSIX")
     def test_cleanup_signals_all_owned_groups_before_waiting_and_kills_stalls(self):
         recording = self.recording()
+        clock = [100.0]
         events, processes = [], []
         for pid in (101, 102, 103):
             process = Mock(pid=pid, returncode=None)
@@ -1136,6 +1127,7 @@ class NativeDiagnosticRecordingTest(unittest.TestCase):
             def wait(timeout, process=process):
                 events.append(("wait", process.pid))
                 if process.returncode is None:
+                    clock[0] += timeout
                     raise subprocess.TimeoutExpired("recorder", timeout)
                 return process.returncode
 
@@ -1152,6 +1144,7 @@ class NativeDiagnosticRecordingTest(unittest.TestCase):
 
         with (
             patch("vntts.diagnostic_recording.sys.platform", "darwin"),
+            patch.object(diagnostic_recording, "monotonic", new=lambda: clock[0]),
             patch("vntts.diagnostic_recording.signal") as signals,
             patch(
                 "vntts.diagnostic_recording.os.killpg", side_effect=kill, create=True
@@ -1161,4 +1154,5 @@ class NativeDiagnosticRecordingTest(unittest.TestCase):
         self.assertEqual(
             events[:3], [(signals.SIGTERM, pid) for pid in (101, 102, 103)]
         )
+        self.assertEqual(clock[0], 110.0)
         self.assertTrue(all(process.returncode == -9 for process in processes))

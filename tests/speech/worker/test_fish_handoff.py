@@ -9,10 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
-
-import numpy as np
 
 from tests.pregeneration.jobs.test_generation import generation_inputs
 from vntts.pregeneration.jobs.generation import OfflineGenerationWorker
@@ -21,85 +18,19 @@ from vntts.pregeneration.playback.audition import (
     VoiceAuditionPreviewService,
 )
 from vntts.pregeneration.playback.coordinator import VoiceAuditionCoordinator
-from vntts.speech.backends.fish.backend import FishTTSVoiceRouterBackend
 from vntts.speech.backends.fish.model import (
     MODEL_4BIT_IDENTITY,
     MODEL_4BIT_REPO,
     MODEL_IDENTITY,
 )
-from vntts.speech.backends.streaming import StreamingVoiceRouterBackend
 from vntts.speech.errors import TTSSynthesisError
 from vntts.speech.synthesis import (
-    SynthesisChunk,
-    SynthesisChunkStream,
     SynthesisCompletion,
-    SynthesisDiagnostics,
-    SynthesisLimits,
     SynthesisRequest,
-    SynthesisResult,
-    SynthesisTiming,
 )
 from vntts.speech.worker.factories import create_fish_worker_backend
-from vntts.speech.worker.server import worker_main
 from vntts.support import PerformanceLog
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
-
-
-class _SyntheticFish(FishTTSVoiceRouterBackend):
-    def __init__(self, registry, *, startup_stage=None, **options):
-        StreamingVoiceRouterBackend.__init__(
-            self,
-            registry,
-            model_factory=lambda *a, **k: SimpleNamespace(sample_rate=16000),
-            **options,
-        )
-        if startup_stage:
-            startup_stage("load-model")
-        self.preview_cancelled = False
-
-    def render(self, request):
-        def generate():
-            pcm = np.ones((1600, 1), dtype=np.float32)
-            yield SynthesisChunk(pcm, self.sample_rate, 0, 1.0)
-            if request.text == "Interrupt this preview.":
-                self.preview_cancelled = request.cancellation.wait(5)
-            return SynthesisResult(
-                pcm,
-                self.sample_rate,
-                SynthesisCompletion.CANCELLED
-                if request.cancellation_requested()
-                else SynthesisCompletion.COMPLETE,
-                SynthesisLimits(None, None),
-                SynthesisTiming(1.0, 2.0),
-                SynthesisDiagnostics(
-                    self.name, "fresh-generation", "stable", 0, 1, len(pcm)
-                ),
-            )
-
-        return SynthesisChunkStream(generate())
-
-    def synthesis_key(self, request):
-        if request.text == "Fail after binding.":
-            raise RuntimeError("Key unavailable")
-        return json.dumps(
-            {
-                "pid": os.getpid(),
-                "cancelled": self.preview_cancelled,
-                "cache": str(self.persistent_audio_cache.directory),
-                "entries": self.persistent_audio_cache.max_entries,
-                "bound": self.persistent_cache_keys.cache
-                is self.persistent_audio_cache,
-                "transcript": self.registry.voices["actor"].reference_transcript,
-                "narrator": self.narrator_reference,
-            }
-        )
-
-
-def _serve():
-    return worker_main(
-        backend_classes={"fish-s2-pro": _SyntheticFish},
-        required_modules={"fish-s2-pro": ()},
-    )
 
 
 class FishWorkerHandoffTests(unittest.TestCase):
@@ -157,12 +88,7 @@ class FishWorkerHandoffTests(unittest.TestCase):
     @staticmethod
     def launch(_command, **kwargs):
         return subprocess.Popen(
-            [
-                sys.executable,
-                "-u",
-                "-c",
-                "from tests.speech.worker.test_fish_handoff import _serve; raise SystemExit(_serve())",
-            ],
+            [sys.executable, "-u", "-m", "tests.speech.worker.fish_peer"],
             **kwargs,
         )
 

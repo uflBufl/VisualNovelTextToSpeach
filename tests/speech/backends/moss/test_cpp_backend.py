@@ -35,9 +35,11 @@ from vntts.speech.backends.moss.cpp_backend import (
     MossCppVoiceRouterBackend,
     _aux_cpu_workers,
     _diagnostic_file_size,
+    _http_failure_message,
     _native_stage_timings,
     _normalize_reference_audio,
     _read_native_log_tail,
+    _runtime_status_from_log,
     _startup_failure_category,
     moss_cpp_paths,
 )
@@ -54,10 +56,8 @@ from vntts.voices import CharacterVoiceRegistry
 # Independent protocol peer: only the native executable is substituted. HTTP,
 # WAV parsing, sampling, cache publication, cancellation and shutdown are real.
 SERVER = r"""
-import base64, hashlib, io, json, sys, time, wave
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import sys, time
 from pathlib import Path
-from socketserver import TCPServer
 root = Path(__file__).parent
 legacy = (root / 'legacy-runtime').exists()
 adaptive = (root / 'adaptive-runtime').exists()
@@ -68,6 +68,7 @@ if '--help' in sys.argv:
     print('Usage: --model PATH --n-gpu-layers N' + ('' if legacy else ' --voice-dir DIR --voice-cache-key KEY') + (' --capabilities-json' if adaptive else ''), file=sys.stderr)
     sys.exit(0)
 if '--capabilities-json' in sys.argv:
+    import json
     if (root / 'capabilities-stderr').exists():
         print('ggml_vulkan: found 1 Vulkan devices:', file=sys.stderr)
     print(json.dumps({} if (root / 'adaptive-invalid').exists() else {
@@ -89,6 +90,9 @@ if adaptive and sys.argv[sys.argv.index('--n-gpu-layers') + 1] == '-1' and (root
 if adaptive and (root / 'fail-unknown').exists():
     print('VNTTS_STARTUP_FAILURE_JSON={"category":"model_corrupt"}', flush=True)
     sys.exit(25)
+import base64, hashlib, io, json, wave
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from socketserver import TCPServer
 port = int(sys.argv[sys.argv.index('--port') + 1])
 voice_dir = None if '--voice-dir' not in sys.argv else Path(sys.argv[sys.argv.index('--voice-dir') + 1])
 voice_cache_key = None if '--voice-cache-key' not in sys.argv else sys.argv[sys.argv.index('--voice-cache-key') + 1]
@@ -983,7 +987,6 @@ class MossCppBackendTest(unittest.TestCase):
         self.assertEqual(len(self.children), 2)
 
     def test_http_error_detail_handles_empty_unreadable_and_long_responses(self):
-        backend = self.backend()
         prefix = "MOSS C++ generation failed (HTTP 500)"
         for response, expected in (
             (b"", prefix),
@@ -998,11 +1001,21 @@ class MossCppBackendTest(unittest.TestCase):
             (b"x" * 3000, f"{prefix}: " + "x" * 2048 + "..."),
         ):
             with self.subTest(response=response[:40]):
-                (self.root / "failure-response").write_bytes(response)
-                with self.assertRaises(TTSSynthesisError) as raised:
-                    backend.render(SynthesisRequest("Narrator", "Fail.")).collect()
-                self.assertEqual(str(raised.exception), expected)
-                self.assertIsNotNone(self.children[-1].poll())
+                self.assertEqual(
+                    _http_failure_message("MOSS C++ generation failed", 500, response),
+                    expected,
+                )
+
+    def test_long_http_error_is_bounded_and_stops_server(self):
+        backend = self.backend()
+        (self.root / "failure-response").write_bytes(b"x" * 3000)
+        with self.assertRaises(TTSSynthesisError) as raised:
+            backend.render(SynthesisRequest("Narrator", "Fail.")).collect()
+        self.assertEqual(
+            str(raised.exception),
+            "MOSS C++ generation failed (HTTP 500): " + "x" * 2048 + "...",
+        )
+        self.assertIsNotNone(self.children[-1].poll())
 
     def test_startup_http_error_preserves_reason_and_stops_server(self):
         (self.root / "info-error").write_text("model initialization failed\n")
@@ -1361,72 +1374,74 @@ class MossCppBackendTest(unittest.TestCase):
         self.assertEqual(self.children, [])
         self.assertIsNotNone(self.probes[0].poll())
 
-    def test_runtime_status_uses_actual_offload_and_aux_logs_and_clears_on_stop(self):
+    def test_runtime_status_from_native_logs(self):
         cases = (
             (
-                "-1",
-                "load_tensors: offloaded 37/37 layers to GPU\n"
-                "llama_model_load: using device Vulkan0 (NVIDIA GeForce RTX 2070 SUPER)\n"
-                "Model::load: aux backend = CPU\n"
-                "Model::load: local decoder backend = Vulkan0\n",
-                "GPU: NVIDIA GeForce RTX 2070 SUPER (Vulkan0), 37/37 GPU layers; "
-                "audio frame model: Vulkan0; input embeddings/codec: CPU",
-            ),
-            (
-                "-1",
+                -1,
                 "load_tensors: offloaded 37/37 layers to GPU\n"
                 "llama_model_load: using device Vulkan0 (NVIDIA GeForce RTX 2070 SUPER) (0000:01:00.0) - 8000 MiB free\n"
                 "Model::load: aux backend = CPU\n",
                 "GPU: NVIDIA GeForce RTX 2070 SUPER (Vulkan0), 37/37 GPU layers; audio model/codec: CPU",
             ),
             (
-                "12",
+                12,
                 "load_tensors: offloaded 12/37 layers to GPU\n"
                 "Model::load: pinning to GPU 0 (CUDA0, 8000/8192 MiB free)\n"
                 "Model::load: aux backend = CUDA0\n",
                 "GPU + CPU: CUDA0, 12/37 GPU layers; audio model/codec: CUDA0",
             ),
-            ("0", "Model::load: aux backend = CPU\n", "CPU (explicitly selected)"),
+            (0, "Model::load: aux backend = CPU\n", "CPU (explicitly selected)"),
             (
-                "-1",
+                -1,
                 "Model::load: no GPU device found; using CPU backend\n"
                 "Model::load: aux backend = CPU\n",
                 "CPU (no GPU detected)",
             ),
             (
-                "-1",
+                -1,
                 "load_tensors: offloaded 0/37 layers to GPU\n",
                 "CPU (0/37 GPU layers; GPU requested)",
             ),
             (
-                "-1",
+                -1,
                 "Model::load: pinning to GPU 0 (Vulkan0, 8000/8192 MiB free)\n",
                 "device unconfirmed (GPU offload requested); audio model/codec: device unconfirmed",
             ),
-            ("-1", "", "device unconfirmed (GPU offload requested)"),
+            (-1, "", "device unconfirmed (GPU offload requested)"),
         )
         for layers, log, expected in cases:
             with self.subTest(layers=layers, log=log):
-                os.environ["VNTTS_MOSS_GPU_LAYERS"] = layers
-                (self.root / "startup.log").write_text(log)
-                progress = []
-                backend = self.backend(startup_progress=progress.append)
-                self.assertIn(expected, backend.runtime_status)
-                self.assertIn(backend.runtime_status, progress)
-                directory = Path(backend.server_directory.name)
-                backend._stop_server()
-                self.assertIsNone(backend.runtime_status)
-                self.assertIsNone(backend.server_directory)
-                if sys.platform != "win32":
-                    self.assertFalse(directory.exists())
-                (self.root / "startup.log").write_text("")
-                backend._start_server(lambda: False)
-                if layers != "0":
-                    self.assertIn("device unconfirmed", backend.runtime_status)
-                backend.server.terminate()
-                backend.server.wait(timeout=2)
-                self.assertIsNone(backend.runtime_status)
-                backend.shutdown()
+                self.assertIn(expected, _runtime_status_from_log(log, layers))
+
+    def test_runtime_status_uses_actual_offload_and_aux_logs_and_clears_on_stop(self):
+        os.environ["VNTTS_MOSS_GPU_LAYERS"] = "-1"
+        (self.root / "startup.log").write_text(
+            "load_tensors: offloaded 37/37 layers to GPU\n"
+            "llama_model_load: using device Vulkan0 (NVIDIA GeForce RTX 2070 SUPER)\n"
+            "Model::load: aux backend = CPU\n"
+            "Model::load: local decoder backend = Vulkan0\n"
+        )
+        progress = []
+        backend = self.backend(startup_progress=progress.append)
+        self.assertIn(
+            "GPU: NVIDIA GeForce RTX 2070 SUPER (Vulkan0), 37/37 GPU layers; "
+            "audio frame model: Vulkan0; input embeddings/codec: CPU",
+            backend.runtime_status,
+        )
+        self.assertIn(backend.runtime_status, progress)
+        directory = Path(backend.server_directory.name)
+        backend._stop_server()
+        self.assertIsNone(backend.runtime_status)
+        self.assertIsNone(backend.server_directory)
+        if sys.platform != "win32":
+            self.assertFalse(directory.exists())
+        (self.root / "startup.log").write_text("")
+        backend._start_server(lambda: False)
+        self.assertIn("device unconfirmed", backend.runtime_status)
+        backend.server.terminate()
+        backend.server.wait(timeout=2)
+        self.assertIsNone(backend.runtime_status)
+        backend.shutdown()
 
     def test_limit_is_not_cached_as_complete(self):
         backend = self.backend()

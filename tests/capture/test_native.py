@@ -17,6 +17,7 @@ from uuid import UUID
 from vntts.capture.native import (
     CaptureError,
     NativeCaptureSession,
+    _validate_probe_response,
     probe_capture_worker,
     worker_command,
     worker_executable,
@@ -50,7 +51,7 @@ for line in sys.stdin.buffer:
             content_rect=[0,0,2,1], desktop_bounds=[100,200,200,100],
             frame_sequence=1, source_time=1., acquired_at=4., layout_epoch=1)
         data = bytes([0,0,255,255, 255,0,0,255])
-        if mode.startswith("metadata:"): result.update(json.loads(mode[9:]))
+        if mode == "wrong-target" and count > 1: result["window_id"] += 1
         if mode == "missing-field": del result["source_time"]
         if mode == "sequence-regress": result["frame_sequence"] = 2 if count == 1 else 1
         if mode in ("layout-regress", "layout-change") and count > 1:
@@ -102,28 +103,17 @@ if mode in ("noisy-output", "noisy-errors"):
 if mode == "exit":
     sys.stderr.write("component loader failed")
     sys.exit(3)
-if mode == "oversized":
-    print("x" * 65537)
-    sys.exit()
-if mode == "malformed":
-    print("not JSON")
-    sys.exit()
-response = dict(version=2, id=1 if mode == "unsupported_version" else 0, ok=False, frame_bytes=0,
-    error=dict(code=mode if mode == "unsupported_version" else "protocol_version"))
-if mode == "wrong-version": response["version"] = 1
-if mode == "float-version": response["version"] = 2.0
-if mode == "wrong-id": response["id"] = 2
-if mode == "bool-id": response["id"] = False
-if mode == "missing-id": del response["id"]
-if mode == "success": response["ok"] = True
-if mode == "bool-size": response["frame_bytes"] = False
-if mode == "payload": response["frame_bytes"] = 4
-if mode == "wrong-error": response["error"]["code"] = "invalid_session"
-if mode == "malformed-error": response["error"]["code"] = []
-if mode == "missing-error": del response["error"]
-if mode == "array": response = []
-print(json.dumps(response))
+assert mode == "response"
+print(sys.argv[2])
 """
+
+
+def probe_rejection(code="protocol_version", request_id=0):
+    return dict(version=2, id=request_id, ok=False, frame_bytes=0, error={"code": code})
+
+
+def probe_command(mode, *args):
+    return [sys.executable, "-c", PROBE_PEER, mode, *args]
 
 
 class CaptureComponentProbeTest(unittest.TestCase):
@@ -153,38 +143,58 @@ class CaptureComponentProbeTest(unittest.TestCase):
             self.assertTrue(output.closed)
 
     def peer(self, mode, *args):
-        self.command.return_value = [sys.executable, "-c", PROBE_PEER, mode, *args]
+        self.command.return_value = probe_command(mode, *args)
 
     def test_launch_and_protocol_check_never_opens_a_capture_session(self):
-        for rejection in ("protocol_version", "unsupported_version"):
+        for rejection, request_id in (
+            ("protocol_version", 0),
+            ("unsupported_version", 1),
+        ):
             with self.subTest(rejection=rejection):
-                self.peer(rejection)
+                self.peer(
+                    "response", json.dumps(probe_rejection(rejection, request_id))
+                )
                 self.assertEqual(
                     probe_capture_worker(), " ".join(self.command.return_value)
                 )
 
     def test_incompatible_and_unbounded_responses_are_rejected(self):
-        for mode in (
-            "wrong-version",
-            "float-version",
-            "wrong-id",
-            "bool-id",
-            "missing-id",
-            "success",
-            "bool-size",
-            "payload",
-            "wrong-error",
-            "malformed-error",
-            "missing-error",
-            "array",
-            "malformed",
-            "oversized",
-        ):
+        valid = probe_rejection()
+        responses = {
+            "wrong-version": valid | {"version": 1},
+            "float-version": valid | {"version": 2.0},
+            "wrong-id": valid | {"id": 2},
+            "bool-id": valid | {"id": False},
+            "missing-id": {key: value for key, value in valid.items() if key != "id"},
+            "success": valid | {"ok": True},
+            "bool-size": valid | {"frame_bytes": False},
+            "payload": valid | {"frame_bytes": 4},
+            "wrong-error": probe_rejection("invalid_session"),
+            "malformed-error": probe_rejection([]),
+            "missing-error": {
+                key: value for key, value in valid.items() if key != "error"
+            },
+            "array": [],
+            "malformed": b"not JSON\n",
+            "oversized": b"x" * 65537 + b"\n",
+        }
+        for mode, response in responses.items():
             with self.subTest(mode=mode):
-                self.peer(mode)
+                payload = (
+                    response
+                    if isinstance(response, bytes)
+                    else json.dumps(response).encode() + b"\n"
+                )
                 with self.assertRaises(CaptureError) as caught:
-                    probe_capture_worker()
+                    _validate_probe_response(payload)
                 self.assertEqual(caught.exception.code, "protocol_error")
+
+    def test_incompatible_probe_reaps_child(self):
+        self.peer("response", "not JSON")
+        with self.assertRaises(CaptureError) as caught:
+            probe_capture_worker()
+        self.assertEqual(caught.exception.code, "protocol_error")
+        self.assertEqual(len(self.children), 1)
 
     def test_noisy_live_worker_is_rejected_before_the_startup_deadline(self):
         for mode in ("noisy-output", "noisy-errors"):
@@ -334,7 +344,7 @@ class NativeCaptureTest(unittest.TestCase):
                 self.assert_stopped(owner)
 
     def test_invalid_metadata_never_returns_other_target_or_inconsistent_pixels(self):
-        for changes in (
+        variants = (
             {"session_id": "other"},
             {"window_id": 18},
             {"pid": 30},
@@ -353,12 +363,22 @@ class NativeCaptureTest(unittest.TestCase):
             {"acquired_at": None},
             {"source_time": "1"},
             {"acquired_at": float("inf")},
-        ):
-            with self.subTest(changes=changes):
-                owner = session("metadata:" + json.dumps(changes))
-                with self.assertRaises(CaptureError):
-                    owner.capture()
-                self.assert_stopped(owner)
+        )
+        with session("wrong-target") as owner:
+            with patch.object(
+                owner, "_validate_frame_metadata", wraps=owner._validate_frame_metadata
+            ) as validate:
+                owner.capture()
+            metadata, pixels = validate.call_args.args
+            for changes in variants:
+                with self.subTest(changes=changes), self.assertRaises(CaptureError):
+                    owner._validate_frame_metadata(metadata | changes, pixels)
+
+            with self.assertRaisesRegex(CaptureError, "target identity mismatch"):
+                owner.capture()
+            self.assert_stopped(owner)
+            with self.assertRaisesRegex(CaptureError, "session is closed"):
+                owner.capture()
 
     def test_layout_changes_require_a_new_epoch_and_sequence_never_regresses(self):
         for mode in ("sequence-regress", "layout-regress"):
@@ -473,7 +493,7 @@ class WorkerResolverTest(unittest.TestCase):
         def peer(command, **kwargs):
             self.assertEqual(command, expected)
             return real_popen(
-                [sys.executable, "-c", PROBE_PEER, "protocol_version"], **kwargs
+                probe_command("response", json.dumps(probe_rejection())), **kwargs
             )
 
         with (

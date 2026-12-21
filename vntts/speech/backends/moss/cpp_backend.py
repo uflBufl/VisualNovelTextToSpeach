@@ -389,6 +389,36 @@ def _managed_runtime(model_name: object | None) -> bool:
     )
 
 
+def _runtime_status_from_log(output: str, gpu_layers: int) -> str:
+    offload = re.search(r"offloaded (\d+)/(\d+) layers to GPU", output)
+    device = re.search(r"using device (\S+) \(([^\r\n]+?)\)", output)
+    if device:
+        gpu = f"{device[2]} ({device[1]})"
+    else:
+        device = re.search(r"pinning to GPU \d+ \(([^,\r\n]+),", output)
+        gpu = device[1] if device else "device name unreported"
+    if offload and 0 < int(offload[1]) <= int(offload[2]):
+        placement = "GPU" if offload[1] == offload[2] else "GPU + CPU"
+        backbone = f"{placement}: {gpu}, {offload[1]}/{offload[2]} GPU layers"
+    elif gpu_layers == 0:
+        backbone = "CPU (explicitly selected)"
+    elif "no GPU device found; using CPU backend" in output:
+        backbone = "CPU (no GPU detected)"
+    elif offload and int(offload[1]) == 0:
+        backbone = f"CPU (0/{offload[2]} GPU layers; GPU requested)"
+    else:
+        backbone = "device unconfirmed (GPU offload requested)"
+    aux = re.search(r"Model::load: aux backend = ([^\r\n]+)", output)
+    auxiliary = aux[1].strip() if aux else "device unconfirmed"
+    local = re.search(r"Model::load: local decoder backend = ([^\r\n]+)", output)
+    if local:
+        return (
+            f"MOSS C++: {backbone}; audio frame model: {local[1].strip()}; "
+            f"input embeddings/codec: {auxiliary}"
+        )
+    return f"MOSS C++: {backbone}; audio model/codec: {auxiliary}"
+
+
 def _read_native_log_tail(path: str | Path, offset: int = 0) -> tuple[str, bool]:
     with open_regular_binary(path) as log:
         log.seek(0, os.SEEK_END)
@@ -952,33 +982,7 @@ class MossCppVoiceRouterBackend(MossTTSVoiceRouterBackend):
                 output = ""
             else:
                 output, _ = _read_native_log_tail(self.server_log.name)
-        offload = re.search(r"offloaded (\d+)/(\d+) layers to GPU", output)
-        device = re.search(r"using device (\S+) \(([^\r\n]+?)\)", output)
-        if device:
-            gpu = f"{device[2]} ({device[1]})"
-        else:
-            device = re.search(r"pinning to GPU \d+ \(([^,\r\n]+),", output)
-            gpu = device[1] if device else "device name unreported"
-        if offload and 0 < int(offload[1]) <= int(offload[2]):
-            placement = "GPU" if offload[1] == offload[2] else "GPU + CPU"
-            backbone = f"{placement}: {gpu}, {offload[1]}/{offload[2]} GPU layers"
-        elif self.gpu_layers == 0:
-            backbone = "CPU (explicitly selected)"
-        elif "no GPU device found; using CPU backend" in output:
-            backbone = "CPU (no GPU detected)"
-        elif offload and int(offload[1]) == 0:
-            backbone = f"CPU (0/{offload[2]} GPU layers; GPU requested)"
-        else:
-            backbone = "device unconfirmed (GPU offload requested)"
-        aux = re.search(r"Model::load: aux backend = ([^\r\n]+)", output)
-        auxiliary = aux[1].strip() if aux else "device unconfirmed"
-        local = re.search(r"Model::load: local decoder backend = ([^\r\n]+)", output)
-        if local:
-            return (
-                f"MOSS C++: {backbone}; audio frame model: {local[1].strip()}; "
-                f"input embeddings/codec: {auxiliary}"
-            )
-        return f"MOSS C++: {backbone}; audio model/codec: {auxiliary}"
+        return _runtime_status_from_log(output, self.gpu_layers)
 
     def _start_server(self, cancelled: Callable[[], bool]) -> None:
         if cancelled():

@@ -12,7 +12,8 @@ POWERSHELL = shutil.which("pwsh")
 
 @unittest.skipUnless(POWERSHELL, "PowerShell is not installed")
 class WindowsReleaseQualificationTest(unittest.TestCase):
-    def _powershell(self, script: str, *arguments: str) -> str:
+    @staticmethod
+    def _powershell(script: str, *arguments: str) -> str:
         result = subprocess.run(
             [
                 POWERSHELL,
@@ -29,141 +30,124 @@ class WindowsReleaseQualificationTest(unittest.TestCase):
         )
         return result.stdout.strip()
 
-    def _ast_extent(
-        self,
-        selector: str,
-        extent_expression: str = "$node.Extent.Text",
-    ) -> str:
-        script = f"""
+    @classmethod
+    def setUpClass(cls):
+        # Parse the release script once. Each scenario executes the actual
+        # statements in a fresh session with its own inputs and temp files.
+        extract = r"""
 $tokens = $null
 $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile(
     $args[0], [ref]$tokens, [ref]$errors
 )
-if ($errors.Count -ne 0) {{ throw ($errors | ForEach-Object Message) }}
-$node = $ast.FindAll({{ param($n) {selector} }}, $true) |
-    Select-Object -First 1
-if ($null -eq $node) {{ throw "AST node was not found" }}
-[Console]::Write({extent_expression})
+if ($errors.Count -ne 0) { throw ($errors | ForEach-Object Message) }
+function Find-ReleaseStatement([scriptblock]$predicate) {
+    $node = $ast.Find($predicate, $true)
+    if ($null -eq $node) { throw "AST node was not found: $predicate" }
+    return $node
+}
+$default = Find-ReleaseStatement { param($n)
+    $n -is [System.Management.Automation.Language.IfStatementAst] -and
+        $n.Extent.Text.Contains('$EvidenceReport')
+}
+$smoke = Find-ReleaseStatement { param($n)
+    $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+        $n.Left.Extent.Text -eq '$SmokeEvidenceReport'
+}
+$cleanup = Find-ReleaseStatement { param($n)
+    $n -is [System.Management.Automation.Language.TryStatementAst] -and $null -ne $n.Finally
+}
+$writer = Find-ReleaseStatement { param($n)
+    $n -is [System.Management.Automation.Language.PipelineAst] -and
+        $n.Extent.Text.StartsWith('$Evidence | ConvertTo-Json')
+}
+$reader = Find-ReleaseStatement { param($n)
+    $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+        $n.Left.Extent.Text -eq '$SmokeEvidence'
+}
+@{
+    default = $default.Extent.Text
+    smoke = $smoke.Extent.Text
+    cleanup = $cleanup.Finally.Extent.Text
+    writer = $writer.Extent.Text
+    reader = $reader.Extent.Text
+} | ConvertTo-Json -Compress
 """
-        return self._powershell(script, str(QUALIFICATION))
+        cls.blocks = json.loads(cls._powershell(extract, str(QUALIFICATION)))
 
     def test_default_and_intermediate_reports_are_per_run(self):
-        default_block = self._ast_extent(
-            "$n -is [System.Management.Automation.Language.IfStatementAst] "
-            "-and $n.Extent.Text.Contains('$EvidenceReport')"
-        )
-        smoke_assignment = self._ast_extent(
-            "$n -is [System.Management.Automation.Language.AssignmentStatementAst] "
-            "-and $n.Left.Extent.Text -eq '$SmokeEvidenceReport'"
-        )
-
-        def default_path(test_id: str) -> str:
-            return self._powershell(
-                "$ProjectRoot = $args[1]; $TestId = $args[0]; "
-                "$EvidenceReport = $null; "
-                f"{default_block}; $EvidenceReport",
-                test_id,
-                temporary_directory,
+        harness = rf"""
+$ProjectRoot = $args[0]
+$paths = foreach ($TestId in 'run-a', 'run-b') {{
+    $EvidenceReport = $null
+    {self.blocks["default"]}
+    $EvidenceDirectory = Split-Path $EvidenceReport
+    New-Item -ItemType Directory -Force $EvidenceDirectory | Out-Null
+    Set-Content $EvidenceReport $TestId
+    {self.blocks["smoke"]}
+    @{{ report = $EvidenceReport; smoke = $SmokeEvidenceReport }}
+}}
+$TestId = 'run-a'
+$EvidenceReport = Join-Path $ProjectRoot 'explicit.json'
+{self.blocks["default"]}
+@{{
+    runs = $paths
+    first = (Get-Content $paths[0].report -Raw).Trim()
+    explicit = $EvidenceReport
+}} | ConvertTo-Json -Depth 3 -Compress
+"""
+        with TemporaryDirectory() as directory:
+            result = json.loads(self._powershell(harness, directory))
+        first, second = result["runs"]
+        self.assertNotEqual(first["report"], second["report"])
+        self.assertNotEqual(first["smoke"], second["smoke"])
+        for run, test_id in ((first, "run-a"), (second, "run-b")):
+            self.assertTrue(run["report"].endswith(f"release-evidence-{test_id}.json"))
+            self.assertTrue(
+                run["smoke"].endswith(f"installed-smoke-evidence-{test_id}.json")
             )
+        self.assertEqual(result["first"], "run-a")
+        self.assertEqual(result["explicit"], str(Path(directory) / "explicit.json"))
 
-        def smoke_path(test_id: str) -> str:
-            return self._powershell(
-                "$EvidenceDirectory = $args[1]; $TestId = $args[0]; "
-                f"{smoke_assignment}; $SmokeEvidenceReport",
-                test_id,
-                temporary_directory,
-            )
-
-        with TemporaryDirectory() as temporary_directory:
-            first = default_path("run-a")
-            second = default_path("run-b")
-            self.assertNotEqual(first, second)
-            self.assertTrue(first.endswith("release-evidence-run-a.json"))
-            self.assertTrue(second.endswith("release-evidence-run-b.json"))
-            self.assertIn("run-a", first)
-            self.assertIn("run-b", second)
-
-            self.assertEqual(
-                self._powershell(
-                    "$ProjectRoot = $args[1]; $TestId = $args[0]; "
-                    "$EvidenceReport = $null; "
-                    f"{default_block}; "
-                    "New-Item -ItemType Directory -Force (Split-Path $EvidenceReport) | Out-Null; "
-                    "Set-Content $EvidenceReport first; "
-                    "$first = $EvidenceReport; $TestId = 'run-b'; $EvidenceReport = $null; "
-                    f"{default_block}; "
-                    "Set-Content $EvidenceReport second; "
-                    '"$first`n$EvidenceReport`n$(Get-Content $first -Raw)"',
-                    "run-a",
-                    temporary_directory,
-                ).splitlines()[-1],
-                "first",
-            )
-            explicit = self._powershell(
-                "$ProjectRoot = $args[1]; $TestId = $args[0]; "
-                "$EvidenceReport = Join-Path $args[1] 'explicit.json'; "
-                f"{default_block}; $EvidenceReport",
-                "run-a",
-                temporary_directory,
-            )
-            self.assertEqual(explicit, str(Path(temporary_directory) / "explicit.json"))
-            self.assertNotEqual(smoke_path("run-a"), smoke_path("run-b"))
-            self.assertIn("installed-smoke-evidence-run-a.json", smoke_path("run-a"))
-
-    def _cleanup_result(self, force_exits: bool) -> dict:
-        finally_block = self._ast_extent(
-            "$n -is [System.Management.Automation.Language.TryStatementAst] "
-            "-and $null -ne $n.Finally",
-            "$node.Finally.Extent.Text",
-        )
+    def test_cleanup_force_stop_outcomes(self):
         harness = rf"""
 $WarningPreference = 'SilentlyContinue'
 class FakeProcess {{
     [bool]$HasExited = $false
     [void]WaitForExit([int]$Milliseconds) {{}}
 }}
-$script:StopCalls = 0
-$script:ForceExits = [bool]::Parse($args[1])
 function Stop-Process {{
     param($InputObject, [switch]$Force)
     $script:StopCalls++
     if ($script:ForceExits) {{ $InputObject.HasExited = $true }}
 }}
-$ReadyFile = Join-Path $args[0] 'ready'
-$StopFile = Join-Path $args[0] 'stop'
-Set-Content $ReadyFile ready
-$Fixture = [FakeProcess]::new()
-& {finally_block}
-@{{ stopped = $StopCalls; exited = $Fixture.HasExited; stop = Test-Path $StopFile; ready = Test-Path $ReadyFile }} |
-    ConvertTo-Json -Compress
+$results = foreach ($forceExits in $true, $false) {{
+    $script:StopCalls = 0
+    $ReadyFile = Join-Path $args[0] "ready-$forceExits"
+    $StopFile = Join-Path $args[0] "stop-$forceExits"
+    Set-Content $ReadyFile ready
+    $Fixture = [FakeProcess]::new()
+    & {self.blocks["cleanup"]}
+    @{{
+        stopped = $StopCalls
+        exited = $Fixture.HasExited
+        stop = Test-Path $StopFile
+        ready = Test-Path $ReadyFile
+    }}
+}}
+ConvertTo-Json -InputObject $results -Compress
 """
-        with TemporaryDirectory() as temporary_directory:
-            return json.loads(
-                self._powershell(harness, temporary_directory, str(force_exits))
-            )
-
-    def test_cleanup_force_stops_hung_fixture_and_removes_stop_file(self):
+        with TemporaryDirectory() as directory:
+            results = json.loads(self._powershell(harness, directory))
         self.assertEqual(
-            self._cleanup_result(True),
-            {"stopped": 1, "exited": True, "stop": False, "ready": False},
-        )
-
-    def test_cleanup_retains_stop_file_when_force_stop_does_not_work(self):
-        self.assertEqual(
-            self._cleanup_result(False),
-            {"stopped": 1, "exited": False, "stop": True, "ready": False},
+            results,
+            [
+                {"stopped": 1, "exited": True, "stop": False, "ready": False},
+                {"stopped": 1, "exited": False, "stop": True, "ready": False},
+            ],
         )
 
     def test_unicode_report_survives_legacy_powershell_encoding_defaults(self):
-        writer = self._ast_extent(
-            "$n -is [System.Management.Automation.Language.PipelineAst] "
-            "-and $n.Extent.Text.StartsWith('$Evidence | ConvertTo-Json')"
-        )
-        reader = self._ast_extent(
-            "$n -is [System.Management.Automation.Language.AssignmentStatementAst] "
-            "-and $n.Left.Extent.Text -eq '$SmokeEvidence'"
-        )
         text = "Выпуск 日本語"
         harness = rf"""
 function Set-Content {{
@@ -181,9 +165,9 @@ function Get-Content {{
 }}
 $TemporaryReport = $args[0]
 $Evidence = @{{ profile = 'test'; executable_signer_subject = '{text}' }}
-{writer}
+{self.blocks["writer"]}
 $SmokeEvidenceReport = $TemporaryReport
-{reader}
+{self.blocks["reader"]}
 $SmokeEvidence | ConvertTo-Json -Compress
 """
         with TemporaryDirectory() as directory:
