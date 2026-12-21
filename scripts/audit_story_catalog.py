@@ -142,14 +142,38 @@ def audit_catalog(
 
     for event in tables.get("json_activity114_event", []):
         branches = [event[2], *str(event[13]).split("#"), event[15]]
-        for script in playable([key for key in branches if key and key != "0"]):
-            owner = assets.get(script)
-            if (
-                not owner
-                or owner.kind != "branch_game"
-                or actual.get(script) != (script,)
-            ):
-                issue("Missing or merged activity outcome", script)
+        scripts = tuple(dict.fromkeys(playable([k for k in branches if k != "0"])))
+        parent = f"reverse1999:branch-game:activity114:{event[0]}"
+        if scripts and (
+            actual.get(scripts[0]) != scripts
+            or any(assets.get(key) != parents.get(parent) for key in scripts)
+        ):
+            issue("Missing or split activity outcomes", str(event[1]))
+
+    for mode, column in (("rogue", 2), ("rouge", 3), ("rouge2", 2)):
+        endings = playable([r[column] for r in tables.get(f"json_{mode}_ending", [])])
+        if not endings:
+            continue
+        parent = f"reverse1999:branch-game:{mode}"
+        replay = actual.get(endings[0], ())
+        if any(
+            key not in replay or assets.get(key) != parents.get(parent)
+            for key in endings
+        ):
+            issue("Missing or split roguelike endings", mode)
+
+    legends = {r[1]: r[0] for r in tables.get("json_activity165_story", [])}
+    for ending in tables.get("json_activity165_ending", []):
+        story_id, step = ending[1:3]
+        legend = f"activity165:{legends.get(story_id)}:{story_id}"
+        line = records.get(f"reverse1999:json_activity165_step:{step}:1")
+        if (
+            not line
+            or line.chapter != legend
+            or line.collection_id
+            != f"reverse1999:branch-game:activity165:{legends.get(story_id)}"
+        ):
+            issue("Unassigned urban legend ending", str(step))
 
     if "story_releases" in document.metadata:
         releases = {

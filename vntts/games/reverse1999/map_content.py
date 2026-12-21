@@ -1,12 +1,10 @@
 """Join Reverse: 1999 event scenes and map objects to their story collections."""
 
 import json
-import re
 from collections import Counter
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from textwrap import wrap
 from typing import Any
 
 from durable_file import atomic_output_path
@@ -19,6 +17,10 @@ from vntts.games.reverse1999.map_chapters import (
     PANEL_LABELS,
 )
 from vntts.games.reverse1999.releases import story_releases
+from vntts.games.reverse1999.roguelike_stories import (
+    ROGUELIKE_TABLES,
+    roguelike_content,
+)
 from vntts.games.reverse1999.side_stories import (
     SIDE_TABLES,
     level_scripts,
@@ -31,13 +33,15 @@ from vntts.games.reverse1999.story_episodes import (
     _chapter_parent,
     _clean,
     _Episode,
+    _paragraphs,
     _Parent,
     main_episodes,
 )
 from vntts.games.reverse1999.story_parts import StoryParts, story_labels
+from vntts.games.reverse1999.urban_legends import URBAN_TABLES, urban_lines
 from vntts.path_safety import open_regular_binary
 
-MAP_CONTENT_VERSION = 4
+MAP_CONTENT_VERSION = 5
 _TABLES = {
     "json_activity",
     "json_bp_task",
@@ -45,7 +49,9 @@ _TABLES = {
     "json_handbook_story_chapter",
     *SIDE_TABLES,
     *BRANCH_TABLES,
+    *ROGUELIKE_TABLES,
     *SPECIAL_MAP_TABLES,
+    *URBAN_TABLES,
     "json_chapter",
     "json_chapter_map",
     "json_chapter_map_element",
@@ -86,24 +92,6 @@ def _load_tables(root: Path) -> tuple[dict[str, str], Tables]:
         load_encrypted_json(root / "language/json_language_en.json.dat")
     )
     return language, tables
-
-
-def _paragraphs(text: str) -> Iterator[str]:
-    # Printed articles wrap lines for layout. Keep short passages together and
-    # cut long passages at sentence boundaries for the speech backends.
-    buffer = ""
-    for paragraph in re.split(r"\n\s*\n", text):
-        for sentence in re.split(r"(?<=[.!?])\s+", " ".join(paragraph.split())):
-            for piece in wrap(
-                sentence, width=280, break_long_words=False, break_on_hyphens=False
-            ):
-                if buffer and len(buffer) + len(piece) + 1 > 280:
-                    yield buffer
-                    buffer = ""
-                buffer = f"{buffer} {piece}".strip()
-        if buffer:
-            yield buffer
-            buffer = ""
 
 
 def _event_episodes(
@@ -290,7 +278,11 @@ def _content(
         for row in tables.get("json_dialog", [])
         if len(row) > 1 and str(row[1]) in groups
     }
-    additions: list[Row] = []
+    replays, additions = roguelike_content(
+        tables, language, available - episodes.keys()
+    )
+    episodes.update(replays)
+    additions.extend(urban_lines(tables, language))
     controls: list[tuple[str, str]] = []
 
     def add_fragment(item: _Object, key: int) -> None:

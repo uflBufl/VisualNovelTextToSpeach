@@ -164,6 +164,62 @@ class AuditStoryScriptsTests(unittest.TestCase):
         self.assertEqual(status, 2)
         self.assertIn("Expected an English Reverse: 1999 story index", errors)
 
+    def test_catalog_detects_an_ending_split_from_its_encounter(self):
+        from vntts_artifacts.story_index import write_story_index_document
+
+        from scripts.audit_story_catalog import audit_catalog
+
+        parent = "reverse1999:branch-game:activity114:9"
+        tables = {
+            "json_handbook_story_chapter": [],
+            "json_handbook_story_group": [],
+            "json_activity": [],
+            "json_episode": [],
+            "json_hero_story": [],
+            "json_chapter": [],
+            "json_activity114_event": [[9, 5, 20, 5] + [""] * 9 + ["22", "", 21]],
+        }
+        rows = [
+            _line(
+                1,
+                "Hello.",
+                1,
+                line_id=f"game:{key}",
+                chapter=str(key),
+                collection_id=parent,
+                source=f"json_story_step_{key}",
+                episode_start_chapter="20",
+                episode_order=1,
+                episode_part=part,
+                speakable=True,
+                audio_status="no_audio",
+                source_audio_status="absent",
+            )
+            for part, key in enumerate((20, 22, 21))
+        ]
+        metadata = {
+            "game": "Reverse: 1999",
+            "language": "en",
+            "collections": [
+                dict(collection_id=parent, title="School", kind="branch_game", order=1)
+            ],
+        }
+        with (
+            patch(
+                "scripts.audit_story_catalog.load_config_directory",
+                return_value=({}, tables),
+            ),
+            redirect_stdout(io.StringIO()),
+        ):
+            issue = Mock()
+            write_story_index_document(self.index, metadata, rows)
+            audit_catalog(self.index, self.index.parent, issue)
+            issue.assert_not_called()
+            rows[-1]["episode_start_chapter"] = "21"
+            write_story_index_document(self.index, metadata, rows)
+            audit_catalog(self.index, self.index.parent, issue)
+            issue.assert_called_once_with("Missing or split activity outcomes", "5")
+
     def test_catalog_cross_checks_replay_order_and_known_empty_scripts(self):
         from vntts_artifacts.story_index import write_story_index_document
 

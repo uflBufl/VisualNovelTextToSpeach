@@ -60,7 +60,7 @@ class BranchEpisodeTests(unittest.TestCase):
         self.assertEqual(links["3"].title, "Additional scene 1.5")
         self.assertEqual(links["3"].start, "3")
 
-    def test_final_test_shares_a_schedule_entry_but_each_outcome_is_its_own_scene(self):
+    def test_exam_includes_all_results_once_in_the_same_scene(self):
         links = branch_episodes(
             {
                 "json_activity": [_ACTIVITY_ROW],
@@ -80,12 +80,17 @@ class BranchEpisodeTests(unittest.TestCase):
         self.assertEqual(
             list(links), ["305683", "305684", "3056114", "3056116", "3056115"]
         )
-        self.assertEqual(links["305684"].title, "Day 6 - Mid-term Exam - Results")
-        self.assertEqual(links["3056114"].title, "Day 12 - Final Test")
-        self.assertEqual(links["3056116"].title, "Day 12 - Final Test - Success")
-        self.assertEqual(links["3056115"].title, "Day 12 - Final Test - Failure")
-        for order, (script, scene) in enumerate(links.items(), 1):
-            self.assertEqual((scene.start, scene.part, scene.order), (script, 0, order))
+        self.assertEqual(
+            [(ep.title, ep.start, ep.part, ep.order) for ep in links.values()],
+            [
+                ("Day 6 - Mid-term Exam", "305683", 0, 1),
+                ("Day 6 - Mid-term Exam", "305683", 1, 1),
+                ("Day 12 - Final Test", "3056114", 0, 2),
+                ("Day 12 - Final Test", "3056114", 1, 2),
+                ("Day 12 - Final Test", "3056114", 2, 2),
+            ],
+        )
+        for scene in links.values():
             self.assertEqual(
                 scene.parent.id, "reverse1999:branch-game:activity114:11202"
             )
@@ -165,16 +170,25 @@ class BranchEpisodeTests(unittest.TestCase):
         )
 
         self.assertEqual(
-            [(key, scene.title) for key, scene in links.items()],
+            [(key, scene.title) for key, scene in links.items() if not scene.part],
             [
-                ("3056109", "Classes - Success 1"),
-                ("3056144", "Classes - Success 2"),
-                ("3056110", "Classes - Failure"),
+                ("3056109", "Classes"),
                 ("305640", "Canteen - Visit 1"),
                 ("3056129", "Canteen - Visit 2 - Observe the pot"),
-                ("3056131", "Canteen - Visit 2 - Observe the pot - Success"),
-                ("3056130", "Canteen - Visit 2 - Observe the pot - Failure"),
                 ("3056106", "Canteen - Visit 3"),
                 ("305602", "Sonetto - Meeting 1"),
+            ],
+        )
+        self.assertEqual(
+            [
+                (key, scene.start, scene.part)
+                for key, scene in links.items()
+                if scene.part
+            ],
+            [
+                ("3056144", "3056109", 1),
+                ("3056110", "3056109", 2),
+                ("3056131", "3056129", 1),
+                ("3056130", "3056129", 2),
             ],
         )

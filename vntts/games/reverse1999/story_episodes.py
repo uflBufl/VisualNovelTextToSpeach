@@ -2,10 +2,13 @@
 
 import re
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from html import unescape
+from textwrap import wrap
 from typing import Any
+
+from vntts_artifacts.hashing import text_sha256
 
 type Tables = Mapping[str, list[list[Any]]]
 type Row = dict[str, Any]
@@ -78,6 +81,60 @@ class _Episode:
             line["event_episode_order"] = self.order
         else:
             line["episode_order"] = self.order
+
+
+def _paragraphs(text: str) -> Iterator[str]:
+    # Printed articles wrap lines for layout. Keep short passages together and
+    # cut long passages at sentence boundaries for the speech backends.
+    buffer = ""
+    for paragraph in re.split(r"\n\s*\n", text):
+        for sentence in re.split(r"(?<=[.!?])\s+", " ".join(paragraph.split())):
+            for piece in wrap(
+                sentence, width=280, break_long_words=False, break_on_hyphens=False
+            ):
+                if buffer and len(buffer) + len(piece) + 1 > 280:
+                    yield buffer
+                    buffer = ""
+                buffer = f"{buffer} {piece}".strip()
+        if buffer:
+            yield buffer
+            buffer = ""
+
+
+def narration_lines(
+    episode: _Episode, chapter: str, source: str, key: int, body: str
+) -> Iterator[Row]:
+    """Index narrated passages stored in game tables alongside Unity scenes."""
+    from r1999extractor.story_index import classify_speakable_english
+
+    parts = [
+        text
+        for text in _paragraphs(_clean(body))
+        if classify_speakable_english(text, chapter)[0]
+    ]
+    for index, text in enumerate(parts):
+        row: Row = {
+            "record_type": "line",
+            "source": source,
+            "source_kind": "structured_dialogue",
+            "chapter": chapter,
+            "line_id": f"reverse1999:{source}:{key}:{index + 1}",
+            "sequence": index + 1,
+            "story_order": index + 1,
+            "speaker": "Narrator",
+            "voice_character": "Narrator",
+            "kind": "narration",
+            "text": text,
+            "text_sha256": text_sha256(text),
+            "previous_text": parts[index - 1] if index else None,
+            "next_text": parts[index + 1] if index + 1 < len(parts) else None,
+            "speakable": True,
+            "audio_status": "no_audio",
+            "source_audio_status": "absent",
+            "audio_reason": "no_voice",
+        }
+        episode.annotate(row)
+        yield row
 
 
 def _main_parent(

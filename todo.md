@@ -1,9 +1,5 @@
 # TODO
 
-## Reverse: 1999 story catalog
-
-- [ ] Before offering full routes for One Flew Over the Old House, verify the in-game triggers for the additional scenes and the album endings on recorded playthroughs. Check that each route excludes the other outcomes.
-
 ## Map notes and conversations
 
 - [ ] In a live event with a choice or unsigned narration, verify that the player keeps control, only the narrator reads the unsigned lines, and ordinary dialogue resumes after leaving the map.

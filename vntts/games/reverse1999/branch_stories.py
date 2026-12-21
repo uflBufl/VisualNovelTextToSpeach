@@ -21,22 +21,9 @@ def _ids(field: str | int) -> list[str]:
     return [key for key in str(field).split("#") if key and key != "0"]
 
 
-def _named_scenes(title: str, scripts: list[str]) -> Iterator[tuple[str, str]]:
-    for position, script in enumerate(scripts, 1):
-        yield (f"{title} {position}" if len(scripts) > 1 else title), script
-
-
-def _event_scenes(event: list[Any], title: str) -> Iterator[tuple[str, str]]:
-    if event[2]:
-        yield title, str(event[2])
-    success, failure = _ids(event[13]), _ids(event[15])
-    if success == failure:
-        yield from _named_scenes(f"{title} - Results", success)
-    elif failure:
-        yield from _named_scenes(f"{title} - Success", success)
-        yield from _named_scenes(f"{title} - Failure", failure)
-    else:
-        yield from _named_scenes(f"{title} - Result" if event[2] else title, success)
+def _event_scripts(event: list[Any]) -> list[str]:
+    # The opening and all possible results belong to a single encounter.
+    return _ids(event[2]) + _ids(event[13]) + _ids(event[15])
 
 
 def _schedule_scenes(
@@ -44,7 +31,7 @@ def _schedule_scenes(
     events: Mapping[str, list[Any]],
     guides: Mapping[str, list[str]],
     language: Mapping[str, str],
-) -> Iterator[tuple[str, str]]:
+) -> Iterator[tuple[str, list[str]]]:
     for row in sorted(rounds, key=lambda row: (row[1], row[2])):
         day, name = row[1], row[4]
         title = _clean(language.get(name, name))
@@ -56,14 +43,17 @@ def _schedule_scenes(
                 event_title = (
                     f"{title} - Scene {position}" if len(scheduled) > 1 else title
                 )
-                yield from _event_scenes(event, event_title)
+                yield event_title, _event_scripts(event)
         if row[9]:
-            yield title, str(row[9])
+            yield title, [str(row[9])]
         if str(row[8]).startswith("1#"):
             guide_id = row[8].removeprefix("1#")
-            yield from _named_scenes(f"{title} - Tutorial", guides.get(guide_id, []))
+            scripts = guides.get(guide_id, [])
+            for number, script in enumerate(scripts, 1):
+                suffix = f" {number}" if len(scripts) > 1 else ""
+                yield f"{title} - Tutorial{suffix}", [script]
         elif row[8]:
-            yield f"{title} - Interlude", str(row[8])
+            yield f"{title} - Interlude", [str(row[8])]
 
 
 def _optional_scenes(
@@ -71,13 +61,13 @@ def _optional_scenes(
     activity_id: int,
     events: Mapping[str, list[Any]],
     language: Mapping[str, str],
-) -> Iterator[tuple[str, str]]:
+) -> Iterator[tuple[str, list[str]]]:
     for event in events.values():
         if event[3] == 1:
             # The different classes share the same pool of success/failure scenes.
-            yield from _event_scenes(event, "Classes")
+            yield "Classes", _event_scripts(event)
         elif event[3] == 4:
-            yield from _event_scenes(event, f"Evening Rest - Scene {event[4]}")
+            yield f"Evening Rest - Scene {event[4]}", _event_scripts(event)
     for table, heading, indices in (
         ("json_activity114_travel", "Visit", (4, 5)),
         ("json_activity114_meeting", "Meeting", (6,)),
@@ -92,7 +82,7 @@ def _optional_scenes(
                     title = f"{name} - {heading} {position}"
                     if action := encounter[5]:
                         title = f"{title} - {_clean(language.get(action, action))}"
-                    yield from _event_scenes(encounter, title)
+                    yield title, _event_scripts(encounter)
 
 
 def branch_episodes(
@@ -101,7 +91,7 @@ def branch_episodes(
     available: set[str],
     labels: Mapping[str, str] | None = None,
 ) -> dict[str, _Episode]:
-    """Keep the schedule, encounters and their outcomes as separate scenes."""
+    """Keep each scheduled or optional encounter together with its outcomes."""
     rounds: dict[int, list[list[Any]]] = defaultdict(list)
     for row in tables.get("json_activity114_round", ()):
         rounds[row[0]].append(row)
@@ -134,10 +124,17 @@ def branch_episodes(
             _optional_scenes(tables, activity_id, events[activity_id], language),
         )
         for group in scenes:
-            for title, script in group:
-                if script in available and script not in links:
-                    order += 1
-                    links[script] = _Episode(parent, title, order, script)
+            for title, scripts in group:
+                parts = [
+                    key
+                    for key in dict.fromkeys(scripts)
+                    if key in available and key not in links
+                ]
+                if not parts:
+                    continue
+                order += 1
+                for part, script in enumerate(parts):
+                    links[script] = _Episode(parent, title, order, parts[0], part)
     if links and labels:
         _additional_scenes(links, available, labels)
     return links
@@ -154,7 +151,7 @@ def _additional_scenes(
             match := re.fullmatch(r"(.+【主框】)(\d+(?:\.\d+)?)", label)
         ):
             series[match[1]].append((match[2], key))
-    positions = Counter(episode.parent for episode in links.values())
+    positions = Counter(ep.parent for ep in links.values() if ep.part == 0)
     for scenes in series.values():
         anchors = [links[key].parent for _, key in scenes if key in links]
         if len(anchors) < 2 or len(set(anchors)) != 1:

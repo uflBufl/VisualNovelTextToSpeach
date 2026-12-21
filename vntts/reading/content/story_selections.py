@@ -236,6 +236,17 @@ def _collection_stage_groups(
     """Split a collection only when its source story-step IDs prove stages."""
     if kind == "event" or "episode_order" in getattr(records[0], "document", {}):
         episodes = _linked_episode_groups(collection_id, title, kind, order, records)
+        if (
+            kind == "branch_game"
+            and len(episodes) == 1
+            and not force_stages
+            and not grouped
+        ):
+            # A single story needs only its own checkbox. A snapshot of one
+            # selected scene must still retain that scene's original ID.
+            return (
+                _StoryGroup(collection_id, title, kind, order, episodes[0].records),
+            )
         if episodes:
             return episodes
         grouped = grouped or kind == "event"

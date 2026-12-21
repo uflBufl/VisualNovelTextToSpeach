@@ -101,6 +101,92 @@ class MapContentImportTest(unittest.TestCase):
         metadata, *lines = map(json.loads, self.index.read_bytes().splitlines())
         return metadata, lines
 
+    def test_selecting_an_encounter_includes_both_outcomes_in_one_job(self):
+        self._write_scenes([22, 21, 20, 10])
+        self._import(
+            {"name": "School", "exam": "Final Test", "intro": "First day"},
+            {
+                "json_activity": [[9, "", "name", "", "", "", 114]],
+                "json_activity114_round": [
+                    [9, 1, 1, 1, "intro", "", "", "", "", 10],
+                    [9, 12, 1, 1, "exam", "", "", "5", "", 0],
+                ],
+                "json_activity114_event": [[9, 5, 20, 5] + [""] * 9 + ["22", "", 21]],
+            },
+        )
+        content = inspect_story_index(self.index)
+        intro, exam = content.selections
+        self.assertEqual(exam.episode_titles, ("Day 12 - Final Test",))
+        store = PregenerationJobStore(self.index.parent / "jobs")
+        job = store.create_or_resume(content, [exam.selection_id])
+        self.assertEqual(job.selected_line_ids, ("game:20", "game:22", "game:21"))
+        self.assertNotIn(intro.line_ids[0], job.selected_line_ids)
+        (selected,) = store.selected_content(job).selections
+        self.assertEqual(selected.selection_id, exam.selection_id)
+        self.assertEqual(selected.line_ids, exam.line_ids)
+
+    def test_roguelike_replays_keep_all_endings_under_each_game_once(self):
+        def mode(key, name, function):
+            return [key, "", name, "", "", "", 100, 0, "", f"OpenFunction={function}"]
+
+        self._write_scenes([31, 30, 22, 21, 20, 12, 11, 10])
+        _, lines = self._import(
+            {
+                "a": "Mountain",
+                "b": "Dusks",
+                "c": "Silence",
+                "paper": "A story from the city.",
+            },
+            {
+                "json_activity": [
+                    mode(1, "a", 72),
+                    mode(2, "b", 74),
+                    mode(3, "c", 85),
+                    mode(4, "b", 74),
+                ],
+                "json_rogue_const": [[9, "10", ""], [8, "20", ""]],
+                "json_rogue_ending": [[1, "First", 12], [2, "Second", 11]],
+                "json_rouge_story_list": [
+                    [1, 2, "21#22", 2],
+                    [1, 1, "20#21", 1],
+                ],
+                "json_rouge_ending": [[1, "", "First", 21], [2, "", "Second", 22]],
+                "json_rouge2_story_list": [
+                    [1, "30", ""],
+                    [2, "20", "99"],
+                    [3, "31", ""],
+                ],
+                "json_rouge2_illustration_list": [[99, 0, "", "", 2, "", "paper"]],
+                "json_rouge2_ending": [[1, "First", 31]],
+            },
+        )
+        content = inspect_story_index(self.index)
+        rows = {r["line_id"]: r for r in lines}
+        self.assertEqual(
+            [
+                (s.title, [rows[k]["chapter"] for k in s.line_ids])
+                for s in content.selections
+            ],
+            [
+                ("Mountain", ["10", "12", "11"]),
+                ("Dusks", ["20", "21", "22"]),
+                ("Silence", ["30", "json_rouge2_illustration_list:99", "31"]),
+            ],
+        )
+        self.assertTrue(
+            all(s.kind == "branch_game" and not s.is_stage for s in content.selections)
+        )
+        store = PregenerationJobStore(self.index.parent / "jobs")
+        story = content.selections[-1]
+        job = store.create_or_resume(content, [story.selection_id])
+        self.assertEqual(job.selected_line_ids, story.line_ids)
+        self.assertEqual(
+            rows[job.selected_line_ids[1]]["text"], "A story from the city."
+        )
+        self.assertEqual(
+            store.selected_content(job).selections[0].selection_id, story.selection_id
+        )
+
     def test_map_panel_labels_survive_both_reading_catalog_paths(self):
         labels = [["Morning news", "Read the newspaper"]]
         write_story_index_document(
