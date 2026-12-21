@@ -15,6 +15,7 @@ from vntts.reading.advance.request import (
     AutoAdvanceAttempt,
     FrameRequest,
 )
+from vntts.reading.frames import FrameContext, FrameSnapshot
 from vntts.reading.limits import (
     finite_seconds,
     nonnegative_seconds,
@@ -26,7 +27,7 @@ from vntts.reading_diagnostics import retain_visual_wait_frames
 from vntts.support_timeline_acquisition import CONTINUATION_GATE_REASONS
 
 if TYPE_CHECKING:
-    from vntts.reading.live import Frame, LiveDialogReader, RecognizedDialog
+    from vntts.reading.live import LiveDialogReader, RecognizedDialog
     from vntts.reading.tracking import IncrementalDialogTracker
 
 
@@ -244,33 +245,33 @@ class LiveAdvance:
 
     def observe_frame(
         self,
-        frame: Frame,
+        snapshot: FrameSnapshot,
         *,
-        captured_at: float | None,
-        visible: bool,
         retry: AdvanceRetry | None,
         dialog: RecognizedDialog | None,
     ) -> bool:
         """Dispatch a mature request or keep collecting evidence for one retry."""
         with self._reader.state_lock:
+            if not snapshot.same_capture(self._reader.frames.latest):
+                return False
             request = self.frame_request
             serial = self.timer_serial
         if (
             request is not None
-            and captured_at is not None
-            and captured_at >= request.requested_at
+            and snapshot.captured_at is not None
+            and snapshot.captured_at >= request.requested_at
         ):
             self.dispatch(request.generation, serial, dialog=dialog)
         elif (
             retry is not None
-            and visible
-            and retry.context(frame) == retry.capture_context
+            and snapshot.visible
+            and retry.context(snapshot.frame) == retry.capture_context
             and dialog == retry.dialog
         ):
             with self._reader.state_lock:
                 if self.retry is not retry:
                     return False
-                if not retry.observe(frame, captured_at):
+                if not retry.observe(snapshot.frame, snapshot.captured_at):
                     return True
                 generation = self._reader.active_generation
             self.dispatch(generation, serial, retry=retry)
@@ -310,11 +311,11 @@ class LiveAdvance:
     def _fresh_layout_confirmation_locked(self) -> bool:
         reader = self._reader
         return bool(
-            reader.latest_frame is not None
-            and reader.routed_frame is reader.latest_frame
-            and reader.latest_frame_visible
-            and reader.latest_frame_complete
-            and not reader.observation_uncertain
+            reader.frames.latest.frame is not None
+            and reader.frames.routed.same_capture(reader.frames.latest)
+            and reader.frames.latest.visible
+            and reader.frames.latest.complete
+            and not reader.frames.uncertain
         )
 
     def _gate_details_locked(
@@ -336,17 +337,17 @@ class LiveAdvance:
             "timer_pending": self.timer is not None,
             "timer_serial": timer_serial,
             "current_timer_serial": self.timer_serial,
-            "frame_version": reader.frame_version,
-            "processed_frame_version": reader.processed_frame_version,
-            "frame_route_epoch": reader.frame_route_epoch,
+            "frame_version": reader.frames.latest.version,
+            "processed_frame_version": reader.frames.processed_version,
+            "frame_route_epoch": reader.frames.epoch,
             "routed_latest_equal": (
-                reader.routed_frame_fingerprint == reader.latest_frame_fingerprint
+                reader.frames.routed.fingerprint == reader.frames.latest.fingerprint
             ),
-            "routed_frame_present": reader.routed_frame_fingerprint is not None,
-            "latest_frame_present": reader.latest_frame_fingerprint is not None,
-            "visible": reader.latest_frame_visible,
-            "completion_cue": reader.latest_frame_complete,
-            "observation_uncertain": reader.observation_uncertain,
+            "routed_frame_present": reader.frames.routed.fingerprint is not None,
+            "latest_frame_present": reader.frames.latest.fingerprint is not None,
+            "visible": reader.frames.latest.visible,
+            "completion_cue": reader.frames.latest.complete,
+            "observation_uncertain": reader.frames.uncertain,
             **reader.speech.gate_details_locked(),
             "paused": reader.paused,
             "emergency_stopped": reader.emergency_stopped,
@@ -390,8 +391,8 @@ class LiveAdvance:
 
     def _ready_locked(self) -> bool:
         reader = self._reader
-        screen = observation_for(reader.latest_frame)
-        if not screen.can_advance_from(observation_for(reader.routed_frame)):
+        screen = observation_for(reader.frames.latest.frame)
+        if not screen.can_advance_from(observation_for(reader.frames.routed.frame)):
             return False
         if reader.reading_session is None:
             return not screen.uses_click
@@ -441,7 +442,7 @@ class LiveAdvance:
             generation = reader.active_generation
             if (
                 self.timer is not None
-                or reader.observation_uncertain
+                or reader.frames.uncertain
                 or not self._can_request_locked(generation)
             ):
                 details = (
@@ -495,7 +496,7 @@ class LiveAdvance:
                 self.timer_serial += 1
             self.input_origin = input_origin
             self.frame_request = FrameRequest(
-                generation, monotonic(), reader.routed_frame
+                generation, monotonic(), reader.frames.routed.frame
             )
             reader.pause_condition.notify_all()
 
@@ -505,7 +506,7 @@ class LiveAdvance:
             not self._eligible_locked(generation)
             or reader.emergency_stopped
             or reader.is_shutting_down
-            or reader.observation_uncertain
+            or reader.frames.uncertain
         ):
             return False
         if retry is None:
@@ -518,8 +519,8 @@ class LiveAdvance:
             and self.pending is not None
             and self.pending.generation == generation
             and self.pending.attempt == 1
-            and reader.latest_frame_visible
-            and reader.routed_frame is reader.latest_frame
+            and reader.frames.latest.visible
+            and reader.frames.routed.same_capture(reader.frames.latest)
             and not self.pending.text
             and not self.pending.hidden
         )
@@ -581,36 +582,26 @@ class LiveAdvance:
             return
         owner = reader.stable_frame_owner()
         with reader.state_lock:
-            routed_frame = reader.routed_frame
+            context = FrameContext.capture_locked(reader)
+            routed_frame = context.routed.frame
             if retry is not None:
                 routed_frame = retry.first_frame
             elif (
                 self.frame_request is not None and self.frame_request.frame is not None
             ):
                 routed_frame = self.frame_request.frame
-            latest_frame = reader.latest_frame
-            frame_version = reader.frame_version
-            route_epoch = reader.frame_route_epoch
-            run_id = reader.run_id
-            same_routed = False
         comparison_started = monotonic()
-        # Keep the original route anchor: accepting successive offsets would drift.
-        if (
-            self.require_visible
-            and routed_frame is not None
-            and latest_frame is not None
-        ):
-            try:
-                same_routed = reader.frame_equivalent(routed_frame, latest_frame)
-            except Exception as error:
-                reader.report_error(error)
+        # A retry and an initial request each have their own fixed anchor.
+        same_routed = self.require_visible and context.latest.equivalent_to(
+            routed_frame, reader.frame_equivalent, reader.report_error
+        )
         frame_equivalence_ms = (monotonic() - comparison_started) * 1000
         current_owner = reader.stable_frame_owner()
         focused = reader._is_focused()
         with reader.state_lock:
             if (
                 not self._timer_current_locked(timer_serial)
-                or run_id != reader.run_id
+                or context.run_id != reader.run_id
                 or owner != current_owner
                 or (retry is not None and owner != retry.owner)
                 or not self.can_dispatch_locked(generation, retry)
@@ -619,26 +610,15 @@ class LiveAdvance:
             else:
                 invalidated = None
             if invalidated is None:
-                visual_ready = bool(
-                    not self.require_visible
-                    or (
-                        focused
-                        and reader.latest_frame_visible
-                        and same_routed
-                        and frame_version == reader.frame_version
-                        and route_epoch == reader.frame_route_epoch
-                        and latest_frame is reader.latest_frame
-                        and not reader.observation_uncertain
-                    )
+                visual_ready = not self.require_visible or (
+                    focused and same_routed and context.visible_locked(reader)
                 )
                 request = AdvanceRequest(
                     reader,
                     generation,
-                    run_id,
+                    context,
                     reader.speech.epoch,
                     self.timer_serial,
-                    frame_version,
-                    route_epoch,
                     owner,
                     retry,
                 )
@@ -670,10 +650,10 @@ class LiveAdvance:
                     self.cancel_locked()
             retain_visual_wait_frames(
                 routed_frame,
-                latest_frame,
-                run_id=run_id,
+                context.latest.frame,
+                run_id=context.run_id,
                 generation=generation,
-                frame_version=frame_version,
+                frame_version=context.latest.version,
             )
             self._report_gate(
                 generation,
@@ -769,7 +749,7 @@ class LiveAdvance:
                 and self.require_visible
                 and self.input_origin == "automatic"
                 and self._click_recheck_generation != generation
-                and observation_for(reader.latest_frame).uses_click
+                and observation_for(reader.frames.latest.frame).uses_click
             )
             if request.retry is None and (request.sender_replaced or recheck):
                 if recheck:
@@ -823,14 +803,14 @@ class LiveAdvance:
                 and attempt == 1
                 and dialog is not None
                 and self.input_origin == "automatic"
-                and not observation_for(reader.latest_frame).uses_click
+                and not observation_for(reader.frames.latest.frame).uses_click
                 and receipt.retry is not None
             ):
                 self.retry = AdvanceRetry(
                     receipt.retry,
                     dialog,
                     request.owner,
-                    AdvanceRetry.context(reader.latest_frame),
+                    AdvanceRetry.context(reader.frames.latest.frame),
                 )
             dispatched_at = monotonic()
             self.pending = PendingAdvance(
@@ -976,12 +956,11 @@ class LiveAdvance:
             now=now,
             terminal=terminal,
             hidden=(
-                not reader.latest_frame_visible
-                and reader.latest_frame_captured_at is not None
-                and reader.latest_frame_captured_at > pending.dispatched_at
+                not reader.frames.latest.visible
+                and reader.frames.latest.captured_at is not None
+                and reader.frames.latest.captured_at > pending.dispatched_at
             ),
-            returning_frame=reader.latest_frame_visible
-            and reader.processed_frame_version < reader.frame_version,
+            returning_frame=reader.frames.latest.visible and reader.frames.pending,
             interval=self.confirmation_timeout_seconds,
             timeout=self.terminal_timeout_seconds,
         )

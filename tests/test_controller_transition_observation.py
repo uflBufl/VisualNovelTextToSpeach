@@ -1481,12 +1481,12 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 def recognize(frame):
                     if frame["background"] == "stale-successor":
                         with reader.pause_condition:
-                            reader.latest_frame = {
-                                **frame,
-                                "background": "successor",
-                            }
-                            reader.latest_frame_fingerprint = "successor"
-                            reader.frame_version += 1
+                            reader.frames.latest = replace(
+                                reader.frames.latest,
+                                frame={**frame, "background": "successor"},
+                                fingerprint="successor",
+                                version=reader.frames.latest.version + 1,
+                            )
                             reader.pause_condition.notify_all()
                         return "Ada", lines[2].text
                     return (
@@ -1551,7 +1551,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                                 for stage, *_rest in harness.pipeline_events
                             )
                         )
-                        self.assertEqual(reader.routed_frame_fingerprint, "prefix")
+                        self.assertEqual(reader.frames.routed.fingerprint, "prefix")
                         release.set()
                         worker.join(timeout=1)
                         self.assertFalse(worker.is_alive())
@@ -1679,7 +1679,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 harness.push("Ada", lines[0].text, background="a", fingerprint="a")
                 harness.push("Ada", lines[-1].text, background="c", fingerprint="c")
                 self.assertEqual(reader.active_generation, 1)
-                self.assertEqual(reader.routed_frame_fingerprint, "a")
+                self.assertEqual(reader.frames.routed.fingerprint, "a")
                 harness.speech_executor.run_next()
                 harness.playback_executor.run_next()
                 harness.fire_advance()
@@ -1758,18 +1758,21 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         )
         captured = []
 
-        def capture_during_publish(frame, fingerprint, *_args):
-            if fingerprint == "c":
-                captured.append(frame)
+        def capture_during_publish(snapshot, *_args):
+            if snapshot.fingerprint == "c":
+                captured.append(snapshot.frame)
                 with reader.state_lock:
-                    reader.latest_frame = {
-                        "character": "Ada",
-                        "text": "Unrecognized D.",
-                        "background": "d",
-                        "visible": True,
-                    }
-                    reader.latest_frame_fingerprint = "d"
-                    reader.frame_version += 1
+                    reader.frames.latest = replace(
+                        reader.frames.latest,
+                        frame={
+                            "character": "Ada",
+                            "text": "Unrecognized D.",
+                            "background": "d",
+                            "visible": True,
+                        },
+                        fingerprint="d",
+                        version=reader.frames.latest.version + 1,
+                    )
 
         reader.frame_routed = capture_during_publish
         original = reader._track_routed_dialog
@@ -1779,8 +1782,8 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             if text == lines[-1].text:
                 self.assertIsNone(chunks)
                 self.assertIsNone(reader.advance.ready_generation)
-                self.assertIs(reader.routed_frame, captured[0])
-                self.assertIsNot(reader.routed_frame, reader.latest_frame)
+                self.assertIs(reader.frames.routed.frame, captured[0])
+                self.assertIsNot(reader.frames.routed.frame, reader.frames.latest.frame)
                 reader.advance.request(reader.active_generation)
             return chunks
 

@@ -712,7 +712,7 @@ class SequenceTransitions:
                 return "explicit-recovery"
             if (
                 app.live_reader is not None
-                and app.live_reader.observation_uncertain is True
+                and app.live_reader.frames.uncertain is True
                 and self.owns_current_locked()
             ):
                 return "current-canonical-recheck"

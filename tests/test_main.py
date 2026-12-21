@@ -77,6 +77,7 @@ from vntts.reading.audio_routes import (
 )
 from vntts.reading.audio_routing import PreparedLiveChunkRoutes
 from vntts.reading.dialogue import ChapterDialogue, ChapterMatch
+from vntts.reading.frames import FrameSnapshot, ReaderFrames
 from vntts.reading.live import (
     CanonicalDialogRoute,
     LiveDialogReader,
@@ -756,16 +757,15 @@ class MainTest(unittest.TestCase):
         )
         old = glyph_frame("old")
         fresh = glyph_frame("new")
-        reader.latest_frame = old
-        reader.observation_frame = old
+        reader.frames.latest = reader.frames.observed = FrameSnapshot(old)
         controller.live_reader = reader
         controller.commit_diagnostic_snapshot(
             DiagnosticSnapshot(fresh.image, character="Name", text="new", capture_ms=1)
         )
         controller._dialog_observed = Mock(return_value=False)
         self.assertFalse(controller._enqueue_dialog("Name", "new"))
-        self.assertIsNone(reader.observation_frame)
-        self.assertIs(reader.latest_frame, old)
+        self.assertIsNone(reader.frames.observed.frame)
+        self.assertIs(reader.frames.latest.frame, old)
 
     def test_cancelled_one_time_read_stays_pending_until_its_worker_drains(self):
         future = Future()
@@ -3580,7 +3580,7 @@ class MainTest(unittest.TestCase):
         )
         self.assertEqual(controller.navigation.prefix_dispatch_lease, lease)
         self.assertIsNone(reader.suppressed_generation)
-        self.assertFalse(reader.observation_uncertain)
+        self.assertFalse(reader.frames.uncertain)
         self.assertEqual(cursor.current_event_id, "event-1")
         self.assertIsInstance(
             controller._dialog_observed("Rhiannon", "N"), CanonicalDialogRoute
@@ -3620,9 +3620,9 @@ class MainTest(unittest.TestCase):
                 controller, _lines, _pipeline = self._sequence_controller()
                 reader = self._sequence_reader(controller)
                 reader.active_generation = 1
-                reader.latest_frame = reader.routed_frame = object()
-                reader.latest_frame_fingerprint = reader.routed_frame_fingerprint = "A"
-                reader.latest_frame_visible = True
+                reader.frames.latest = reader.frames.routed = FrameSnapshot(
+                    object(), fingerprint="A", visible=True
+                )
                 reader.frame_equivalent = Mock(return_value=False)
                 cursor = controller.navigation.cursor
                 cursor.anchor_event("event-1")
@@ -3644,9 +3644,12 @@ class MainTest(unittest.TestCase):
                     elif barrier == "shutdown":
                         reader.shutdown_requested.set()
                     else:
-                        reader.latest_frame = object()
-                        reader.latest_frame_fingerprint = "C"
-                        reader.frame_version += 1
+                        reader.frames.latest = replace(
+                            reader.frames.latest,
+                            frame=object(),
+                            fingerprint="C",
+                            version=reader.frames.latest.version + 1,
+                        )
                     return True
 
                 controller._is_game_focused = focus_with_intervening_control
@@ -3666,8 +3669,9 @@ class MainTest(unittest.TestCase):
         controller, _lines, _pipeline = self._sequence_controller()
         reader = self._sequence_reader(controller)
         reader.active_generation = 1
-        reader.latest_frame = reader.routed_frame = object()
-        reader.latest_frame_visible = True
+        reader.frames.latest = reader.frames.routed = FrameSnapshot(
+            object(), visible=True
+        )
         reader.frame_equivalent = Mock(return_value=True)
         cursor = controller.navigation.cursor
         cursor.anchor_event("event-1")
@@ -3713,9 +3717,9 @@ class MainTest(unittest.TestCase):
         controller, _lines, _pipeline = self._sequence_controller()
         reader = self._sequence_reader(controller)
         reader.active_generation = 1
-        reader.latest_frame = reader.routed_frame = object()
-        reader.latest_frame_fingerprint = reader.routed_frame_fingerprint = "A"
-        reader.latest_frame_visible = True
+        reader.frames.latest = reader.frames.routed = FrameSnapshot(
+            object(), fingerprint="A", visible=True
+        )
         reader.frame_equivalent = Mock(return_value=True)
         cursor = controller.navigation.cursor
         cursor.anchor_event("event-1")
@@ -3727,9 +3731,12 @@ class MainTest(unittest.TestCase):
         controller._auto_advance_dialog = Mock(return_value=True)
 
         def focus_with_equivalent_capture():
-            reader.latest_frame = object()
-            reader.latest_frame_fingerprint = "A-offset"
-            reader.frame_version += 1
+            reader.frames.latest = replace(
+                reader.frames.latest,
+                frame=object(),
+                fingerprint="A-offset",
+                version=reader.frames.latest.version + 1,
+            )
             return True
 
         controller._is_game_focused = focus_with_equivalent_capture
@@ -3737,7 +3744,7 @@ class MainTest(unittest.TestCase):
         self.assertTrue(controller.navigation.advance.dispatch().dispatched)
 
         reader.frame_equivalent.assert_called_once_with(
-            reader.routed_frame, reader.latest_frame
+            reader.frames.routed.frame, reader.frames.latest.frame
         )
         controller._auto_advance_dialog.assert_called_once_with(
             focus_verified=True, reports=ANY
@@ -3752,15 +3759,18 @@ class MainTest(unittest.TestCase):
                 )
                 reader = self._sequence_reader(controller)
                 reader.active_generation = 1
-                reader.latest_frame = reader.routed_frame = object()
-                reader.latest_frame_fingerprint = reader.routed_frame_fingerprint = "A"
-                reader.latest_frame_visible = True
+                reader.frames.latest = reader.frames.routed = FrameSnapshot(
+                    object(), fingerprint="A", visible=True
+                )
                 reader.frame_equivalent = Mock(return_value=equivalent)
 
                 def capture_before_dispatch():
-                    reader.latest_frame = object()
-                    reader.latest_frame_fingerprint = "A-offset" if equivalent else "C"
-                    reader.frame_version += 1
+                    reader.frames.latest = replace(
+                        reader.frames.latest,
+                        frame=object(),
+                        fingerprint="A-offset" if equivalent else "C",
+                        version=reader.frames.latest.version + 1,
+                    )
                     return True
 
                 controller._is_game_focused = capture_before_dispatch
@@ -3787,10 +3797,9 @@ class MainTest(unittest.TestCase):
         )
         reader.active_generation = chunk.generation
         reader.advance.ready_generation = chunk.generation
-        reader.latest_frame = object()
-        reader.latest_frame_fingerprint = "current"
-        reader.latest_frame_visible = True
-        reader.frame_version = 1
+        reader.frames.latest = FrameSnapshot(
+            object(), fingerprint="current", visible=True, version=1
+        )
         reader.bind_current_frame_route()
         cursor = controller.navigation.cursor
         cursor.anchor_event("event-1")
@@ -3816,7 +3825,7 @@ class MainTest(unittest.TestCase):
             self.assertIsNotNone(timer)
             controller._ocr_uncertain(OCRResult("Narrator", "noise", 0, "test", 1), 60)
             self.assertIsNone(reader.suppressed_generation)
-            self.assertTrue(reader.observation_uncertain)
+            self.assertTrue(reader.frames.uncertain)
             self.assertIs(reader.advance.timer, timer)
             timer.fire()
             self.assertEqual(reader.advance.frame_request.generation, chunk.generation)
@@ -3826,13 +3835,16 @@ class MainTest(unittest.TestCase):
                 "current-canonical-recheck",
             )
             reader._run_ocr(stopped_worker)
-            self.assertFalse(reader.observation_uncertain)
+            self.assertFalse(reader.frames.uncertain)
             self.assertEqual(reader.active_generation, chunk.generation)
             self.assertIsNone(reader.advance.timer)
             controller._auto_advance_dialog.assert_not_called()
-            reader.latest_frame = object()
-            reader.latest_frame_captured_at = reader.advance.frame_request.requested_at
-            reader.frame_version += 1
+            reader.frames.latest = replace(
+                reader.frames.latest,
+                frame=object(),
+                captured_at=reader.advance.frame_request.requested_at,
+                version=reader.frames.latest.version + 1,
+            )
             stopped_worker.clear()
             reader._run_ocr(stopped_worker)
 
@@ -3884,7 +3896,7 @@ class MainTest(unittest.TestCase):
                 if canonical:
                     controller.navigation.cursor.anchor_event("event-1")
                 reader.active_generation = 1
-                epoch = reader.frame_route_epoch
+                epoch = reader.frames.epoch
                 requested, attempted = Event(), Event()
                 order = []
 
@@ -3929,7 +3941,7 @@ class MainTest(unittest.TestCase):
                     caller.join(3)
                 self.assertFalse(caller.is_alive())
                 self.assertEqual(order, ["validated", "mutation", "control"])
-                self.assertTrue(reader.observation_uncertain)
+                self.assertTrue(reader.frames.uncertain)
                 self.assertIsNone(reader.suppressed_generation)
 
     def test_uncertainty_diagnostics_run_after_story_and_reader_locks(self):
@@ -3965,7 +3977,7 @@ class MainTest(unittest.TestCase):
         self.assertFalse(pending.cancelled())
         self.assertEqual(cleanups, ["event"])
         self.assertIsNone(reader.suppressed_generation)
-        self.assertTrue(reader.observation_uncertain)
+        self.assertTrue(reader.frames.uncertain)
 
     def _assert_uncertain_audio_events(self, reader, events):
         invalidations = [
@@ -4010,16 +4022,15 @@ class MainTest(unittest.TestCase):
         reader._schedule_tracked_chunks(tracker, chunks)
         generation = reader.active_generation
         controller._ocr_uncertain(OCRResult("Narrator", "noise", 12, "test", 1), 60)
-        self.assertTrue(reader.observation_uncertain)
+        self.assertTrue(reader.frames.uncertain)
         self.assertIsNone(reader.suppressed_generation)
         self.assertFalse(speech.jobs[0][0].cancelled())
         speech.run_next()
         self.assertEqual(len(playback.jobs), 1)
 
-        reader.latest_frame = object()
-        reader.latest_frame_fingerprint = "trusted-frame"
-        reader.latest_frame_visible = True
-        reader.frame_version = 1
+        reader.frames.latest = FrameSnapshot(
+            object(), fingerprint="trusted-frame", visible=True, version=1
+        )
         stopped_worker = Event()
 
         def recognize(_frame):
@@ -4029,7 +4040,7 @@ class MainTest(unittest.TestCase):
         reader.recognize_frame = recognize
         with patch("vntts.reading.advance.coordinator.Timer"):
             reader._run_ocr(stopped_worker)
-        self.assertFalse(reader.observation_uncertain)
+        self.assertFalse(reader.frames.uncertain)
         self.assertEqual(reader.active_generation, generation)
         self.assertFalse(speech.jobs)
         self.assertEqual(len(playback.jobs), 1)
@@ -4044,7 +4055,7 @@ class MainTest(unittest.TestCase):
         reader.play_prepared = play
         playback.run_next()
         self.assertEqual(played, ["admitted audio"])
-        self.assertTrue(reader.observation_uncertain)
+        self.assertTrue(reader.frames.uncertain)
         self.assertIsNone(reader.advance.timer)
         advance.assert_not_called()
         interrupt.assert_not_called()
@@ -4137,7 +4148,7 @@ class MainTest(unittest.TestCase):
             lambda: False,
         )
         self.assertEqual(controller.observation_serial, before)
-        self.assertFalse(reader.observation_uncertain)
+        self.assertFalse(reader.frames.uncertain)
         self.assertIsNone(reader.suppressed_generation)
 
     def test_other_chapter_indexed_recovery_is_explicit_once_and_manual(self):
@@ -4161,7 +4172,11 @@ class MainTest(unittest.TestCase):
         )
         plan.event_id_by_line_id[third.line_id] = "event-111"
         controller.live_reader = Mock(
-            run_id="run", active_generation=1, emergency_stopped=False, is_running=True
+            run_id="run",
+            active_generation=1,
+            emergency_stopped=False,
+            is_running=True,
+            frames=ReaderFrames(),
         )
         controller.navigation.cursor.anchor_event("event-1")
         controller.navigation.cursor.begin_playback()
@@ -4256,6 +4271,7 @@ class MainTest(unittest.TestCase):
         reader = Mock(
             active_generation=1,
             advance=Mock(failed_generation=None, last_dispatched_generation=1),
+            frames=ReaderFrames(),
         )
         controller.live_reader = reader
         controller.dialog_handler = Mock()
@@ -4952,7 +4968,9 @@ class MainTest(unittest.TestCase):
                     control="automatic",
                     successors=("event-3",),
                 )
-                controller.live_reader = Mock(active_generation=7)
+                controller.live_reader = Mock(
+                    active_generation=7, frames=ReaderFrames()
+                )
                 controller.live_reader.state_lock = RLock()
                 controller.capture_target = Mock()
                 controller.capture_target.is_focused.return_value = True
@@ -5820,7 +5838,7 @@ class MainTest(unittest.TestCase):
         )
         backend.reserve_generated_line_for_early_playback = Mock(return_value=True)
         controller.speech_backend = backend
-        controller.live_reader = Mock(active_generation=12)
+        controller.live_reader = Mock(active_generation=12, frames=ReaderFrames())
         controller.navigation.cursor.anchor_event("event-1")
         controller.navigation.cursor.begin_playback()
         controller.navigation.cursor.finish_playback()
@@ -5901,7 +5919,9 @@ class MainTest(unittest.TestCase):
                 controller.speech_backend = backend
                 controller.voice_warmup.lookahead = Mock()
                 controller.live_reader = Mock(
-                    active_generation=12, advance=Mock(failed_generation=None)
+                    active_generation=12,
+                    advance=Mock(failed_generation=None),
+                    frames=ReaderFrames(),
                 )
                 cursor = controller.navigation.cursor
                 cursor.anchor_event("event-1")
@@ -5972,6 +5992,7 @@ class MainTest(unittest.TestCase):
             advance=Mock(failed_generation=None),
             paused=False,
             emergency_stopped=False,
+            frames=ReaderFrames(),
         )
         controller.live_reader.stop_event.is_set.return_value = False
         cursor = controller.navigation.cursor
@@ -6016,6 +6037,7 @@ class MainTest(unittest.TestCase):
                     advance=Mock(failed_generation=None),
                     paused=False,
                     emergency_stopped=False,
+                    frames=ReaderFrames(),
                 )
                 controller.live_reader.stop_event.is_set.return_value = False
                 cursor = controller.navigation.cursor
@@ -8420,7 +8442,7 @@ class MainTest(unittest.TestCase):
         self.assertNotIn("Possibly incorrect", repr(statuses))
         self.assertNotIn("Marcus", repr(statuses))
         self.assertIsNone(reader.suppressed_generation)
-        self.assertTrue(reader.observation_uncertain)
+        self.assertTrue(reader.frames.uncertain)
 
     def test_focus_loss_pauses_capture_without_suppressing_live_speech(self):
         for auto_advance_enabled, focus_status in (

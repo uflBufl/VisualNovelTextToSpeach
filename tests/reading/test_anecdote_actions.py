@@ -27,6 +27,7 @@ from vntts.reading.advance_click import ClickContinueResult
 from vntts.reading.anecdote_documents import visible_document
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.documents import ReadingDocument
+from vntts.reading.frames import FrameSnapshot
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.observation import ReadingLayout
@@ -888,13 +889,15 @@ class AnecdoteActionsTest(unittest.TestCase):
         target.selected_window = None
         target.last_window = SimpleNamespace(title=" reverse: 1999 ")
         image = self.frame.image
-        self.reader.latest_frame = replace(
-            self.frame,
-            layout_id="anecdote",
-            layout_kind="anecdote",
-            canonical_image=image,
-            continue_point=(0.52, 0.68),
-            provenance=Mock(),
+        self.reader.frames.latest = FrameSnapshot(
+            replace(
+                self.frame,
+                layout_id="anecdote",
+                layout_kind="anecdote",
+                canonical_image=image,
+                continue_point=(0.52, 0.68),
+                provenance=Mock(),
+            )
         )
         with (
             patch(
@@ -916,8 +919,8 @@ class AnecdoteActionsTest(unittest.TestCase):
             self.assertFalse(attempt)
             self.assertEqual(attempt.reason, "click-game-window-mismatch")
             target.selected_window.title = "Reverse: 1999"
-            self.reader.latest_frame = replace(
-                self.reader.latest_frame, provenance=None
+            self.reader.frames.latest = FrameSnapshot(
+                replace(self.reader.frames.latest.frame, provenance=None)
             )
             attempt = self.controller._send_advance_input(reports)
             self.assertFalse(attempt)
@@ -930,7 +933,9 @@ class AnecdoteActionsTest(unittest.TestCase):
             self.assertEqual(attempt.reason, "layout-navigation-disabled")
             click.assert_called_once()
             key.assert_not_called()
-            self.reader.latest_frame = replace(self.frame, layout_kind="dialogue")
+            self.reader.frames.latest = FrameSnapshot(
+                replace(self.frame, layout_kind="dialogue")
+            )
             self.assertTrue(self.controller._send_advance_input(reports))
             key.return_value.advance.assert_called_once_with()
             click.assert_called_once()

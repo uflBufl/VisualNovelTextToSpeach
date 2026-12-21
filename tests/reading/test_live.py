@@ -20,6 +20,7 @@ from vntts.reading.advance.request import AutoAdvanceAttempt, FrameRequest
 from vntts.reading.audio_routes import AudioRouteTrace, GeneratedAudioRoute
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.documents import ReadingDocument
+from vntts.reading.frames import FrameSnapshot
 from vntts.reading.live import (
     AdaptiveCapturePolicy,
     CanonicalDialogRoute,
@@ -151,9 +152,6 @@ class RecordingCapturePolicy:
 
 def process_advance_ocr(reader, *, text="Hello."):
     """Finish one captured OCR cycle after a timer requested continuation."""
-    from time import monotonic
-    from types import SimpleNamespace
-
     loop_stop = Event()
     tracker = IncrementalDialogTracker(complete_dialogue_only=True)
     tracker.observe_canonical("Alice", "Hello.", "current-line")
@@ -166,10 +164,15 @@ def process_advance_ocr(reader, *, text="Hello."):
         return reader.interval_seconds
 
     reader.adaptive_policy_factory = lambda **_options: SimpleNamespace(observe=observe)
-    reader.latest_frame_captured_at = monotonic()
-    if reader.latest_frame is None:
-        reader.latest_frame = object()
-    reader.frame_version += 1
+    with reader.pause_condition:
+        latest = reader.frames.latest
+        reader.frames.publish_locked(
+            object() if latest.frame is None else latest.frame,
+            fingerprint=latest.fingerprint,
+            captured_at=monotonic(),
+            visible=latest.visible,
+            complete=latest.complete,
+        )
     admission = TrackerAdmissionDiagnostics(reader.pipeline.report)
     reader._consume_ocr_frames(
         loop_stop, tracker, SimpleNamespace(observe=observe), admission
@@ -284,21 +287,20 @@ class AutoAdvanceFakeFrameHarness:
         frame.provenance = provenance
 
         with self.reader.pause_condition:
-            self.reader.latest_frame = frame
-            self.reader.latest_frame_captured_at = (
-                monotonic() if captured_at is None else captured_at
+            snapshot = self.reader.frames.publish_locked(
+                frame,
+                fingerprint=fingerprint,
+                captured_at=monotonic() if captured_at is None else captured_at,
+                visible=visible,
+                complete=complete,
             )
-            self.reader.latest_frame_fingerprint = fingerprint
-            self.reader.latest_frame_visible = visible
-            self.reader.latest_frame_complete = complete
-            self.reader.frame_version += 1
-            version = self.reader.frame_version
             self.reader.pause_condition.notify_all()
             if not self.reader.pause_condition.wait_for(
-                lambda: self.reader.processed_frame_version >= version, timeout=1
+                lambda: self.reader.frames.processed_version >= snapshot.version,
+                timeout=1,
             ):
                 raise AssertionError(
-                    f"OCR cycle {version} did not finish: {self.errors!r}"
+                    f"OCR cycle {snapshot.version} did not finish: {self.errors!r}"
                 )
         if not visible and self.completed_observations.empty():
             return
@@ -312,7 +314,7 @@ class AutoAdvanceFakeFrameHarness:
 
     def fire_advance(self):
         timer = self.timer_scheduler.fire_next("request")
-        frame = self.reader.latest_frame
+        frame = self.reader.frames.latest.frame
         self.push(frame["character"], frame["text"], background="advance-recheck")
         return timer
 
@@ -330,14 +332,16 @@ class AutoAdvanceFakeFrameHarness:
         reader = self.reader
         mutations = {
             "growth": lambda: setattr(
-                reader, "latest_frame_fingerprint", "more-glyphs"
+                reader.frames,
+                "latest",
+                replace(reader.frames.latest, fingerprint="more-glyphs"),
             ),
             "owner": lambda: setattr(self, "frame_owner", "other"),
-            "epoch": lambda: setattr(
-                reader, "frame_route_epoch", reader.frame_route_epoch + 1
-            ),
+            "epoch": lambda: setattr(reader.frames, "epoch", reader.frames.epoch + 1),
             "run": lambda: setattr(reader, "run_id", "different-run"),
-            "hidden": lambda: setattr(reader, "latest_frame_visible", False),
+            "hidden": lambda: setattr(
+                reader.frames, "latest", replace(reader.frames.latest, visible=False)
+            ),
             "focus": lambda: setattr(self, "focused", False),
             "focus-cycle": lambda: (
                 reader._notify_capture_state(False, 0.1),
@@ -603,10 +607,9 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
                 reader = harness.reader
                 reader.ocr_uncertain = admitted
                 reader.stop_event = Event()
-                reader.latest_frame = object()
-                reader.latest_frame_fingerprint = "prefix"
-                reader.latest_frame_visible = True
-                reader.frame_version = 1
+                reader.frames.latest = FrameSnapshot(
+                    object(), fingerprint="prefix", visible=True, version=1
+                )
                 uncertainty = OCRUncertainError(
                     OCRResult("Narrator", "noise", 0, "test", 1), 60
                 )
@@ -656,23 +659,26 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
                 reader = harness.reader
                 # End this bounded worker loop without cancelling the Reading run.
                 reader.stop_event = Event()
-                reader.latest_frame = object()
-                reader.latest_frame_fingerprint = "first-letter"
-                reader.latest_frame_visible = True
-                reader.frame_version = 1
+                reader.frames.latest = FrameSnapshot(
+                    object(), fingerprint="first-letter", visible=True, version=1
+                )
                 reader.line_id_resolver = lambda *_args: "line-2"
 
                 def recognize(_frame):
                     # Fingerprints are diagnostic; ownership changes invalidate OCR.
                     if not change.endswith("-static"):
-                        reader.latest_frame_fingerprint = "more-letters"
+                        reader.frames.latest = replace(
+                            reader.frames.latest, fingerprint="more-letters"
+                        )
                     condition = change.removesuffix("-static")
                     if condition == "owner":
                         harness.frame_owner = "event-2"
                     elif condition == "epoch":
-                        reader.frame_route_epoch += 1
+                        reader.frames.epoch += 1
                     elif condition == "hidden":
-                        reader.latest_frame_visible = False
+                        reader.frames.latest = replace(
+                            reader.frames.latest, visible=False
+                        )
                     elif condition == "focus":
                         harness.focused = False
                     elif condition == "purpose":
@@ -2058,8 +2064,8 @@ class LiveDialogReaderTest(unittest.TestCase):
     def test_worker_health_distinguishes_future_states_and_consumed_frame(self):
         reader = self.create_reader()
         self.assertEqual(reader.pipeline.ocr.snapshot()["worker_state"], "not-started")
-        reader.processed_frame_version = 7
-        reader.frame_version = 12
+        reader.frames.processed_version = 7
+        reader.frames.latest = FrameSnapshot(version=12)
         with patch("vntts.reading.pipeline.ocr.monotonic", return_value=10.0):
             reader.pipeline.ocr.progress("recognizing")
         for expected in ("queued", "running", "finished", "failed", "cancelled"):
@@ -2110,7 +2116,8 @@ class LiveDialogReaderTest(unittest.TestCase):
         reader.ocr_future = Future()
         reader.ocr_future.set_result(None)
         reader.pipeline.ocr.progress("finished")
-        reader.frame_version = reader.processed_frame_version = 42
+        reader.frames.latest = FrameSnapshot(version=42)
+        reader.frames.processed_version = 42
         previous_run = reader.run_id
 
         with patch("vntts.reading.pipeline.ocr.monotonic", return_value=20.0):
@@ -2276,10 +2283,9 @@ class LiveDialogReaderTest(unittest.TestCase):
             line_id_resolver=lambda *_: "line-1",
         )
         reader.capture_future = Future()
-        reader.latest_frame = object()
-        reader.latest_frame_fingerprint = "frame"
-        reader.latest_frame_visible = True
-        reader.frame_version = 1
+        reader.frames.latest = FrameSnapshot(
+            object(), fingerprint="frame", visible=True, version=1
+        )
 
         def stop_after_observation(*_):
             self.assertTrue(reader.stop())
@@ -2305,8 +2311,11 @@ class LiveDialogReaderTest(unittest.TestCase):
         )
         first = SimpleNamespace(provenance=SimpleNamespace(capture_id="capture-a"))
         second = SimpleNamespace(provenance=SimpleNamespace(capture_id="capture-b"))
-        reader._record_route_observation(first, 1, 10, "ocr")
-        reader._record_route_observation(second, 2, 20, "canonical")
+        reader._record_route_observation(
+            FrameSnapshot(first, captured_at=10, version=1), "ocr"
+        )
+        snapshot = FrameSnapshot(second, captured_at=20, version=2)
+        reader._record_route_observation(snapshot, "canonical")
         reader._set_generation(2)
         reader.speech.schedule([SpeechChunk(2, "Narrator", "canonical")])
         capture = next(e for e in events if e[0] == "capture")
@@ -2314,7 +2323,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         self.assertFalse(any(e[0] == "ocr" for e in events))
         generation = next(e for e in events if e[0] == "generation-start")
         self.assertEqual(generation[3]["capture_id"], "capture-b")
-        self.assertIs(reader.observation_frame, second)
+        self.assertIs(reader.frames.observed, snapshot)
 
     def test_pcm_after_replacement_keeps_old_attempt_and_estimates_do_not_change_measured_clock(
         self,
@@ -2464,10 +2473,9 @@ class LiveDialogReaderTest(unittest.TestCase):
                         raise failure
 
                     reader.recognize_frame = recognize
-                    reader.latest_frame = "frame"
-                    reader.latest_frame_fingerprint = "text"
-                    reader.latest_frame_visible = True
-                    reader.frame_version = 1
+                    reader.frames.latest = FrameSnapshot(
+                        "frame", fingerprint="text", visible=True, version=1
+                    )
                     reader.capture_future = Future()
                     reader.capture_future.set_result(None)
                     with ThreadPoolExecutor(max_workers=1) as executor:
@@ -2504,9 +2512,13 @@ class LiveDialogReaderTest(unittest.TestCase):
         def recognize(frame):
             if frame == "cancelled frame":
                 with reader.pause_condition:
-                    reader.latest_frame = "next frame"
-                    reader.latest_frame_fingerprint = "next text"
-                    reader.frame_version += 1
+                    reader.frames.publish_locked(
+                        "next frame",
+                        fingerprint="next text",
+                        captured_at=None,
+                        visible=True,
+                        complete=False,
+                    )
                 raise OCRPreviewCancelled("recognition interrupted")
             return "Alice", "Next line."
 
@@ -2516,10 +2528,9 @@ class LiveDialogReaderTest(unittest.TestCase):
 
         reader.recognize_frame = Mock(side_effect=recognize)
         tracker.observe.side_effect = observe
-        reader.latest_frame = "cancelled frame"
-        reader.latest_frame_fingerprint = "cancelled text"
-        reader.latest_frame_visible = True
-        reader.frame_version = 1
+        reader.frames.latest = FrameSnapshot(
+            "cancelled frame", fingerprint="cancelled text", visible=True, version=1
+        )
 
         reader._run_ocr(reader.stop_event)
 
@@ -2962,10 +2973,11 @@ class LiveDialogReaderTest(unittest.TestCase):
         reader = self.create_reader()
 
         self.assertFalse(reader.bind_current_frame_route())
-        reader.latest_frame_fingerprint = "visible-dialogue"
+        snapshot = FrameSnapshot(fingerprint="visible-dialogue")
+        reader.frames.latest = snapshot
 
         self.assertTrue(reader.bind_current_frame_route())
-        self.assertEqual(reader.routed_frame_fingerprint, "visible-dialogue")
+        self.assertIs(reader.frames.routed, snapshot)
 
     def test_dialog_handler_can_route_a_cursor_owned_silent_event(self):
         reader = self.create_reader(
@@ -3445,8 +3457,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         )
         reader.active_generation = 3
         reader.advance.ready_generation = 3
-        reader.latest_frame_captured_at = 0.0
-        reader.latest_frame_visible = False
+        reader.frames.latest = FrameSnapshot(captured_at=0.0)
 
         with patch("vntts.reading.advance.coordinator.Timer"):
             reader.advance.request(3)
@@ -3547,13 +3558,17 @@ class LiveDialogReaderTest(unittest.TestCase):
         ):
             reader.advance.maybe_schedule()
             timer = reader.advance.timer
-            reader.latest_frame = SimpleNamespace(navigation_allowed=False)
+            reader.frames.latest = FrameSnapshot(
+                SimpleNamespace(navigation_allowed=False)
+            )
             reader.advance.request(
                 3, reader.advance.timer_serial, input_origin="user-diagnostic"
             )
             self.assertIsNone(reader.advance.frame_request)
             self.assertIs(reader.advance.timer, timer)
-            reader.latest_frame = SimpleNamespace(navigation_allowed=True)
+            reader.frames.latest = FrameSnapshot(
+                SimpleNamespace(navigation_allowed=True)
+            )
             self.assertTrue(timer.fire())
         self.assertEqual(reader.advance.frame_request.generation, 3)
         self.assertEqual(reader.advance.input_origin, "automatic")
@@ -3678,9 +3693,8 @@ class LiveDialogReaderTest(unittest.TestCase):
         )
         reader.active_generation = 3
         reader.advance.ready_generation = 3
-        reader.latest_frame_visible = True
-        reader.latest_frame_fingerprint = "newer"
-        reader.routed_frame_fingerprint = "older"
+        reader.frames.latest = FrameSnapshot(fingerprint="newer", visible=True)
+        reader.frames.routed = FrameSnapshot(fingerprint="older")
 
         with patch("vntts.reading.advance.coordinator.Timer") as timer:
             reader.advance.request(3)
@@ -3698,16 +3712,16 @@ class LiveDialogReaderTest(unittest.TestCase):
         )
         reader.active_generation = 3
         reader.advance.ready_generation = 3
-        reader.latest_frame_visible = True
-        reader.latest_frame_complete = True
-        reader.latest_frame_fingerprint = "new-dialogue"
-        reader.routed_frame_fingerprint = "early-prefix"
+        reader.frames.latest = FrameSnapshot(
+            fingerprint="new-dialogue", visible=True, complete=True
+        )
+        reader.frames.routed = FrameSnapshot(fingerprint="early-prefix")
 
         with patch("vntts.reading.advance.coordinator.Timer"):
             reader.advance.request(3)
 
         auto_advance.assert_not_called()
-        self.assertEqual(reader.routed_frame_fingerprint, "early-prefix")
+        self.assertEqual(reader.frames.routed.fingerprint, "early-prefix")
         self.assertEqual(reader.advance.frame_request.generation, 3)
         reader.frame_equivalent = lambda *_: True
         with patch("vntts.reading.advance.coordinator.Timer"):
@@ -3830,11 +3844,10 @@ class LiveDialogReaderTest(unittest.TestCase):
                 )
                 reader.active_generation = 3
                 reader.advance.ready_generation = 3
-                reader.latest_frame_visible = True
-                reader.latest_frame_fingerprint = "current"
-                reader.routed_frame_fingerprint = "current"
                 reader.capture_future = Future()
-                reader.latest_frame = reader.routed_frame = object()
+                reader.frames.latest = reader.frames.routed = FrameSnapshot(
+                    object(), fingerprint="current", visible=True
+                )
                 reader.last_observation = ("Alice", "Hello.")
                 reader.frame_equivalent = lambda *_: True
 
@@ -4946,7 +4959,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         )
 
         def stop_after_frame(_focused, _interval):
-            if reader.processed_frame_version:
+            if reader.frames.processed_version:
                 reader.stop()
 
         with (
@@ -5058,7 +5071,7 @@ class LiveDialogReaderTest(unittest.TestCase):
             reader.wait(timeout_seconds=1)
         self.assertEqual(captured, [1, 2])
         self.assertEqual(errors, [failure])
-        self.assertEqual(reader.processed_frame_version, 2)
+        self.assertEqual(reader.frames.processed_version, 2)
         self.assertEqual(reader.pipeline.snapshot().recognized_frames, 1)
 
     def test_ocr_drops_frame_replaced_during_recognition(self):
@@ -5072,9 +5085,13 @@ class LiveDialogReaderTest(unittest.TestCase):
         def recognize(frame):
             if frame == "old":
                 with reader.pause_condition:
-                    reader.latest_frame = "new"
-                    reader.latest_frame_fingerprint = "new"
-                    reader.frame_version += 1
+                    reader.frames.publish_locked(
+                        "new",
+                        fingerprint="new",
+                        captured_at=None,
+                        visible=True,
+                        complete=False,
+                    )
                     reader.pause_condition.notify_all()
             else:
                 stop_event.set()
@@ -5085,10 +5102,9 @@ class LiveDialogReaderTest(unittest.TestCase):
             tracker_factory=Mock(return_value=tracker),
         )
         with reader.pause_condition:
-            reader.latest_frame = "old"
-            reader.latest_frame_fingerprint = "old"
-            reader.latest_frame_visible = True
-            reader.frame_version = 1
+            reader.frames.latest = FrameSnapshot(
+                "old", fingerprint="old", visible=True, version=1
+            )
 
         reader._run_ocr(stop_event)
 
@@ -5108,9 +5124,13 @@ class LiveDialogReaderTest(unittest.TestCase):
             if character == "Alice":
                 reader.enqueue("Alice", "Selected line.", line_id="old")
                 with reader.pause_condition:
-                    reader.latest_frame = "next"
-                    reader.latest_frame_fingerprint = "next"
-                    reader.frame_version += 1
+                    reader.frames.publish_locked(
+                        "next",
+                        fingerprint="next",
+                        captured_at=None,
+                        visible=True,
+                        complete=False,
+                    )
                     reader.pause_condition.notify_all()
                 return "old"
             survived_old_ocr.append(not speech_executor.jobs[0][0].cancelled())
@@ -5127,10 +5147,9 @@ class LiveDialogReaderTest(unittest.TestCase):
         )
         reader.active_generation = 1
         with reader.pause_condition:
-            reader.latest_frame = "old"
-            reader.latest_frame_fingerprint = "old"
-            reader.latest_frame_visible = True
-            reader.frame_version = 1
+            reader.frames.latest = FrameSnapshot(
+                "old", fingerprint="old", visible=True, version=1
+            )
 
         reader._run_ocr(stop_event)
 
@@ -5164,12 +5183,12 @@ class LiveDialogReaderTest(unittest.TestCase):
 
         def wait(timeout):
             waits.append(timeout)
-            if reader.processed_frame_version < reader.frame_version:
+            if reader.frames.processed_version < reader.frames.latest.version:
                 clock.advance(0.15)
-                reader.processed_frame_version = reader.frame_version
+                reader.frames.processed_version = reader.frames.latest.version
                 if len(captures) == 1:
                     reader.advance.frame_request = FrameRequest(
-                        1, clock.now, reader.routed_frame
+                        1, clock.now, reader.frames.routed.frame
                     )
             else:
                 stop_event.set()
@@ -5205,14 +5224,14 @@ class LiveDialogReaderTest(unittest.TestCase):
                     frame_fingerprint=lambda frame: frame,
                     frame_presence=lambda _frame: visible,
                 )
-                reader.latest_frame_fingerprint = previous
+                reader.frames.latest = FrameSnapshot(fingerprint=previous)
                 reader.next_capture_interval = 0.6
 
                 def wait(timeout):
                     waits.append(timeout)
-                    if reader.processed_frame_version < reader.frame_version:
+                    if reader.frames.processed_version < reader.frames.latest.version:
                         clock.advance(0.15)
-                        reader.processed_frame_version = reader.frame_version
+                        reader.frames.processed_version = reader.frames.latest.version
                     else:
                         stop_event.set()
 
@@ -5269,26 +5288,37 @@ class LiveDialogReaderTest(unittest.TestCase):
             frame_fingerprint=Mock(),
             tracker_factory=Tracker,
         )
-        reader.latest_frame_visible = True
         worker = Thread(target=reader._run_ocr, args=(stop_event,))
         worker.start()
         with reader.pause_condition:
-            reader.latest_frame = "frame one"
-            reader.latest_frame_fingerprint = "same text"
-            reader.frame_version = 1
+            reader.frames.publish_locked(
+                "frame one",
+                fingerprint="same text",
+                captured_at=None,
+                visible=True,
+                complete=False,
+            )
             reader.pause_condition.notify_all()
         self.assertTrue(first_observed.wait(timeout=1))
         with reader.pause_condition:
-            reader.latest_frame = "frame two with animated background"
-            reader.latest_frame_fingerprint = "same text"
-            reader.frame_version = 2
+            reader.frames.publish_locked(
+                "frame two with animated background",
+                fingerprint="same text",
+                captured_at=None,
+                visible=True,
+                complete=False,
+            )
             reader.pause_condition.notify_all()
         self.assertTrue(second_observed.wait(timeout=1))
         with reader.pause_condition:
             reader.advance.pending = PendingAdvance(reader.active_generation)
-            reader.latest_frame = "first frame after auto advance"
-            reader.latest_frame_fingerprint = "same text"
-            reader.frame_version = 3
+            reader.frames.publish_locked(
+                "first frame after auto advance",
+                fingerprint="same text",
+                captured_at=None,
+                visible=True,
+                complete=False,
+            )
             reader.pause_condition.notify_all()
         worker.join(timeout=1)
 

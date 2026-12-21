@@ -88,6 +88,7 @@ from vntts.reading.content.game import GameReadingContent
 from vntts.reading.content.snapshot import PreparedAudioSnapshot
 from vntts.reading.diagnostics import ReadingDiagnostics
 from vntts.reading.dialogue_playback import ReadingDialoguePlayback
+from vntts.reading.frames import FrameSnapshot
 from vntts.reading.live import (
     CanonicalDialogRoute,
     DialogObservationDecision,
@@ -1031,8 +1032,7 @@ class AppController:
 
     def _bind_live_frame_evidence(
         self,
-        frame: object,
-        fingerprint: object,
+        snapshot: FrameSnapshot,
         _route_kind: str,
         _character: str | None,
         _text: str,
@@ -1043,14 +1043,13 @@ class AppController:
             if isinstance(reader, LiveDialogReader) and context is not None:
                 with reader.state_lock:
                     if (
-                        reader.routed_frame is frame
-                        and reader.routed_frame_fingerprint == fingerprint
+                        reader.frames.routed is snapshot
                         and reader.run_id == context[0]
-                        and not reader.observation_uncertain
+                        and not reader.frames.uncertain
                         and isinstance(reader.frame_equivalent, DialogFrameEquivalence)
                     ):
                         # Fresh route admission can establish a new story owner.
-                        reader.frame_equivalent.bind_route(frame, context)
+                        reader.frame_equivalent.bind_route(snapshot.frame, context)
 
     def _admit_live_ocr_uncertainty(
         self, error: OCRUncertainError, is_current: Callable[[], bool]
@@ -1463,7 +1462,7 @@ class AppController:
 
         if isinstance(reader, LiveDialogReader):
             attempt = advance_anecdote(
-                reader.latest_frame,
+                reader.frames.latest.frame,
                 self.capture_target,
                 enabled=self.settings.detect_anecdotes,
                 dispatch_id=dispatch_id,

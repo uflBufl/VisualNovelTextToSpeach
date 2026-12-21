@@ -9,6 +9,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, TypeGuard
 
 from vntts.reading.dialogue import ChapterDialogue
+from vntts.reading.frames import FrameContext, FrameSnapshot
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.sequence.advance import SequenceAdvance
 from vntts.reading.sequence.contracts import (
@@ -59,7 +60,7 @@ class ReadingNavigation:
         self.explicit_anchor_pending = False
         self.last_prefix_gate: tuple[object, ...] | None = None
         self.indexed_current_recovery: (
-            tuple[ChapterDialogue, str, object, int, object | None] | None
+            tuple[ChapterDialogue, str, object, int, FrameSnapshot | None] | None
         ) = None
         self.prefix_dispatch_lease: SequenceEventLease | None = None
         self.prefix_confirmation_event_id: str | None = None
@@ -727,12 +728,14 @@ class ReadingNavigation:
                 exact_event.event_id,
                 getattr(reader, "run_id", None),
                 app.observation_serial,
-                getattr(reader, "observation_frame", None),
+                reader.frames.observed
+                if isinstance(reader, LiveDialogReader)
+                else None,
             )
 
     def _current_recovery_locked(
         self,
-    ) -> tuple[ChapterDialogue, str, object, int, object | None] | None:
+    ) -> tuple[ChapterDialogue, str, object, int, FrameSnapshot | None] | None:
         app = self._app
         recovery = self.indexed_current_recovery
         reader = getattr(app, "live_reader", None)
@@ -746,20 +749,22 @@ class ReadingNavigation:
         ):
             return None
         if isinstance(reader, LiveDialogReader):
-            with reader.state_lock:
-                latest = reader.latest_frame
-                visible = reader.latest_frame_visible
             captured = recovery[4]
-            if (
-                not visible
-                or captured is None
-                or latest is None
-                or (
-                    captured is not latest
-                    and not reader.frame_equivalent(captured, latest)
+            with reader.state_lock:
+                context = FrameContext.capture_locked(reader)
+            latest = context.latest
+            if captured is None or captured.frame is None or not latest.visible:
+                return None
+            if not captured.same_capture(latest) and (
+                captured.frame is latest.frame
+                or not latest.equivalent_to(
+                    captured.frame, reader.frame_equivalent, app.error_handler
                 )
             ):
                 return None
+            with reader.state_lock:
+                if not context.is_current_locked(reader):
+                    return None
         return recovery
 
     def read_indexed_current(self) -> bool:

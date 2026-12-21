@@ -131,6 +131,7 @@ from vntts.reading.audio_routes import (  # noqa: E402
     PreparedSourceAudioPassThrough,
 )
 from vntts.reading.content.story_content import GameContent  # noqa: E402
+from vntts.reading.frames import FrameSnapshot  # noqa: E402
 from vntts.reading.live import LiveDialogReader, ScreenObservation  # noqa: E402
 from vntts.reading.sequence.status import (
     LiveSequenceStatus,  # noqa: E402
@@ -4178,18 +4179,15 @@ class TrayApplicationTest(unittest.TestCase):
                     reader.capture_future = Future()
                     self.addCleanup(reader.capture_future.cancel)
                     frame = CapturedDialogFrame(image, 0, recognized_result=uncertain)
-                    reader.latest_frame = frame
-                    reader.latest_frame_visible = True
+                    snapshot = FrameSnapshot(
+                        frame, fingerprint="pixels", visible=True, version=1
+                    )
+                    reader.frames.latest = snapshot
                     self.assertIsNone(
                         reader._recognize_current_frame(
-                            frame,
+                            snapshot,
                             "legacy",
-                            "pixels",
-                            True,
-                            False,
                             Mock(observe=Mock(return_value=0.1)),
-                            1,
-                            None,
                         )
                     )
                     self.assertIn("OCR uncertain: 42%", tray.dashboard.status.text())
@@ -14787,8 +14785,8 @@ class TrayApplicationTest(unittest.TestCase):
 
         for kind in ("anecdote", "pending"):
             with self.subTest(kind=kind):
-                reader.latest_frame = SimpleNamespace(
-                    layout_id="anecdote", layout_kind=kind
+                reader.frames.latest = FrameSnapshot(
+                    SimpleNamespace(layout_id="anecdote", layout_kind=kind)
                 )
                 notice = "Select a route. Reading resumes with the next entry."
                 reader.notices.set_message(reader.active_generation, notice)
@@ -14802,14 +14800,14 @@ class TrayApplicationTest(unittest.TestCase):
                     "Auto advance by clicking text",
                 )
 
-        reader.latest_frame = SimpleNamespace(layout_id="dialogue")
+        reader.frames.latest = FrameSnapshot(SimpleNamespace(layout_id="dialogue"))
         tray._refresh_speech_runtime()
         self.assertTrue(tray.dashboard.anecdote_mode.isHidden())
         self.assertEqual(
             tray.dashboard.auto_advance_check.text(), "Auto advance after speech"
         )
 
-        reader.latest_frame = SimpleNamespace(layout_id="anecdote")
+        reader.frames.latest = FrameSnapshot(SimpleNamespace(layout_id="anecdote"))
         reader.request_emergency_stop()
         tray._refresh_speech_runtime()
         self.assertTrue(tray.dashboard.anecdote_mode.isHidden())

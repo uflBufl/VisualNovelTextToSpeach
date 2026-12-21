@@ -16,6 +16,13 @@ from vntts.dialog_capture import OCRUncertainError
 from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.advance.coordinator import LiveAdvance
 from vntts.reading.documents import ReadingDocument
+from vntts.reading.frames import (
+    Frame,
+    FrameContext,
+    FrameFingerprint,
+    FrameSnapshot,
+    ReaderFrames,
+)
 from vntts.reading.limits import (
     positive_count,
     positive_wait_seconds,
@@ -23,7 +30,6 @@ from vntts.reading.limits import (
 )
 from vntts.reading.notices import ReadingNotices
 from vntts.reading.observation import (
-    PLAIN_DIALOGUE,
     ReadingObservation,
     observation_for,
 )
@@ -36,8 +42,6 @@ from vntts.reading.session import ReadingSession
 from vntts.reading.speech_queue.scheduler import LiveSpeechQueue
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 
-Frame: TypeAlias = object
-FrameFingerprint: TypeAlias = object
 Observation: TypeAlias = tuple[str | None, str]
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
@@ -206,9 +210,9 @@ class LiveDialogReader:
         frame_completion: Callable[[Frame], bool] | None = None,
         ocr_purpose: Callable[[], str | None] | None = None,
         stable_frame_owner: Callable[[], str | None] | None = None,
-        frame_routed: Callable[[Frame, FrameFingerprint, str, str | None, str], None]
+        frame_routed: Callable[[FrameSnapshot, str, str | None, str], None]
         | None = None,
-        frame_observed: Callable[[Frame, FrameFingerprint, str], None] | None = None,
+        frame_observed: Callable[[FrameSnapshot, str], None] | None = None,
         screen_observed: Callable[[ScreenObservation], object] | None = None,
         line_id_resolver: Callable[[str | None, str], str | None] | None = None,
         interrupt_speech: Callable[[], object] | None = None,
@@ -250,10 +254,10 @@ class LiveDialogReader:
         self.ocr_purpose = ocr_purpose or (lambda: "legacy")
         self.stable_frame_owner = stable_frame_owner or (lambda: None)
         self.frame_routed = frame_routed or (
-            lambda _frame, _fingerprint, _route_kind, _character, _text: None
+            lambda _snapshot, _route_kind, _character, _text: None
         )
         self.frame_observed = frame_observed or (
-            lambda _frame, _fingerprint, _observation_kind: None
+            lambda _snapshot, _observation_kind: None
         )
         self.line_id_resolver = line_id_resolver or (lambda _character, _text: None)
         self.prepare_chunk = prepare_chunk
@@ -310,9 +314,7 @@ class LiveDialogReader:
         self.deferred_observation: Observation | None = None
         self.focus_probe_failed = False
         self._reset_frame_observations()
-        self.frame_route_epoch = 0
-        self.frame_version = 0
-        self.processed_frame_version = 0
+        self.frames = ReaderFrames()
         self.next_capture_interval = self.interval_seconds
 
     def _initialize_recognition(
@@ -329,29 +331,14 @@ class LiveDialogReader:
         self._screen_observation_serial = 0
         self._fully_observed_dialog: RecognizedDialog | None = None
         self._late_ocr_identity: SpeechChunk | None = None
-        self._layout_context = PLAIN_DIALOGUE.routing_context
         self.reading_session: ReadingSession | None = None
-        self.observation_uncertain = False
-        self.observation_frame: Frame | None = None
-        self.latest_frame_captured_at: float | None = None
-        self.latest_frame: Frame | None = None
-        self.latest_frame_fingerprint: FrameFingerprint | None = None
-        self.latest_frame_visible = False
-        self.latest_frame_complete = False
-        self.routed_frame: Frame | None = None
-        self.routed_frame_fingerprint: FrameFingerprint | None = None
 
     def _observe_frame_layout_locked(self, frame: Frame) -> ReadingObservation:
         screen = observation_for(frame)
-        context = screen.routing_context
-        if context == self._layout_context:
+        if not self.frames.change_layout_locked(screen):
             return screen
-        self._layout_context = context
         self._fully_observed_dialog = None
         self._late_ocr_identity = None
-        self.frame_route_epoch += 1
-        self.routed_frame = None
-        self.routed_frame_fingerprint = None
         self.last_observation = None
         self.last_accepted_observation = None
         self.deferred_observation = None
@@ -359,8 +346,8 @@ class LiveDialogReader:
         return screen
 
     def _layout_navigation_allowed_locked(self) -> bool:
-        return observation_for(self.latest_frame).can_advance_from(
-            observation_for(self.routed_frame)
+        return observation_for(self.frames.latest.frame).can_advance_from(
+            observation_for(self.frames.routed.frame)
         )
 
     def layout_navigation_allowed(self) -> bool:
@@ -369,7 +356,7 @@ class LiveDialogReader:
 
     def _frame_ocr_purpose(self) -> str | None:
         with self.state_lock:
-            screen = observation_for(self.latest_frame)
+            screen = observation_for(self.frames.latest.frame)
         return screen.ocr_purpose(self.ocr_purpose)
 
     @property
@@ -437,7 +424,7 @@ class LiveDialogReader:
                 "playback_voice": voice if has_audio else "",
                 "anecdote_active": (
                     not self.stop_event.is_set()
-                    and observation_for(self.latest_frame).anecdote_active
+                    and observation_for(self.frames.latest.frame).anecdote_active
                 ),
                 "reading_notice": message,
                 "queued": queued,
@@ -517,9 +504,7 @@ class LiveDialogReader:
             self.focus_probe_failed = False
             self.advance.restart_locked()
             self._reset_frame_observations()
-            self.frame_route_epoch += 1
-            self.frame_version = 0
-            self.processed_frame_version = 0
+            self.frames = ReaderFrames(epoch=self.frames.epoch + 1)
             self.next_capture_interval = self.interval_seconds
             self.pipeline.restart_locked()
             self._submit_capture_workers()
@@ -578,7 +563,7 @@ class LiveDialogReader:
                 return False
             self.stop_event.set()
             self._fully_observed_dialog = None
-            self.frame_route_epoch += 1
+            self.frames.invalidate_locked()
             self.paused = False
             self.playback_pause.set_paused(False)
             self.pause_condition.notify_all()
@@ -640,7 +625,7 @@ class LiveDialogReader:
         self.playback_pause.set_paused(paused)
         if paused:
             self.notices.interrupt_locked(pause=True)
-            self.frame_route_epoch += 1
+            self.frames.invalidate_locked()
             self.advance.cancel_locked()
         self.pause_condition.notify_all()
 
@@ -702,15 +687,14 @@ class LiveDialogReader:
 
     def bind_current_frame_route(self) -> bool:
         with self.state_lock:
-            fingerprint = self.latest_frame_fingerprint
-            if fingerprint is None:
+            if self.frames.latest.fingerprint is None:
                 return False
-            self._accept_routed_frame_locked(fingerprint)
-        return True
+            self.frames.accept_locked(self.frames.latest)
+            return True
 
     def frame_route_epoch_is_current(self, epoch: int) -> bool:
         with self.state_lock:
-            return epoch == self.frame_route_epoch
+            return epoch == self.frames.epoch
 
     def skip_current(self) -> bool:
         with ExitStack() as cleanup, self.pause_condition:
@@ -749,7 +733,7 @@ class LiveDialogReader:
             self.output_interrupted_generation = self.active_generation
             self.paused = True
             self.playback_pause.set_paused(True)
-            self.frame_route_epoch += 1
+            self.frames.invalidate_locked()
             self.advance.cancel_locked()
             self.pause_condition.notify_all()
             return True
@@ -795,7 +779,7 @@ class LiveDialogReader:
             self.reading_session.clear_playback()
         self.output_interrupted_chunk = None
         cancelled_at = monotonic()
-        self.frame_route_epoch += 1
+        self.frames.invalidate_locked()
         self.notices.clear_locked()
         self._fully_observed_dialog = None
         self.suppressed_generation = self.active_generation
@@ -818,9 +802,9 @@ class LiveDialogReader:
     def invalidate_observation(self) -> None:
         """Withhold visual continuation until fresh OCR rebinds the current owner."""
         with self.state_lock:
-            self.observation_uncertain = True
+            self.frames.uncertain = True
             self.advance.discard_retry_locked()
-            self.frame_route_epoch += 1
+            self.frames.invalidate_locked()
             self.last_observation = None
             self.last_accepted_observation = None
             # Retain navigation intent; dispatch still needs fresh accepted OCR.
@@ -920,12 +904,11 @@ class LiveDialogReader:
         ):
             return None
         with self.state_lock:
-            version = self.frame_version
-            epoch = self.frame_route_epoch
+            context = FrameContext.capture_locked(self)
         if (
-            recognition.run_id != self.run_id
-            or recognition.epoch != epoch
-            or not recognition.is_current(epoch)
+            recognition.run_id != context.run_id
+            or recognition.epoch != context.epoch
+            or not recognition.is_current(context.epoch)
         ):
             return None
         with ExitStack() as cleanup, self.pause_condition:
@@ -936,9 +919,7 @@ class LiveDialogReader:
                 or self.emergency_stopped
                 or self.is_shutting_down
                 or self.stop_event.is_set()
-                or self.frame_version != version
-                or self.frame_route_epoch != epoch
-                or self.run_id != recognition.run_id
+                or not context.is_current_locked(self)
                 or candidate.run_id != self.run_id
                 or candidate.generation != self.active_generation
                 or self.active_generation
@@ -1076,7 +1057,7 @@ class LiveDialogReader:
         if frame is None:
             with self.state_lock:
                 if not self.is_running:
-                    self.observation_frame = None
+                    self.frames.observed = FrameSnapshot()
             return
         _, captured_at = frame_capture_evidence(frame)
         self._publish_frame(frame, captured_at, one_shot=True)
@@ -1091,16 +1072,15 @@ class LiveDialogReader:
             if one_shot and self.is_running:
                 return
             self._observe_frame_layout_locked(frame)
-            self.latest_frame = frame
-            self.latest_frame_captured_at = captured_at
-            self.latest_frame_fingerprint = fingerprint
-            self.latest_frame_visible = visible
-            self.latest_frame_complete = complete
-            self.frame_version += 1
+            snapshot = self.frames.publish_locked(
+                frame,
+                fingerprint=fingerprint,
+                captured_at=captured_at,
+                visible=visible,
+                complete=complete,
+            )
             if one_shot:
-                self._record_route_observation(
-                    frame, self.frame_version, captured_at, "ocr"
-                )
+                self._record_route_observation(snapshot, "ocr")
                 return
             self.pipeline.captured_locked()
             self.pause_condition.notify_all()
@@ -1132,10 +1112,7 @@ class LiveDialogReader:
                 self._publish_frame(frame, captured_at, one_shot=False)
                 with self.pause_condition:
                     # Keep this capture until OCR, admission and any key finish.
-                    while (
-                        self.processed_frame_version < self.frame_version
-                        and not stop_event.is_set()
-                    ):
+                    while self.frames.pending and not stop_event.is_set():
                         self.pause_condition.wait(timeout=self.interval_seconds)
                     interval = self.next_capture_interval
             except Exception as error:
@@ -1161,22 +1138,18 @@ class LiveDialogReader:
             with self.state_lock:
                 self.notices.interrupt_locked()
                 self.advance.discard_retry_locked()
-                self.frame_route_epoch += 1
+                self.frames.invalidate_locked()
         try:
             self.capture_state_changed(focused, interval)
         except Exception as error:
             self.report_error(error)
 
     def _record_route_observation(
-        self,
-        frame: Frame,
-        frame_version: int,
-        captured_at: float | None,
-        route_kind: str,
+        self, snapshot: FrameSnapshot, route_kind: str
     ) -> None:
         with self.state_lock:
-            self.observation_frame = frame
-            self.pipeline.routed_locked(frame, frame_version, captured_at, route_kind)
+            self.frames.observed = snapshot
+            self.pipeline.routed_locked(snapshot, route_kind)
 
     def _recognition_context_refusal(
         self, purpose: str, recognition_owner: str | None
@@ -1196,10 +1169,9 @@ class LiveDialogReader:
 
     def _recognition_state_refusal_locked(
         self,
+        snapshot: FrameSnapshot,
         epoch: int,
-        run_id: str | None,
-        visible: bool,
-        compared_frame: Frame | None = None,
+        run_id: str,
     ) -> str | None:
         return next(
             (
@@ -1210,13 +1182,15 @@ class LiveDialogReader:
                     (self.emergency_stopped, "ocr-emergency-stopped"),
                     (self.is_shutting_down, "ocr-shutting-down"),
                     (
-                        compared_frame is not None
-                        and compared_frame is not self.latest_frame,
+                        not snapshot.same_capture(self.frames.latest),
                         "ocr-capture-replaced-during-validation",
                     ),
-                    (epoch != self.frame_route_epoch, "ocr-epoch-changed"),
-                    (run_id is not None and run_id != self.run_id, "ocr-run-changed"),
-                    (visible != self.latest_frame_visible, "ocr-visibility-changed"),
+                    (epoch != self.frames.epoch, "ocr-epoch-changed"),
+                    (run_id != self.run_id, "ocr-run-changed"),
+                    (
+                        snapshot.visible != self.frames.latest.visible,
+                        "ocr-visibility-changed",
+                    ),
                 )
                 if refused
             ),
@@ -1228,26 +1202,25 @@ class LiveDialogReader:
         purpose: str,
         recognition_owner: str | None,
         recognition_epoch: int,
-        fingerprint: object,
-        visible: bool,
-        complete: bool,
-        frame: Frame | None = None,
-        run_id: str | None = None,
+        snapshot: FrameSnapshot,
+        run_id: str,
         *,
         diagnostics: dict[str, object] | None = None,
     ) -> bool:
         reason = self._recognition_context_refusal(purpose, recognition_owner)
         with self.state_lock:
             reason = reason or self._recognition_state_refusal_locked(
-                recognition_epoch, run_id, visible, frame
+                snapshot, recognition_epoch, run_id
             )
-            if reason is None and not visible:
+            if reason is None and not snapshot.visible:
                 reason = "ocr-frame-not-visible"
             if diagnostics is not None:
                 diagnostics.update(
                     reason=reason,
-                    latest_capture_id=frame_capture_evidence(self.latest_frame)[0],
-                    latest_frame_version=self.frame_version,
+                    latest_capture_id=frame_capture_evidence(self.frames.latest.frame)[
+                        0
+                    ],
+                    latest_frame_version=self.frames.latest.version,
                 )
         return reason is None
 
@@ -1292,19 +1265,12 @@ class LiveDialogReader:
         while True:
             self.pipeline.ocr.progress("waiting-for-frame")
             with ExitStack() as reports, self.pause_condition:
-                while (
-                    self.processed_frame_version >= self.frame_version
-                    and not stop_event.is_set()
-                ):
+                while not self.frames.pending and not stop_event.is_set():
                     self.pause_condition.wait(timeout=self.interval_seconds)
                 if stop_event.is_set():
                     break
-                frame = self.latest_frame
-                fingerprint = self.latest_frame_fingerprint
-                visible = self.latest_frame_visible
-                complete = self.latest_frame_complete
-                recognition_version = self.frame_version
-                recognition_capture_at = self.latest_frame_captured_at
+                snapshot = self.frames.latest
+                frame = snapshot.frame
                 screen = self._observe_frame_layout_locked(frame)
                 retry = self.advance.retry
                 retry_observed = False
@@ -1335,28 +1301,17 @@ class LiveDialogReader:
                         tracker,
                         self.run_id,
                         "visual",
-                        frame,
-                        recognition_version,
+                        snapshot,
                         "visual-only",
                     )
                     self.pipeline.ocr.call(
                         "observing-frame",
                         self.frame_observed,
-                        frame,
-                        fingerprint,
+                        snapshot,
                         "locked-visual-only",
                     )
                     continue
-                observation = self._recognize_current_frame(
-                    frame,
-                    purpose,
-                    fingerprint,
-                    visible,
-                    complete,
-                    policy,
-                    recognition_version,
-                    recognition_capture_at,
-                )
+                observation = self._recognize_current_frame(snapshot, purpose, policy)
                 if observation is None:
                     continue
                 previous_canonical = cached_canonical
@@ -1382,16 +1337,14 @@ class LiveDialogReader:
                     else observation
                 )
                 route_kind = "ocr"
-                self._record_route_observation(
-                    frame, recognition_version, recognition_capture_at, route_kind
-                )
+                self._record_route_observation(snapshot, route_kind)
                 if awaiting_post_advance_dialog:
                     self.pipeline.ocr.call(
                         "tracking-transition", tracker.expect_new_dialog
                     )
                 _, observed_at = frame_capture_evidence(frame)
                 if observed_at is None:
-                    observed_at = recognition_capture_at
+                    observed_at = snapshot.captured_at
                 if observed_at is None:
                     observed_at = monotonic()
                 tracker.record_observation(character or "Narrator", text, observed_at)
@@ -1405,8 +1358,7 @@ class LiveDialogReader:
                         tracker,
                         self.run_id,
                         route_kind,
-                        frame,
-                        recognition_version,
+                        snapshot,
                         "waiting-stability",
                     )
                     interval = self.pipeline.ocr.call(
@@ -1439,8 +1391,7 @@ class LiveDialogReader:
                         tracker,
                         self.run_id,
                         route_kind,
-                        frame,
-                        recognition_version,
+                        snapshot,
                         "routing-held",
                     )
                     interval = self.pipeline.ocr.call(
@@ -1464,9 +1415,7 @@ class LiveDialogReader:
                     character,
                     text,
                     cached_canonical,
-                    frame,
-                    fingerprint,
-                    route_kind,
+                    snapshot,
                 )
                 line_id = (
                     self.pipeline.ocr.call(
@@ -1490,8 +1439,8 @@ class LiveDialogReader:
                             cached_canonical.dialog.text,
                         )
                         and cached_canonical.run_id == self.run_id
-                        and cached_canonical.epoch == self.frame_route_epoch
-                        and cached_canonical.is_current(self.frame_route_epoch)
+                        and cached_canonical.epoch == self.frames.epoch
+                        and cached_canonical.is_current(self.frames.epoch)
                     ):
                         canonical_id = cached_canonical.dialog.line_id
                     previous_tracker = tracker
@@ -1505,8 +1454,7 @@ class LiveDialogReader:
                     self.pipeline.ocr.call(
                         "publishing-route",
                         self.frame_routed,
-                        frame,
-                        fingerprint,
+                        snapshot,
                         route_kind,
                         character,
                         text,
@@ -1534,9 +1482,7 @@ class LiveDialogReader:
                         cached_canonical,
                         line_id,
                     )
-                admission.observe(
-                    tracker, self.run_id, route_kind, frame, recognition_version
-                )
+                admission.observe(tracker, self.run_id, route_kind, snapshot)
                 if chunks is not None:
                     self.pipeline.ocr.call(
                         "scheduling-speech",
@@ -1554,9 +1500,7 @@ class LiveDialogReader:
                     )
                 if needs_frame:
                     retry_observed = self.advance.observe_frame(
-                        frame,
-                        captured_at=recognition_capture_at,
-                        visible=visible,
+                        snapshot,
                         retry=retry,
                         dialog=self._retry_dialog(tracker, observation),
                     )
@@ -1570,7 +1514,7 @@ class LiveDialogReader:
                     # stale frames. A later return to the same words cannot rearm it.
                     if retry is not None and not retry_observed:
                         self.advance.discard_retry_locked(retry)
-                    self.processed_frame_version = recognition_version
+                    self.frames.processed_version = snapshot.version
                     self.pause_condition.notify_all()
 
     @staticmethod
@@ -1609,13 +1553,11 @@ class LiveDialogReader:
         character: str | None,
         text: str,
         canonical: _CanonicalRecognition | None,
-        frame: Frame,
-        fingerprint: FrameFingerprint,
-        route_kind: str,
+        snapshot: FrameSnapshot,
     ) -> tuple[bool, _CanonicalRecognition | None]:
         tracker_character = "Narrator" if character is None and text else character
         with self.state_lock:
-            already_routed = frame is self.routed_frame
+            already_routed = snapshot.same_capture(self.frames.routed)
             changed_identity = (
                 not (
                     ocr_texts_equivalent(
@@ -1631,21 +1573,21 @@ class LiveDialogReader:
             )
             if changed_identity:
                 self.advance.invalidate_route_locked()
-            previous_epoch = self.frame_route_epoch
+            previous_epoch = self.frames.epoch
             if (
                 canonical is not None
                 and (character, text)
                 == (canonical.dialog.character, canonical.dialog.text)
                 and self._recognition_state_refusal_locked(
-                    canonical.epoch, canonical.run_id, True, frame
+                    snapshot, canonical.epoch, canonical.run_id
                 )
                 is None
             ):
                 # Routing may advance the story owner; OCR was validated before it.
                 self._fully_observed_dialog = canonical.dialog
-            self._accept_routed_frame_locked(fingerprint, frame)
+            self.frames.accept_locked(snapshot)
             canonical = (
-                replace(canonical, epoch=self.frame_route_epoch)
+                replace(canonical, epoch=self.frames.epoch)
                 if canonical is not None and canonical.epoch == previous_epoch
                 else canonical
             )
@@ -1669,7 +1611,7 @@ class LiveDialogReader:
             )
         ):
             with self.state_lock:
-                epoch = self.frame_route_epoch
+                epoch = self.frames.epoch
             current_identity = (
                 canonical.run_id == self.run_id
                 and canonical.epoch == epoch
@@ -1753,21 +1695,16 @@ class LiveDialogReader:
 
     def _recognize_current_frame(
         self,
-        frame: Frame,
+        snapshot: FrameSnapshot,
         purpose: str,
-        fingerprint: FrameFingerprint,
-        visible: bool,
-        complete: bool,
         policy: _CapturePolicy,
-        frame_version: int,
-        captured_at: float | None,
     ) -> Observation | _CanonicalRecognition | None:
         recognition_owner = self.pipeline.ocr.call(
             "reading-owner", self.stable_frame_owner
         )
         with self.state_lock:
             self.advance.check_owner_locked(recognition_owner)
-            recognition_epoch = self.frame_route_epoch
+            recognition_epoch = self.frames.epoch
             recognition_run_id = self.run_id
             recognition_queue_epoch = self.speech.epoch
             generation = self.active_generation
@@ -1775,10 +1712,10 @@ class LiveDialogReader:
         uncertainty = None
         recognized: Observation | RecognizedDialog = (None, "")
         with self.pipeline.ocr.attempt(
-            recognition_run_id, generation, frame, frame_version, captured_at
+            recognition_run_id, generation, snapshot
         ) as attempt:
             try:
-                recognized = self.recognize_frame(frame)
+                recognized = self.recognize_frame(snapshot.frame)
                 character, text = (
                     (recognized.character, recognized.text)
                     if isinstance(recognized, RecognizedDialog)
@@ -1799,10 +1736,7 @@ class LiveDialogReader:
                     purpose,
                     recognition_owner,
                     epoch,
-                    fingerprint,
-                    visible,
-                    complete,
-                    frame,
+                    snapshot,
                     recognition_run_id,
                     diagnostics=freshness,
                 )
@@ -1875,14 +1809,6 @@ class LiveDialogReader:
             except Exception:
                 # Display feedback must not interrupt recognition or speech.
                 pass
-
-    def _accept_routed_frame_locked(
-        self, fingerprint: FrameFingerprint, frame: Frame | None = None
-    ) -> None:
-        self.observation_uncertain = False
-        self.routed_frame = self.latest_frame if frame is None else frame
-        self.routed_frame_fingerprint = fingerprint
-        self.frame_route_epoch += 1
 
     def _is_focused(self) -> bool:
         try:

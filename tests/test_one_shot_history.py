@@ -334,8 +334,8 @@ class OneShotHistoryTests(unittest.TestCase):
                     capture.run_next()
 
                 reader = controller.live_reader
-                observed = reader.observation_frame
-                self.assertIs(observed, reader.latest_frame)
+                self.assertIs(reader.frames.observed, reader.frames.latest)
+                observed = reader.frames.observed.frame
                 self.assertEqual(observed.layout_kind, layout_kind)
                 self.assertEqual(observed.continue_point, continue_point)
                 self.assertIsNone(observed.canonical_image)

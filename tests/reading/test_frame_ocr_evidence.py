@@ -18,6 +18,7 @@ from vntts.dialog_capture import (
 from vntts.ocr.corrections import OCRCorrectionDictionary
 from vntts.ocr.result import OCRResult
 from vntts.reading.dialogue import ChapterDialogue
+from vntts.reading.frames import FrameSnapshot
 from vntts.reading.live import RecognizedDialog, SilentDialogRoute
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.tracking import IncrementalDialogTracker
@@ -156,11 +157,13 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
                 stop.set()
                 return raw_result
 
-            reader.latest_frame = frame
-            reader.latest_frame_fingerprint = fingerprint
-            reader.latest_frame_captured_at = monotonic()
-            reader.latest_frame_visible = reader.latest_frame_complete = True
-            reader.frame_version += 1
+            reader.frames.publish_locked(
+                frame,
+                captured_at=monotonic(),
+                fingerprint=fingerprint,
+                visible=True,
+                complete=True,
+            )
             with patch(
                 "vntts.dialog_capture.recognize_dialog_image_result",
                 side_effect=recognize,
@@ -182,7 +185,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
                 reader.last_accepted_observation, SilentDialogRoute("event-2")
             )
             self.assertEqual(reader.advance.ready_generation, tracker.generation)
-            self.assertIs(reader.routed_frame, before)
+            self.assertIs(reader.frames.routed.frame, before)
             reader.advance.request(tracker.generation)
             advancer.return_value.advance.assert_not_called()
             process(after, result, "fresh-offset")
@@ -374,10 +377,9 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         reader = controller.live_reader
         reader._schedule_tracked_chunks = Mock()
         before, after = self.frame(), self.frame()
-        reader.latest_frame = before
-        reader.latest_frame_fingerprint = "initial"
-        reader.latest_frame_visible = True
-        reader.frame_version = 1
+        reader.frames.latest = FrameSnapshot(
+            before, fingerprint="initial", visible=True, version=1
+        )
         stop = Event()
         result = OCRResult("Ada", lines[0].text, 95, "balanced", 1)
 
@@ -393,7 +395,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         self.assertEqual(
             controller.navigation.transitions.stable_frame_owner(), "event-1"
         )
-        self.assertIs(reader.routed_frame, before)
+        self.assertIs(reader.frames.routed.frame, before)
         with patch(
             "vntts.dialog_capture.recognize_dialog_image_result", return_value=result
         ):
@@ -402,7 +404,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         self.assertTrue(reader.frame_equivalent(before, after))
 
     def test_invalidated_or_mismatched_route_cannot_rebind_old_owner_evidence(self):
-        for barrier in ("uncertain", "frame", "fingerprint"):
+        for barrier in ("uncertain", "frame", "fingerprint", "republished"):
             with self.subTest(barrier=barrier):
                 before, after = self.frame(), self.frame()
                 result = OCRResult("Ada", "Visible dialogue.", 95, "balanced", 1)
@@ -410,22 +412,24 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
                 self.recognize(before, result)
                 self.controller.navigation.transitions.stable_frame_owner.return_value = "event-2"
                 self.recognize(after, result)
-                self.reader.observation_uncertain = barrier == "uncertain"
-                self.reader.routed_frame = after if barrier == "frame" else before
-                self.reader.routed_frame_fingerprint = (
-                    "different" if barrier == "fingerprint" else "route"
-                )
+                snapshot = FrameSnapshot(before, fingerprint="route", version=1)
+                self.reader.frames.uncertain = barrier == "uncertain"
+                self.reader.frames.routed = {
+                    "uncertain": snapshot,
+                    "frame": replace(snapshot, frame=after),
+                    "fingerprint": replace(snapshot, fingerprint="different"),
+                    "republished": replace(snapshot, version=2),
+                }[barrier]
 
                 self.controller._bind_live_frame_evidence(
-                    before, "route", "ocr", result.character, result.text
+                    snapshot, "ocr", result.character, result.text
                 )
 
                 self.assertFalse(self.reader.frame_equivalent(before, after))
-                self.reader.observation_uncertain = False
-                self.reader.routed_frame = before
-                self.reader.routed_frame_fingerprint = "route"
+                self.reader.frames.uncertain = False
+                self.reader.frames.routed = snapshot
                 self.controller._bind_live_frame_evidence(
-                    before, "route", "ocr", result.character, result.text
+                    snapshot, "ocr", result.character, result.text
                 )
                 self.assertTrue(self.reader.frame_equivalent(before, after))
 
@@ -445,18 +449,21 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
             )
         )
         self.recognize(anchor, result)
-        self.reader.routed_frame = anchor
-        self.reader.latest_frame = source
-        self.reader.latest_frame_fingerprint = "source"
-        self.reader.latest_frame_visible = True
-        self.reader.frame_version = 1
+        self.reader.frames.routed = FrameSnapshot(anchor)
+        self.reader.frames.latest = FrameSnapshot(
+            source, fingerprint="source", visible=True, version=1
+        )
         self.reader.pipeline.handler = Mock()
         policy = Mock()
 
         def replace_capture(*_args, **_kwargs):
-            self.reader.latest_frame = latest
-            self.reader.latest_frame_fingerprint = "unrecognized-latest"
-            self.reader.frame_version += 1
+            self.reader.frames.publish_locked(
+                latest,
+                fingerprint="unrecognized-latest",
+                visible=True,
+                complete=False,
+                captured_at=None,
+            )
             return result
 
         with patch(
@@ -464,7 +471,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
             side_effect=replace_capture,
         ) as recognize:
             observation = self.reader._recognize_current_frame(
-                source, "legacy", "source", True, False, policy, 1, None
+                self.reader.frames.latest, "legacy", policy
             )
 
         self.assertIsNone(observation)
@@ -482,11 +489,10 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         result = OCRResult("Ada", "Visible dialogue...", 95, "balanced", 1)
         self.recognize(before, result)
         self.recognize(after, replace(result, text="Visible dialogue!!!"))
-        self.reader.routed_frame = before
-        self.reader.latest_frame = after
-        self.reader.routed_frame_fingerprint = "route"
-        self.reader.latest_frame_fingerprint = "latest"
-        self.reader.latest_frame_visible = True
+        self.reader.frames.routed = FrameSnapshot(before, fingerprint="route")
+        self.reader.frames.latest = FrameSnapshot(
+            after, fingerprint="latest", visible=True
+        )
         self.reader.active_generation = 3
         self.reader.advance.ready_generation = 3
         dispatch = Mock(return_value=True)
@@ -507,11 +513,9 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         before, after = self.frame(), self.frame()
         result = OCRResult("Ada", "Visible dialogue.", 95, "balanced", 1)
         self.recognize(before, result)
-        self.reader.routed_frame = before
-        self.reader.latest_frame = after
-        self.reader.latest_frame_visible = True
-        self.reader.routed_frame_fingerprint = self.reader.latest_frame_fingerprint = (
-            "same"
+        self.reader.frames.routed = FrameSnapshot(before, fingerprint="same")
+        self.reader.frames.latest = FrameSnapshot(
+            after, fingerprint="same", visible=True
         )
 
         self.assertFalse(self.controller.navigation.advance.visual_guard(self.reader)())
@@ -521,16 +525,20 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         result = OCRResult("Ada", "Visible dialogue.", 95, "balanced", 1)
         self.recognize(before, result)
         self.recognize(after, result)
-        self.reader.routed_frame = before
-        self.reader.latest_frame = after
-        self.reader.latest_frame_visible = True
-        self.reader.routed_frame_fingerprint = "route"
-        self.reader.latest_frame_fingerprint = "latest"
+        self.reader.frames.routed = FrameSnapshot(before, fingerprint="route")
+        self.reader.frames.latest = FrameSnapshot(
+            after, fingerprint="latest", visible=True
+        )
         guard = self.controller.navigation.advance.visual_guard(self.reader)
         self.assertTrue(guard())
 
-        self.reader.latest_frame = self.frame()
-        self.reader.frame_version += 1
+        self.reader.frames.publish_locked(
+            self.frame(),
+            fingerprint="updated",
+            captured_at=None,
+            visible=True,
+            complete=False,
+        )
 
         self.assertFalse(guard())
 

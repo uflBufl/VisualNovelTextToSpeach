@@ -77,7 +77,7 @@ class StoryRecognition:
             self.serial,
             id(reader),
             getattr(reader, "run_id", None),
-            getattr(reader, "frame_route_epoch", None),
+            reader.frames.epoch if isinstance(reader, LiveDialogReader) else None,
             id(getattr(reader, "stop_event", None)),
             reader.stop_event.is_set()
             if isinstance(reader, LiveDialogReader)

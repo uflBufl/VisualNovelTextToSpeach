@@ -14,6 +14,7 @@ from vntts.reading.advance.request import (
     advance_request_current_locked,
 )
 from vntts.reading.auto_advance_policy import auto_advance_allowed
+from vntts.reading.frames import FrameContext
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.pipeline.recorder import deliver_event
 from vntts.reading.sequence.contracts import SequenceEventLease
@@ -159,27 +160,11 @@ class SequenceAdvance:
         if reader is None or reader.advance.require_visible is not True:
             return lambda: True
         with reader.state_lock:
-            latest, routed = reader.latest_frame, reader.routed_frame
-            run_id = reader.run_id
-            version, epoch = reader.frame_version, reader.frame_route_epoch
-        same = False
-        if latest is not None and routed is not None:
-            try:
-                same = reader.frame_equivalent(routed, latest)
-            except Exception as error:
-                same = False
-                app.error_handler(error)
-        return lambda: bool(
-            same
-            and latest is not None
-            and routed is not None
-            and reader.latest_frame_visible
-            and reader.run_id == run_id
-            and reader.frame_version == version
-            and reader.frame_route_epoch == epoch
-            and reader.latest_frame is latest
-            and reader.routed_frame is routed
+            context = FrameContext.capture_locked(reader)
+        same = context.latest.equivalent_to(
+            context.routed.frame, reader.frame_equivalent, app.error_handler
         )
+        return lambda: same and context.visible_locked(reader)
 
     @staticmethod
     def refusal_locked(
@@ -190,7 +175,7 @@ class SequenceAdvance:
             return AutoAdvanceAttempt(False, "reading-control-barrier")
         if reader is None:
             return None
-        if reader.observation_uncertain is True:
+        if reader.frames.uncertain is True:
             return AutoAdvanceAttempt(False, "visual-wait")
         if (
             isinstance(reader, LiveDialogReader)

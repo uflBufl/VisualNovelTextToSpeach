@@ -8,7 +8,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from vntts.reading.live import Frame, LiveDialogReader, RecognizedDialog
+    from vntts.reading.frames import Frame, FrameContext
+    from vntts.reading.live import LiveDialogReader, RecognizedDialog
 
 
 @dataclass(frozen=True)
@@ -94,11 +95,9 @@ class AdvanceRequest:
 
     reader: "LiveDialogReader"
     generation: int
-    run_id: str
+    frames: FrameContext
     queue_epoch: int
     serial: int
-    frame_version: int
-    route_epoch: int
     owner: str | None
     retry: AdvanceRetry | None
     sender_replaced: bool = False
@@ -114,7 +113,7 @@ class AdvanceRequest:
     def owns_dialogue_locked(self) -> bool:
         reader = self.reader
         return (
-            reader.run_id == self.run_id
+            reader.run_id == self.frames.run_id
             and reader.active_generation == self.generation
             and reader.speech.epoch == self.queue_epoch
             and not reader.stop_event.is_set()
@@ -134,8 +133,7 @@ class AdvanceRequest:
         return (
             not self.sender_replaced
             and self.current_locked()
-            and reader.frame_route_epoch == self.route_epoch
-            and reader.frame_version == self.frame_version
+            and self.frames.is_current_locked(reader)
             and reader.advance.can_dispatch_locked(self.generation, self.retry)
         )
 

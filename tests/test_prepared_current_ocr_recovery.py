@@ -9,6 +9,7 @@ from tests import test_controller_transition_observation as transitions
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.ocr.result import OCRResult
 from vntts.reading.dialogue import ChapterDialogue
+from vntts.reading.frames import FrameSnapshot
 from vntts.reading.matching.matcher import DialogueMatcher
 
 
@@ -165,8 +166,10 @@ class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
                         expected=("Ada", self.text),
                     )
                 self.assertEqual(tuple(reader.speech.accepted), accepted)
-                self.assertFalse(reader.observation_uncertain)
-                self.assertEqual(reader.routed_frame_fingerprint, "missing-last-letter")
+                self.assertFalse(reader.frames.uncertain)
+                self.assertEqual(
+                    reader.frames.routed.fingerprint, "missing-last-letter"
+                )
                 self.assertEqual(
                     reader.advance.ready_generation, reader.active_generation
                 )
@@ -197,6 +200,64 @@ class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
                 self.assertEqual(resolved, successor if checksum == "valid" else None)
                 self.assertEqual(controller.dialogue_matcher.current_match, owner)
                 self.assertEqual(controller.navigation.cursor.snapshot(), cursor)
+
+    def test_indexed_current_read_rechecks_capture_before_moving_the_cursor(self):
+        for change in ("republished", "during-comparison", "equivalent"):
+            with self.subTest(change=change):
+                fixture = transitions.ControllerTransitionObservationTest()
+                controller, lines = fixture.controller()
+                fixture.accept(controller, lines[0])
+                reader = fixture.reader_harness(controller).reader
+                reader.clear_queue = Mock()
+                reader.enqueue = Mock(return_value=True)
+                cursor = controller.navigation.cursor.snapshot()
+                captured = FrameSnapshot(object(), visible=True, version=1)
+                latest = FrameSnapshot(
+                    captured.frame if change == "republished" else object(),
+                    visible=True,
+                    version=2,
+                )
+                reader.frames.latest = latest
+                controller.navigation.indexed_current_recovery = (
+                    lines[1],
+                    "event-2",
+                    reader.run_id,
+                    controller.observation_serial,
+                    captured,
+                )
+
+                def compare(_before, _after):
+                    if change == "during-comparison":
+                        with reader.state_lock:
+                            reader.frames.publish_locked(
+                                object(),
+                                fingerprint="replacement",
+                                captured_at=None,
+                                visible=True,
+                                complete=False,
+                            )
+                    return True
+
+                reader.frame_equivalent = Mock(side_effect=compare)
+                accepted = controller.read_indexed_current_dialogue()
+
+                if change == "republished":
+                    reader.frame_equivalent.assert_not_called()
+                else:
+                    reader.frame_equivalent.assert_called_once_with(
+                        captured.frame, latest.frame
+                    )
+                if change == "equivalent":
+                    self.assertTrue(accepted)
+                    reader.enqueue.assert_called_once()
+                    self.assertEqual(
+                        controller.navigation.cursor.current_event_id, "event-2"
+                    )
+                else:
+                    self.assertFalse(accepted)
+                    reader.clear_queue.assert_not_called()
+                    reader.enqueue.assert_not_called()
+                    self.assertEqual(controller.navigation.cursor.snapshot(), cursor)
 
     def test_explicit_indexed_current_read_selects_visible_story_owner(self):
         fixture = transitions.ControllerTransitionObservationTest()

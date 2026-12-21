@@ -1,11 +1,13 @@
 import unittest
 from concurrent.futures import Future
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tests import test_controller_transition_observation as sequence_fixtures
 from tests.reading.test_live import AutoAdvanceFakeFrameHarness, FakeDialogueFrame
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus
+from vntts.reading.frames import FrameSnapshot
 from vntts.reading.live import RecognizedDialog
 
 
@@ -53,10 +55,13 @@ class NavigationDispatchTest(unittest.TestCase):
 
     def select_visible_event(self, controller, harness, event_id, line):
         reader = harness.reader
-        reader.latest_frame = FakeDialogueFrame(character=line.speaker, text=line.text)
-        reader.latest_frame_fingerprint = line.text
-        reader.latest_frame_visible = True
-        reader.frame_version += 1
+        with reader.state_lock:
+            reader.frames.latest = FrameSnapshot(
+                FakeDialogueFrame(character=line.speaker, text=line.text),
+                fingerprint=line.text,
+                visible=True,
+                version=reader.frames.latest.version + 1,
+            )
         self.assertTrue(controller.resync_live_sequence(event_id))
         harness.finish_playback()
         self.assertTrue(controller.navigation.cursor.can_auto_advance)
@@ -178,10 +183,15 @@ class NavigationDispatchTest(unittest.TestCase):
 
         def replace_before_send(callback):
             # The next capture looks identical, but has no accepted OCR yet.
-            reader.latest_frame = FakeDialogueFrame(
-                character=lines[0].speaker, text=lines[0].text
-            )
-            reader.frame_version += 1
+            with reader.state_lock:
+                latest = reader.frames.latest
+                reader.frames.latest = replace(
+                    latest,
+                    frame=FakeDialogueFrame(
+                        character=lines[0].speaker, text=lines[0].text
+                    ),
+                    version=latest.version + 1,
+                )
             return callback()
 
         self.dispatch(controller, harness, lines[0], replace_before_send)
@@ -189,6 +199,53 @@ class NavigationDispatchTest(unittest.TestCase):
         self.assertEqual(controller.navigation.cursor.snapshot(), original)
         self.assertIsNone(reader.advance.failed_generation)
         self.assertIsNone(reader.advance.pending_generation)
+
+    def test_rebinding_the_same_frame_before_input_revokes_the_request(self):
+        controller, harness, lines = self.session()
+        reader = harness.reader
+        original = controller.navigation.cursor.snapshot()
+        latest = reader.frames.latest
+        routed_frame = reader.frames.routed.frame
+        epoch = reader.frames.epoch
+
+        def rebind_before_send(callback):
+            self.assertTrue(reader.bind_current_frame_route())
+            self.assertIs(reader.frames.latest, latest)
+            self.assertIs(reader.frames.routed.frame, routed_frame)
+            self.assertGreater(reader.frames.epoch, epoch)
+            return callback()
+
+        self.dispatch(controller, harness, lines[0], rebind_before_send)
+
+        self.send_key.assert_not_called()
+        self.assertEqual(controller.navigation.cursor.snapshot(), original)
+        self.assertFalse(controller.navigation.advance_leases)
+        self.assertIsNone(reader.advance.failed_generation)
+        self.assertIsNone(reader.advance.pending_generation)
+
+    def test_rebinding_the_same_frame_after_input_preserves_confirmation(self):
+        controller, harness, lines = self.session()
+        reader = harness.reader
+
+        def rebind_after_send(callback):
+            receipt = callback()
+            self.assertTrue(receipt.dispatched)
+            latest = reader.frames.latest
+            routed_frame = reader.frames.routed.frame
+            epoch = reader.frames.epoch
+            self.assertTrue(reader.bind_current_frame_route())
+            self.assertIs(reader.frames.latest, latest)
+            self.assertIs(reader.frames.routed.frame, routed_frame)
+            self.assertGreater(reader.frames.epoch, epoch)
+            return receipt
+
+        self.dispatch(controller, harness, lines[0], rebind_after_send)
+
+        self.assertEqual(reader.advance.pending_generation, reader.active_generation)
+        self.assertTrue(harness.timer_scheduler.pending("_confirmation_expired"))
+        self.assertTrue(reader.advance.confirm_pending())
+        self.assertFalse(harness.timer_scheduler.pending("_confirmation_expired"))
+        self.send_key.assert_called_once_with()
 
     def test_late_refusal_cannot_block_a_resumed_dialogue(self):
         controller, harness, lines = self.session()

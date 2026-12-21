@@ -17,6 +17,7 @@ from vntts.ocr.screen_text import ScreenTextDetection, TextLine
 from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.areas import CaptureCalibration
 from vntts.reading.dialogue import ChapterDialogue, StoryMatchingCancelled
+from vntts.reading.frames import ReaderFrames
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.snapshot import SnapshotSource
@@ -466,7 +467,7 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
             spec=LiveDialogReader,
             stop_event=Event(),
             run_id="reader",
-            frame_route_epoch=0,
+            frames=ReaderFrames(),
         )
         self.controller.live_reader = reader
 

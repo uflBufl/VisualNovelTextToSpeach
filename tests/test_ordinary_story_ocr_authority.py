@@ -1038,16 +1038,19 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                     harness.clock.advance(0.2)
                     frame = self.dialogue_frame(row, text)
                     with reader.pause_condition:
-                        reader.latest_frame = frame
-                        reader.latest_frame_captured_at = monotonic()
-                        reader.latest_frame_visible = True
-                        reader.frame_version += 1
+                        reader.frames.publish_locked(
+                            frame,
+                            fingerprint=reader.frames.latest.fingerprint,
+                            captured_at=monotonic(),
+                            visible=True,
+                            complete=reader.frames.latest.complete,
+                        )
                         reader.pause_condition.notify_all()
                         self.assertTrue(
                             reader.pause_condition.wait_for(
                                 lambda: (
-                                    reader.processed_frame_version
-                                    == reader.frame_version
+                                    reader.frames.processed_version
+                                    == reader.frames.latest.version
                                 ),
                                 timeout=2,
                             ),
@@ -1232,7 +1235,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
 
         def change_route(*, cancelled):
             self.assertFalse(cancelled())
-            reader.frame_route_epoch += 1
+            reader.frames.epoch += 1
             return service
 
         with (

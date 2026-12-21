@@ -1,9 +1,11 @@
 import unittest
+from dataclasses import replace
 from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 from tests.reading.test_live import FakeClock, QueuedExecutor
+from vntts.reading.frames import FrameSnapshot
 from vntts.reading.live import LiveDialogReader, RecognizedDialog
 from vntts.reading.tracking import IncrementalDialogTracker
 
@@ -45,7 +47,9 @@ class LiveUnheardFreshnessTest(unittest.TestCase):
 
         def push():
             with reader.pause_condition:
-                reader.frame_version += 1
+                reader.frames.latest = replace(
+                    reader.frames.latest, version=reader.frames.latest.version + 1
+                )
                 reader.pause_condition.notify_all()
 
         def observe(character, text, *, focused=True):
@@ -82,10 +86,9 @@ class LiveUnheardFreshnessTest(unittest.TestCase):
             auto_advance=lambda: False,
         )
         reader.active_generation = tracker.generation
-        reader.latest_frame = "canonical frame"
-        reader.latest_frame_fingerprint = "canonical glyphs"
-        reader.latest_frame_visible = True
-        reader.frame_version = 1
+        reader.frames.latest = FrameSnapshot(
+            "canonical frame", fingerprint="canonical glyphs", visible=True, version=1
+        )
         reader.speech.schedule(initial)
         candidate = next(iter(reader.speech.futures.values()))
         if qualify_before:
@@ -102,8 +105,11 @@ class LiveUnheardFreshnessTest(unittest.TestCase):
         elif barrier == "run":
             reader.run_id = "another-run"
         elif barrier == "frame":
-            reader.latest_frame = "different frame"
-            reader.latest_frame_fingerprint = "different glyphs"
+            reader.frames.latest = replace(
+                reader.frames.latest,
+                frame="different frame",
+                fingerprint="different glyphs",
+            )
         elif barrier == "owner":
             context["owner"] = "another-owner"
         elif barrier == "focus":

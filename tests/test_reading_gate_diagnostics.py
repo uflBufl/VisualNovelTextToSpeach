@@ -1,5 +1,6 @@
 import json
 import unittest
+from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,6 +8,7 @@ from unittest.mock import Mock, patch
 
 from tests.reading.test_live import process_advance_ocr
 from vntts.reading.advance.request import AutoAdvanceAttempt
+from vntts.reading.frames import FrameSnapshot
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.tracking import SpeechChunk
 from vntts.support import GenerationTimelineLog
@@ -32,14 +34,19 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
         options.update(overrides)
         reader = LiveDialogReader(**options)
         reader.active_generation = reader.advance.ready_generation = 3
-        reader.latest_frame_visible = reader.latest_frame_complete = True
-        reader.latest_frame_fingerprint = b"latest"
-        reader.routed_frame_fingerprint = b"routed"
-        reader.frame_version = 25
-        reader.processed_frame_version = 24
-        reader.frame_route_epoch = 4
+        reader.frames.latest = FrameSnapshot(
+            visible=True, complete=True, fingerprint=b"latest", version=25
+        )
+        reader.frames.routed = FrameSnapshot(fingerprint=b"routed")
+        reader.frames.processed_version = 24
+        reader.frames.epoch = 4
         reader.last_observation = ("Alice", "Hello.")
         return reader
+
+    def set_distinct_frames(self, reader):
+        reader.frames.routed = replace(reader.frames.routed, frame=object())
+        reader.frames.latest = replace(reader.frames.latest, frame=object())
+        return reader.frames.routed.frame, reader.frames.latest.frame
 
     def test_exact_visual_refusal_has_branch_state_without_changing_dispatch(self):
         events = []
@@ -72,29 +79,32 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
 
     def test_fresh_equivalent_ocr_compares_original_request_anchor(self):
         reader = self.reader(frame_equivalent=Mock(return_value=True))
-        anchor = reader.routed_frame = object()
-        latest = reader.latest_frame = object()
+        anchor, latest = self.set_distinct_frames(reader)
         with patch("vntts.reading.advance.coordinator.Timer"):
             reader.advance.request(3)
             process_advance_ocr(reader)
         reader.frame_equivalent.assert_called_once_with(anchor, latest)
         reader.advance.callback.assert_called_once()
-        self.assertIs(reader.routed_frame, latest)
-        self.assertEqual(reader.routed_frame_fingerprint, b"latest")
+        self.assertIs(reader.frames.routed.frame, latest)
+        self.assertEqual(reader.frames.routed.fingerprint, b"latest")
         event = reader.pipeline.handler.call_args.kwargs
         self.assertIs(event["routed_frame_equivalent"], True)
         self.assertGreaterEqual(event["frame_equivalence_ms"], 0)
 
     def test_equivalence_cannot_accept_stale_or_unowned_frame(self):
         for mutation in (
-            lambda reader: setattr(reader, "frame_version", reader.frame_version + 1),
             lambda reader: setattr(
-                reader, "frame_route_epoch", reader.frame_route_epoch + 1
+                reader.frames,
+                "latest",
+                replace(reader.frames.latest, version=reader.frames.latest.version + 1),
             ),
+            lambda reader: reader.frames.invalidate_locked(),
             lambda reader: setattr(reader, "run_id", "new-run"),
             lambda reader: setattr(reader, "stable_frame_owner", lambda: "new-owner"),
-            lambda reader: setattr(reader, "latest_frame", object()),
-            lambda reader: setattr(reader, "observation_uncertain", True),
+            lambda reader: setattr(
+                reader.frames, "latest", replace(reader.frames.latest, frame=object())
+            ),
+            lambda reader: setattr(reader.frames, "uncertain", True),
             lambda reader: setattr(reader, "paused", True),
             lambda reader: setattr(reader, "emergency_stopped", True),
             lambda reader: setattr(reader, "is_shutting_down", True),
@@ -110,7 +120,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
         ):
             with self.subTest(mutation=mutation):
                 reader = self.reader()
-                reader.routed_frame, reader.latest_frame = object(), object()
+                self.set_distinct_frames(reader)
 
                 def compare(*frames):
                     self.assertFalse(reader.state_lock._is_owned())
@@ -129,7 +139,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
             frame_equivalent=Mock(return_value=True),
             auto_advance=Mock(side_effect=error),
         )
-        reader.routed_frame, reader.latest_frame = object(), object()
+        self.set_distinct_frames(reader)
         with patch("vntts.reading.advance.coordinator.Timer"):
             reader.advance.request(3)
             process_advance_ocr(reader)
@@ -142,7 +152,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
 
     def test_focus_lost_during_comparison_reports_focus_wait(self):
         reader = self.reader()
-        reader.routed_frame, reader.latest_frame = object(), object()
+        self.set_distinct_frames(reader)
 
         def lose_focus(*_frames):
             reader.focus_probe = lambda: False
@@ -161,7 +171,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
         for comparator in (Mock(return_value=False), Mock(side_effect=ValueError)):
             with self.subTest(comparator=comparator):
                 reader = self.reader(frame_equivalent=comparator)
-                reader.routed_frame, reader.latest_frame = object(), object()
+                self.set_distinct_frames(reader)
                 with patch("vntts.reading.advance.coordinator.Timer"):
                     reader.advance.request(3)
                     process_advance_ocr(reader)
@@ -178,7 +188,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
 
     def test_scheduler_barrier_reports_why_no_timer_was_created(self):
         reader = self.reader()
-        reader.observation_uncertain = True
+        reader.frames.uncertain = True
         with patch("vntts.reading.advance.coordinator.Timer") as timer:
             reader.advance.maybe_schedule()
         timer.assert_not_called()
@@ -221,7 +231,9 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
                 reader = self.reader(
                     auto_advance=Mock(return_value=AutoAdvanceAttempt(False, refusal))
                 )
-                reader.routed_frame_fingerprint = reader.latest_frame_fingerprint
+                reader.frames.routed = replace(
+                    reader.frames.routed, fingerprint=reader.frames.latest.fingerprint
+                )
                 reader.frame_equivalent = lambda *_: True
                 with patch("vntts.reading.advance.coordinator.Timer"):
                     reader.advance.request(3)
@@ -266,7 +278,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
             frame_equivalent=Mock(return_value=True),
             pipeline_event_handler=log.record,
         )
-        reader.routed_frame, reader.latest_frame = object(), object()
+        self.set_distinct_frames(reader)
         with TemporaryDirectory() as directory:
             path = Path(directory) / "reading.jsonl"
             log.start_acquisition(path)
@@ -421,7 +433,9 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
         reader = self.reader(
             auto_advance=Mock(return_value=AutoAdvanceAttempt(False, "PRIVATEreason"))
         )
-        reader.routed_frame_fingerprint = reader.latest_frame_fingerprint
+        reader.frames.routed = replace(
+            reader.frames.routed, fingerprint=reader.frames.latest.fingerprint
+        )
         reader.frame_equivalent = lambda *_: True
         reader.advance.request(3)
         process_advance_ocr(reader)

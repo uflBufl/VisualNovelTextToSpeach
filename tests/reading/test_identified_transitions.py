@@ -17,17 +17,18 @@ class IdentifiedReadingTest(unittest.TestCase):
             navigation_allowed=False,
         )
         with harness.reader.pause_condition:
-            harness.reader.latest_frame = frame
-            harness.reader.latest_frame_captured_at = captured_at
-            harness.reader.latest_frame_fingerprint = text
-            harness.reader.latest_frame_visible = True
-            harness.reader.latest_frame_complete = False
-            harness.reader.frame_version += 1
-            version = harness.reader.frame_version
+            version = harness.reader.frames.publish_locked(
+                frame,
+                fingerprint=text,
+                visible=True,
+                complete=False,
+                captured_at=captured_at,
+            ).version
             harness.reader.pause_condition.notify_all()
             self.assertTrue(
                 harness.reader.pause_condition.wait_for(
-                    lambda: harness.reader.processed_frame_version >= version, timeout=1
+                    lambda: harness.reader.frames.processed_version >= version,
+                    timeout=1,
                 ),
                 harness.errors,
             )

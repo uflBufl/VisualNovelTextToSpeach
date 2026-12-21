@@ -14,6 +14,7 @@ from vntts.reading.pipeline.ocr import OCRDiagnostics, frame_capture_evidence
 from vntts.reading.pipeline.timing import LivePipelineMetrics, SpeechTiming
 
 if TYPE_CHECKING:
+    from vntts.reading.frames import FrameSnapshot
     from vntts.reading.live import LiveDialogReader
     from vntts.reading.tracking import SpeechChunk
 
@@ -130,10 +131,8 @@ class PipelineRecorder:
             last_capture_at=monotonic(),
         )
 
-    def routed_locked(
-        self, frame: object, version: int, captured_at: float | None, kind: str
-    ) -> None:
-        capture_id, _ = frame_capture_evidence(frame)
+    def routed_locked(self, snapshot: FrameSnapshot, kind: str) -> None:
+        capture_id, _ = frame_capture_evidence(snapshot.frame)
         metrics = self._metrics
         if kind == "ocr":
             now = monotonic()
@@ -141,16 +140,16 @@ class PipelineRecorder:
                 metrics,
                 recognized_frames=metrics.recognized_frames + 1,
                 last_ocr_at=now,
-                last_ocr_capture_at=captured_at,
+                last_ocr_capture_at=snapshot.captured_at,
                 last_ocr_capture_id=capture_id,
-                last_ocr_frame_version=version,
+                last_ocr_frame_version=snapshot.version,
                 last_speaker_resolved_at=now,
             )
         self._metrics = replace(
             metrics,
-            last_route_capture_at=captured_at,
+            last_route_capture_at=snapshot.captured_at,
             last_route_capture_id=capture_id,
-            last_route_frame_version=version,
+            last_route_frame_version=snapshot.version,
             last_route_ocr_at=metrics.last_ocr_at
             if kind in {"ocr", "cached"}
             else None,

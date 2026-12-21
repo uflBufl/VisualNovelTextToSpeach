@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from threading import Event, Thread
 from time import monotonic
 from types import SimpleNamespace
@@ -11,6 +12,7 @@ from vntts.ocr.regions import DialogRegion
 from vntts.ocr.screen_text import ScreenTextDetection, TextLine
 from vntts.reading.advance.request import AutoAdvanceAttempt
 from vntts.reading.documents import ReadingDocument
+from vntts.reading.frames import FrameSnapshot
 from vntts.reading.live import LiveDialogReader, RecognizedDialog
 from vntts.reading.tracking import IncrementalDialogTracker
 from vntts.settings import AppSettings
@@ -82,17 +84,17 @@ class LiveLayoutsTest(unittest.TestCase):
         )
         self.clock.advance(0.2)
         with self.reader.pause_condition:
-            self.reader.latest_frame = frame
-            self.reader.latest_frame_fingerprint = text
-            self.reader.latest_frame_visible = True
-            self.reader.latest_frame_complete = complete
-            self.reader.latest_frame_captured_at = monotonic()
-            self.reader.frame_version += 1
-            version = self.reader.frame_version
+            version = self.reader.frames.publish_locked(
+                frame,
+                fingerprint=text,
+                visible=True,
+                complete=complete,
+                captured_at=monotonic(),
+            ).version
             self.reader.pause_condition.notify_all()
             self.assertTrue(
                 self.reader.pause_condition.wait_for(
-                    lambda: self.reader.processed_frame_version >= version, timeout=2
+                    lambda: self.reader.frames.processed_version >= version, timeout=2
                 ),
                 self.errors,
             )
@@ -636,10 +638,15 @@ class LiveLayoutsTest(unittest.TestCase):
         self.stable("A temporary caption.", kind="caption")
         self.stable("The lower dialogue.")
         with self.reader.state_lock:
-            self.reader.latest_frame = SimpleNamespace(
-                layout_id="dialogue", layout_kind="dialogue", navigation_allowed=True
+            self.reader.frames.latest = replace(
+                self.reader.frames.latest,
+                frame=SimpleNamespace(
+                    layout_id="dialogue",
+                    layout_kind="dialogue",
+                    navigation_allowed=True,
+                ),
+                complete=True,
             )
-            self.reader.latest_frame_complete = True
         self.reader.advance.update_ready(
             self.reader.reading_session.tracker, self.reader.active_generation
         )
@@ -884,25 +891,33 @@ class LiveLayoutsTest(unittest.TestCase):
 
     def test_caption_result_cannot_rebind_a_replaced_visual_target(self):
         def recognize(frame):
-            self.reader.latest_frame = SimpleNamespace(
-                layout_id="dialogue", layout_kind="dialogue", navigation_allowed=True
+            self.reader.frames.latest = replace(
+                self.reader.frames.latest,
+                frame=SimpleNamespace(
+                    layout_id="dialogue",
+                    layout_kind="dialogue",
+                    navigation_allowed=True,
+                ),
             )
             return "Narrator", frame.text
 
         self.reader.recognize_frame = recognize
         self.push("A late caption.", kind="caption")
         self.assertEqual(self.reader.speech.accepted, {})
-        self.assertIsNone(self.reader.routed_frame)
+        self.assertIsNone(self.reader.frames.routed.frame)
         self.assertIsNone(self.reader.advance.ready_generation)
 
     def test_late_caption_cannot_rebind_same_id_anecdote(self):
         def recognize(frame):
             with self.reader.state_lock:
-                self.reader.latest_frame = SimpleNamespace(
-                    layout_id=frame.layout_id,
-                    layout_kind="anecdote",
-                    navigation_allowed=True,
-                    continue_point=(0.52, 0.68),
+                self.reader.frames.latest = replace(
+                    self.reader.frames.latest,
+                    frame=SimpleNamespace(
+                        layout_id=frame.layout_id,
+                        layout_kind="anecdote",
+                        navigation_allowed=True,
+                        continue_point=(0.52, 0.68),
+                    ),
                 )
             return RecognizedDialog("Narrator", frame.text, "late-caption")
 
@@ -910,7 +925,7 @@ class LiveLayoutsTest(unittest.TestCase):
         self.push("A late caption.", kind="caption", layout_id="lower", complete=True)
         self.assertFalse(self.speech.jobs)
         self.assertFalse(self.reader.layout_navigation_allowed())
-        self.assertIsNone(self.reader.routed_frame)
+        self.assertIsNone(self.reader.frames.routed.frame)
         self.assertIsNone(self.reader.advance.ready_generation)
 
         self.reader.recognize_frame = lambda frame: RecognizedDialog(
@@ -997,16 +1012,21 @@ class LiveLayoutsTest(unittest.TestCase):
         self.assertFalse(self.speech.jobs)
 
     def test_navigation_requires_same_layout_and_explicit_permission(self):
-        self.reader.latest_frame = SimpleNamespace(
-            layout_id="lower", layout_kind="dialogue", navigation_allowed=True
+        self.reader.frames.latest = replace(
+            self.reader.frames.latest,
+            frame=SimpleNamespace(
+                layout_id="lower", layout_kind="dialogue", navigation_allowed=True
+            ),
         )
-        self.reader.routed_frame = SimpleNamespace(
-            layout_id="other", layout_kind="dialogue", navigation_allowed=True
+        self.reader.frames.routed = FrameSnapshot(
+            SimpleNamespace(
+                layout_id="other", layout_kind="dialogue", navigation_allowed=True
+            )
         )
         self.assertFalse(self.reader.layout_navigation_allowed())
-        self.reader.routed_frame.layout_id = "lower"
+        self.reader.frames.routed.frame.layout_id = "lower"
         self.assertTrue(self.reader.layout_navigation_allowed())
-        self.reader.latest_frame.navigation_allowed = False
+        self.reader.frames.latest.frame.navigation_allowed = False
         self.assertFalse(self.reader.layout_navigation_allowed())
 
 

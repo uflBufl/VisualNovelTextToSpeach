@@ -175,7 +175,7 @@ class InputDispatchDiagnosticsTest(unittest.TestCase):
             self.assertEqual(keys, [])
             timer.function(*timer.args)
             self.assertEqual(reader.advance.input_origin, "user-diagnostic")
-            frame = reader.latest_frame
+            frame = reader.frames.latest.frame
             harness.push(frame["character"], frame["text"], background="fresh")
             native = next(e[2] for e in events if e[0] == "key-input")
             self.assertEqual(native["input_origin"], "user-diagnostic")
@@ -188,7 +188,7 @@ class InputDispatchDiagnosticsTest(unittest.TestCase):
                     broken_probe=broken_probe, broken_sink=broken_sink
                 ) as (_, harness, events, keys, _):
                     harness.fire_advance()
-                    frame = harness.reader.latest_frame
+                    frame = harness.reader.frames.latest.frame
                     harness.push(frame["character"], frame["text"], background="later")
                     self.assertEqual(len(keys), 2)
                     self.assertEqual(

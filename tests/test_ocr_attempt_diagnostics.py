@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -6,6 +7,7 @@ from unittest.mock import Mock, patch
 from vntts.dialog_capture import OCRUncertainError
 from vntts.ocr.result import OCRResult
 from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.reading.frames import FrameSnapshot
 from vntts.reading.live import (
     LiveDialogReader,
     RecognizedDialog,
@@ -49,22 +51,15 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
                 completed_monotonic=9.5,
             )
         )
-        self.reader.latest_frame = self.frame
-        self.reader.latest_frame_fingerprint = "pixels"
-        self.reader.latest_frame_visible = True
-        self.reader.frame_version = 7
+        self.snapshot = FrameSnapshot(
+            self.frame, fingerprint="pixels", visible=True, version=7, captured_at=9.6
+        )
+        self.reader.frames.latest = self.snapshot
         self.policy = Mock(observe=Mock(return_value=0.1))
 
-    def recognize(self, *, purpose="legacy", visible=True):
+    def recognize(self, *, purpose="legacy"):
         return self.reader._recognize_current_frame(
-            self.frame,
-            purpose,
-            "pixels",
-            visible,
-            False,
-            self.policy,
-            7,
-            9.6,
+            self.reader.frames.latest, purpose, self.policy
         )
 
     def event(self):
@@ -150,6 +145,7 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
             ("visibility", "ocr-visibility-changed"),
             ("unavailable", "ocr-capture-replaced-during-validation"),
             ("replacement", "ocr-capture-replaced-during-validation"),
+            ("republished", "ocr-capture-replaced-during-validation"),
         ):
             with self.subTest(barrier=barrier):
                 self.events.clear()
@@ -161,9 +157,7 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
                 self.focused = True
                 self.purpose = "legacy"
                 self.owner = None
-                self.reader.latest_frame = self.frame
-                self.reader.latest_frame_visible = True
-                self.reader.latest_frame_fingerprint = "pixels"
+                self.reader.frames.latest = self.snapshot
                 run_id = self.reader.run_id
 
                 def recognize(_):
@@ -182,15 +176,27 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
                     elif barrier == "owner":
                         self.owner = "another-owner"
                     elif barrier == "epoch":
-                        self.reader.frame_route_epoch += 1
+                        self.reader.frames.invalidate_locked()
                     elif barrier == "run":
                         self.reader.run_id = "new-run"
                     elif barrier == "visibility":
-                        self.reader.latest_frame_visible = False
+                        self.reader.frames.latest = replace(
+                            self.snapshot, visible=False
+                        )
+                    elif barrier == "republished":
+                        with self.reader.state_lock:
+                            self.reader.frames.publish_locked(
+                                self.frame,
+                                fingerprint="pixels",
+                                captured_at=10.0,
+                                visible=True,
+                                complete=False,
+                            )
                     else:
-                        self.reader.latest_frame_fingerprint = "replacement"
-                        self.reader.latest_frame = (
-                            None if barrier == "unavailable" else object()
+                        self.reader.frames.latest = replace(
+                            self.snapshot,
+                            frame=None if barrier == "unavailable" else object(),
+                            fingerprint="replacement",
                         )
                     return "Narrator", "private dialogue"
 
@@ -201,11 +207,14 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
                 self.assertEqual(event["outcome"], "stale")
                 self.assertEqual(event["reason"], reason)
                 self.assertEqual(event["run_id"], run_id)
+                if barrier == "republished":
+                    self.assertEqual(event["frame_version"], 7)
+                    self.assertEqual(event["latest_frame_version"], 8)
 
     def test_hidden_expected_prefix_keeps_visibility_refusal(self):
         self.purpose = "expected-successor-prefix"
-        self.reader.latest_frame_visible = False
-        self.assertIsNone(self.recognize(purpose=self.purpose, visible=False))
+        self.reader.frames.latest = replace(self.snapshot, visible=False)
+        self.assertIsNone(self.recognize(purpose=self.purpose))
         self.assertEqual(self.event()[1]["reason"], "ocr-frame-not-visible")
 
     def test_uncertainty_reports_confidence_but_stale_uncertainty_is_not_admitted(self):
@@ -271,7 +280,7 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
         for frame in (Mock(), BrokenFrame()):
             with self.subTest(frame=type(frame).__name__):
                 self.frame = frame
-                self.reader.latest_frame = frame
+                self.reader.frames.latest = replace(self.snapshot, frame=frame)
                 self.events.clear()
                 self.reader.recognize_frame = Mock(return_value=("Narrator", "text"))
                 self.assertEqual(self.recognize(), ("Narrator", "text"))
@@ -287,11 +296,17 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
     def test_custom_tracker_and_failing_diagnostic_sink_cannot_abort_admission(self):
         for tracker in (Mock(), SimpleNamespace(admission_reason="empty")):
             reporter = TrackerAdmissionDiagnostics(Mock(side_effect=ValueError("sink")))
-            reporter.observe(tracker, "run", "visual", self.frame, 7, "visual-only")
+            reporter.observe(
+                tracker,
+                "run",
+                "visual",
+                FrameSnapshot(self.frame, version=7),
+                "visual-only",
+            )
             reporter.finish()
         tracker = IncrementalDialogTracker()
-        reporter.observe(tracker, "run", "ocr", self.frame, 7)
-        reporter.observe(tracker, "run", "ocr", self.frame, 8)
+        reporter.observe(tracker, "run", "ocr", FrameSnapshot(self.frame, version=7))
+        reporter.observe(tracker, "run", "ocr", FrameSnapshot(self.frame, version=8))
         reporter.finish()
 
     def test_tracker_wait_coalesces_cached_observations_and_flushes_once(self):
@@ -300,7 +315,12 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
         reporter = TrackerAdmissionDiagnostics(self.reader.pipeline.report)
         for i in range(2000):
             self.now = 10 + i * 0.1
-            reporter.observe(tracker, self.reader.run_id, "cached", self.frame, i)
+            reporter.observe(
+                tracker,
+                self.reader.run_id,
+                "cached",
+                FrameSnapshot(self.frame, version=i),
+            )
         self.assertEqual(len(self.events), 1)
         self.assertEqual(self.events[0][1]["phase"], "started")
         reporter.finish()
@@ -321,7 +341,9 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
             ("first", "cached"),
             ("second", "cached"),
         ]:
-            reporter.observe(tracker, run_id, route, self.frame, 7)
+            reporter.observe(
+                tracker, run_id, route, FrameSnapshot(self.frame, version=7)
+            )
         self.assertEqual(len(self.events), 3)
         self.assertEqual(
             [e[1]["run_id"] for e in self.events], ["first", "first", "second"]
@@ -334,9 +356,19 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
 
         def consume(stop, current, policy, admission):
             current.observe("Narrator", "private dialogue")
-            admission.observe(current, self.reader.run_id, "cached", self.frame, 7)
+            admission.observe(
+                current,
+                self.reader.run_id,
+                "cached",
+                FrameSnapshot(self.frame, version=7),
+            )
             self.now += 1
-            admission.observe(current, self.reader.run_id, "cached", self.frame, 8)
+            admission.observe(
+                current,
+                self.reader.run_id,
+                "cached",
+                FrameSnapshot(self.frame, version=8),
+            )
             stop.set()
             self.reader.stop_event.set()
 

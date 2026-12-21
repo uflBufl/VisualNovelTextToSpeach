@@ -12,6 +12,7 @@ from vntts.numeric_values import optional_finite_number
 
 if TYPE_CHECKING:
     from vntts.dialog_capture import OCRUncertainError
+    from vntts.reading.frames import FrameSnapshot
     from vntts.reading.live import LiveDialogReader
     from vntts.reading.tracking import IncrementalDialogTracker
 
@@ -44,8 +45,7 @@ class TrackerAdmissionDiagnostics:
         tracker: IncrementalDialogTracker,
         run_id: str,
         route_kind: str,
-        frame: object,
-        frame_version: int,
+        snapshot: FrameSnapshot,
         reason: str | None = None,
     ) -> None:
         try:
@@ -53,8 +53,8 @@ class TrackerAdmissionDiagnostics:
             if not isinstance(tracker_reason, str):
                 return
             details: dict[str, object] = {
-                "capture_id": frame_capture_evidence(frame)[0],
-                "frame_version": frame_version,
+                "capture_id": frame_capture_evidence(snapshot.frame)[0],
+                "frame_version": snapshot.version,
                 "committed_characters": len(tracker.committed_text),
                 "latest_characters": len(tracker.latest_text),
                 "stable_characters": len(tracker.stable_text),
@@ -143,8 +143,8 @@ class OCRDiagnostics:
                 "worker_progress_age_ms": round(
                     (monotonic() - self._progress_at) * 1000
                 ),
-                "worker_frame_version": self._reader.processed_frame_version,
-                "latest_frame_version": self._reader.frame_version,
+                "worker_frame_version": self._reader.frames.processed_version,
+                "latest_frame_version": self._reader.frames.latest.version,
             }
 
     def progress(self, stage: str) -> None:
@@ -167,16 +167,14 @@ class OCRDiagnostics:
         self,
         run_id: str,
         generation: int,
-        frame: object,
-        frame_version: int,
-        captured_at: float | None,
+        snapshot: FrameSnapshot,
     ) -> Iterator[OCRAttempt]:
         attempt = OCRAttempt(monotonic())
-        capture_id, provenance_time = frame_capture_evidence(frame)
+        capture_id, provenance_time = frame_capture_evidence(snapshot.frame)
         captured_at = (
             provenance_time
             if provenance_time is not None
-            else optional_finite_number(captured_at)
+            else optional_finite_number(snapshot.captured_at)
         )
         try:
             yield attempt
@@ -198,7 +196,7 @@ class OCRDiagnostics:
                 completed,
                 run_id=run_id,
                 capture_id=capture_id,
-                frame_version=frame_version,
+                frame_version=snapshot.version,
                 started_monotonic=attempt.started,
                 completed_monotonic=completed,
                 frame_age_ms=(attempt.started - captured_at) * 1000

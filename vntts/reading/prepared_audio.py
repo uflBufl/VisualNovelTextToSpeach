@@ -160,7 +160,7 @@ class PreparedAudioSession:
                 previous=previous,
                 matcher=app.dialogue_matcher,
                 reader=reader,
-                epoch=reader.frame_route_epoch
+                epoch=reader.frames.epoch
                 if isinstance(reader, LiveDialogReader)
                 else None,
                 backend=app.speech_backend,

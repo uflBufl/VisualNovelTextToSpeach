@@ -18,6 +18,7 @@ from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.areas import CaptureCalibration
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.documents import ReadingDocument
+from vntts.reading.frames import FrameSnapshot
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.one_shot import DialogReadScheduler
@@ -226,7 +227,9 @@ class MapPlaybackTest(unittest.TestCase):
 
         def detect(*args, **kwargs):
             with self.reader.state_lock:
-                self.reader._accept_routed_frame_locked("live-frame", self.frame)
+                self.reader.frames.accept_locked(
+                    FrameSnapshot(self.frame, fingerprint="live-frame")
+                )
             self.controller.recognition.invalidate()
             return ScreenTextDetection((line(self.note[1].text),))
 
@@ -592,7 +595,7 @@ class MapPlaybackTest(unittest.TestCase):
         self.assertIsNone(self.reader.notices.open_document)
         self.assertFalse(self.playback.jobs)
         self.live.assert_not_called()
-        observed = self.reader.observation_frame
+        observed = self.reader.frames.observed.frame
         self.assertEqual(observed.layout_id, "map")
         self.assertEqual(observed.document.rows, self.note)
         self.assertIsNone(observed.canonical_image)

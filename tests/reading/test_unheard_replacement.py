@@ -9,6 +9,7 @@ import numpy as np
 from tests.reading.test_live import QueuedExecutor
 from vntts.audio.control import pcm_admission_context
 from vntts.audio.output import resolve_audio_output
+from vntts.reading.frames import FrameSnapshot
 from vntts.reading.live import LiveDialogReader, RecognizedDialog
 from vntts.reading.tracking import IncrementalDialogTracker
 
@@ -51,13 +52,11 @@ class LiveUnheardReplacementTest(unittest.TestCase):
         reader._schedule_tracked_chunks(tracker, chunks)
         chunk = speech.jobs[0][2][0]
         self.assertTrue(reader.allow_unheard_replacement(chunk))
-        reader.latest_frame = "frame"
-        reader.latest_frame_fingerprint = "frame"
-        reader.latest_render_fingerprint = "frame"
-        reader.latest_frame_visible = True
-        reader.frame_version = 1
+        reader.frames.latest = FrameSnapshot(
+            "frame", fingerprint="frame", visible=True, version=1
+        )
         authority = reader._recognize_current_frame(
-            "frame", "legacy", "frame", True, False, Mock(), 1, None
+            reader.frames.latest, "legacy", Mock()
         )
         self.assertIsNotNone(authority)
         return reader, tracker, chunk, authority, speech, playback, writes
@@ -183,10 +182,11 @@ class LiveUnheardReplacementTest(unittest.TestCase):
         elif barrier == "sealed":
             reader.speech.sealed.add(old.generation)
         elif barrier == "epoch":
-            reader.frame_route_epoch += 1
+            reader.frames.invalidate_locked()
         elif barrier == "frame":
-            reader.latest_frame_fingerprint = "other"
-            reader.latest_frame = "other"
+            reader.frames.latest = replace(
+                reader.frames.latest, frame="other", fingerprint="other"
+            )
         elif barrier == "pcm":
             reader.current_chunk = old
             self.assertTrue(reader.claim_first_pcm(old))

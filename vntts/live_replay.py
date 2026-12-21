@@ -57,6 +57,7 @@ from vntts.path_safety import ensure_separate_output, open_regular_candidate
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_routes import AudioRouteTrace, RouteDecision, SourceAudioRoute
 from vntts.reading.dialogue import ChapterDialogue
+from vntts.reading.frames import FrameSnapshot
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.sequence.cursor import (
@@ -1224,16 +1225,13 @@ class LiveReplayRunner:
             return result
 
         def frame_routed(
-            frame: object,
-            _fingerprint: object,
+            snapshot: FrameSnapshot,
             route_kind: str,
             character: str | None,
             text: str,
         ) -> None:
-            controller._bind_live_frame_evidence(
-                frame, _fingerprint, route_kind, character, text
-            )
-            replay_frame = _replay_frame(frame)
+            controller._bind_live_frame_evidence(snapshot, route_kind, character, text)
+            replay_frame = _replay_frame(snapshot.frame)
             ledger_event = frame_source.acknowledge_route(
                 replay_frame,
                 route_kind=route_kind,
@@ -1266,12 +1264,11 @@ class LiveReplayRunner:
                     frame_source.complete_terminal()
 
         def frame_observed(
-            frame: object,
-            _fingerprint: object,
+            snapshot: FrameSnapshot,
             observation_kind: str,
         ) -> None:
             frame_source.acknowledge_observation(
-                _replay_frame(frame),
+                _replay_frame(snapshot.frame),
                 route_kind=observation_kind,
             )
 
