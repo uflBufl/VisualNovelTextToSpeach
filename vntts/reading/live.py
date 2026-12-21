@@ -3375,6 +3375,19 @@ class LiveDialogReader:
             return not screen.uses_click
         return self.reading_session.playback_ready(screen, self.active_generation)
 
+    def _arm_advance_timer_locked(
+        self, delay: float, callback: Callable[..., None], *args: int
+    ) -> Timer:
+        """Publish the new timer under the reader lock, then start it outside."""
+        self._auto_advance_timer_serial += 1
+        timer = Timer(delay, callback, args=(*args, self._auto_advance_timer_serial))
+        timer.daemon = True
+        self.auto_advance_timer = timer
+        return timer
+
+    def _advance_timer_current_locked(self, serial: int | None) -> bool:
+        return serial is None or serial == self._auto_advance_timer_serial
+
     def _maybe_auto_advance(self) -> None:
         with self.state_lock:
             generation = self.active_generation
@@ -3403,14 +3416,9 @@ class LiveDialogReader:
                 timer = None
             else:
                 details = None
-                self._auto_advance_timer_serial += 1
-                timer = Timer(
-                    self.auto_advance_delay_seconds,
-                    self._run_auto_advance,
-                    args=(generation, self._auto_advance_timer_serial),
+                timer = self._arm_advance_timer_locked(
+                    self.auto_advance_delay_seconds, self._run_auto_advance, generation
                 )
-                timer.daemon = True
-                self.auto_advance_timer = timer
         if timer is None:
             if self.auto_advance is not None:
                 self._report_auto_advance_gate(
@@ -3434,13 +3442,15 @@ class LiveDialogReader:
             self._dispatch_auto_advance(generation, timer_serial)
             return
         with self.pause_condition:
+            if not self._advance_timer_current_locked(timer_serial):
+                return
+            # A fired timer is spent even if the latest capture rules out input.
+            # An operator request can refer to a timer that is still pending.
+            if input_origin == "automatic" and timer_serial is not None:
+                self.auto_advance_timer = None
             if (
                 generation != self.active_generation
                 or (input_origin == "user-diagnostic" and generation <= 0)
-                or (
-                    timer_serial is not None
-                    and timer_serial != self._auto_advance_timer_serial
-                )
                 or self.auto_advance is None
                 or not self._advance_ready_locked()
                 or self.dialog_ready_generation != generation
@@ -3514,10 +3524,7 @@ class LiveDialogReader:
     ) -> None:
         reason = None
         with self.state_lock:
-            if (
-                timer_serial is not None
-                and timer_serial != self._auto_advance_timer_serial
-            ):
+            if not self._advance_timer_current_locked(timer_serial):
                 reason = "stale-auto-advance-timer"
             else:
                 if retry is None:
@@ -3535,10 +3542,7 @@ class LiveDialogReader:
         focused = self._is_focused()
         with self.state_lock:
             if (
-                (
-                    timer_serial is not None
-                    and timer_serial != self._auto_advance_timer_serial
-                )
+                not self._advance_timer_current_locked(timer_serial)
                 or generation != self.active_generation
                 or self.paused
                 or self.stop_event.is_set()
@@ -3599,10 +3603,7 @@ class LiveDialogReader:
         focused = self._is_focused()
         with self.state_lock:
             if (
-                (
-                    timer_serial is not None
-                    and timer_serial != self._auto_advance_timer_serial
-                )
+                not self._advance_timer_current_locked(timer_serial)
                 or run_id != self.run_id
                 or owner != current_owner
                 or (retry is not None and owner != retry.owner)
@@ -3658,9 +3659,9 @@ class LiveDialogReader:
             return
         if not visual_ready:
             with self.state_lock:
-                if self._advance_requested_generation == generation and (
-                    timer_serial is None
-                    or timer_serial == self._auto_advance_timer_serial
+                if (
+                    self._advance_requested_generation == generation
+                    and self._advance_timer_current_locked(timer_serial)
                 ):
                     self._cancel_auto_advance_locked()
             retain_visual_wait_frames(
@@ -3825,19 +3826,7 @@ class LiveDialogReader:
             if self.paused:
                 # Resume monitors the existing press without retrying it.
                 return
-            self._auto_advance_timer_serial += 1
-            timer = Timer(
-                self.auto_advance_confirmation_timeout_seconds,
-                self._auto_advance_confirmation_expired,
-                args=(
-                    generation,
-                    attempt,
-                    False,
-                    self._auto_advance_timer_serial,
-                ),
-            )
-            timer.daemon = True
-            self.auto_advance_timer = timer
+            timer = self._arm_confirmation_locked(generation, attempt)
         self._report_pipeline_event(
             "key-dispatch",
             generation,
@@ -3898,9 +3887,16 @@ class LiveDialogReader:
             self._report_auto_advance_state(refusal_reason, generation, 0)
         self._maybe_auto_advance()
 
-    def _awaiting_confirmation_locked(self, generation: int) -> bool:
-        return self.pending_auto_advance_generation == generation and (
-            generation == self.active_generation or self._requires_cursor_confirmation
+    def _confirmation_current_locked(self, generation: int, attempt: int) -> bool:
+        return (
+            self.pending_auto_advance_generation == generation
+            and (
+                generation == self.active_generation
+                or self._requires_cursor_confirmation
+            )
+            and self.auto_advance_attempts == attempt
+            and not self.paused
+            and not self.stop_event.is_set()
         )
 
     def _auto_advance_confirmation_expired(
@@ -3911,126 +3907,101 @@ class LiveDialogReader:
         timer_serial: int | None = None,
     ) -> None:
         with self.state_lock:
-            if (
-                timer_serial is not None
-                and timer_serial != self._auto_advance_timer_serial
-            ):
+            if not self._advance_timer_current_locked(timer_serial):
                 return
             self.auto_advance_timer = None
-            if (
-                not self._awaiting_confirmation_locked(generation)
-                or self.auto_advance_attempts != attempt
-                or self.stop_event.is_set()
-            ):
+            if not self._confirmation_current_locked(generation, attempt):
                 return
-            paused = self.paused
-        focused = False if paused else self._is_focused()
+            serial = self._auto_advance_timer_serial
+        focused = self._is_focused()
+        now = monotonic()
         with self.state_lock:
-            if (
-                (
-                    timer_serial is not None
-                    and timer_serial != self._auto_advance_timer_serial
-                )
-                or not self._awaiting_confirmation_locked(generation)
-                or self.auto_advance_attempts != attempt
-                or self.stop_event.is_set()
-            ):
+            # A pause and resume can replace the timer for the same attempt.
+            # Decide and commit the next deadline or timeout in one lock scope.
+            if not self._advance_timer_current_locked(
+                serial
+            ) or not self._confirmation_current_locked(generation, attempt):
                 return
-            paused = self.paused
-        if paused or not focused:
-            with self.state_lock:
-                self._advance_retry = None
-            self._schedule_auto_advance_confirmation(
-                generation,
-                attempt,
-                terminal=terminal,
+            state, timer = self._resolve_confirmation_locked(
+                generation, attempt, terminal=terminal, focused=focused, now=now
             )
-            return
-        with self.state_lock:
-            visual_transition = self.pending_transition_seen
-            typing = self.pending_transition_typing
-            progress_at = self.pending_transition_progress_at
-            dispatched_at = self.pipeline_metrics.last_auto_advance_dispatched_at
-            dialogue_hidden = bool(
-                not self.latest_frame_visible
-                and self.latest_frame_captured_at is not None
-                and dispatched_at is not None
-                and self.latest_frame_captured_at > dispatched_at
+        if timer is None:
+            self._report_pipeline_event(
+                "auto-advance-timeout", generation, now, attempt=attempt
             )
-            # Capture publishes visibility before OCR can confirm the returning
-            # line. Give that frame one interval to finish before warning.
-            returning = (
-                self.pending_transition_hidden
-                and self.latest_frame_visible
-                and self.processed_frame_version < self.frame_version
+        if state is not None:
+            self._report_auto_advance_state(state, generation, attempt)
+        if timer is not None:
+            timer.start()
+
+    def _resolve_confirmation_locked(
+        self,
+        generation: int,
+        attempt: int,
+        *,
+        terminal: bool,
+        focused: bool,
+        now: float,
+    ) -> tuple[str | None, Timer | None]:
+        if not focused:
+            self._advance_retry = None
+            return None, self._arm_confirmation_locked(
+                generation, attempt, terminal=terminal
             )
-            report_hidden = dialogue_hidden and not self.pending_transition_hidden
-            self.pending_transition_hidden = dialogue_hidden
-            if dialogue_hidden or returning or visual_transition or terminal:
-                self._advance_retry = None
-            elif self._advance_retry is not None:
-                # The timer only opens the observation window. The OCR worker
-                # must still admit two distinct captures made after this point.
-                self._advance_retry.after = monotonic()
-        if dialogue_hidden or returning:
-            if report_hidden:
-                self._report_auto_advance_state("dialogue-hidden", generation, attempt)
-            # Disappearance can be a puzzle or a transient hide, not confirmation.
-            self._schedule_auto_advance_confirmation(
-                generation,
-                attempt,
-                delay_seconds=(
-                    None
-                    if terminal or returning
-                    else self.auto_advance_terminal_timeout_seconds
-                    - self.auto_advance_confirmation_timeout_seconds
-                ),
-                terminal=True,
-            )
-            return
-        progress_recent = (
-            progress_at is None
-            or monotonic() - progress_at < self.auto_advance_terminal_timeout_seconds
+
+        dispatched_at = self.pipeline_metrics.last_auto_advance_dispatched_at
+        dialogue_hidden = bool(
+            not self.latest_frame_visible
+            and self.latest_frame_captured_at is not None
+            and dispatched_at is not None
+            and self.latest_frame_captured_at > dispatched_at
         )
-        if visual_transition and progress_recent:
-            self._report_auto_advance_state(
-                "typing" if typing else "recognition-wait", generation, attempt
-            )
-            self._schedule_auto_advance_confirmation(generation, attempt, terminal=True)
-            return
-        if not terminal:
-            self._report_auto_advance_state("waiting", generation, attempt)
-            self._schedule_auto_advance_confirmation(
-                generation,
-                attempt,
-                delay_seconds=(
-                    self.auto_advance_terminal_timeout_seconds
-                    - self.auto_advance_confirmation_timeout_seconds
-                ),
-                terminal=True,
-            )
-            return
-        with self.state_lock:
-            if (
-                not self._awaiting_confirmation_locked(generation)
-                or self.auto_advance_attempts != attempt
-            ):
-                return
+        # Capture publishes visibility before OCR can confirm the returning
+        # line. Give that frame one interval to finish before warning.
+        returning = (
+            self.pending_transition_hidden
+            and self.latest_frame_visible
+            and self.processed_frame_version < self.frame_version
+        )
+        report_hidden = dialogue_hidden and not self.pending_transition_hidden
+        self.pending_transition_hidden = dialogue_hidden
+        if dialogue_hidden or returning or self.pending_transition_seen or terminal:
+            self._advance_retry = None
+        elif self._advance_retry is not None:
+            # Only two distinct captures after this point can authorize a retry.
+            self._advance_retry.after = monotonic()
+
+        remaining = (
+            self.auto_advance_terminal_timeout_seconds
+            - self.auto_advance_confirmation_timeout_seconds
+        )
+        progress_at = self.pending_transition_progress_at
+        delay = None
+        if dialogue_hidden or returning:
+            # Disappearance can be a puzzle or a transient hide, not confirmation.
+            state = "dialogue-hidden" if report_hidden else None
+            if not terminal and not returning:
+                delay = remaining
+        elif self.pending_transition_seen and (
+            progress_at is None
+            or now - progress_at < self.auto_advance_terminal_timeout_seconds
+        ):
+            state = "typing" if self.pending_transition_typing else "recognition-wait"
+        elif not terminal:
+            state = "waiting"
+            delay = remaining
+        else:
             self.failed_auto_advance_generation = self.active_generation
             self.pending_auto_advance_generation = None
             self.auto_advance_attempts = 0
             self.auto_advance_focus_wait_generation = None
             self.auto_advance_visual_wait_generation = None
-        self._report_pipeline_event(
-            "auto-advance-timeout",
-            generation,
-            monotonic(),
-            attempt=attempt,
-        )
-        self._report_auto_advance_state(
-            "successor-unavailable" if visual_transition else "failed",
-            generation,
-            attempt,
+            return (
+                "successor-unavailable" if self.pending_transition_seen else "failed",
+                None,
+            )
+        return state, self._arm_confirmation_locked(
+            generation, attempt, delay_seconds=delay, terminal=True
         )
 
     def _observe_pending_transition_text(
@@ -4059,42 +4030,37 @@ class LiveDialogReader:
             self.pending_transition_text = text
             self.pending_transition_seen = True
 
-    def _schedule_auto_advance_confirmation(
+    def _arm_confirmation_locked(
         self,
         generation: int,
         attempt: int,
         *,
         delay_seconds: float | None = None,
         terminal: bool = False,
-    ) -> None:
-        with self.state_lock:
-            if (
-                not self._awaiting_confirmation_locked(generation)
-                or self.auto_advance_timer is not None
-                or self.paused
-                or self.stop_event.is_set()
-            ):
-                return
-            self._auto_advance_timer_serial += 1
-            timer = Timer(
-                (
-                    self.auto_advance_confirmation_timeout_seconds
-                    if delay_seconds is None
-                    else delay_seconds
-                ),
-                self._auto_advance_confirmation_expired,
-                args=(generation, attempt, terminal, self._auto_advance_timer_serial),
-            )
-            timer.daemon = True
-            self.auto_advance_timer = timer
-        timer.start()
+    ) -> Timer:
+        return self._arm_advance_timer_locked(
+            self.auto_advance_confirmation_timeout_seconds
+            if delay_seconds is None
+            else delay_seconds,
+            self._auto_advance_confirmation_expired,
+            generation,
+            attempt,
+            terminal,
+        )
 
     def _resume_auto_advance_confirmation(self) -> None:
         with self.state_lock:
             generation = self.pending_auto_advance_generation
             attempt = self.auto_advance_attempts
-        if generation is not None and attempt:
-            self._schedule_auto_advance_confirmation(generation, attempt)
+            if (
+                generation is None
+                or not attempt
+                or self.auto_advance_timer is not None
+                or not self._confirmation_current_locked(generation, attempt)
+            ):
+                return
+            timer = self._arm_confirmation_locked(generation, attempt)
+        timer.start()
 
     def _report_auto_advance_state(
         self, state: str, generation: int, attempt: int

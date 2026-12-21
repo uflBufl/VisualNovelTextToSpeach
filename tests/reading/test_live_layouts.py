@@ -189,6 +189,39 @@ class LiveLayoutsTest(unittest.TestCase):
             self.playback.run_next().result()
         self.assertEqual(self.played, ["First.", "Next."])
 
+    def test_expired_timer_rearms_after_a_transient_silent_reply(self):
+        reader = self.reader
+        reader.require_visible_auto_advance = True
+        reader.auto_advance = Mock(return_value=True)
+        reader.recognize_frame = lambda frame: RecognizedDialog(
+            "Narrator", frame.text, "source:" + frame.text
+        )
+        timers = ManualTimerScheduler()
+        self.enterContext(patch("vntts.reading.live.Timer", side_effect=timers.create))
+        original = self.push("First.", kind="anecdote", allowed=True, complete=True)
+        self.speech.run_next().result()
+        self.playback.run_next().result()
+
+        # Capture can publish and replace a different reply before OCR consumes it.
+        transient = SimpleNamespace(**vars(original))
+        transient.text = "..."
+        transient.silent_event_id = "pause"
+        with reader.pause_condition:
+            reader._publish_frame(transient, monotonic(), one_shot=False)
+            expired = timers.fire_next("_run_auto_advance")
+            self.assertIsNone(reader._advance_requested_generation)
+            reader._publish_frame(original, monotonic(), one_shot=False)
+        self.push(original.text, kind="anecdote", allowed=True, complete=True)
+
+        (replacement,) = timers.pending("_run_auto_advance")
+        expired.function(*expired.args)
+        self.assertIs(reader.auto_advance_timer, replacement)
+        self.assertTrue(replacement.fire())
+        reader.auto_advance.assert_not_called()
+        self.push(original.text, kind="anecdote", allowed=True, complete=True)
+        reader.auto_advance.assert_called_once_with()
+        self.assertEqual(self.played, [original.text])
+
     def start_refused_click(self, timers):
         self.reader.require_visible_auto_advance = True
         self.reader.recognize_frame = lambda frame: RecognizedDialog(

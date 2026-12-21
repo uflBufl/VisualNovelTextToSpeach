@@ -2375,12 +2375,17 @@ class LiveDialogReaderTest(unittest.TestCase):
         reader.auto_advance_attempts = 1
         reader.pending_transition_seen = True
         reader.pending_transition_typing = True
-        with patch.object(reader, "_schedule_auto_advance_confirmation") as reschedule:
+        scheduler = ManualTimerScheduler()
+        with patch("vntts.reading.live.Timer", side_effect=scheduler.create):
             reader._auto_advance_confirmation_expired(1, 1, True)
         self.assertEqual(states[-1], ("typing", 1, 1))
         self.assertIsNone(reader.failed_auto_advance_generation)
         self.assertEqual(reader.pending_auto_advance_generation, 1)
-        reschedule.assert_called_once_with(1, 1, terminal=True)
+        (timer,) = scheduler.pending("_auto_advance_confirmation_expired")
+        self.assertEqual(timer.args[:3], (1, 1, True))
+        self.assertEqual(
+            timer.interval, reader.auto_advance_confirmation_timeout_seconds
+        )
 
     def test_failed_capture_submission_quiesces_ocr_and_allows_restart(self):
         with ThreadPoolExecutor(max_workers=1) as ocr_executor:
@@ -3412,6 +3417,27 @@ class LiveDialogReaderTest(unittest.TestCase):
         self.assertIs(reader.auto_advance_timer, current)
         auto_advance.assert_not_called()
 
+    def test_refused_operator_request_preserves_pending_automatic_timer(self):
+        scheduler = ManualTimerScheduler()
+        reader = self.create_reader(
+            auto_advance=Mock(return_value=True), require_visible_auto_advance=True
+        )
+        reader.active_generation = reader.dialog_ready_generation = 3
+        with patch("vntts.reading.live.Timer", side_effect=scheduler.create):
+            reader._maybe_auto_advance()
+            timer = reader.auto_advance_timer
+            reader.latest_frame = SimpleNamespace(navigation_allowed=False)
+            reader._run_auto_advance(
+                3, reader._auto_advance_timer_serial, input_origin="user-diagnostic"
+            )
+            self.assertIsNone(reader._advance_requested_generation)
+            self.assertIs(reader.auto_advance_timer, timer)
+            reader.latest_frame = SimpleNamespace(navigation_allowed=True)
+            self.assertTrue(timer.fire())
+        self.assertEqual(reader._advance_requested_generation, 3)
+        self.assertEqual(reader._advance_input_origin, "automatic")
+        reader.auto_advance.assert_not_called()
+
     def test_cancelled_confirmation_timer_cannot_replace_new_timer(self):
         scheduler = ManualTimerScheduler()
         reader = self.create_reader(auto_advance=Mock(return_value=True))
@@ -3428,6 +3454,42 @@ class LiveDialogReaderTest(unittest.TestCase):
             cancelled.function(*cancelled.args)
 
         self.assertIs(reader.auto_advance_timer, current)
+
+    def test_expired_timeout_cannot_fail_confirmation_resumed_during_clock_read(self):
+        scheduler = ManualTimerScheduler()
+        states = Mock()
+        reader = self.create_reader(
+            auto_advance=Mock(return_value=True), auto_advance_state_changed=states
+        )
+        reader.active_generation = reader.dialog_ready_generation = 3
+
+        def resume_while_checking_progress():
+            with patch("vntts.reading.live.monotonic", monotonic):
+                reader.toggle_pause()
+                reader.toggle_pause()
+            return monotonic()
+
+        with patch("vntts.reading.live.Timer", side_effect=scheduler.create):
+            reader._maybe_auto_advance()
+            scheduler.fire_next("_run_auto_advance")
+            scheduler.fire_next("_auto_advance_confirmation_expired")
+            reader.pending_transition_seen = True
+            reader.pending_transition_progress_at = (
+                monotonic() - reader.auto_advance_terminal_timeout_seconds
+            )
+            with patch(
+                "vntts.reading.live.monotonic",
+                side_effect=resume_while_checking_progress,
+            ):
+                scheduler.fire_next("_auto_advance_confirmation_expired")
+            (replacement,) = scheduler.pending("_auto_advance_confirmation_expired")
+            self.assertIs(reader.auto_advance_timer, replacement)
+            self.assertEqual(reader.pending_auto_advance_generation, 3)
+            self.assertIsNone(reader.failed_auto_advance_generation)
+            states.assert_called_with("waiting", 3, 1)
+            reader._set_generation(4)
+        states.assert_called_with("confirmed", 3, 1)
+        reader.auto_advance.assert_called_once_with()
 
     def test_late_next_dialogue_confirms_without_another_key(self):
         auto_advance = Mock(return_value=True)
