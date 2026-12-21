@@ -483,6 +483,11 @@ class AuthoringGamePackTest(unittest.TestCase):
             }
             expected = publish(fixture, root / "expected", **options)
             expected_tree = tree_hashes(expected.directory)
+            # Regeneration keeps the previous take on disk. Only the approved
+            # path for the replacement is copied into the pack.
+            _, regenerated = fixture["items"]
+            state = generation_database.read_state(fixture["state"])
+            recording = state["items"][regenerated["queue_id"]]["path"]
             before = tree_hashes(source_root)
             phases = (
                 ("story index", fixture["story"]),
@@ -495,7 +500,7 @@ class AuthoringGamePackTest(unittest.TestCase):
                 ),
                 ("live sequence plan", sequence),
                 ("voice reference", fixture["reference"]),
-                ("generated WAV", next((fixture["output"] / "audio").rglob("*.wav"))),
+                ("generated WAV", fixture["output"] / recording),
             )
             for index, (label, selected) in enumerate(phases):
                 with self.subTest(artifact=label):
