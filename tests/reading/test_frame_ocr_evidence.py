@@ -18,8 +18,9 @@ from vntts.dialog_capture import (
 from vntts.ocr.corrections import OCRCorrectionDictionary
 from vntts.ocr.result import OCRResult
 from vntts.reading.dialogue import ChapterDialogue
-from vntts.reading.frames import FrameSnapshot
+from vntts.reading.frames import FrameContext, FrameSnapshot
 from vntts.reading.live_ocr.contracts import RecognizedDialog, SilentDialogRoute
+from vntts.reading.live_ocr.recognition import recognize_current_frame
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.tracking import IncrementalDialogTracker
 from vntts.settings import AppSettings
@@ -470,8 +471,8 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
             "vntts.dialog_capture.recognize_dialog_image_result",
             side_effect=replace_capture,
         ) as recognize:
-            observation = self.reader._recognize_current_frame(
-                self.reader.frames.latest, "legacy", policy
+            observation = recognize_current_frame(
+                self.reader, FrameContext.capture_locked(self.reader), "legacy", policy
             )
 
         self.assertIsNone(observation)

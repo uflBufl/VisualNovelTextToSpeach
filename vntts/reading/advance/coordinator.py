@@ -971,6 +971,10 @@ class LiveAdvance:
             # Only two distinct captures after this point can authorize a retry.
             self.retry.after = monotonic()
         if result.next_delay is None:
+            if pending.requires_cursor_confirmation:
+                # A terminal timeout changes the expected successor to recovery
+                # even if the screen has not changed since OCR started.
+                reader.frames.invalidate_locked()
             self.failed_generation = reader.active_generation
             self._end_wait_locked()
             return result.state, None

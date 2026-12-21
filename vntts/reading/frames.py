@@ -57,6 +57,7 @@ class ReaderFrames:
     processed_version: int = 0
     epoch: int = 0
     uncertain: bool = False
+    screen_serial: int = 0
     _layout_context: tuple[ReadingLayout, bool] = PLAIN_DIALOGUE.routing_context
 
     @property
@@ -93,6 +94,12 @@ class ReaderFrames:
 
     def invalidate_locked(self) -> None:
         """Revoke outstanding permissions without discarding the dialogue anchor."""
+        self.epoch += 1
+        self.screen_serial += 1
+
+    def mark_uncertain_locked(self) -> None:
+        # Keep the new text visible as uncertain while withholding navigation.
+        self.uncertain = True
         self.epoch += 1
 
     def accept_locked(self, snapshot: FrameSnapshot) -> None:

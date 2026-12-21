@@ -866,6 +866,31 @@ class LiveLayoutsTest(unittest.TestCase):
             [("line", text)],
         )
 
+    def test_fuzzy_confirmation_cannot_cross_a_story_owner_or_purpose_change(self):
+        owner, purpose = "first", "legacy"
+        self.reader.ocr_purpose = lambda: purpose
+        self.reader.stable_frame_owner = lambda: owner
+        self.reader.recognize_frame = lambda frame: RecognizedDialog(
+            "Narrator", frame.text, "same-line", exact_match=False
+        )
+        text = "Identical in each scene."
+
+        self.push(text)
+        owner = "next"
+        self.push(text)
+        self.assertIsNone(self.reader.frames.routed.frame)
+        purpose = "expected-successor-prefix"
+        self.push(text)
+        self.assertIsNone(self.reader.frames.routed.frame)
+        self.assertEqual(self.reader.speech.accepted, {})
+
+        confirmed = self.push(text)
+        self.assertIs(self.reader.frames.routed.frame, confirmed)
+        self.assertEqual(
+            [chunk.line_id for chunk in self.reader.speech.accepted.values()],
+            ["same-line"],
+        )
+
     def test_fuzzy_observations_with_different_line_ids_do_not_confirm_each_other(self):
         line_id = "first-line"
         self.reader.recognize_frame = lambda frame: RecognizedDialog(

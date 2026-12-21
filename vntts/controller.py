@@ -96,6 +96,7 @@ from vntts.reading.live_ocr.contracts import (
     ScreenObservation,
     SilentDialogRoute,
 )
+from vntts.reading.live_ocr.recognition import LiveOCRCheck
 from vntts.reading.matching.matcher import (
     DialogueMatcher,
 )
@@ -1052,12 +1053,12 @@ class AppController:
                         reader.frame_equivalent.bind_route(snapshot.frame, context)
 
     def _admit_live_ocr_uncertainty(
-        self, error: OCRUncertainError, is_current: Callable[[], bool]
+        self, error: OCRUncertainError, check: LiveOCRCheck
     ) -> None:
         self._ocr_uncertain(
             error.result,
             error.minimum_confidence,
-            observation_is_current=is_current,
+            check=check,
         )
 
     def _preview_voice(
@@ -1312,16 +1313,17 @@ class AppController:
         result: OCRResult,
         minimum_confidence: float,
         *,
-        observation_is_current: Callable[[], bool] | None = None,
+        check: LiveOCRCheck | None = None,
     ) -> None:
         with ExitStack() as cleanup:
             with self.navigation.lock:
                 reader = self.live_reader
+                if check is not None and (
+                    check.reader is not reader or check.context_refusal() is not None
+                ):
+                    return
                 with reader.state_lock if reader is not None else nullcontext():
-                    if (
-                        observation_is_current is not None
-                        and not observation_is_current()
-                    ):
+                    if check is not None and check.state_refusal_locked() is not None:
                         return
                     transition_owned = self.navigation.transitions.uncertain_locked()
                     if reader is not None and not transition_owned:

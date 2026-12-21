@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from time import monotonic
 from typing import TYPE_CHECKING, Literal
 
 from vntts.reading.live_ocr.contracts import (
     CanonicalDialogRoute,
-    CanonicalRecognition,
     DialogRoute,
     Observation,
     SilentDialogRoute,
 )
+from vntts.reading.live_ocr.recognition import CanonicalHistory, CanonicalRecognition
 from vntts.reading.pipeline.ocr import frame_capture_evidence
 from vntts.reading.session import ReadingSession
 
@@ -39,7 +39,7 @@ class LiveDialogue:
     ) -> None:
         self.reader = reader
         self.tracker = tracker
-        self.canonical: CanonicalRecognition | None = None
+        self._previous: CanonicalHistory | None = None
         reader.reading_session = None
 
     def select_layout_locked(
@@ -55,7 +55,7 @@ class LiveDialogue:
         tracker = reader.reading_session.select(layout)
         if tracker is not self.tracker:
             self.tracker = tracker
-            self.canonical = None
+            self._previous = None
             reader._set_generation_locked(
                 tracker.generation + reader._explicit_generation_offset, reports
             )
@@ -70,11 +70,17 @@ class LiveDialogue:
     ) -> DialogueResult:
         reader, tracker = self.reader, self.tracker
         character: str | None
+        canonical = None
         if isinstance(recognition, CanonicalRecognition):
-            self.canonical = recognition.after(self.canonical)
+            canonical = recognition
+            if self._previous is not None and self._previous.confirms(recognition):
+                canonical = replace(
+                    recognition, observations=self._previous.observations + 1
+                )
+            self._previous = canonical.history()
             character, text = recognition.dialog.character, recognition.dialog.text
         else:
-            self.canonical = None
+            self._previous = None
             character, text = recognition
         reader._record_route_observation(snapshot, "ocr")
         if awaiting_dialogue:
@@ -86,14 +92,12 @@ class LiveDialogue:
             observed_at = monotonic()
         tracker.record_observation(character or "Narrator", text, observed_at)
         reader.pipeline.ocr.progress("routing")
-        if self.canonical is not None and not self.canonical.stable_for(
-            tracker.stability_frames
-        ):
+        if canonical is not None and not canonical.stable_for(tracker.stability_frames):
             return DialogueResult((character, text), hold_reason="waiting-stability")
         route = self._route(character, text, screen.silent_event_id)
         if route is None:
             return DialogueResult((character, text), hold_reason="routing-held")
-        return self._accept(snapshot, route, observed_at)
+        return self._accept(snapshot, route, observed_at, canonical)
 
     def _route(
         self, character: str | None, text: str, silent_id: str | None
@@ -116,7 +120,11 @@ class LiveDialogue:
         )
 
     def _accept(
-        self, snapshot: FrameSnapshot, route: DialogRoute, observed_at: float
+        self,
+        snapshot: FrameSnapshot,
+        route: DialogRoute,
+        observed_at: float,
+        canonical: CanonicalRecognition | None,
     ) -> DialogueResult:
         reader = self.reader
         ocr = reader.pipeline.ocr
@@ -126,15 +134,15 @@ class LiveDialogue:
             character, text = route.character, route.text
         else:
             character, text = route
-        already_routed, self.canonical = reader._bind_observed_route(
-            self.tracker, character, text, self.canonical, snapshot
+        already_routed, canonical = reader._bind_observed_route(
+            self.tracker, character, text, canonical, snapshot
         )
         line_id = None
         if not isinstance(route, SilentDialogRoute):
             line_id = ocr.call(
                 "resolving-line", reader.line_id_resolver, character, text
             )
-            character = self._coalesce(character, text, line_id, observed_at)
+            character = self._coalesce(character, text, line_id, observed_at, canonical)
         if not already_routed:
             ocr.call(
                 "publishing-route",
@@ -145,32 +153,46 @@ class LiveDialogue:
                 text,
             )
         if isinstance(route, SilentDialogRoute):
+            self._previous = None
             ocr.call("tracking-silent", self.tracker.observe_silent, route.event_id)
             return DialogueResult((character, text), [])
         chunks = None
         if not isinstance(route, CanonicalDialogRoute):
             chunks = reader._replace_unheard_candidate(
-                self.tracker, self.canonical, character, text
+                self.tracker, canonical, character, text
             )
         if chunks is None:
             chunks = reader._track_routed_dialog(
-                self.tracker, character, text, self.canonical, line_id
+                self.tracker, character, text, canonical, line_id
             )
+        if canonical is not None and canonical.matches(character, text):
+            # Playback can change purpose or hand off the cursor. Only the line
+            # already committed by this tracker keeps its confirmation.
+            committed = (
+                canonical.dialog.line_id is not None
+                and self.tracker.canonical_line_id == canonical.dialog.line_id
+                and self.tracker.committed_text == text
+            )
+            self._previous = canonical.history(committed=committed)
         return DialogueResult((character, text), chunks)
 
     def _coalesce(
-        self, character: str | None, text: str, line_id: str | None, observed_at: float
+        self,
+        character: str | None,
+        text: str,
+        line_id: str | None,
+        observed_at: float,
+        canonical: CanonicalRecognition | None,
     ) -> str | None:
         reader = self.reader
         session = reader.reading_session
         if session is None or session.adjacent_tracker is None:
             return character
-        canonical = self.canonical
         if (
             line_id is None
             and canonical is not None
             and canonical.matches(character, text)
-            and canonical.current_for(reader.run_id, reader.frames.epoch)
+            and canonical.check()
         ):
             line_id = canonical.dialog.line_id
         tracker = session.coalesce(text, line_id)

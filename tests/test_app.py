@@ -131,9 +131,10 @@ from vntts.reading.audio_routes import (  # noqa: E402
     PreparedSourceAudioPassThrough,
 )
 from vntts.reading.content.story_content import GameContent  # noqa: E402
-from vntts.reading.frames import FrameSnapshot  # noqa: E402
+from vntts.reading.frames import FrameContext, FrameSnapshot  # noqa: E402
 from vntts.reading.live import LiveDialogReader  # noqa: E402
 from vntts.reading.live_ocr.contracts import ScreenObservation  # noqa: E402
+from vntts.reading.live_ocr.recognition import recognize_current_frame  # noqa: E402
 from vntts.reading.sequence.status import (
     LiveSequenceStatus,  # noqa: E402
     SequenceUnavailableReason,  # noqa: E402
@@ -425,6 +426,63 @@ class TrayApplicationTest(unittest.TestCase):
         controller.live_reader = Mock()
         self.application.processEvents()
         self.assertEqual(tray.dashboard.recognition.toPlainText(), "The complete")
+
+    def test_delayed_screen_observation_expires_across_pause_and_resume(self):
+        controller = Mock()
+        tray = TrayApplication(
+            self.application,
+            AppSettings(),
+            controller_factory=Mock(return_value=controller),
+        )
+        displayed = "Recognition from the routed frame."
+        delayed = "Recognition queued before pausing."
+        screen_observed = Mock(side_effect=tray.signals.screen_observation_changed.emit)
+        reader = LiveDialogReader(
+            capture_executor=Mock(),
+            ocr_executor=Mock(),
+            speech_executor=Mock(),
+            playback_executor=Mock(),
+            capture_frame=Mock(),
+            recognize_frame=Mock(side_effect=[("Ada", displayed), ("Ada", delayed)]),
+            prepare_chunk=Mock(),
+            play_prepared=Mock(),
+            report_error=Mock(),
+            screen_observed=screen_observed,
+        )
+        controller.live_reader = reader
+        policy = Mock()
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            reader.frames.latest = FrameSnapshot(
+                object(), fingerprint="first", visible=True, version=1
+            )
+            executor.submit(
+                recognize_current_frame,
+                reader,
+                FrameContext.capture_locked(reader),
+                "legacy",
+                policy,
+            ).result(timeout=3)
+            self.assertTrue(reader.bind_current_frame_route())
+            self.application.processEvents()
+            self.assertEqual(tray.dashboard.recognition.toPlainText(), displayed)
+
+            reader.frames.latest = FrameSnapshot(
+                object(), fingerprint="second", visible=True, version=2
+            )
+            executor.submit(
+                recognize_current_frame,
+                reader,
+                FrameContext.capture_locked(reader),
+                "legacy",
+                policy,
+            ).result(timeout=3)
+            self.assertEqual(screen_observed.call_args.args[0].text, delayed)
+            self.assertEqual(tray.dashboard.recognition.toPlainText(), displayed)
+            self.assertTrue(reader.toggle_pause())
+            self.assertFalse(reader.toggle_pause())
+            self.application.processEvents()
+            self.assertEqual(tray.dashboard.recognition.toPlainText(), displayed)
 
     def test_audio_setup_reports_short_cause_and_preserves_instructions(self):
         tray = TrayApplication(
@@ -4109,7 +4167,7 @@ class TrayApplicationTest(unittest.TestCase):
                 self.assertNotIn(uncertain.character, logged)
 
         controller.status_handler("Reading resumed")
-        controller._ocr_uncertain(uncertain, 60, observation_is_current=lambda: False)
+        controller._ocr_uncertain(uncertain, 60, check=Mock(reader=object()))
         self.assertEqual(tray.dashboard.status.text(), "Reading resumed")
         controller.dialog_handler("Sonetto", "Next recognized dialogue.")
         self.assertEqual(tray.dashboard.speaker.text(), "Sonetto")
@@ -4185,8 +4243,9 @@ class TrayApplicationTest(unittest.TestCase):
                     )
                     reader.frames.latest = snapshot
                     self.assertIsNone(
-                        reader._recognize_current_frame(
-                            snapshot,
+                        recognize_current_frame(
+                            reader,
+                            FrameContext.capture_locked(reader),
                             "legacy",
                             Mock(observe=Mock(return_value=0.1)),
                         )

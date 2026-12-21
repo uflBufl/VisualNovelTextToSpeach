@@ -5,20 +5,23 @@ from __future__ import annotations
 from contextlib import ExitStack
 from typing import TYPE_CHECKING
 
+from vntts.reading.frames import FrameContext
 from vntts.reading.live_ocr.contracts import (
-    CanonicalRecognition,
     CapturePolicy,
     Observation,
     RecognizedDialog,
 )
 from vntts.reading.live_ocr.dialogue import LiveDialogue
+from vntts.reading.live_ocr.recognition import (
+    CanonicalRecognition,
+    recognize_current_frame,
+)
 from vntts.reading.pipeline.ocr import TrackerAdmissionDiagnostics
 
 if TYPE_CHECKING:
     from threading import Event
 
     from vntts.reading.advance.request import AdvanceRetry
-    from vntts.reading.frames import FrameSnapshot
     from vntts.reading.live import LiveDialogReader
     from vntts.reading.observation import ReadingObservation
     from vntts.reading.tracking import IncrementalDialogTracker
@@ -61,7 +64,10 @@ class LiveOCRWorker:
                 retry = reader.advance.retry
                 screen = reader._observe_frame_layout_locked(snapshot.frame)
                 self.dialogue.select_layout_locked(screen.tracked_layout, reports)
-            retry_observed = self._process(snapshot, screen, retry)
+                context = FrameContext.capture_locked(reader)
+                if not snapshot.same_capture(context.latest):
+                    return
+            retry_observed = self._process(context, screen, retry)
         except Exception as error:
             if snapshot is None:
                 raise
@@ -79,16 +85,19 @@ class LiveOCRWorker:
 
     def _process(
         self,
-        snapshot: FrameSnapshot,
+        context: FrameContext,
         screen: ReadingObservation,
         retry: AdvanceRetry | None,
     ) -> bool:
         """Return whether this frame supplied evidence for the pending retry."""
         reader = self.reader
         ocr = reader.pipeline.ocr
-        with reader.state_lock:
-            awaiting_dialogue = reader.advance.awaiting_dialogue_locked()
+        snapshot = context.latest
         purpose = ocr.call("reading-purpose", screen.ocr_purpose, reader.ocr_purpose)
+        with reader.state_lock:
+            if not context.is_current_locked(reader):
+                return False
+            awaiting_dialogue = reader.advance.awaiting_dialogue_locked()
         if purpose is None:
             self.admission.observe(
                 self.dialogue.tracker, reader.run_id, "visual", snapshot, "visual-only"
@@ -97,7 +106,7 @@ class LiveOCRWorker:
                 "observing-frame", reader.frame_observed, snapshot, "locked-visual-only"
             )
             return False
-        recognition = reader._recognize_current_frame(snapshot, purpose, self.policy)
+        recognition = recognize_current_frame(reader, context, purpose, self.policy)
         if recognition is None:
             return False
         result = self.dialogue.observe(

@@ -9,9 +9,10 @@ import numpy as np
 from tests.reading.test_live import QueuedExecutor
 from vntts.audio.control import pcm_admission_context
 from vntts.audio.output import resolve_audio_output
-from vntts.reading.frames import FrameSnapshot
+from vntts.reading.frames import FrameContext, FrameSnapshot
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.live_ocr.contracts import RecognizedDialog
+from vntts.reading.live_ocr.recognition import recognize_current_frame
 from vntts.reading.tracking import IncrementalDialogTracker
 
 OLD = "turer places the manu on the desk."
@@ -56,8 +57,8 @@ class LiveUnheardReplacementTest(unittest.TestCase):
         reader.frames.latest = FrameSnapshot(
             "frame", fingerprint="frame", visible=True, version=1
         )
-        authority = reader._recognize_current_frame(
-            reader.frames.latest, "legacy", Mock()
+        authority = recognize_current_frame(
+            reader, FrameContext.capture_locked(reader), "legacy", Mock()
         )
         self.assertIsNotNone(authority)
         return reader, tracker, chunk, authority, speech, playback, writes

@@ -1,14 +1,20 @@
 import unittest
+import weakref
 from dataclasses import replace
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from vntts.dialog_capture import OCRUncertainError
 from vntts.ocr.result import OCRResult
 from vntts.ocr.timeout import OCRPreviewCancelled
-from vntts.reading.frames import FrameSnapshot
+from vntts.reading.frames import FrameContext, FrameSnapshot
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.live_ocr.contracts import RecognizedDialog
+from vntts.reading.live_ocr.dialogue import LiveDialogue
+from vntts.reading.live_ocr.recognition import recognize_current_frame
+from vntts.reading.live_ocr.worker import LiveOCRWorker
+from vntts.reading.observation import PLAIN_DIALOGUE
 from vntts.reading.pipeline.ocr import TrackerAdmissionDiagnostics
 from vntts.reading.tracking import IncrementalDialogTracker
 
@@ -55,8 +61,8 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
         self.policy = Mock(observe=Mock(return_value=0.1))
 
     def recognize(self, *, purpose="legacy"):
-        return self.reader._recognize_current_frame(
-            self.reader.frames.latest, purpose, self.policy
+        return recognize_current_frame(
+            self.reader, FrameContext.capture_locked(self.reader), purpose, self.policy
         )
 
     def event(self):
@@ -127,6 +133,168 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
                 else:
                     self.reader.run_id = "new-run"
                 self.assertFalse(observation.is_active())
+
+    def test_screen_feedback_survives_route_commit_and_its_own_uncertainty(self):
+        self.recognize()
+        displayed = self.screen_observations[-1]
+        self.assertTrue(self.reader.bind_current_frame_route())
+        self.assertTrue(displayed.is_active())
+
+        error = OCRUncertainError(OCRResult("Ada", "ambiguous", 30, "test", 1), 60)
+        self.reader.recognize_frame = Mock(side_effect=error)
+        self.reader.ocr_uncertain = lambda *_: self.reader.invalidate_observation()
+        self.assertIsNone(self.recognize())
+        self.assertFalse(displayed.is_active())
+        self.assertTrue(self.reader.frames.uncertain)
+        self.assertTrue(self.screen_observations[-1].is_active())
+
+    def test_focus_return_and_layout_restore_cannot_revive_old_ui_signals(self):
+        self.recognize()
+        delayed = self.screen_observations[-1]
+        self.reader._notify_capture_state(False, 0.1)
+        self.reader._notify_capture_state(True, 0.1)
+        self.assertFalse(delayed.is_active())
+
+        self.recognize()
+        delayed = self.screen_observations[-1]
+        with self.reader.state_lock:
+            self.reader._observe_frame_layout_locked(
+                SimpleNamespace(layout_kind="caption")
+            )
+            self.reader._observe_frame_layout_locked(self.frame)
+        self.assertFalse(delayed.is_active())
+
+    def test_replacement_during_screen_delivery_rejects_confident_and_uncertain_ocr(
+        self,
+    ):
+        for uncertain in (False, True):
+            with self.subTest(uncertain=uncertain):
+                self.events.clear()
+                self.reader.frames.latest = self.snapshot
+                self.reader.ocr_uncertain = Mock()
+                if uncertain:
+                    self.reader.recognize_frame = Mock(
+                        side_effect=OCRUncertainError(
+                            OCRResult("Ada", "ambiguous", 30, "test", 1), 60
+                        )
+                    )
+
+                def replace_during_delivery(_observation):
+                    with self.reader.state_lock:
+                        self.reader.frames.publish_locked(
+                            SimpleNamespace(
+                                provenance=SimpleNamespace(capture_id="next")
+                            ),
+                            fingerprint="next",
+                            captured_at=self.now,
+                            visible=True,
+                            complete=True,
+                        )
+
+                self.reader.screen_observed = replace_during_delivery
+                self.assertIsNone(self.recognize())
+                self.reader.ocr_uncertain.assert_not_called()
+                self.policy.observe.assert_not_called()
+                event = self.event()[1]
+                self.assertEqual(event["outcome"], "stale")
+                self.assertEqual(
+                    event["reason"], "ocr-capture-replaced-during-validation"
+                )
+                self.assertEqual(event["latest_capture_id"], "next")
+
+    def test_interruption_in_purpose_or_owner_probe_skips_the_old_capture(self):
+        for probe in ("purpose", "owner", "visual-only"):
+            with self.subTest(probe=probe):
+                end = Event()
+                self.reader.frames.processed_version = 0
+
+                def interrupt():
+                    self.reader.toggle_pause()
+                    self.reader.toggle_pause()
+                    end.set()
+                    return "legacy" if probe == "purpose" else None
+
+                self.reader.ocr_purpose = (
+                    (lambda: "legacy") if probe == "owner" else interrupt
+                )
+                self.reader.stable_frame_owner = (
+                    interrupt if probe == "owner" else lambda: None
+                )
+                self.reader.frame_observed = Mock()
+                self.reader.recognize_frame = Mock(return_value=("Ada", "obsolete"))
+                self.reader.report_error.side_effect = lambda _: end.set()
+                worker = LiveOCRWorker(
+                    self.reader, IncrementalDialogTracker(), self.policy
+                )
+                worker.consume_frames(end)
+
+                self.assertFalse(self.reader.frames.pending)
+                self.assertFalse(self.reader.paused)
+                self.reader.recognize_frame.assert_not_called()
+                self.reader.frame_observed.assert_not_called()
+                self.reader.report_error.assert_not_called()
+                self.assertEqual(self.screen_observations, [])
+
+    def test_interruption_in_attempt_handler_blocks_routing_for_all_text(self):
+        for recognition in (("Ada", "line"), RecognizedDialog("Ada", "line", "id")):
+            with self.subTest(recognition=recognition):
+                end = Event()
+                self.events.clear()
+                self.reader.frames.processed_version = 0
+                self.reader.dialog_observed = Mock()
+                self.reader.advance.observe_text = Mock()
+                self.reader.report_error.side_effect = lambda _: end.set()
+
+                def recognize(_frame):
+                    end.set()
+                    return recognition
+
+                def interrupt(stage, *args, **details):
+                    if stage == "ocr-attempt":
+                        self.events.append(((stage, *args), details))
+                        self.reader.toggle_pause()
+                        self.reader.toggle_pause()
+
+                self.reader.recognize_frame = recognize
+                self.reader.pipeline.handler = interrupt
+                worker = LiveOCRWorker(
+                    self.reader, IncrementalDialogTracker(), self.policy
+                )
+                worker.consume_frames(end)
+
+                self.assertEqual(self.event()[1]["outcome"], "accepted")
+                self.assertFalse(self.reader.paused)
+                self.assertFalse(self.reader.frames.pending)
+                self.assertIsNone(self.reader.frames.observed.frame)
+                self.reader.advance.observe_text.assert_not_called()
+                self.reader.dialog_observed.assert_not_called()
+                self.reader.report_error.assert_not_called()
+                self.policy.observe.assert_not_called()
+
+    def test_confirmation_history_and_delayed_ui_release_old_capture(self):
+        class Frame:
+            pass
+
+        frame = Frame()
+        reference = weakref.ref(frame)
+        self.reader.frames.latest = FrameSnapshot(frame, visible=True, version=1)
+        self.reader.recognize_frame = lambda _: RecognizedDialog(
+            "Ada", "line", "id", exact_match=False
+        )
+        dialogue = LiveDialogue(
+            self.reader, IncrementalDialogTracker(stability_frames=2)
+        )
+        result = dialogue.observe(
+            self.reader.frames.latest,
+            PLAIN_DIALOGUE,
+            self.recognize(),
+            awaiting_dialogue=False,
+        )
+        self.assertEqual(result.hold_reason, "waiting-stability")
+        self.reader.frames.latest = self.reader.frames.observed = self.snapshot
+        del frame
+        self.assertTrue(self.screen_observations[-1].is_active())
+        self.assertIsNone(reference())
 
     def test_late_results_keep_old_run_and_never_enter_tracker(self):
         for barrier, reason in (

@@ -31,7 +31,6 @@ from vntts.reading.limits import (
 )
 from vntts.reading.live_ocr.contracts import (
     CanonicalDialogRoute,
-    CanonicalRecognition,
     CapturePolicy,
     DialogObservationDecision,
     DialogRoute,
@@ -40,6 +39,7 @@ from vntts.reading.live_ocr.contracts import (
     ScreenObservation,
     SilentDialogRoute,
 )
+from vntts.reading.live_ocr.recognition import CanonicalRecognition, LiveOCRCheck
 from vntts.reading.live_ocr.worker import LiveOCRWorker
 from vntts.reading.notices import ReadingNotices
 from vntts.reading.observation import (
@@ -154,7 +154,7 @@ class LiveDialogReader:
         playback_executor: _Executor,
         capture_frame: Callable[[], Frame],
         recognize_frame: Callable[[Frame], Observation | RecognizedDialog],
-        ocr_uncertain: Callable[[OCRUncertainError, Callable[[], bool]], object]
+        ocr_uncertain: Callable[[OCRUncertainError, LiveOCRCheck], object]
         | None = None,
         prepare_chunk: Callable[[SpeechChunk], object],
         play_prepared: Callable[[SpeechChunk, object], object],
@@ -270,7 +270,7 @@ class LiveDialogReader:
     def _initialize_recognition(
         self,
         recognize_frame: Callable[[Frame], Observation | RecognizedDialog],
-        ocr_uncertain: Callable[[OCRUncertainError, Callable[[], bool]], object] | None,
+        ocr_uncertain: Callable[[OCRUncertainError, LiveOCRCheck], object] | None,
         screen_observed: Callable[[ScreenObservation], object] | None,
     ) -> None:
         self.screen_observed = screen_observed or (lambda _observation: None)
@@ -279,7 +279,6 @@ class LiveDialogReader:
 
     def _reset_frame_observations(self) -> None:
         self._clear_observation_route()
-        self._screen_observation_serial = 0
         self._fully_observed_dialog: RecognizedDialog | None = None
         self._late_ocr_identity: SpeechChunk | None = None
         self.reading_session: ReadingSession | None = None
@@ -302,11 +301,6 @@ class LiveDialogReader:
     def layout_navigation_allowed(self) -> bool:
         with self.state_lock:
             return self._layout_navigation_allowed_locked()
-
-    def _frame_ocr_purpose(self) -> str | None:
-        with self.state_lock:
-            screen = observation_for(self.frames.latest.frame)
-        return screen.ocr_purpose(self.ocr_purpose)
 
     @property
     def interval_seconds(self) -> float:
@@ -658,9 +652,8 @@ class LiveDialogReader:
     def invalidate_observation(self) -> None:
         """Withhold visual continuation until fresh OCR rebinds the current owner."""
         with self.state_lock:
-            self.frames.uncertain = True
+            self.frames.mark_uncertain_locked()
             self.advance.discard_retry_locked()
-            self.frames.invalidate_locked()
             self._clear_observation_route()
             # Retain navigation intent; dispatch still needs fresh accepted OCR.
 
@@ -710,7 +703,7 @@ class LiveDialogReader:
             return None
         with self.state_lock:
             context = FrameContext.capture_locked(self)
-        if not recognition.current_for(context.run_id, context.epoch):
+        if not recognition.check():
             return None
         with ExitStack() as cleanup, self.pause_condition:
             candidate = self.unheard_candidate
@@ -952,79 +945,6 @@ class LiveDialogReader:
             self.frames.observed = snapshot
             self.pipeline.routed_locked(snapshot, route_kind)
 
-    def _recognition_context_refusal(
-        self, purpose: str, recognition_owner: str | None
-    ) -> str | None:
-        if (
-            self.pipeline.ocr.call("validating-purpose", self._frame_ocr_purpose)
-            != purpose
-        ):
-            return "ocr-purpose-changed"
-        if recognition_owner != self.pipeline.ocr.call(
-            "validating-owner", self.stable_frame_owner
-        ):
-            return "ocr-owner-changed"
-        if not self.pipeline.ocr.call("validating-focus", self._is_focused):
-            return "ocr-focus-lost"
-        return None
-
-    def _recognition_state_refusal_locked(
-        self,
-        snapshot: FrameSnapshot,
-        epoch: int,
-        run_id: str,
-    ) -> str | None:
-        return next(
-            (
-                reason
-                for refused, reason in (
-                    (self.stop_event.is_set(), "ocr-stopped"),
-                    (self.paused, "ocr-paused"),
-                    (self.emergency_stopped, "ocr-emergency-stopped"),
-                    (self.is_shutting_down, "ocr-shutting-down"),
-                    (
-                        not snapshot.same_capture(self.frames.latest),
-                        "ocr-capture-replaced-during-validation",
-                    ),
-                    (epoch != self.frames.epoch, "ocr-epoch-changed"),
-                    (run_id != self.run_id, "ocr-run-changed"),
-                    (
-                        snapshot.visible != self.frames.latest.visible,
-                        "ocr-visibility-changed",
-                    ),
-                )
-                if refused
-            ),
-            None,
-        )
-
-    def _recognition_is_current(
-        self,
-        purpose: str,
-        recognition_owner: str | None,
-        recognition_epoch: int,
-        snapshot: FrameSnapshot,
-        run_id: str,
-        *,
-        diagnostics: dict[str, object] | None = None,
-    ) -> bool:
-        reason = self._recognition_context_refusal(purpose, recognition_owner)
-        with self.state_lock:
-            reason = reason or self._recognition_state_refusal_locked(
-                snapshot, recognition_epoch, run_id
-            )
-            if reason is None and not snapshot.visible:
-                reason = "ocr-frame-not-visible"
-            if diagnostics is not None:
-                diagnostics.update(
-                    reason=reason,
-                    latest_capture_id=frame_capture_evidence(self.frames.latest.frame)[
-                        0
-                    ],
-                    latest_frame_version=self.frames.latest.version,
-                )
-        return reason is None
-
     def _run_ocr(self, stop_event: Event) -> None:
         if self.prepare_ocr is not None:
             self.pipeline.ocr.call("preparing-ocr", self.prepare_ocr, stop_event)
@@ -1087,19 +1007,13 @@ class LiveDialogReader:
             if (
                 canonical is not None
                 and canonical.matches(character, text)
-                and self._recognition_state_refusal_locked(
-                    snapshot, canonical.epoch, canonical.run_id
-                )
-                is None
+                and canonical.check.state_refusal_locked() is None
             ):
                 # Routing may advance the story owner; OCR was validated before it.
                 self._fully_observed_dialog = canonical.dialog
             self.frames.accept_locked(snapshot)
-            canonical = (
-                replace(canonical, epoch=self.frames.epoch)
-                if canonical is not None and canonical.epoch == previous_epoch
-                else canonical
-            )
+            if canonical is not None:
+                canonical = canonical.after_routing(previous_epoch, self.frames.epoch)
         return already_routed, canonical
 
     def _track_routed_dialog(
@@ -1126,9 +1040,7 @@ class LiveDialogReader:
                 "tracking-dialogue", tracker.observe, tracker_character, text
             )
 
-        with self.state_lock:
-            epoch = self.frames.epoch
-        if not canonical.current_for(self.run_id, epoch):
+        if not canonical.check():
             return None
         dialog = canonical.dialog
         if dialog.line_id is None:
@@ -1186,119 +1098,6 @@ class LiveDialogReader:
                 self._late_ocr_identity = replace(
                     accepted[0], text=dialog.text, line_id=dialog.line_id
                 )
-
-    def _recognize_current_frame(
-        self,
-        snapshot: FrameSnapshot,
-        purpose: str,
-        policy: CapturePolicy,
-    ) -> Observation | CanonicalRecognition | None:
-        recognition_owner = self.pipeline.ocr.call(
-            "reading-owner", self.stable_frame_owner
-        )
-        with self.state_lock:
-            self.advance.check_owner_locked(recognition_owner)
-            recognition_epoch = self.frames.epoch
-            recognition_run_id = self.run_id
-            recognition_queue_epoch = self.speech.epoch
-            generation = self.active_generation
-        self.pipeline.ocr.progress("recognizing")
-        uncertainty = None
-        recognized: Observation | RecognizedDialog = (None, "")
-        with self.pipeline.ocr.attempt(
-            recognition_run_id, generation, snapshot
-        ) as attempt:
-            try:
-                recognized = self.recognize_frame(snapshot.frame)
-                character, text = (
-                    (recognized.character, recognized.text)
-                    if isinstance(recognized, RecognizedDialog)
-                    else recognized
-                )
-            except OCRPreviewCancelled as error:
-                attempt.outcome, attempt.error_type = "cancelled", type(error).__name__
-                return None
-            except OCRUncertainError as error:
-                uncertainty = attempt.uncertainty = error
-            finally:
-                attempt.call_finished()
-            freshness = attempt.freshness
-            self.pipeline.ocr.progress("validating-freshness")
-
-            def is_current_at_epoch(epoch: int) -> bool:
-                return self._recognition_is_current(
-                    purpose,
-                    recognition_owner,
-                    epoch,
-                    snapshot,
-                    recognition_run_id,
-                    diagnostics=freshness,
-                )
-
-            is_current = partial(is_current_at_epoch, recognition_epoch)
-            if not is_current():
-                attempt.outcome = "stale"
-                return None
-            self._publish_screen_observation(
-                uncertainty.result.text
-                if uncertainty is not None
-                else recognized.observed_text
-                if isinstance(recognized, RecognizedDialog)
-                and recognized.observed_text is not None
-                else text,
-                uncertainty is not None,
-                recognition_run_id,
-                recognition_queue_epoch,
-            )
-            if uncertainty is not None:
-                self.pipeline.ocr.call(
-                    "reporting-uncertainty", self.ocr_uncertain, uncertainty, is_current
-                )
-                self._update_capture_policy(policy, (None, ""))
-                attempt.outcome = "uncertain"
-                return None
-            # Accepted here means current OCR evidence, not tracker/speech admission.
-            attempt.outcome = "accepted"
-            if isinstance(recognized, RecognizedDialog):
-                return CanonicalRecognition(
-                    recognized,
-                    recognition_run_id,
-                    recognition_epoch,
-                    is_current_at_epoch,
-                )
-            return character, text
-
-    def _publish_screen_observation(
-        self, text: str, uncertain: bool, run_id: str, queue_epoch: int
-    ) -> None:
-        with self.state_lock:
-            self._screen_observation_serial += 1
-            serial = self._screen_observation_serial
-
-        def is_active() -> bool:
-            with self.state_lock:
-                return bool(
-                    self.run_id == run_id
-                    and self.speech.epoch == queue_epoch
-                    and self._screen_observation_serial == serial
-                    and not self.stop_event.is_set()
-                    and not self.paused
-                    and not self.emergency_stopped
-                    and not self.is_shutting_down
-                )
-
-        try:
-            self.pipeline.ocr.call(
-                "publishing-screen-observation",
-                self.screen_observed,
-                ScreenObservation(text, uncertain, is_active, self),
-            )
-        except Exception as error:
-            try:
-                self.report_error(error)
-            except Exception:
-                # Display feedback must not interrupt recognition or speech.
-                pass
 
     def _is_focused(self) -> bool:
         try:

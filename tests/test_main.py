@@ -80,6 +80,7 @@ from vntts.reading.dialogue import ChapterDialogue, ChapterMatch
 from vntts.reading.frames import FrameSnapshot, ReaderFrames
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.live_ocr.contracts import CanonicalDialogRoute, SilentDialogRoute
+from vntts.reading.live_ocr.recognition import LiveOCRCheck
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.sequence.contracts import SequenceEventLease
 from vntts.reading.sequence.cursor import (
@@ -3885,6 +3886,18 @@ class MainTest(unittest.TestCase):
                     reader.advance.maybe_schedule()
                 self.assertIsNone(reader.advance.timer)
 
+    def _live_ocr_check(self, reader):
+        snapshot = FrameSnapshot(object(), visible=True, version=1)
+        reader.frames.latest = snapshot
+        return LiveOCRCheck(
+            reader,
+            snapshot,
+            reader.run_id,
+            reader.frames.epoch,
+            reader.ocr_purpose(),
+            reader.stable_frame_owner(),
+        )
+
     def test_uncertainty_admission_serializes_pause_resume_with_state_mutation(self):
         for canonical in (False, True):
             with self.subTest(canonical=canonical):
@@ -3893,7 +3906,8 @@ class MainTest(unittest.TestCase):
                 if canonical:
                     controller.navigation.cursor.anchor_event("event-1")
                 reader.active_generation = 1
-                epoch = reader.frames.epoch
+                check = self._live_ocr_check(reader)
+                validate = check.state_refusal_locked
                 requested, attempted = Event(), Event()
                 order = []
 
@@ -3910,12 +3924,12 @@ class MainTest(unittest.TestCase):
                     finally:
                         reader.state_lock.release()
 
-                def is_current():
-                    current = reader.frame_route_epoch_is_current(epoch)
+                def validate_locked():
+                    refusal = validate()
                     order.append("validated")
                     requested.set()
                     self.assertTrue(attempted.wait(3))
-                    return current
+                    return refusal
 
                 mutation_name = "invalidate_observation"
                 mutation = getattr(reader, mutation_name)
@@ -3927,11 +3941,18 @@ class MainTest(unittest.TestCase):
                 caller = Thread(target=control)
                 caller.start()
                 try:
-                    with patch.object(reader, mutation_name, side_effect=mutate):
+                    with (
+                        patch.object(reader, mutation_name, side_effect=mutate),
+                        patch.object(
+                            LiveOCRCheck,
+                            "state_refusal_locked",
+                            side_effect=validate_locked,
+                        ),
+                    ):
                         controller._ocr_uncertain(
                             OCRResult("Narrator", "noise", 0, "test", 1),
                             60,
-                            observation_is_current=is_current,
+                            check=check,
                         )
                 finally:
                     requested.set()
@@ -3969,7 +3990,7 @@ class MainTest(unittest.TestCase):
         controller._ocr_uncertain(
             OCRResult("Narrator", "noise", 0, "test", 1),
             60,
-            observation_is_current=lambda: True,
+            check=self._live_ocr_check(reader),
         )
         self.assertFalse(pending.cancelled())
         self.assertEqual(cleanups, ["event"])
@@ -4135,14 +4156,91 @@ class MainTest(unittest.TestCase):
                     self.assertTrue(pending.cancelled())
                 reader.report_error.assert_not_called()
 
+    def test_terminal_advance_timeout_during_focus_check_rejects_old_uncertainty(self):
+        from vntts.reading.advance.confirmation import PendingAdvance
+
+        controller, _lines, _pipeline = self._sequence_controller()
+        controller.speech_backend = GeneratedAudioFallbackBackend(
+            Mock(), Mock(), controller.dialogue_matcher, audio_output=Mock()
+        )
+        reader = self._sequence_reader(controller)
+        reader.active_generation = reader.advance.last_dispatched_generation = 1
+        cursor = controller.navigation.cursor
+        cursor.anchor_event("event-1")
+        cursor.begin_playback()
+        cursor.finish_playback()
+        cursor.dispatch_advance()
+        controller.navigation.prefix_dispatch_lease = SequenceEventLease(
+            "event-1", cursor.occurrence_id
+        )
+        reader.advance.pending = PendingAdvance(1, requires_cursor_confirmation=True)
+        check = self._live_ocr_check(reader)
+        self.assertEqual(check.purpose, "expected-successor-prefix")
+
+        def expire_during_probe():
+            reader.focus_probe = lambda: True
+            reader.advance._confirmation_expired(1, 1, terminal=True)
+            return True
+
+        reader.focus_probe = expire_during_probe
+        controller.status_handler = Mock()
+        controller._admit_live_ocr_uncertainty(
+            OCRUncertainError(OCRResult("Narrator", "noise", 0, "test", 1), 60),
+            check,
+        )
+
+        self.assertEqual(reader.ocr_purpose(), "post-advance-recovery")
+        self.assertIsNone(reader.advance.pending)
+        self.assertFalse(reader.frames.uncertain)
+        controller.status_handler.assert_not_called()
+
+    def test_uncertainty_rechecks_the_frame_after_unlocked_focus_probe(self):
+        controller, _lines, _pipeline = self._sequence_controller()
+        reader = self._sequence_reader(controller)
+        check = self._live_ocr_check(reader)
+        acquired = []
+
+        def replace_frame():
+            if not reader.state_lock.acquire(blocking=False):
+                return
+            try:
+                acquired.append(True)
+                reader.frames.publish_locked(
+                    object(),
+                    fingerprint="new",
+                    captured_at=None,
+                    visible=True,
+                    complete=True,
+                )
+            finally:
+                reader.state_lock.release()
+
+        def focus():
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                executor.submit(replace_frame).result(timeout=3)
+            return True
+
+        reader.focus_probe = focus
+        controller.status_handler = Mock()
+        controller._admit_live_ocr_uncertainty(
+            OCRUncertainError(OCRResult("Narrator", "noise", 0, "test", 1), 60),
+            check,
+        )
+
+        self.assertEqual(acquired, [True])
+        self.assertFalse(reader.frames.uncertain)
+        controller.status_handler.assert_not_called()
+
     def test_stale_uncertainty_cannot_invalidate_current_occurrence(self):
         controller, _lines, _pipeline = self._sequence_controller()
         reader = self._sequence_reader(controller)
         controller.navigation.cursor.anchor_event("event-1")
         before = controller.observation_serial
+        check = self._live_ocr_check(reader)
+        reader.frames.invalidate_locked()
         controller._admit_live_ocr_uncertainty(
             OCRUncertainError(OCRResult("Narrator", "noise", 0, "test", 1), 60),
-            lambda: False,
+            check,
         )
         self.assertEqual(controller.observation_serial, before)
         self.assertFalse(reader.frames.uncertain)

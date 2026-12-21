@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from time import monotonic
 from typing import TYPE_CHECKING, ParamSpec, TypeVar
 
@@ -111,7 +111,8 @@ class OCRAttempt:
     error_type: str | None = None
     call_ms: float | None = None
     uncertainty: OCRUncertainError | None = None
-    freshness: dict[str, object] = field(default_factory=dict)
+    refusal: str | None = None
+    latest: FrameSnapshot | None = None
 
     def call_finished(self) -> None:
         self.call_ms = (monotonic() - self.started) * 1000
@@ -183,10 +184,18 @@ class OCRDiagnostics:
             raise
         finally:
             completed = monotonic()
-            refusal = attempt.freshness.pop("reason", None)
+            latest = attempt.latest
+            freshness: dict[str, object] = {}
+            if latest is not None:
+                freshness["latest_frame_version"] = latest.version
+                freshness["latest_capture_id"] = (
+                    capture_id
+                    if latest.same_capture(snapshot)
+                    else frame_capture_evidence(latest.frame)[0]
+                )
             reason = None
             if attempt.outcome == "stale":
-                reason = refusal if isinstance(refusal, str) else "ocr-not-current"
+                reason = attempt.refusal or "ocr-not-current"
             elif attempt.outcome == "accepted":
                 reason = "ocr-current"
             uncertainty = attempt.uncertainty
@@ -211,5 +220,5 @@ class OCRDiagnostics:
                 minimum_confidence=uncertainty.minimum_confidence
                 if uncertainty
                 else None,
-                **attempt.freshness,
+                **freshness,
             )
