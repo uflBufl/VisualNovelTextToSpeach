@@ -32,9 +32,13 @@ if TYPE_CHECKING:
     from vntts.settings import AppSettings
 
 
-def _recognition_settings(settings: AppSettings) -> tuple[object, ...]:
-    # Playback-only preferences can be changed without replacing the reader.
+def recognition_source(
+    settings: AppSettings, target: object | None
+) -> tuple[object, ...]:
+    """Pin the window and recognition rules, independently of offline voice preferences."""
     return (
+        id(target),
+        target.selected_window if isinstance(target, WindowCaptureTarget) else None,
         settings.active_profile_id,
         settings.capture_mode,
         settings.game_window_title,
@@ -44,6 +48,9 @@ def _recognition_settings(settings: AppSettings) -> tuple[object, ...]:
         settings.detect_anecdotes,
         settings.read_map_content,
         settings.story_index,
+        settings.game_pack,
+        settings.live_sequence_plan,
+        settings.live_sequence_mode,
     )
 
 
@@ -69,26 +76,14 @@ class SnapshotSource:
         return cls(app, app.settings, app.capture_target, app.voice_router)
 
     def _cancelled(self, stop: CancellationSignal | None) -> Callable[[], bool]:
-        app, target = self.app, self.target
-        window = (
-            target.selected_window if isinstance(target, WindowCaptureTarget) else None
-        )
+        app = self.app
+        source = recognition_source(self.settings, self.target)
 
         def cancelled() -> bool:
             return (
                 (stop is not None and stop.is_set())
                 or app.shutdown_requested.is_set()
-                or app.capture_target is not target
-                or (
-                    window is not None
-                    and isinstance(target, WindowCaptureTarget)
-                    and target.selected_window != window
-                )
-                or (
-                    app.settings is not self.settings
-                    and _recognition_settings(app.settings)
-                    != _recognition_settings(self.settings)
-                )
+                or recognition_source(app.settings, app.capture_target) != source
             )
 
         return cancelled
@@ -112,7 +107,6 @@ class SnapshotSource:
             else self._cancelled(stop)
         )
         check_cancelled(cancelled)
-        corrections = app.correction_dictionary
         if region is None:
             calibration = app._capture_calibration(settings=settings, target=target)
         else:
@@ -126,17 +120,20 @@ class SnapshotSource:
             )
         prefer_dialogue = mode in ("one-shot", "preview")
         select = None
+        corrections = app.correction_dictionary
         if settings.discover_text_layouts and calibration.scene is not None:
             if prefer_dialogue:
                 layout = reading_layout(settings, binding=calibration.target)
                 prefer_dialogue = not layout.prefer_scene_text
+            request = app.scene.begin(
+                _CaptureCancellation(cancelled), source_only=lease is None
+            )
+            corrections = request.corrections
             select = partial(
                 app.scene.select,
                 calibration=calibration,
-                settings=settings,
-                cancel_event=_CaptureCancellation(cancelled),
+                request=request,
                 require_model=mode == "preview",
-                corrections=corrections,
             )
         return DialogRead(
             self.voice_router,

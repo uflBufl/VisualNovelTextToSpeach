@@ -1,5 +1,6 @@
 import unittest
 from hashlib import sha256
+from itertools import product
 from threading import Event, Lock
 from unittest.mock import Mock, patch
 
@@ -18,6 +19,7 @@ from vntts.reading.areas import CaptureCalibration
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.matching.matcher import DialogueMatcher
+from vntts.reading.snapshot import SnapshotSource
 from vntts.settings import AppSettings
 
 
@@ -135,9 +137,7 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
                     patch.object(
                         self.controller, "_story_region", return_value=self.story
                     ),
-                    patch.object(
-                        self.controller.recognition, "snapshot_locked"
-                    ) as matching,
+                    patch.object(matcher, "matching_snapshot") as matching,
                 ):
                     selected = self.controller.scene.select(
                         self.frame, cancel_event=self.cancel
@@ -481,25 +481,65 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
         )
         reader.fully_observed_dialog.assert_called_once()
 
-    def test_replaced_catalog_cannot_claim_pixels_from_a_previous_detection(self):
-        for detection in (
+    def test_rebinding_the_same_target_during_dialogue_capture_discards_the_frame(self):
+        app = self.controller
+        app.settings = app.settings.updated(discover_text_layouts=False)
+        target = app.capture_target = WindowCaptureTarget("Novel")
+        target.bind_window(WindowInfo(11, "Novel", 42))
+
+        def capture(*args, **kwargs):
+            target.bind_window(WindowInfo(12, "Novel", 42))
+            return self.frame
+
+        with (
+            patch("vntts.controller.capture_live_frame", side_effect=capture),
+            patch.object(app.scene, "hold", wraps=app.scene.hold) as hold,
+            patch.object(
+                app,
+                "_capture_calibration",
+                return_value=CaptureCalibration(
+                    ("window", "Novel"), self.region, None, None
+                ),
+            ),
+        ):
+            with self.assertRaises(OCRPreviewCancelled):
+                app._capture_live_frame()
+            hold.assert_not_called()
+            self.assertIs(app._capture_live_frame(), self.frame)
+        self.worker.detect.assert_not_called()
+
+    def test_snapshot_cannot_adopt_a_new_catalog_between_capture_and_selection(self):
+        app = self.controller
+        read = SnapshotSource.current(app).prepare(
+            "inspect", region=self.region, story_region=self.story
+        )
+        app.dialogue_matcher = DialogueMatcher()
+        with self.assertRaises(OCRPreviewCancelled):
+            read.frame_selector(self.frame)
+        self.worker.detect.assert_not_called()
+
+    def test_stale_scene_cannot_claim_pixels_from_a_previous_detection(self):
+        detections = (
             ScreenTextDetection((self.line(self.caption.text),)),
             ScreenTextDetection((self.line("..."),), anecdote="ellipsis"),
             ScreenTextDetection((), dialogue_text_present=True),
-        ):
-            with self.subTest(detection=detection):
+        )
+        changes = (
+            self.controller.recognition.invalidate,
+            lambda: setattr(self.controller, "dialogue_matcher", DialogueMatcher()),
+        )
+        for detection, change in product(detections, changes):
+            with self.subTest(detection=detection, change=change):
                 self.controller.dialogue_matcher = self.matcher
 
                 def detect(*args, **kwargs):
-                    self.controller.dialogue_matcher = DialogueMatcher()
+                    change()
                     return detection
 
                 self.worker.detect.side_effect = detect
                 with (
                     patch.object(self.controller.anecdotes, "silent_reply") as silent,
-                    patch.object(
-                        self.controller.recognition, "snapshot_locked"
-                    ) as snapshot,
+                    patch.object(DialogueMatcher, "matching_snapshot") as snapshot,
                     self.assertRaises(OCRPreviewCancelled),
                 ):
                     self.controller.scene.select(
@@ -560,7 +600,10 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
                     self.assertRaises(OCRPreviewCancelled),
                 ):
                     self.controller.recognition.select_caption(
-                        self.frame, detection, 60, self.cancel
+                        self.frame,
+                        detection,
+                        60,
+                        self.controller.scene.begin(self.cancel),
                     )
 
     def test_silent_page_selection_skips_story_lookup(self):
@@ -582,12 +625,13 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
                         patch.object(
                             self.controller.anecdotes, "silent_reply", side_effect=reply
                         ) as silent,
-                        patch.object(
-                            self.controller.recognition, "snapshot_locked"
-                        ) as snapshot,
+                        patch.object(self.matcher, "matching_snapshot") as snapshot,
                     ):
                         selected = self.controller.recognition.select_caption(
-                            self.frame, detection, 60, self.cancel
+                            self.frame,
+                            detection,
+                            60,
+                            self.controller.scene.begin(self.cancel),
                         )
 
                     silent.assert_called_once_with(detection)

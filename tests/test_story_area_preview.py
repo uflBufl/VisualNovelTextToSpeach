@@ -335,6 +335,20 @@ class StoryAreaPreviewTest(unittest.TestCase):
             self.preview()
         self.assertTrue(self.controller.ocr.scene_unavailable)
 
+    def test_replaced_source_discards_preview_without_disabling_the_worker(self):
+        def detect(*args, **kwargs):
+            self.controller.capture_target = WindowCaptureTarget("New source")
+            return ScreenTextDetection((self.line(),))
+
+        with (
+            patch.object(self.worker, "detect", side_effect=detect),
+            self.assertRaises(OCRPreviewCancelled),
+        ):
+            self.preview(read_map_content=False)
+        self.assertFalse(self.controller.ocr.scene_unavailable)
+        self.worker.detect.return_value = ScreenTextDetection((self.line(),))
+        self.assertEqual(self.preview(read_map_content=False).profile, "caption-ppocr")
+
     def test_worker_closing_before_detection_is_cancellation(self):
         def detect(*args, **kwargs):
             self.controller.request_shutdown()

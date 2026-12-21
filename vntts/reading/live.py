@@ -26,7 +26,7 @@ from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.dialog import ocr_texts_equivalent
 from vntts.dialog_capture import OCRUncertainError
 from vntts.numeric_values import optional_finite_number
-from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.ocr.timeout import OCRPreviewCancelled, check_cancelled
 from vntts.reading.documents import ReadingDocument
 from vntts.reading.observation import (
     PLAIN_DIALOGUE,
@@ -946,8 +946,10 @@ class LiveDialogReader:
         message: str,
         *,
         announce: Callable[[Callable[[], bool]], object] | None = None,
+        cancelled: Callable[[], bool] | None = None,
     ) -> None:
         with self.state_lock:
+            check_cancelled(cancelled)
             scope = (self.run_id, self.queue_epoch, generation)
             if not self._notice_current_locked(scope):
                 return
@@ -969,10 +971,17 @@ class LiveDialogReader:
             self._queue_notice_locked(self.reading_notice, announce)
 
     def show_document(
-        self, document: ReadingDocument, read: Callable[[Callable[[], bool]], object]
+        self,
+        document: ReadingDocument,
+        read: Callable[[Callable[[], bool]], object],
+        *,
+        cancelled: Callable[[], bool],
     ) -> None:
         """Read a manually opened document once, without consuming a story entry."""
         with self.state_lock:
+            # A capture may have waited here while a new generation took over.
+            # Poll the observation without acquiring the navigation lock.
+            check_cancelled(cancelled)
             scope = (self.run_id, self.queue_epoch, self.active_generation)
             identity = (*scope, document)
             if not self._notice_current_locked(scope):
@@ -1010,16 +1019,18 @@ class LiveDialogReader:
                 return document[3]
         return None
 
-    def hold_document(self) -> bool:
+    def hold_document(self, *, cancelled: Callable[[], bool]) -> bool:
         """Tolerate one inconclusive frame without treating it as dismissal."""
         with self.state_lock:
+            check_cancelled(cancelled)
             if self.open_document is None or self._document_observation_missing:
                 return False
             self._document_observation_missing = True
             return True
 
-    def dismiss_document(self) -> None:
+    def dismiss_document(self, *, cancelled: Callable[[], bool]) -> None:
         with self.state_lock:
+            check_cancelled(cancelled)
             document = self._open_document
             if document is None:
                 return

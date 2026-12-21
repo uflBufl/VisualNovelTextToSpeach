@@ -82,7 +82,7 @@ def _read_document(
 
 
 def hold_document(
-    app: AppController, frame: CapturedDialogFrame
+    app: AppController, frame: CapturedDialogFrame, *, cancelled: Callable[[], bool]
 ) -> CapturedDialogFrame | None:
     reader = app.live_reader
     if not isinstance(reader, LiveDialogReader):
@@ -90,9 +90,11 @@ def hold_document(
     previous = reader.open_document
     if frame.document is not None:
         if previous is not None and frame.document != previous:
-            reader.dismiss_document()
+            reader.dismiss_document(cancelled=cancelled)
         reader.show_document(
-            frame.document, partial(_read_document, app, frame.document)
+            frame.document,
+            partial(_read_document, app, frame.document),
+            cancelled=cancelled,
         )
         return frame
     if previous is None:
@@ -100,8 +102,8 @@ def hold_document(
     if (
         not frame.anecdote_active
         and frame.layout_id != "map"
-        and reader.hold_document()
+        and reader.hold_document(cancelled=cancelled)
     ):
         return frame.as_pending("anecdote" if previous.kind == "letter" else "map")
-    reader.dismiss_document()
+    reader.dismiss_document(cancelled=cancelled)
     return None

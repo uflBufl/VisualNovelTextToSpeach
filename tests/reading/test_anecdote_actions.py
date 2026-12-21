@@ -20,6 +20,7 @@ from vntts.games.reverse1999.anecdote_actions import (
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
 from vntts.ocr.screen_text import ScreenTextDetection, TextLine
+from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.advance_click import ClickContinueResult
 from vntts.reading.anecdote_documents import visible_document
 from vntts.reading.dialogue import ChapterDialogue
@@ -108,7 +109,7 @@ class AnecdoteActionsTest(unittest.TestCase):
                 frame,
                 ScreenTextDetection((line,), anecdote="confirmation"),
                 60,
-                Event(),
+                self.controller.scene.begin(Event()),
             )
 
         for invalid in (
@@ -263,7 +264,9 @@ class AnecdoteActionsTest(unittest.TestCase):
         )
         frame = replace(self.frame, canonical_image=self.frame.image)
         first, fresh = (
-            controller.recognition.select_caption(frame, detected, 60, Event())
+            controller.recognition.select_caption(
+                frame, detected, 60, controller.scene.begin(Event())
+            )
             for _ in range(2)
         )
         for observed in (first, fresh):
@@ -315,7 +318,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         self.frame = CapturedDialogFrame(Image.new("RGB", (200, 80)), 0)
 
     def hold(self, frame):
-        return self.controller.scene.hold(frame, detect_anecdotes=True)
+        return self.controller.scene.hold(frame, self.controller.scene.begin())
 
     def finish_entry(self, chunk):
         session = self.reader.reading_session
@@ -325,6 +328,41 @@ class AnecdoteActionsTest(unittest.TestCase):
             session.tracker.next_chunk_ordinal = 2
             session.bind_generation(session.tracker, chunk.generation)
             session.finish_part(replace(chunk, ordinal=1, anecdote=True))
+
+    def test_invalidated_script_load_cannot_attach_the_old_script(self):
+        self.controller.anecdotes.script = None
+
+        def load():
+            self.controller.recognition.invalidate()
+            return AnecdoteScript()
+
+        with (
+            patch(
+                "vntts.games.reverse1999.anecdote_reading.load_anecdote_script",
+                side_effect=load,
+            ),
+            self.assertRaises(OCRPreviewCancelled),
+        ):
+            self.hold(self.frame.as_pending("anecdote"))
+        self.assertIsNone(self.controller.anecdotes.script)
+        self.assertFalse(self.playback.jobs)
+
+    def test_stale_action_check_cannot_queue_a_hint(self):
+        def resumed(_frame):
+            self.controller.recognition.invalidate()
+            return False
+
+        with (
+            patch.object(
+                self.controller.anecdotes,
+                "_ordinary_story_resumed",
+                side_effect=resumed,
+            ),
+            self.assertRaises(OCRPreviewCancelled),
+        ):
+            self.hold(self.frame)
+        self.assertIsNone(self.reader.reading_notice)
+        self.assertFalse(self.playback.jobs)
 
     def test_muted_action_waits_with_text_only_until_next_entry(self):
         self.controller.settings = self.controller.settings.updated(

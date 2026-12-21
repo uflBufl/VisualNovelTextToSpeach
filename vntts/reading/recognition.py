@@ -19,7 +19,7 @@ from vntts.games.reverse1999.anecdote_caption import requires_script
 from vntts.games.reverse1999.map_chapters import is_map_chapter
 from vntts.ocr.result import OCRResult
 from vntts.ocr.screen_text import ScreenTextDetection
-from vntts.ocr.timeout import CancellationSignal, OCRPreviewCancelled
+from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.dialogue import (
     EXACT_STORY_MATCHES,
@@ -30,6 +30,7 @@ from vntts.reading.dialogue import (
 from vntts.reading.live import LiveDialogReader, RecognizedDialog
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.sequence.cursor import StoryCursorState
+from vntts.reading.snapshot import recognition_source
 from vntts.reading.story_matching import (
     Confirmation,
     StoryMatch,
@@ -42,7 +43,7 @@ from vntts.voices import is_narrator, is_unattributed_speaker, normalize_charact
 
 if TYPE_CHECKING:
     from vntts.controller import AppController
-    from vntts.ocr.corrections import OCRCorrectionDictionary
+    from vntts.reading.scene import SceneRequest
 
 
 @dataclass
@@ -50,6 +51,7 @@ class StoryObservationLease:
     owner: tuple[object, ...]
     stale: bool = False
     request_cancelled: Callable[[], bool] | None = None
+    source_only: bool = False
 
 
 class StoryRecognition:
@@ -66,8 +68,7 @@ class StoryRecognition:
         app = self._app
         cursor, reader = app.navigation.cursor, app.live_reader
         return (
-            id(app.settings),
-            id(app.capture_target),
+            recognition_source(app.settings, app.capture_target),
             id(app.correction_dictionary),
             app.dialogue_matcher.current_match,
             id(app.navigation.plan),
@@ -86,9 +87,15 @@ class StoryRecognition:
             app.shutdown_requested.is_set(),
         )
 
-    def observation_owner(self) -> tuple[object, ...]:
+    def observation_owner(self, *, source_only: bool = False) -> tuple[object, ...]:
         """Poll without blocking OCR. Only authorize publication under the navigation lock."""
-        return self._session_identity(), id(self._app.dialogue_matcher)
+        app = self._app
+        identity = (
+            recognition_source(app.settings, app.capture_target)
+            if source_only
+            else self._session_identity()
+        )
+        return identity, id(app.dialogue_matcher)
 
     def observation_cancelled(self, lease: StoryObservationLease) -> bool:
         # A match can legitimately advance its own lease. Poll its current owner
@@ -97,7 +104,7 @@ class StoryRecognition:
             self._app.shutdown_requested.is_set()
             or lease.stale
             or (lease.request_cancelled is not None and lease.request_cancelled())
-            or self.observation_owner() != lease.owner
+            or self.observation_owner(source_only=lease.source_only) != lease.owner
         )
 
     def _refresh_lease(
@@ -141,13 +148,20 @@ class StoryRecognition:
         )
 
     def lease_locked(
-        self, lease: StoryObservationLease | None = None
+        self, lease: StoryObservationLease | None = None, *, source_only: bool = False
     ) -> StoryObservationLease:
         if lease is None:
-            return StoryObservationLease(self.observation_owner())
+            return StoryObservationLease(
+                self.observation_owner(source_only=source_only), source_only=source_only
+            )
         if self.observation_cancelled(lease):
             lease.stale = True
         return lease
+
+    def require_current(self, lease: StoryObservationLease) -> None:
+        with self._app.navigation.lock:
+            if self.lease_locked(lease).stale:
+                raise OCRPreviewCancelled("Reading session changed during recognition")
 
     def recognize_frame(self, frame: object) -> tuple[str, str] | RecognizedDialog:
         app = self._app
@@ -250,9 +264,7 @@ class StoryRecognition:
             cancelled=lambda: self.observation_cancelled(lease),
         )
         character = self.canonical_character(character, text, lease=lease)
-        with app.navigation.lock:
-            if self.lease_locked(lease).stale:
-                raise OCRPreviewCancelled("Reading session changed during recognition")
+        self.require_current(lease)
         if (
             isinstance(comparison, DialogFrameEquivalence)
             and evidence_context is not None
@@ -548,34 +560,16 @@ class StoryRecognition:
         frame: CapturedDialogFrame,
         detection: ScreenTextDetection,
         minimum_confidence: float,
-        cancellation: CancellationSignal,
-        *,
-        corrections: OCRCorrectionDictionary | None = None,
-        expected_matcher: DialogueMatcher | None = None,
+        request: SceneRequest,
     ) -> CapturedDialogFrame:
         app = self._app
-        with app.navigation.lock:
-            if cancellation.is_set() or app.shutdown_requested.is_set():
-                raise OCRPreviewCancelled("Story caption selection cancelled")
-            # The catalog also determined which parts of the frame OCR could
-            # inspect. Never admit its pixels under a replacement catalog.
-            if (
-                expected_matcher is not None
-                and expected_matcher is not app.dialogue_matcher
-            ):
-                raise OCRPreviewCancelled("Story source changed during scene detection")
-            if detection.dialogue_text_present:
-                return frame
-            lease = StoryObservationLease(
-                self.observation_owner(), request_cancelled=cancellation.is_set
-            )
         try:
             silent_id = (
                 app.anecdotes.silent_reply(detection) if detection.anecdote else None
             )
             match = None
             if silent_id is None and not requires_script(detection):
-                match = self._caption_matcher(cancellation, corrections)
+                match = self._caption_matcher(request)
             selected = select_caption(
                 frame,
                 detection,
@@ -585,28 +579,23 @@ class StoryRecognition:
             )
         except StoryMatchingCancelled:
             raise OCRPreviewCancelled("Story caption selection cancelled") from None
-        with app.navigation.lock:
-            if self.observation_cancelled(lease):
-                raise OCRPreviewCancelled("Story caption selection cancelled")
+        self.require_current(request.lease)
         return selected
 
-    def _caption_matcher(
-        self,
-        cancellation: CancellationSignal,
-        corrections: OCRCorrectionDictionary | None,
-    ) -> StoryMatcher | None:
-        app = self._app
-        with app.navigation.lock:
-            matcher = self.snapshot_locked(cancellation.is_set)
-            dictionary = (
-                app.correction_dictionary if corrections is None else corrections
-            )
-        if not matcher.has_dialogue:
+    def _caption_matcher(self, request: SceneRequest) -> StoryMatcher | None:
+        if not request.matcher.has_dialogue:
             return None
+
+        def cancelled() -> bool:
+            return self.observation_cancelled(request.lease)
+
+        with self._app.navigation.lock:
+            matcher = request.matcher.matching_snapshot(cancelled=cancelled)
+        dictionary = request.corrections
         fully_observed_line_id = self.fully_observed_line_id()
 
         def match(speaker: str, text: str) -> StoryObservationMatch:
-            if cancellation.is_set() or app.shutdown_requested.is_set():
+            if cancelled():
                 raise StoryMatchingCancelled
             speaker, _ = dictionary.correct_text(speaker)
             corrected, _ = dictionary.correct_text(text)

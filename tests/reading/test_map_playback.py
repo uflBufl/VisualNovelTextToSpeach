@@ -20,6 +20,7 @@ from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.documents import ReadingDocument
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.matching.matcher import DialogueMatcher
+from vntts.reading.snapshot import SnapshotSource
 from vntts.settings import AppSettings
 
 
@@ -108,6 +109,15 @@ class MapPlaybackTest(unittest.TestCase):
         self.detector.detect.return_value = ScreenTextDetection(lines)
         return self.controller._capture_live_frame()
 
+    def assert_stale_document_discarded(self, detect):
+        with patch.object(self.detector, "detect", side_effect=detect):
+            with self.assertRaises(OCRPreviewCancelled):
+                self.controller._capture_live_frame()
+        self.assertIsNone(self.reader.open_document)
+        self.assertFalse(self.playback.jobs)
+        self.live.assert_not_called()
+        self.reader.auto_advance.assert_not_called()
+
     def test_open_letter_precedes_a_map_note_with_the_same_visible_text(self):
         self.controller.settings = self.controller.settings.updated(
             detect_anecdotes=True
@@ -145,11 +155,118 @@ class MapPlaybackTest(unittest.TestCase):
             self.controller.dialogue_matcher = DialogueMatcher(())
             return ScreenTextDetection((line(self.note[1].text),))
 
+        self.assert_stale_document_discarded(detect)
+
+    def test_disabling_map_reading_during_detection_discards_the_old_note(self):
+        def detect(*args, **kwargs):
+            self.controller.settings = self.controller.settings.updated(
+                read_map_content=False
+            )
+            return ScreenTextDetection((line(self.note[1].text),))
+
+        self.assert_stale_document_discarded(detect)
+
+        fresh = self.capture(line("Our train leaves in an hour.", y=0.85))
+        self.assertEqual(fresh.layout_kind, "dialogue")
+        self.assertIsNone(fresh.document)
+        self.assertEqual(
+            self.detector.detect.call_args.kwargs["covered_region"],
+            self.frame.capture_region,
+        )
+
+    def test_starting_audio_sequence_during_detection_discards_the_old_note(self):
+        with patch.object(
+            self.controller.navigation, "audio_active", return_value=False
+        ) as audio_active:
+
+            def detect(*args, **kwargs):
+                audio_active.return_value = True
+                return ScreenTextDetection((line(self.note[1].text),))
+
+            self.assert_stale_document_discarded(detect)
+
+            fresh = self.capture(line("Our train leaves in an hour.", y=0.85))
+            self.assertEqual(fresh.layout_kind, "dialogue")
+            self.assertIsNone(fresh.document)
+            self.assertEqual(
+                self.detector.detect.call_args.kwargs["covered_region"],
+                self.frame.capture_region,
+            )
+
+    def test_replacing_capture_target_during_detection_discards_the_old_letter(self):
+        self.controller.settings = self.controller.settings.updated(
+            detect_anecdotes=True
+        )
+        letter = ReadingDocument("letter", "Journal", self.note[1].text)
+        visible = (line(letter.title, y=0.2), line(letter.text, y=0.82))
+
+        def detect(*args, **kwargs):
+            self.controller.capture_target = Mock()
+            return ScreenTextDetection(visible)
+
+        with patch.object(
+            self.controller.anecdotes, "pending_documents", return_value=(letter,)
+        ):
+            self.assert_stale_document_discarded(detect)
+            fresh = self.capture(*visible)
+
+        self.assertIs(fresh.document, letter)
+        self.assertIs(self.reader.open_document, letter)
+        self.assertFalse(fresh.navigation_allowed)
+        self.playback.run_next().result()
+        self.assertEqual(self.live.call_args.args[:2], ("Narrator", letter.text))
+        self.reader.auto_advance.assert_not_called()
+
+    def test_live_progress_does_not_cancel_an_independent_snapshot(self):
+        area = self.controller._capture_calibration().scene
+        read = SnapshotSource.current(self.controller).prepare(
+            "inspect", region=self.frame.capture_region, story_region=area
+        )
+
+        def detect(*args, **kwargs):
+            with self.reader.state_lock:
+                self.reader._accept_routed_frame_locked("live-frame", self.frame)
+            self.controller.recognition.invalidate()
+            return ScreenTextDetection((line(self.note[1].text),))
+
         self.detector.detect.side_effect = detect
-        with self.assertRaises(OCRPreviewCancelled):
-            self.controller._capture_live_frame()
+        inspected = read.frame_selector(self.frame)
+        preview = self.controller.preview_story_area(
+            self.frame.canonical_image, area, self.frame.capture_region, Event()
+        )
+        self.assertEqual(preview.text, inspected.document.text)
+        self.assertIn(self.note[1].text, preview.text)
         self.assertIsNone(self.reader.open_document)
         self.assertFalse(self.playback.jobs)
+
+    def test_offline_voice_preference_does_not_change_live_ocr(self):
+        def detect(*args, **kwargs):
+            self.controller.update_recording_preference(
+                self.controller.settings.updated(offline_speech_backend="pocket-tts")
+            )
+            return ScreenTextDetection((line(self.note[1].text),))
+
+        self.detector.detect.side_effect = detect
+        frame = self.controller._capture_live_frame()
+        self.assertIsNotNone(frame.document)
+        self.assertIs(self.reader.open_document, frame.document)
+
+    def test_old_note_cannot_enter_the_next_generation_during_handoff(self):
+        show = self.reader.show_document
+
+        def advance_then_show(*args, **kwargs):
+            self.reader._set_generation(self.reader.active_generation + 1)
+            show(*args, **kwargs)
+
+        with (
+            patch.object(self.reader, "show_document", side_effect=advance_then_show),
+            self.assertRaises(OCRPreviewCancelled),
+        ):
+            self.capture(line(self.note[1].text))
+        self.assertIsNone(self.reader.open_document)
+        self.assertFalse(self.playback.jobs)
+        self.assertIsNotNone(self.capture(line(self.note[1].text)).document)
+        self.assertTrue(self.playback.jobs)
 
     def test_scrolling_and_one_uncertain_capture_do_not_restart_a_note(self):
         for lines in [

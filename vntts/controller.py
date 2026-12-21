@@ -893,7 +893,8 @@ class AppController:
         read_map_content: bool | None = None,
     ) -> OCRResult:
         """Test a frozen image without changing saved permission or reading state."""
-        settings = self.settings
+        request = self.scene.begin(cancel_event, source_only=True)
+        settings = request.settings
         if not story_region.contains(dialogue_region):
             raise ValueError("The scene area must contain the dialogue box")
         minimum = optional_finite_number(
@@ -927,7 +928,7 @@ class AppController:
             frame,
             story_region,
             minimum,
-            cancel_event,
+            request,
             detect_anecdotes=settings.detect_anecdotes
             if detect_anecdotes is None
             else detect_anecdotes,
@@ -937,24 +938,21 @@ class AppController:
         )
 
     def _capture_live_frame(self) -> object:
-        settings, target = self.settings, self.capture_target
-        calibration = self._capture_calibration(settings=settings, target=target)
-        cancellation = (
-            self.live_reader.stop_event
-            if isinstance(self.live_reader, LiveDialogReader)
-            else self.shutdown_requested
+        request = self.scene.begin()
+        calibration = self._capture_calibration(
+            settings=request.settings, target=request.target
         )
         frame = capture_live_frame(
-            get_screenshot_directory(settings),
-            target,
+            get_screenshot_directory(request.settings),
+            request.target,
             region=calibration.dialogue,
             ocr_regions=calibration.ocr_regions,
-            run_id=getattr(self.live_reader, "run_id", None),
+            run_id=getattr(request.reader, "run_id", None),
             provenance_handler=self._record_capture_provenance,
             layout_session=self.live_dialog_layout,
-            layout_context=(settings.active_profile_id, calibration),
+            layout_context=(request.settings.active_profile_id, calibration),
         )
-        return self.scene.live(frame, calibration, settings, cancellation)
+        return self.scene.live(frame, calibration, request)
 
     def _record_capture_provenance(self, provenance: object) -> None:
         from vntts.capture.provenance import CaptureProvenance

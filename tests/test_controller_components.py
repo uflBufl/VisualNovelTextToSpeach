@@ -940,14 +940,15 @@ class RuntimeLifecycleTest(unittest.TestCase):
         self.assertIs(initial_read.voice_router, refreshed_read.voice_router)
         self.assertIs(initial_read.capture_target, initial_capture_target)
         self.assertIs(
-            initial_read.frame_selector.keywords["settings"], initial_settings
+            initial_read.frame_selector.keywords["request"].settings, initial_settings
         )
         self.assertEqual(initial_read.minimum_confidence, 60)
         self.assertEqual(initial_read.ocr_language, "eng")
         self.assertEqual(refreshed_read.screenshot_directory, Path("new-screenshots"))
         self.assertIs(refreshed_read.capture_target, controller.capture_target)
         self.assertIs(
-            refreshed_read.frame_selector.keywords["settings"], controller.settings
+            refreshed_read.frame_selector.keywords["request"].settings,
+            controller.settings,
         )
         self.assertEqual(refreshed_read.minimum_confidence, 80)
         self.assertEqual(refreshed_read.ocr_language, "rus")

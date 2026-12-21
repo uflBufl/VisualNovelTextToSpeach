@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from functools import partial
 from time import monotonic
 from typing import TYPE_CHECKING
@@ -13,6 +14,7 @@ from vntts.games.reverse1999.anecdote_actions import (
     AnecdoteScript,
     load_anecdote_script,
 )
+from vntts.ocr.timeout import check_cancelled
 from vntts.reading.live import LiveDialogReader
 
 if TYPE_CHECKING:
@@ -27,9 +29,13 @@ class AnecdoteReading:
         self._app = app
         self.script: AnecdoteScript | None = None
 
-    def observe(self, frame: CapturedDialogFrame) -> None:
+    def observe(
+        self, frame: CapturedDialogFrame, *, cancelled: Callable[[], bool]
+    ) -> None:
         if frame.anecdote_active and self.script is None:
-            self.script = load_anecdote_script()
+            script = load_anecdote_script()
+            check_cancelled(cancelled)
+            self.script = script
 
     def pending_documents(self) -> tuple[ReadingDocument, ...]:
         reader, script = self._app.live_reader, self.script
@@ -64,7 +70,9 @@ class AnecdoteReading:
             )
         )
 
-    def hold_action(self, frame: CapturedDialogFrame) -> CapturedDialogFrame:
+    def hold_action(
+        self, frame: CapturedDialogFrame, *, cancelled: Callable[[], bool]
+    ) -> CapturedDialogFrame:
         # A modal choice or illustration can cover the entire sheet. While
         # waiting for it, never route its controls as lower dialogue.
         reader = self._app.live_reader
@@ -113,7 +121,7 @@ class AnecdoteReading:
         if self._ordinary_story_resumed(frame):
             return frame
         if waiting:
-            self.notice(reader, generation, "interaction")
+            self.notice(reader, generation, "interaction", cancelled=cancelled)
         if frame.layout_id == "anecdote":
             return frame
         return frame.as_pending("anecdote")
@@ -238,7 +246,14 @@ class AnecdoteReading:
         actions = {hints[row.line_id] for row in candidates if row.line_id in hints}
         return f"Possible action. {actions.pop()}" if len(actions) == 1 else None
 
-    def notice(self, reader: LiveDialogReader, generation: int, state: str) -> bool:
+    def notice(
+        self,
+        reader: LiveDialogReader,
+        generation: int,
+        state: str,
+        *,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> bool:
         if not self._app.settings.detect_anecdotes:
             return False
         with reader.state_lock:
@@ -285,6 +300,7 @@ class AnecdoteReading:
         reader.set_reading_notice(
             generation,
             notice,
+            cancelled=cancelled,
             announce=(
                 partial(self._app._speak_with_live_backend, "Narrator", message)
                 if self._app.settings.speak_anecdote_hints

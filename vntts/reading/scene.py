@@ -2,78 +2,145 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from functools import partial
 from time import monotonic
 from typing import TYPE_CHECKING
 
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.ocr.result import OCRResult
-from vntts.ocr.timeout import CancellationSignal, OCRPreviewCancelled
+from vntts.ocr.timeout import CancellationSignal
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.scene_documents import SceneDocuments, hold_document
 
 if TYPE_CHECKING:
-    from threading import Event
-
     from vntts.controller import AppController
     from vntts.ocr.corrections import OCRCorrectionDictionary
     from vntts.ocr.regions import DialogRegion
     from vntts.ocr.screen_text import ScreenTextDetection
     from vntts.reading.areas import CaptureCalibration
     from vntts.reading.documents import ReadingDocument
+    from vntts.reading.matching.matcher import DialogueMatcher
+    from vntts.reading.recognition import StoryObservationLease
     from vntts.settings import AppSettings
+
+
+@dataclass(frozen=True, slots=True)
+class SceneRequest:
+    """Keep the capture source and the rules that determined OCR coverage together."""
+
+    settings: AppSettings
+    target: object | None
+    reader: LiveDialogReader | None
+    matcher: DialogueMatcher
+    corrections: OCRCorrectionDictionary
+    audio_active: bool
+    cancellation: CancellationSignal
+    lease: StoryObservationLease
 
 
 class ReadingScene:
     def __init__(self, app: AppController) -> None:
         self._app = app
 
+    def begin(
+        self,
+        cancellation: CancellationSignal | None = None,
+        *,
+        source_only: bool = False,
+    ) -> SceneRequest:
+        app = self._app
+        with app.navigation.lock:
+            reader = app.live_reader
+            stop = cancellation
+            if stop is None:
+                stop = (
+                    reader.stop_event
+                    if isinstance(reader, LiveDialogReader)
+                    else app.shutdown_requested
+                )
+            generation = getattr(reader, "active_generation", None)
+            audio_active = app.navigation.audio_active()
+
+            # Use only the original stop signal for the shared OCR worker. A
+            # superseded scene discards its result without killing the worker.
+            def cancelled() -> bool:
+                return (
+                    stop.is_set()
+                    or audio_active != app.navigation.audio_active()
+                    or (
+                        not source_only
+                        and generation != getattr(reader, "active_generation", None)
+                    )
+                )
+
+            # A manual snapshot owns its captured dictionary and stop signal.
+            # Progress on the live reader must not retire an unrelated snapshot.
+            lease = app.recognition.lease_locked(source_only=source_only)
+            lease.request_cancelled = cancelled
+            return SceneRequest(
+                app.settings,
+                app.capture_target,
+                reader,
+                app.dialogue_matcher,
+                app.correction_dictionary,
+                audio_active,
+                stop,
+                lease,
+            )
+
     def live(
         self,
         frame: CapturedDialogFrame,
         calibration: CaptureCalibration,
-        settings: AppSettings,
-        cancellation: Event,
+        request: SceneRequest,
     ) -> CapturedDialogFrame:
-        enabled = settings.detect_anecdotes
+        enabled = request.settings.detect_anecdotes
         selected = self.select(
             frame,
             calibration,
-            settings=settings,
-            cancel_event=cancellation,
+            request=request,
             documents=self._app.anecdotes.pending_documents() if enabled else (),
         )
         if not isinstance(selected, CapturedDialogFrame):
             return selected
-        return self.hold(selected, detect_anecdotes=enabled)
+        return self.hold(selected, request)
 
     def hold(
-        self, frame: CapturedDialogFrame, *, detect_anecdotes: bool
+        self, frame: CapturedDialogFrame, request: SceneRequest
     ) -> CapturedDialogFrame:
         app = self._app
-        if detect_anecdotes:
-            app.anecdotes.observe(frame)
-        if held := hold_document(app, frame):
+        app.recognition.require_current(request.lease)
+        cancelled = partial(app.recognition.observation_cancelled, request.lease)
+        enabled = request.settings.detect_anecdotes
+        if enabled:
+            app.anecdotes.observe(frame, cancelled=cancelled)
+        if held := hold_document(app, frame, cancelled=cancelled):
             return held
-        return app.anecdotes.hold_action(frame) if detect_anecdotes else frame
+        if enabled:
+            frame = app.anecdotes.hold_action(frame, cancelled=cancelled)
+        return frame
 
     def select(
         self,
         frame: CapturedDialogFrame,
         calibration: CaptureCalibration | None = None,
         *,
-        settings: AppSettings | None = None,
         cancel_event: CancellationSignal | None = None,
-        corrections: OCRCorrectionDictionary | None = None,
+        request: SceneRequest | None = None,
         story_region: DialogRegion | None = None,
         require_model: bool = False,
         documents: tuple[ReadingDocument, ...] = (),
     ) -> CapturedDialogFrame:
         app = self._app
-        settings = settings if settings is not None else app.settings
-        cancellation = (
-            cancel_event if cancel_event is not None else app.shutdown_requested
-        )
+        if request is None:
+            request = self.begin(
+                cancel_event if cancel_event is not None else app.shutdown_requested
+            )
+        else:
+            # The capture can outlive its catalog, even before the detector starts.
+            app.recognition.require_current(request.lease)
+        settings = request.settings
         if (
             not settings.discover_text_layouts
             or not isinstance(frame, CapturedDialogFrame)
@@ -92,12 +159,11 @@ class ReadingScene:
             frame,
             story_region,
             settings.ocr_minimum_confidence,
-            cancellation,
+            request,
             detect_anecdotes=settings.detect_anecdotes,
             read_map_content=settings.read_map_content,
             documents=documents,
             require_model=require_model,
-            corrections=corrections,
         )
         if detection is None:
             return frame
@@ -108,16 +174,17 @@ class ReadingScene:
         frame: CapturedDialogFrame,
         story_region: DialogRegion,
         minimum: float,
-        cancellation: Event,
+        request: SceneRequest,
         *,
         detect_anecdotes: bool,
         read_map_content: bool,
     ) -> OCRResult:
+        self._app.recognition.require_current(request.lease)
         selected, detection = self._recognize(
             frame,
             story_region,
             minimum,
-            cancellation,
+            request,
             detect_anecdotes=detect_anecdotes,
             read_map_content=read_map_content,
             preview=True,
@@ -144,54 +211,47 @@ class ReadingScene:
         frame: CapturedDialogFrame,
         story_region: DialogRegion,
         minimum: float,
-        cancellation: CancellationSignal,
+        request: SceneRequest,
         *,
         detect_anecdotes: bool,
         read_map_content: bool,
         documents: tuple[ReadingDocument, ...] = (),
-        corrections: OCRCorrectionDictionary | None = None,
         preview: bool = False,
         require_model: bool = False,
     ) -> tuple[CapturedDialogFrame, ScreenTextDetection | None]:
         app = self._app
-        matcher = app.dialogue_matcher
         sources = SceneDocuments(
             documents,
-            matcher.map_reader
-            if read_map_content and not app.navigation.audio_active()
+            request.matcher.map_reader
+            if read_map_content and not request.audio_active
             else None,
         )
         detection = app.ocr.detect_scene(
             frame,
             story_region,
-            cancellation,
+            request.cancellation,
             include_dialogue=sources.covers_dialogue,
             detect_anecdotes=detect_anecdotes,
             preview=preview,
             require_model=require_model,
         )
+        app.recognition.require_current(request.lease)
         if detection is None:
             return frame, None
         if sources.covers_dialogue:
-            reader = app.live_reader
+            reader = request.reader
             current = (
                 reader.open_document if isinstance(reader, LiveDialogReader) else None
             )
             opened = sources.select(frame, detection, minimum, current)
+            app.recognition.require_current(request.lease)
             if opened is not None:
-                # The catalog can be replaced while OCR or document matching runs.
-                if (
-                    matcher is not app.dialogue_matcher
-                    or cancellation.is_set()
-                    or app.shutdown_requested.is_set()
-                ):
-                    raise OCRPreviewCancelled("Scene document selection cancelled")
                 return opened, detection
+        if detection.dialogue_text_present:
+            return frame, detection
         return app.recognition.select_caption(
             frame,
             detection,
             minimum,
-            cancellation,
-            corrections=corrections,
-            expected_matcher=matcher,
+            request,
         ), detection

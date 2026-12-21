@@ -2859,13 +2859,15 @@ class MainTest(unittest.TestCase):
                     select.assert_called_once_with(
                         image,
                         require_model=True,
-                        settings=settings,
+                        request=ANY,
                         calibration=CaptureCalibration(
                             ("window", "game"), dialogue, None, story
                         ),
-                        cancel_event=ANY,
-                        corrections=controller.correction_dictionary,
                     )
+                    request = select.call_args.kwargs["request"]
+                    self.assertIs(request.settings, settings)
+                    self.assertIs(request.corrections, controller.correction_dictionary)
+                    self.assertTrue(request.cancellation.is_set())
 
         controller.settings = controller.settings.updated(discover_text_layouts=True)
         discovery = Mock()
