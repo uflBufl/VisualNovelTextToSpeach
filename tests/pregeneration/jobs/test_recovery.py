@@ -934,23 +934,40 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
             worker, source, plan = self._fish_session(directory, items, renderer)
             urgent = items[-1]
             worker.prioritize_line(urgent["line_id"], urgent["text_sha256"])
-            check = Mock(
-                side_effect=[
-                    "Wrong speech",
-                    urgent["text"],
-                    *(item["text"] for item in items[:-1]),
-                ]
+            urgent_id = urgent["queue_id"]
+            transcripts = iter(
+                ["Wrong speech", urgent["text"], *(item["text"] for item in items[:-1])]
             )
+            checks = []
+
+            def check(_wav):
+                # Another line can render during transcription. Only validated
+                # audio may become available to the reader.
+                state = generation_state.load_generation_state(
+                    runtime_generation_state_path(source), source.queue
+                )
+                status = state["items"].get(urgent_id, {}).get("status")
+                checks.append((state["active"]["queue_id"], status))
+                return next(transcripts)
+
             with patch(
                 "vntts.pregeneration.jobs.generation._load_whisper", return_value=check
             ):
                 result = worker.generate_and_recover(source, plan)
 
+            self.assertEqual(renderer.requests[0].text, urgent["text"])
             self.assertEqual(
-                [(r.text, r.seed) for r in renderer.requests[:2]],
-                [(urgent["text"], 0), (urgent["text"], 1)],
+                [r.seed for r in renderer.requests if r.text == urgent["text"]],
+                [0, 1],
             )
-            self.assertEqual(check.call_count, len(items) + 1)
+            self.assertEqual(
+                checks,
+                [
+                    (urgent_id, None),
+                    (urgent_id, "failed"),
+                    *((item["queue_id"], "approved") for item in items[:-1]),
+                ],
+            )
             self.assertEqual(result.generation.generated, len(items))
             self.assertEqual(result.remaining_failed, 0)
 
