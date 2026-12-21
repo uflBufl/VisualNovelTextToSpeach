@@ -235,6 +235,15 @@ class PlaybackControls:
             self.release_waiters_locked()
         return True
 
+    def forget_replaced_locked(self, chunk: SpeechChunk) -> None:
+        """A withdrawn line must not return through Repeat, even mid-admission."""
+        reader = self._reader
+        if reader.last_spoken_chunk is chunk:
+            reader.last_spoken_chunk = None
+            self.discard_interruption_locked()
+        if reader.last_completed_chunk is chunk:
+            reader.last_completed_chunk = None
+
     def repeat_last(self) -> bool:
         reader = self._reader
         with reader.state_lock:

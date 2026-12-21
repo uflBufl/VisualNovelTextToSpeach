@@ -26,45 +26,12 @@ class LiveUnheardFreshnessTest(unittest.TestCase):
         tracker.observe("Narrator", self.raw)
         initial = tracker.observe("Narrator", self.raw)
         self.assertEqual(len(initial), 1)
-        loop_stop = Event()
         context = {"focused": True, "owner": "owner"}
         executor = QueuedExecutor()
         errors = []
         recognized = RecognizedDialog("Narrator", self.canonical, "canonical")
-        calls = 0
-
-        def recognize_frame(_frame):
-            nonlocal calls
-            calls += 1
-            if calls > 1 and barrier is not None:
-                loop_stop.set()
-                return "Narrator", self.canonical
-            return recognized
-
-        recognize = Mock(side_effect=recognize_frame)
-        observations = []
-        reader = None
-        candidate = None
-
-        def push():
-            with reader.pause_condition:
-                reader.frames.latest = replace(
-                    reader.frames.latest, version=reader.frames.latest.version + 1
-                )
-                reader.pause_condition.notify_all()
-
-        def observe(character, text, *, focused=True):
-            observations.append((character, text))
-            if len(observations) == 1:
-                if not qualify_before:
-                    self.assertTrue(reader.allow_unheard_replacement(candidate))
-                self.mutate_barrier(reader, context, barrier)
-                push()
-            elif len(observations) < 3 and barrier is None and not rewrite:
-                push()
-            else:
-                loop_stop.set()
-            return 0
+        recognize = Mock(return_value=recognized)
+        observe = Mock(return_value=0)
 
         reader = LiveDialogReader(
             capture_executor=Mock(),
@@ -93,9 +60,27 @@ class LiveUnheardFreshnessTest(unittest.TestCase):
         reader.speech.schedule(initial)
         candidate = next(iter(reader.speech.futures.values()))
         if qualify_before:
-            self.assertTrue(reader.allow_unheard_replacement(candidate))
-        self.run_ocr_frames(reader, loop_stop)
-        self.assertLessEqual(len(observations), 3)
+            self.assertTrue(reader.speech.corrections.allow_replacement(candidate))
+        loop_stop = Event()
+        worker = Thread(target=reader._run_ocr, args=(loop_stop,), daemon=True)
+        worker.start()
+        try:
+            self.wait_for_frame(reader, 1)
+            if not qualify_before:
+                self.assertTrue(reader.speech.corrections.allow_replacement(candidate))
+            self.mutate_barrier(reader, context, barrier)
+            if barrier is not None:
+                recognize.return_value = ("Narrator", self.canonical)
+            self.push_frame(reader, 2)
+            if barrier is None and not rewrite:
+                self.push_frame(reader, 3)
+        finally:
+            loop_stop.set()
+            with reader.pause_condition:
+                reader.pause_condition.notify_all()
+            worker.join(timeout=1)
+        self.assertFalse(worker.is_alive())
+        self.assertLessEqual(observe.call_count, 3)
         self.assertEqual(errors, [])
         queued = [arguments[0] for _, _, arguments in executor.jobs]
         return reader, tracker, recognize, queued
@@ -120,16 +105,21 @@ class LiveUnheardFreshnessTest(unittest.TestCase):
         elif barrier == "pause":
             reader.playback_pause.set_paused(True)
 
-    def run_ocr_frames(self, reader, loop_stop):
-        worker = Thread(target=reader._run_ocr, args=(loop_stop,), daemon=True)
-        worker.start()
-        worker.join(timeout=2)
-        if worker.is_alive():
-            loop_stop.set()
-            with reader.pause_condition:
-                reader.pause_condition.notify_all()
-            worker.join(timeout=1)
-            self.fail("OCR consumer did not finish the bounded frame sequence")
+    def push_frame(self, reader, version):
+        with reader.pause_condition:
+            reader.frames.latest = replace(reader.frames.latest, version=version)
+            reader.pause_condition.notify_all()
+        self.wait_for_frame(reader, version)
+
+    def wait_for_frame(self, reader, version):
+        # Paused and stopped readers consume a publication without running OCR.
+        with reader.pause_condition:
+            self.assertTrue(
+                reader.pause_condition.wait_for(
+                    lambda: reader.frames.processed_version >= version, timeout=2
+                ),
+                f"OCR worker did not handle frame {version}",
+            )
 
     def test_fresh_canonical_ocr_can_replace_late_qualified_candidate_once(self):
         reader, tracker, recognize, queued = self.harness()
@@ -155,8 +145,7 @@ class LiveUnheardFreshnessTest(unittest.TestCase):
                 self.assertEqual([chunk for chunk in queued if chunk.line_id], [])
                 self.assertIsNone(tracker.canonical_line_id)
                 self.assertEqual(
-                    recognize.call_count,
-                    2,
+                    recognize.call_count, 1 if barrier in ("stop", "pause") else 2
                 )
 
     def test_callback_rewrite_does_not_reuse_canonical_identity(self):

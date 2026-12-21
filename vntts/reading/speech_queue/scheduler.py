@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.reading.limits import positive_count
+from vntts.reading.speech_queue.corrections import SpeechCorrections
 from vntts.reading.speech_queue.workers import SpeechWorkers
 
 if TYPE_CHECKING:
@@ -21,7 +22,7 @@ if TYPE_CHECKING:
 
     from vntts.reading.controls import ReplayState
     from vntts.reading.live import LiveDialogReader
-    from vntts.reading.tracking import SpeechChunk
+    from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 
 
 class LiveSpeechQueue:
@@ -34,6 +35,7 @@ class LiveSpeechQueue:
     def __init__(self, reader: LiveDialogReader, *, max_jobs: int) -> None:
         self._reader = reader
         self.workers = SpeechWorkers(reader)
+        self.corrections = SpeechCorrections(reader)
         self.max_jobs = max_jobs
         self.epoch = 0
         self._admitting: set[str] = set()
@@ -61,6 +63,7 @@ class LiveSpeechQueue:
         self.completed.clear()
         self.sealed.clear()
         self.workers.prepared_ids.clear()
+        self.corrections.restart_locked()
 
     def owns_locked(self, chunk: SpeechChunk) -> bool:
         return (
@@ -209,6 +212,31 @@ class LiveSpeechQueue:
         report()
         return accepted
 
+    def tracked_generation_locked(self, tracker: IncrementalDialogTracker) -> int:
+        return tracker.generation + self._reader._explicit_generation_offset
+
+    def schedule_tracked(
+        self, tracker: IncrementalDialogTracker, chunks: Iterable[SpeechChunk]
+    ) -> None:
+        """Bind tracker output to the reader generation, even for an empty batch."""
+        reader = self._reader
+        with ExitStack() as reports, reader.state_lock:
+            if reader.stop_event.is_set() or reader.is_shutting_down:
+                return
+            offset = reader._explicit_generation_offset
+            generation = self.tracked_generation_locked(tracker)
+            session = reader.reading_session
+            if session is not None:
+                scheduled = session.bind_chunks(tracker, chunks, offset)
+            else:
+                scheduled = (
+                    replace(chunk, generation=chunk.generation + offset)
+                    for chunk in chunks
+                )
+            reader._set_generation_locked(generation, reports)
+        self.schedule(scheduled)
+        reader.advance.update_ready(tracker, generation)
+
     def schedule(self, chunks: Iterable[SpeechChunk]) -> None:
         try:
             for chunk in chunks:
@@ -220,6 +248,7 @@ class LiveSpeechQueue:
         if self.accepted.get(chunk.playback_id) is not chunk:
             return False
         del self.accepted[chunk.playback_id]
+        self.corrections.discard_locked(chunk)
         return True
 
     def cancel_locked(self, chunk: SpeechChunk, cleanup: ExitStack) -> None:
@@ -295,6 +324,7 @@ class LiveSpeechQueue:
         for chunk in self.accepted.values():
             self._release_on_exit(cleanup, chunk)
         self.accepted.clear()
+        self.corrections.discard_locked()
         had_pending = bool(self._pending)
         self._pending.clear()
         self.prepared.clear()
@@ -315,9 +345,15 @@ class LiveSpeechQueue:
             self._cancel_on_exit(cleanup, future)
         return active or had_pending
 
-    def has_raw_dialogue_locked(self, generation: int) -> bool:
+    def has_pending_raw_locked(
+        self, generation: int, character: str, text: str
+    ) -> bool:
         return any(
-            chunk.generation == generation and chunk.line_id is None
+            chunk.generation == generation
+            and chunk.line_id is None
+            and not chunk.explicit_replay
+            and chunk.character == character
+            and chunk.text == text
             for chunk in self._pending.values()
         )
 

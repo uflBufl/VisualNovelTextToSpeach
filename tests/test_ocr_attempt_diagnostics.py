@@ -539,11 +539,11 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
         self.policy.observe.side_effect = update_policy
         self.reader.dialog_observed = Mock(return_value=False)
         self.reader.report_error.side_effect = lambda _: self.reader.stop_event.set()
-        self.reader._schedule_tracked_chunks = Mock()
+        self.reader.speech.schedule_tracked = Mock()
         self.reader._run_ocr(self.reader.stop_event)
         self.reader.report_error.assert_not_called()
         self.assertFalse(self.reader.frames.pending)
-        self.reader._schedule_tracked_chunks.assert_not_called()
+        self.reader.speech.schedule_tracked.assert_not_called()
         self.assertEqual(self.events[-1][0][0], "tracker-admission")
         self.assertEqual(self.events[-1][1]["phase"], "summary")
         self.assertEqual(self.events[-1][1]["reason"], "routing-held")

@@ -184,7 +184,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
 
     def test_heinrich_prefix_stays_in_known_chapter_until_complete_original(self):
         controller = self.controller()
-        controller.live_reader._fully_observed_dialog = RecognizedDialog(
+        controller.live_reader.frames.fully_observed = RecognizedDialog(
             self.previous.speaker,
             self.previous.text,
             self.previous.line_id,

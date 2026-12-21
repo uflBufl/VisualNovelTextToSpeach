@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from time import monotonic
 from typing import TYPE_CHECKING, Literal
 
+from vntts.dialog import ocr_texts_equivalent
 from vntts.reading.live_ocr.contracts import (
     CanonicalDialogRoute,
     DialogRoute,
@@ -15,10 +17,9 @@ from vntts.reading.live_ocr.contracts import (
 from vntts.reading.live_ocr.recognition import CanonicalHistory, CanonicalRecognition
 from vntts.reading.pipeline.ocr import frame_capture_evidence
 from vntts.reading.session import ReadingSession
+from vntts.reading.speech_queue.corrections import Correction
 
 if TYPE_CHECKING:
-    from contextlib import ExitStack
-
     from vntts.reading.frames import FrameSnapshot
     from vntts.reading.live import LiveDialogReader
     from vntts.reading.observation import ReadingLayout, ReadingObservation
@@ -57,7 +58,7 @@ class LiveDialogue:
             self.tracker = tracker
             self._previous = None
             reader._set_generation_locked(
-                tracker.generation + reader._explicit_generation_offset, reports
+                reader.speech.tracked_generation_locked(tracker), reports
             )
 
     def observe(
@@ -134,8 +135,8 @@ class LiveDialogue:
             character, text = route.character, route.text
         else:
             character, text = route
-        already_routed, canonical = reader._bind_observed_route(
-            self.tracker, character, text, canonical, snapshot
+        already_routed, canonical = self._bind_route(
+            character, text, canonical, snapshot
         )
         line_id = None
         if not isinstance(route, SilentDialogRoute):
@@ -156,15 +157,12 @@ class LiveDialogue:
             self._previous = None
             ocr.call("tracking-silent", self.tracker.observe_silent, route.event_id)
             return DialogueResult((character, text), [])
-        chunks = None
-        if not isinstance(route, CanonicalDialogRoute):
-            chunks = reader._replace_unheard_candidate(
-                self.tracker, canonical, character, text
-            )
-        if chunks is None:
-            chunks = reader._track_routed_dialog(
-                self.tracker, character, text, canonical, line_id
-            )
+        chunks = self._track(
+            character,
+            text,
+            None if isinstance(route, CanonicalDialogRoute) else canonical,
+            line_id,
+        )
         if canonical is not None and canonical.matches(character, text):
             # Playback can change purpose or hand off the cursor. Only the line
             # already committed by this tracker keeps its confirmation.
@@ -201,3 +199,138 @@ class LiveDialogue:
             character = tracker.character or character
             tracker.record_observation(character or "Narrator", text, observed_at)
         return character
+
+    def _bind_route(
+        self,
+        character: str | None,
+        text: str,
+        canonical: CanonicalRecognition | None,
+        snapshot: FrameSnapshot,
+    ) -> tuple[bool, CanonicalRecognition | None]:
+        reader, tracker = self.reader, self.tracker
+        tracker_character = "Narrator" if character is None and text else character
+        with reader.state_lock:
+            already_routed = snapshot.same_capture(reader.frames.routed)
+            changed_identity = (
+                not (
+                    ocr_texts_equivalent(
+                        tracker_character or "", tracker.character or ""
+                    )
+                    and ocr_texts_equivalent(
+                        text, tracker.latest_text, punctuation_fallback=True
+                    )
+                )
+                or canonical is not None
+                and canonical.dialog.line_id is not None
+                and canonical.dialog.line_id != tracker.canonical_line_id
+            )
+            if changed_identity:
+                reader.advance.invalidate_route_locked()
+            previous_epoch = reader.frames.epoch
+            if (
+                canonical is not None
+                and canonical.matches(character, text)
+                and canonical.check.state_refusal_locked() is None
+            ):
+                # Routing may advance the story owner; OCR was validated before it.
+                reader.frames.fully_observed = canonical.dialog
+            reader.frames.accept_locked(snapshot)
+            if canonical is not None:
+                canonical = canonical.after_routing(previous_epoch, reader.frames.epoch)
+        return already_routed, canonical
+
+    def _track(
+        self,
+        character: str | None,
+        text: str,
+        canonical: CanonicalRecognition | None,
+        line_id: str | None,
+    ) -> list[SpeechChunk] | None:
+        ocr = self.reader.pipeline.ocr
+        tracker = self.tracker
+        # A cursor may own different words or another occurrence of the
+        # same words. OCR cannot withdraw speech on that owner's behalf.
+        if (
+            canonical is not None
+            and canonical.matches(character, text)
+            and (line_id is None or line_id == canonical.dialog.line_id)
+        ):
+            dialog = canonical.dialog
+            correctable = (
+                dialog.line_id is not None
+                and dialog.allow_unheard_replacement
+                and bool(tracker.committed_text)
+                and tracker.continues_raw_dialogue(dialog.character, text)
+            )
+            if line_id is None or correctable:
+                return self._track_recognized(canonical, correctable=correctable)
+        if line_id is not None:
+            assert character is not None
+            return ocr.call(
+                "tracking-canonical",
+                tracker.observe_canonical,
+                character,
+                text,
+                line_id,
+            )
+        return ocr.call(
+            "tracking-dialogue",
+            tracker.observe,
+            "Narrator" if character is None else character,
+            text,
+        )
+
+    def _track_recognized(
+        self, canonical: CanonicalRecognition, *, correctable: bool
+    ) -> list[SpeechChunk] | None:
+        reader, tracker = self.reader, self.tracker
+        ocr = reader.pipeline.ocr
+        dialog = canonical.dialog
+        character, text, line_id = dialog.character, dialog.text, dialog.line_id
+        if not canonical.check():
+            return None
+        if line_id is None:
+            return ocr.call(
+                "tracking-complete", tracker.observe_complete, character, text
+            )
+        previous_id = tracker.canonical_line_id
+        if line_id in tracker.accepted_line_ids and line_id != previous_id:
+            return None
+
+        queue = reader.speech
+        if correctable:
+            # External freshness probes run unlocked. Recheck the publication
+            # before competing with first PCM, and release futures afterwards.
+            with ExitStack() as cleanup, reader.state_lock:
+                if canonical.check.state_refusal_locked() is not None:
+                    return None
+                decision = queue.corrections.resolve_locked(
+                    queue.tracked_generation_locked(tracker),
+                    character,
+                    tracker.committed_text,
+                    cleanup,
+                )
+                if decision is Correction.WAIT:
+                    return None
+                if decision is Correction.REPLACE:
+                    return tracker.observe_canonical(character, text, line_id)
+
+        chunks = ocr.call(
+            "tracking-identified",
+            tracker.observe_identified,
+            character,
+            text,
+            line_id,
+            exact=True,
+        )
+        if (
+            not chunks
+            and previous_id is None
+            and tracker.canonical_line_id == line_id
+            and tracker.committed_text == text
+        ):
+            with reader.state_lock:
+                queue.corrections.remember_identity_locked(
+                    queue.tracked_generation_locked(tracker), character, text, line_id
+                )
+        return chunks

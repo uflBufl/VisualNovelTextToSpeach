@@ -950,7 +950,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         with patch("vntts.reading.story_matching.recognize_dialogue_band") as band:
             resolve = controller.recognition.resolve_result
             self.assertIsNone(resolve(raw, frame=frame).line)
-            harness.reader._fully_observed_dialog = RecognizedDialog(
+            harness.reader.frames.fully_observed = RecognizedDialog(
                 line.speaker, line.text, line.line_id
             )
             self.assertEqual(resolve(self.raw(line), frame=frame).line, line)
@@ -1145,7 +1145,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         resolve = controller.recognition.resolve_result
         with patch("vntts.reading.story_matching.recognize_native_dialogue") as native:
             self.assertIsNone(resolve(raw, frame=frame).line)
-            reader._fully_observed_dialog = RecognizedDialog(
+            reader.frames.fully_observed = RecognizedDialog(
                 line.speaker, line.text, line.line_id
             )
             for text in (line.text, line.text.rsplit(" ", 2)[0], "A different scene."):
@@ -1175,7 +1175,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
 
     def test_native_recheck_cannot_restore_a_previous_story_position(self):
         controller, reader, line, successor, raw, frame = self.noisy_current_dialogue()
-        reader._fully_observed_dialog = RecognizedDialog(
+        reader.frames.fully_observed = RecognizedDialog(
             line.speaker, line.text, line.line_id
         )
         matcher = controller.dialogue_matcher
@@ -1196,7 +1196,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
 
     def test_stop_during_band_extraction_prevents_a_late_worker_request(self):
         controller, reader, line, _, _, frame = self.noisy_current_dialogue()
-        reader._fully_observed_dialog = RecognizedDialog(
+        reader.frames.fully_observed = RecognizedDialog(
             line.speaker, line.text, line.line_id
         )
         frame = replace(frame, recognized_result=authority.observed("4 |", "y", 28))
@@ -1227,7 +1227,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
 
     def test_replaced_frame_cancels_native_retry_before_inference(self):
         controller, reader, line, _, raw, frame = self.noisy_current_dialogue()
-        reader._fully_observed_dialog = RecognizedDialog(
+        reader.frames.fully_observed = RecognizedDialog(
             line.speaker, line.text, line.line_id
         )
         service = ocr_worker.PersistentOCR()

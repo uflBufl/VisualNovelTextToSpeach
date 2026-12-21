@@ -680,7 +680,7 @@ class ReadingAudioRouting:
                 and reader is not None
                 and not cancelled()
             ):
-                reader.allow_unheard_replacement(chunk)
+                reader.speech.corrections.allow_replacement(chunk)
             return (
                 PreparedLiveChunkRoutes(
                     prepared,

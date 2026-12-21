@@ -423,6 +423,23 @@ class IdentifiedDialogTransitionsTest(unittest.TestCase):
         self.assertEqual(tracker.committed_text, "Hello world.")
         self.assertEqual(tracker.generation, 1)
 
+    def test_committed_reply_is_not_a_prefix_of_another_word(self):
+        for raw, identified in (
+            ("No.", "Now."),
+            ("Yes.", "Yet."),
+            ("The train arrives.", "The train departs."),
+        ):
+            with self.subTest(raw=raw, identified=identified):
+                tracker = IncrementalDialogTracker()
+                tracker.observe("Ada", raw)
+                first = tracker.observe("Ada", raw)
+                self.assertEqual([chunk.text for chunk in first], [raw])
+
+                second = tracker.observe_identified("Ada", identified, "B", exact=True)
+
+                self.assertEqual([chunk.text for chunk in second], [identified])
+                self.assertNotEqual(first[0].generation, second[0].generation)
+
     def test_binding_canonical_continuation_emits_only_unspoken_suffix(self):
         tracker = IncrementalDialogTracker()
         tracker.observe("Ada", "Hello. More")

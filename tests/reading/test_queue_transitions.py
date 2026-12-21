@@ -378,7 +378,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
         tracker = IncrementalDialogTracker()
         chunks = tracker.observe_canonical("Ada", "Accepted.", "A")
 
-        reader._schedule_tracked_chunks(tracker, chunks)
+        reader.speech.schedule_tracked(tracker, chunks)
         self.drain()
 
         self.assertEqual(lock_states, [False])

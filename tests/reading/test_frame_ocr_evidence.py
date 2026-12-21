@@ -376,7 +376,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         ):
             controller.runtime_lifecycle._construct_live_runtime()
         reader = controller.live_reader
-        reader._schedule_tracked_chunks = Mock()
+        reader.speech.schedule_tracked = Mock()
         before, after = self.frame(), self.frame()
         reader.frames.latest = FrameSnapshot(
             before, fingerprint="initial", visible=True, version=1

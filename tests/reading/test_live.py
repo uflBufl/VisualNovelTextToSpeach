@@ -614,7 +614,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
                     raise uncertainty
 
                 reader.recognize_frame = recognize
-                with patch.object(reader, "_schedule_tracked_chunks"):
+                with patch.object(reader.speech, "schedule_tracked"):
                     reader._run_ocr(harness.stop_event)
                 if barrier in {"current", "growth"}:
                     admitted.assert_called_once()
@@ -3159,9 +3159,9 @@ class LiveDialogReaderTest(unittest.TestCase):
         chunk = chunks[0]
 
         with patch("vntts.reading.advance.coordinator.Timer") as timer:
-            reader._schedule_tracked_chunks(tracker, chunks)
+            reader.speech.schedule_tracked(tracker, chunks)
             speech_executor.run_next()
-            reader._schedule_tracked_chunks(
+            reader.speech.schedule_tracked(
                 tracker, tracker.observe_canonical("Alice", "Hello.", "story:1")
             )
 
@@ -3515,7 +3515,7 @@ class LiveDialogReaderTest(unittest.TestCase):
                 if source == "tracker":
                     tracker = IncrementalDialogTracker()
                     tracker.generation = 4
-                    reader._schedule_tracked_chunks(tracker, ())
+                    reader.speech.schedule_tracked(tracker, ())
                 else:
                     reader.enqueue("Alice", "A different line.")
 
@@ -4093,11 +4093,11 @@ class LiveDialogReaderTest(unittest.TestCase):
         reader = self.create_reader()
         reader.active_generation = 1
         chunk = reader.speech.admit(SpeechChunk(1, "Alice", "Not started."))
-        self.assertFalse(reader.claim_first_pcm(chunk))
+        self.assertFalse(reader.speech.corrections.claim_first_pcm(chunk))
         reader.current_chunk = chunk
-        self.assertFalse(reader.claim_first_pcm(replace(chunk)))
+        self.assertFalse(reader.speech.corrections.claim_first_pcm(replace(chunk)))
         reader._set_generation(2)
-        self.assertTrue(reader.claim_first_pcm(chunk))
+        self.assertTrue(reader.speech.corrections.claim_first_pcm(chunk))
 
     def test_explicit_cancellation_stops_generated_audio_from_previous_dialogue(self):
         for action in ("skip_current", "clear_queue", "emergency_stop", "shutdown"):
@@ -4117,7 +4117,7 @@ class LiveDialogReaderTest(unittest.TestCase):
                 self.assertFalse(reader.wait_until_playable(chunk))
                 reader._set_generation(3)
                 self.assertFalse(reader.wait_until_playable(chunk))
-                self.assertFalse(reader.claim_first_pcm(chunk))
+                self.assertFalse(reader.speech.corrections.claim_first_pcm(chunk))
                 interrupt_speech.assert_called_once_with()
 
     def test_cancelling_paused_old_generated_audio_releases_playback_guard(self):
@@ -4993,13 +4993,13 @@ class LiveDialogReaderTest(unittest.TestCase):
             return False
 
         reader.dialog_observed = hold_frame
-        reader._schedule_tracked_chunks = Mock()
+        reader.speech.schedule_tracked = Mock()
         reader._run_ocr(end)
 
         reader.report_error.assert_not_called()
         first.flush.assert_not_called()
         last.flush.assert_called_once_with()
-        reader._schedule_tracked_chunks.assert_called_once_with(last, [])
+        reader.speech.schedule_tracked.assert_called_once_with(last, [])
 
     def test_ocr_worker_prepares_before_waiting_for_capture(self):
         prepare = Mock()

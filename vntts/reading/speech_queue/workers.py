@@ -104,7 +104,7 @@ class SpeechWorkers:
         reader = self._reader
         token = audio_lifecycle_context.set(reader.pipeline.chunk_context(chunk))
         admission_token = pcm_admission_context.set(
-            PcmAdmission(lambda: reader.claim_first_pcm(chunk))
+            PcmAdmission(lambda: reader.speech.corrections.claim_first_pcm(chunk))
         )
         pause_token = playback_pause_context.set(reader.playback_pause)
         try:

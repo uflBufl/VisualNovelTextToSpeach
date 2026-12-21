@@ -2,10 +2,13 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import numpy as np
 from PIL import Image
 from vntts_artifacts.generated_audio import text_sha256
 
+from tests.reading.test_live import AutoAdvanceFakeFrameHarness
 from vntts.audio.control import AudioDeviceChangedError, PcmAdmissionRejected
+from vntts.audio.output import resolve_audio_output
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame
@@ -79,6 +82,9 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
         for reason in ("replaced", "stopped", "shutdown"):
             with self.subTest(reason=reason):
                 controller = self.controller()
+                allow_replacement = (
+                    controller.live_reader.speech.corrections.allow_replacement
+                )
                 controller.speaker_announcements.prepare = Mock()
                 controller.diagnostics.refresh = Mock()
                 controller.route_trace_handler = Mock()
@@ -100,7 +106,7 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
                 controller.speaker_announcements.prepare.assert_not_called()
                 controller.route_trace_handler.assert_not_called()
                 controller.diagnostics.refresh.assert_not_called()
-                controller.live_reader.allow_unheard_replacement.assert_not_called()
+                allow_replacement.assert_not_called()
                 self.assertIs(controller.last_audio_route_trace, current)
                 self.assertEqual(
                     controller.last_audio_source_description, "Current source"
@@ -256,12 +262,99 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
                 self.assertIs(
                     controller.audio_routing.prepare_chunk(active_chunk), route
                 )
+                allow_replacement = (
+                    controller.live_reader.speech.corrections.allow_replacement
+                )
                 if eligible:
-                    controller.live_reader.allow_unheard_replacement.assert_called_once_with(
-                        active_chunk
-                    )
+                    allow_replacement.assert_called_once_with(active_chunk)
                 else:
-                    controller.live_reader.allow_unheard_replacement.assert_not_called()
+                    allow_replacement.assert_not_called()
+
+    def test_fresh_ocr_replaces_only_the_same_unheard_dialogue(self):
+        damaged = "The lecturer places the manu on the desk."
+        for raw, text, replaces_raw in (
+            (damaged, "Quit!", False),
+            (damaged, "The lecturer left.", False),
+            ("No.", "Never turn your back on them.", False),
+            (damaged, "The lecturer places the manuscript on the desk.", True),
+        ):
+            with self.subTest(raw=raw, text=text):
+                self.assert_unheard_dialogue_playback(raw, text, replaces_raw)
+
+    def assert_unheard_dialogue_playback(self, raw, text, replaces_raw):
+        controller = self.controller()
+        harness = AutoAdvanceFakeFrameHarness(
+            tracker_options={
+                "complete_dialogue_only": True,
+                "stability_frames": 1,
+                "idle_flush_seconds": 0,
+            }
+        )
+        reader = controller.live_reader = harness.reader
+        reader.advance.set_callback(None)
+        reader.recognize_frame = lambda frame: (
+            ("Narrator", raw)
+            if frame["text"] == raw
+            else RecognizedDialog("Narrator", text, "identified")
+        )
+        reader.prepare_chunk = controller.audio_routing.prepare_chunk
+        reader.play_prepared = controller.dialogue_playback.play
+        controller.speaker_announcements.prepare = Mock(return_value=(None, None))
+        backend = Mock(spec=GeneratedAudioFallbackBackend)
+        backend.live_backend = SimpleNamespace(name="test")
+        controller.speech_backend = backend
+        written = []
+
+        def prepare_route(_character, words, *, line_id, **_kwargs):
+            return LiveTTSRoute(
+                PreparedPlayback(
+                    words, None, None, None, "live:test", voice_label="Test"
+                ),
+                trace("exact", line_id) if line_id else trace(),
+            )
+
+        def play_route(route, *, playback_guard):
+            if not playback_guard():
+                return PlaybackOutcome(PlaybackStatus.INTERRUPTED, None)
+            output = resolve_audio_output(
+                SimpleNamespace(
+                    play=lambda *_args, **_kwargs: written.append(
+                        route.prepared.payload
+                    ),
+                    wait=lambda: None,
+                )
+            )
+            output.play(np.ones(4, dtype=np.float32), 24000, latency="low")
+            output.wait()
+            return PlaybackOutcome(PlaybackStatus.COMPLETED, None)
+
+        backend.prepare_route.side_effect = prepare_route
+        backend.play_route.side_effect = play_route
+        harness.start()
+        try:
+            harness.push("Narrator", raw, background="initial", fingerprint=raw)
+            harness.push("Narrator", raw, background="stable", fingerprint=raw)
+            prepared_raw = harness.speech_executor.run_next().result()
+            self.assertEqual(prepared_raw.trace.match_result, "no-match")
+            ((raw_playback, _, _),) = harness.playback_executor.jobs
+
+            harness.push("Narrator", text, background="next", fingerprint=text)
+            self.assertEqual(written, [])
+            self.assertEqual(raw_playback.cancelled(), replaces_raw)
+            identified = harness.speech_executor.run_next().result()
+            self.assertEqual(identified.trace.line_id, "identified")
+            first = harness.playback_executor.run_next()
+            self.assertIs(first, raw_playback)
+            if not first.cancelled():
+                first.result()
+            harness.playback_executor.run_next().result()
+
+            self.assertEqual(written, [text] if replaces_raw else [raw, text])
+            self.assertFalse(harness.playback_executor.jobs)
+            self.assertEqual(harness.errors, [])
+            controller.error_handler.assert_not_called()
+        finally:
+            harness.stop()
 
     def test_output_change_after_first_audio_holds_dialogue_for_replay(self):
         controller = self.controller()

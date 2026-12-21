@@ -35,6 +35,7 @@ from vntts.reading.audio_routes import (
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.live_ocr.contracts import RecognizedDialog
+from vntts.reading.live_ocr.dialogue import LiveDialogue
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.sequence.contracts import SequenceEventLease
 from vntts.reading.sequence.cursor import (
@@ -1707,16 +1708,16 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             if frame["text"] == lines[0].text
             else ("Ada", frame["text"])
         )
-        original = reader._track_routed_dialog
+        original = LiveDialogue._track
 
-        def intercept(tracker, character, text, *args):
+        def intercept(dialogue, character, text, *args):
             if text == raw_text:
                 self.assertIsNone(reader.advance.ready_generation)
                 reader.advance.request(reader.active_generation)
-            return original(tracker, character, text, *args)
+            return original(dialogue, character, text, *args)
 
-        reader._track_routed_dialog = intercept
         with (
+            patch.object(LiveDialogue, "_track", intercept),
             patch(
                 "vntts.reading.advance.coordinator.Timer",
                 side_effect=harness.timer_scheduler.create,
@@ -1776,10 +1777,10 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                     )
 
         reader.frame_routed = capture_during_publish
-        original = reader._track_routed_dialog
+        original = LiveDialogue._track
 
-        def intercept(tracker, character, text, *args):
-            chunks = original(tracker, character, text, *args)
+        def intercept(dialogue, character, text, *args):
+            chunks = original(dialogue, character, text, *args)
             if text == lines[-1].text:
                 self.assertIsNone(chunks)
                 self.assertIsNone(reader.advance.ready_generation)
@@ -1788,8 +1789,8 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 reader.advance.request(reader.active_generation)
             return chunks
 
-        reader._track_routed_dialog = intercept
         with (
+            patch.object(LiveDialogue, "_track", intercept),
             patch(
                 "vntts.reading.advance.coordinator.Timer",
                 side_effect=harness.timer_scheduler.create,

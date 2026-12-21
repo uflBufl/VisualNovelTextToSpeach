@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING
 from unicodedata import normalize
 from uuid import uuid4
 
+from rapidfuzz.distance import Levenshtein
+
 from vntts.audio.events import plan_inline_audio_events
 from vntts.dialog import is_symbol_only_text, symbol_text_key
 from vntts.story_text_matching import prepare_text
@@ -339,6 +341,40 @@ class IncrementalDialogTracker:
         self.silent_event_id = event_id
         return True
 
+    def continues_raw_dialogue(self, character: str, text: str) -> bool:
+        """Can an identified line refine this OCR occurrence without starting another?"""
+        if (
+            self.canonical_line_id is not None
+            or self.transition_expected
+            or character != self.character
+            or not self.latest_text
+        ):
+            return False
+        if not self.committed_text:
+            return self._texts_are_related(self.latest_text, text)
+
+        # A growing frame can share just an opening with its predecessor.
+        # With committed words, require a continuation or a whole-line match.
+        previous = self.committed_text
+        if text == previous or (
+            text.startswith(previous)
+            and not (previous[-1].isalnum() and text[len(previous)].isalnum())
+        ):
+            return True
+        old, new = self._comparison_key(previous), self._comparison_key(text)
+        if old == new:
+            return True
+        if (
+            min(len(old), len(new)) < 4
+            or is_symbol_only_text(previous)
+            or is_symbol_only_text(text)
+        ):
+            return False
+        # Allow dropped OCR spans, but at least two thirds of the longer
+        # line must survive. A common prefix alone cannot withdraw speech.
+        limit = max(len(old), len(new)) // 3
+        return Levenshtein.distance(old, new, score_cutoff=limit) <= limit
+
     def observe_identified(
         self, character: str, text: str, line_id: str, *, exact: bool
     ) -> list[SpeechChunk]:
@@ -358,13 +394,7 @@ class IncrementalDialogTracker:
                 self.admission_reason = "waiting-stability"
                 return []
 
-        if (
-            self.canonical_line_id is None
-            and not self.transition_expected
-            and character == self.character
-            and self.latest_text
-            and self._texts_are_related(self.committed_text or self.latest_text, text)
-        ):
+        if self.continues_raw_dialogue(character, text):
             # Recognition supplies identity for words already accepted from OCR.
             self.observation_missing = False
             self._clear_pending_dialog()

@@ -1,8 +1,7 @@
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from contextlib import ExitStack
-from dataclasses import replace
 from functools import partial
 from threading import TIMEOUT_MAX, Condition, Event, Lock, RLock
 from time import monotonic
@@ -11,7 +10,6 @@ from uuid import uuid4
 
 from vntts.audio.control import PlaybackPause
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
-from vntts.dialog import ocr_texts_equivalent
 from vntts.dialog_capture import OCRUncertainError
 from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.advance.coordinator import LiveAdvance
@@ -19,7 +17,6 @@ from vntts.reading.controls import PlaybackControls
 from vntts.reading.documents import ReadingDocument
 from vntts.reading.frames import (
     Frame,
-    FrameContext,
     FrameFingerprint,
     FrameSnapshot,
     ReaderFrames,
@@ -39,7 +36,7 @@ from vntts.reading.live_ocr.contracts import (
     ScreenObservation,
     SilentDialogRoute,
 )
-from vntts.reading.live_ocr.recognition import CanonicalRecognition, LiveOCRCheck
+from vntts.reading.live_ocr.recognition import LiveOCRCheck
 from vntts.reading.live_ocr.worker import LiveOCRWorker
 from vntts.reading.notices import ReadingNotices
 from vntts.reading.observation import (
@@ -255,8 +252,6 @@ class LiveDialogReader:
         self.speech = LiveSpeechQueue(self, max_jobs=max_speech_jobs)
         self.current_chunk: SpeechChunk | None = None
         self._audible_playback: tuple[SpeechChunk, str, str] | None = None
-        self.unheard_candidate: SpeechChunk | None = None
-        self.pcm_admitted_generations: set[int] = set()
         self.last_spoken_chunk: SpeechChunk | None = None
         self.last_completed_chunk: SpeechChunk | None = None
         self._playback_audio: tuple[str, str, str] = ("", "", "")
@@ -279,16 +274,13 @@ class LiveDialogReader:
 
     def _reset_frame_observations(self) -> None:
         self._clear_observation_route()
-        self._fully_observed_dialog: RecognizedDialog | None = None
-        self._late_ocr_identity: SpeechChunk | None = None
         self.reading_session: ReadingSession | None = None
 
     def _observe_frame_layout_locked(self, frame: Frame) -> ReadingObservation:
         screen = observation_for(frame)
         if not self.frames.change_layout_locked(screen):
             return screen
-        self._fully_observed_dialog = None
-        self._late_ocr_identity = None
+        self.speech.corrections.forget_identity_locked()
         self._clear_observation_route()
         self.advance.invalidate_route_locked()
         return screen
@@ -463,7 +455,6 @@ class LiveDialogReader:
     def _reset_speech_history(self) -> None:
         self.last_spoken_chunk = None
         self.speech.restart_locked()
-        self.pcm_admitted_generations.clear()
 
     def _submit_capture_workers(self) -> None:
         """Signal the paired workers on partial submission; retain them for wait."""
@@ -646,7 +637,7 @@ class LiveDialogReader:
         return cleared
 
     def discard_observed_dialog_locked(self) -> None:
-        self._fully_observed_dialog = None
+        self.frames.fully_observed = None
         self.frames.invalidate_locked()
 
     def invalidate_observation(self) -> None:
@@ -656,83 +647,6 @@ class LiveDialogReader:
             self.advance.discard_retry_locked()
             self._clear_observation_route()
             # Retain navigation intent; dispatch still needs fresh accepted OCR.
-
-    def allow_unheard_replacement(self, chunk: SpeechChunk) -> bool:
-        """The route owner has qualified this chunk as raw live/no-match."""
-        with self.state_lock:
-            if (
-                chunk.generation != self.active_generation
-                or chunk.run_id != self.run_id
-                or chunk.line_id is not None
-                or chunk.explicit_replay
-                or chunk.generation in self.pcm_admitted_generations
-                or chunk.playback_id in self.speech.cancelled
-                or self.suppressed_generation == chunk.generation
-                or self.stop_event.is_set()
-                or self.is_shutting_down
-            ):
-                return False
-            self.unheard_candidate = chunk
-            return True
-
-    def claim_first_pcm(self, chunk: SpeechChunk) -> bool:
-        with self.pause_condition:
-            if (
-                not self.is_playback_current(chunk)
-                or self.current_chunk is not chunk
-                or chunk.run_id not in (None, self.run_id)
-            ):
-                return False
-            self.pcm_admitted_generations.add(chunk.generation)
-            return True
-
-    def _replace_unheard_candidate(
-        self,
-        tracker: IncrementalDialogTracker,
-        recognition: CanonicalRecognition | None,
-        character: str | None,
-        text: str,
-    ) -> list[SpeechChunk] | None:
-        if (
-            recognition is None
-            or recognition.dialog.line_id is None
-            or not recognition.dialog.allow_unheard_replacement
-            or not recognition.stable_for(tracker.stability_frames)
-            or not recognition.matches(character, text)
-        ):
-            return None
-        with self.state_lock:
-            context = FrameContext.capture_locked(self)
-        if not recognition.check():
-            return None
-        with ExitStack() as cleanup, self.pause_condition:
-            candidate = self.unheard_candidate
-            if (
-                candidate is None
-                or self.paused
-                or self.emergency_stopped
-                or self.is_shutting_down
-                or self.stop_event.is_set()
-                or not context.is_current_locked(self)
-                or candidate.run_id != self.run_id
-                or candidate.generation != self.active_generation
-                or self.active_generation
-                != tracker.generation + self._explicit_generation_offset
-                or self.suppressed_generation == self.active_generation
-                or self.active_generation in self.speech.sealed
-                or self.active_generation in self.pcm_admitted_generations
-                or candidate.playback_id in self.speech.cancelled
-                or tracker.canonical_line_id is not None
-                or tracker.committed_text != candidate.text
-            ):
-                return None
-            self.speech.cancel_locked(candidate, cleanup)
-            self.unheard_candidate = None
-            return tracker.observe_canonical(
-                recognition.dialog.character,
-                recognition.dialog.text,
-                recognition.dialog.line_id,
-            )
 
     def wait_until_playable(
         self,
@@ -770,7 +684,7 @@ class LiveDialogReader:
     def fully_observed_dialog(self) -> RecognizedDialog | None:
         """Return fresh full OCR evidence, independent of early or finished audio."""
         with self.state_lock:
-            return self._fully_observed_dialog
+            return self.frames.fully_observed
 
     def can_recheck_dialogue(self, line_id: str, text: str) -> bool:
         """Only spend a second OCR pass on a possible repeat before dispatch."""
@@ -810,9 +724,7 @@ class LiveDialogReader:
                 return None
             current = {}
             for chunk in self.speech.dialogue_locked(generation):
-                late = self._late_ocr_identity
-                if late is not None and late.playback_id == chunk.playback_id:
-                    chunk = late
+                chunk = self.speech.corrections.identity_for_locked(chunk)
                 if chunk.line_id:
                     current[chunk.line_id, chunk.character, chunk.text] = chunk
             return next(iter(current.values())) if len(current) == 1 else None
@@ -962,7 +874,7 @@ class LiveDialogReader:
         if not self.stop_event.is_set() and not self.is_shutting_down:
             self.pipeline.ocr.call(
                 "scheduling-flush",
-                self._schedule_tracked_chunks,
+                self.speech.schedule_tracked,
                 tracker,
                 self.pipeline.ocr.call("flushing-tracker", tracker.flush),
             )
@@ -976,128 +888,6 @@ class LiveDialogReader:
         )
         with self.state_lock:
             self.next_capture_interval = interval
-
-    def _bind_observed_route(
-        self,
-        tracker: IncrementalDialogTracker,
-        character: str | None,
-        text: str,
-        canonical: CanonicalRecognition | None,
-        snapshot: FrameSnapshot,
-    ) -> tuple[bool, CanonicalRecognition | None]:
-        tracker_character = "Narrator" if character is None and text else character
-        with self.state_lock:
-            already_routed = snapshot.same_capture(self.frames.routed)
-            changed_identity = (
-                not (
-                    ocr_texts_equivalent(
-                        tracker_character or "", tracker.character or ""
-                    )
-                    and ocr_texts_equivalent(
-                        text, tracker.latest_text, punctuation_fallback=True
-                    )
-                )
-                or canonical is not None
-                and canonical.dialog.line_id is not None
-                and canonical.dialog.line_id != tracker.canonical_line_id
-            )
-            if changed_identity:
-                self.advance.invalidate_route_locked()
-            previous_epoch = self.frames.epoch
-            if (
-                canonical is not None
-                and canonical.matches(character, text)
-                and canonical.check.state_refusal_locked() is None
-            ):
-                # Routing may advance the story owner; OCR was validated before it.
-                self._fully_observed_dialog = canonical.dialog
-            self.frames.accept_locked(snapshot)
-            if canonical is not None:
-                canonical = canonical.after_routing(previous_epoch, self.frames.epoch)
-        return already_routed, canonical
-
-    def _track_routed_dialog(
-        self,
-        tracker: IncrementalDialogTracker,
-        character: str | None,
-        text: str,
-        canonical: CanonicalRecognition | None,
-        line_id: str | None,
-    ) -> list[SpeechChunk] | None:
-        ocr = self.pipeline.ocr
-        if line_id is not None:
-            assert character is not None
-            return ocr.call(
-                "tracking-canonical",
-                tracker.observe_canonical,
-                character,
-                text,
-                line_id,
-            )
-        if canonical is None or not canonical.matches(character, text):
-            tracker_character = "Narrator" if character is None else character
-            return ocr.call(
-                "tracking-dialogue", tracker.observe, tracker_character, text
-            )
-
-        if not canonical.check():
-            return None
-        dialog = canonical.dialog
-        if dialog.line_id is None:
-            return ocr.call(
-                "tracking-complete", tracker.observe_complete, dialog.character, text
-            )
-        if (
-            dialog.line_id in tracker.accepted_line_ids
-            and dialog.line_id != tracker.canonical_line_id
-        ):
-            return None
-        with self.state_lock:
-            if (
-                dialog.allow_unheard_replacement
-                and tracker.canonical_line_id is None
-                and tracker.committed_text
-                and tracker._texts_are_related(tracker.committed_text, text)
-                and self.active_generation not in self.pcm_admitted_generations
-                and self.speech.has_raw_dialogue_locked(self.active_generation)
-            ):
-                return None
-
-        previous_id = tracker.canonical_line_id
-        chunks = ocr.call(
-            "tracking-identified",
-            tracker.observe_identified,
-            dialog.character,
-            text,
-            dialog.line_id,
-            exact=True,
-        )
-        if (
-            not chunks
-            and previous_id is None
-            and tracker.canonical_line_id == dialog.line_id
-            and tracker.committed_text == text
-        ):
-            self._remember_late_ocr_identity(tracker, dialog)
-        return chunks
-
-    def _remember_late_ocr_identity(
-        self, tracker: IncrementalDialogTracker, dialog: RecognizedDialog
-    ) -> None:
-        # A late correction changes fresh visual checks only. Playback history
-        # must still describe the audio that was actually heard.
-        with self.state_lock:
-            generation = tracker.generation + self._explicit_generation_offset
-            accepted = tuple(self.speech.dialogue_locked(generation))
-            if (
-                generation == self.active_generation
-                and len(accepted) == 1
-                and accepted[0].line_id is None
-                and accepted[0].character == dialog.character
-            ):
-                self._late_ocr_identity = replace(
-                    accepted[0], text=dialog.text, line_id=dialog.line_id
-                )
 
     def _is_focused(self) -> bool:
         try:
@@ -1125,7 +915,7 @@ class LiveDialogReader:
         if generation == previous:
             return
         self.notices.clear_locked()
-        self.unheard_candidate = None
+        self.speech.corrections.discard_locked()
         # State listeners can enter navigation, which takes its lock before
         # the reader lock. Finish the whole tracker update before reporting.
         self.advance.generation_changed_locked(previous, reports)
@@ -1171,23 +961,3 @@ class LiveDialogReader:
             routed = observation
         self.last_accepted_observation = routed
         return routed
-
-    def _schedule_tracked_chunks(
-        self, tracker: IncrementalDialogTracker, chunks: Iterable[SpeechChunk]
-    ) -> None:
-        with ExitStack() as reports, self.state_lock:
-            if self.stop_event.is_set() or self.is_shutting_down:
-                return
-            offset = self._explicit_generation_offset
-            generation = tracker.generation + offset
-            session = self.reading_session
-            if session is not None:
-                scheduled = session.bind_chunks(tracker, chunks, offset)
-            else:
-                scheduled = (
-                    replace(chunk, generation=chunk.generation + offset)
-                    for chunk in chunks
-                )
-            self._set_generation_locked(generation, reports)
-        self.speech.schedule(scheduled)
-        self.advance.update_ready(tracker, generation)

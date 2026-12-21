@@ -119,7 +119,7 @@ class LiveOCRWorker:
         if result.chunks is not None:
             ocr.call(
                 "scheduling-speech",
-                reader._schedule_tracked_chunks,
+                reader.speech.schedule_tracked,
                 tracker,
                 result.chunks,
             )

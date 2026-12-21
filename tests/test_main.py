@@ -4037,7 +4037,7 @@ class MainTest(unittest.TestCase):
             ),
         )
         chunks = tracker.observe_canonical("Alice", "Trusted line.", "story:1")
-        reader._schedule_tracked_chunks(tracker, chunks)
+        reader.speech.schedule_tracked(tracker, chunks)
         generation = reader.active_generation
         controller._ocr_uncertain(OCRResult("Narrator", "noise", 12, "test", 1), 60)
         self.assertTrue(reader.frames.uncertain)
@@ -4094,12 +4094,12 @@ class MainTest(unittest.TestCase):
             prepare_chunk=prepare,
         )
         tracker = IncrementalDialogTracker()
-        reader._schedule_tracked_chunks(
+        reader.speech.schedule_tracked(
             tracker, tracker.observe_canonical("Alice", "First line.", "story:1")
         )
         old_preparation = speech.jobs[0][0]
         controller._ocr_uncertain(OCRResult("Narrator", "noise", 10, "test", 1), 60)
-        reader._schedule_tracked_chunks(
+        reader.speech.schedule_tracked(
             tracker, tracker.observe_canonical("Bob", "Next line.", "story:2")
         )
         self.assertFalse(old_preparation.cancelled())

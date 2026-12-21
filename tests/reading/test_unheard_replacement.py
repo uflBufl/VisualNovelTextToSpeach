@@ -12,6 +12,7 @@ from vntts.audio.output import resolve_audio_output
 from vntts.reading.frames import FrameContext, FrameSnapshot
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.live_ocr.contracts import RecognizedDialog
+from vntts.reading.live_ocr.dialogue import LiveDialogue
 from vntts.reading.live_ocr.recognition import recognize_current_frame
 from vntts.reading.tracking import IncrementalDialogTracker
 
@@ -20,7 +21,7 @@ FULL = "The lecturer places the manuscript on the desk."
 
 
 class LiveUnheardReplacementTest(unittest.TestCase):
-    def candidate(self):
+    def candidate(self, *, qualify=True, replay=False):
         speech, playback = QueuedExecutor(), QueuedExecutor()
         writes = []
         reader = LiveDialogReader(
@@ -51,9 +52,14 @@ class LiveUnheardReplacementTest(unittest.TestCase):
         tracker.observe("Narrator", OLD)
         chunks = tracker.observe("Narrator", OLD)
         self.assertEqual(len(chunks), 1)
-        reader._schedule_tracked_chunks(tracker, chunks)
+        if replay:
+            chunks = [replace(chunks[0], explicit_replay=True)]
+        reader.speech.schedule_tracked(tracker, chunks)
         chunk = speech.jobs[0][2][0]
-        self.assertTrue(reader.allow_unheard_replacement(chunk))
+        if qualify:
+            self.assertEqual(
+                reader.speech.corrections.allow_replacement(chunk), not replay
+            )
         reader.frames.latest = FrameSnapshot(
             "frame", fingerprint="frame", visible=True, version=1
         )
@@ -64,20 +70,20 @@ class LiveUnheardReplacementTest(unittest.TestCase):
         return reader, tracker, chunk, authority, speech, playback, writes
 
     def correct(self, reader, tracker, authority):
-        return reader._replace_unheard_candidate(tracker, authority, "Narrator", FULL)
+        return LiveDialogue(reader, tracker)._track("Narrator", FULL, authority, None)
 
     def test_replacement_cancels_unprepared_old_job_and_plays_canonical_once(self):
         reader, tracker, old, authority, speech, playback, writes = self.candidate()
         replacement = self.correct(reader, tracker, authority)
         self.assertEqual(replacement[0].line_id, "line")
-        reader._schedule_tracked_chunks(tracker, replacement)
+        reader.speech.schedule_tracked(tracker, replacement)
         self.assertTrue(speech.jobs[0][0].cancelled())
         speech.run_next()
         speech.run_next()
         playback.run_next()
         reader.speech.workers.play(old, OLD)
         self.assertEqual(writes, [FULL])
-        self.assertIsNone(self.correct(reader, tracker, authority))
+        self.assertEqual(self.correct(reader, tracker, authority), [])
         self.assertEqual(tracker.observe_canonical("Narrator", FULL, "line"), [])
         self.assertEqual(reader.active_generation, tracker.generation)
         reader.report_error.assert_not_called()
@@ -86,7 +92,7 @@ class LiveUnheardReplacementTest(unittest.TestCase):
         for pcm_wins in (False, True):
             with self.subTest(pcm_wins=pcm_wins):
                 reader, tracker, old, authority, *_ = self.candidate()
-                reader.current_chunk = old
+                reader.current_chunk = reader.last_spoken_chunk = old
                 entered = Event()
                 outcomes = []
 
@@ -95,7 +101,7 @@ class LiveUnheardReplacementTest(unittest.TestCase):
                     outcomes.append(
                         self.correct(reader, tracker, authority)
                         if pcm_wins
-                        else reader.claim_first_pcm(old)
+                        else reader.speech.corrections.claim_first_pcm(old)
                     )
 
                 with reader.state_lock:
@@ -103,15 +109,19 @@ class LiveUnheardReplacementTest(unittest.TestCase):
                     thread.start()
                     self.assertTrue(entered.wait(1))
                     if pcm_wins:
-                        self.assertTrue(reader.claim_first_pcm(old))
+                        self.assertTrue(reader.speech.corrections.claim_first_pcm(old))
                     else:
                         self.assertIsNotNone(self.correct(reader, tracker, authority))
                 thread.join(1)
                 self.assertFalse(thread.is_alive())
                 if pcm_wins:
-                    self.assertEqual(outcomes, [None])
+                    self.assertEqual(outcomes, [[]])
                     self.assertTrue(reader.wait_until_playable(old))
-                    self.assertEqual(tracker.committed_text, OLD)
+                    self.assertIs(reader.last_spoken_chunk, old)
+                    self.assertEqual(reader.last_spoken_chunk.text, OLD)
+                    self.assertEqual(reader.current_canonical_chunk().text, FULL)
+                    self.assertEqual(reader.current_canonical_chunk().line_id, "line")
+                    self.assertIs(reader.speech.accepted[old.playback_id], old)
                 else:
                     self.assertEqual(outcomes, [False])
                     self.assertFalse(reader.wait_until_playable(old))
@@ -136,7 +146,8 @@ class LiveUnheardReplacementTest(unittest.TestCase):
         try:
             replacement = self.correct(reader, tracker, authority)
             self.assertIsNotNone(replacement)
-            reader._schedule_tracked_chunks(tracker, replacement)
+            reader.speech.schedule_tracked(tracker, replacement)
+            self.assertFalse(reader.repeat_last())
             new_generation = reader.active_generation
         finally:
             release.set()
@@ -149,6 +160,69 @@ class LiveUnheardReplacementTest(unittest.TestCase):
         playback.run_next()
         self.assertEqual(writes, [FULL])
         reader.report_error.assert_not_called()
+
+    def test_late_pcm_from_previous_line_does_not_close_the_current_window(self):
+        reader, tracker, older, authority, speech, *_ = self.candidate()
+        tracker.expect_new_dialog()
+        chunks = tracker.observe("Narrator", FULL)
+        reader.speech.schedule_tracked(tracker, chunks)
+        current = speech.jobs[-1][2][0]
+        self.assertNotEqual(older.generation, current.generation)
+        self.assertTrue(reader.speech.corrections.allow_replacement(current))
+        reader.current_chunk = older
+        self.assertTrue(reader.speech.corrections.claim_first_pcm(older))
+
+        replacement = self.correct(reader, tracker, authority)
+
+        self.assertEqual([chunk.line_id for chunk in replacement], ["line"])
+        self.assertFalse(reader.is_playback_current(current))
+        self.assertTrue(reader.is_playback_current(older))
+
+    def test_failed_attempt_without_pcm_can_still_be_retried(self):
+        reader, _, old, _, speech, playback, writes = self.candidate()
+        play = reader.play_prepared
+        reader.play_prepared = Mock(return_value=False)
+        speech.run_next().result()
+        playback.run_next().result()
+        reader.play_prepared = play
+        self.assertTrue(reader.repeat_last())
+        replay = speech.jobs[0][2][0]
+        self.assertTrue(replay.explicit_replay)
+        self.assertEqual(replay.text, old.text)
+        speech.run_next().result()
+        playback.run_next().result()
+        self.assertEqual(writes, [OLD])
+
+    def test_correction_after_no_pcm_completion_revokes_in_flight_repeat(self):
+        for completed in (False, True):
+            with self.subTest(completed=completed):
+                reader, tracker, old, authority, speech, playback, writes = (
+                    self.candidate()
+                )
+                play = reader.play_prepared
+                reader.play_prepared = Mock(return_value=completed)
+                speech.run_next().result()
+                playback.run_next().result()
+                self.assertIn(old.playback_id, reader.speech.completed)
+                replacement = []
+
+                def accept(replay):
+                    self.assertTrue(replay.explicit_replay)
+                    replacement.extend(self.correct(reader, tracker, authority))
+                    return replay
+
+                reader.accept_chunk = accept
+                self.assertFalse(reader.repeat_last())
+                self.assertFalse(reader.repeat_last())
+                self.assertIsNone(reader.last_completed_chunk)
+                self.assertNotIn(old.playback_id, reader.speech.accepted)
+                reader.accept_chunk = lambda chunk: chunk
+                reader.play_prepared = play
+                reader.speech.schedule_tracked(tracker, replacement)
+                speech.run_next().result()
+                playback.run_next().result()
+                self.assertEqual(writes, [FULL])
+                reader.report_error.assert_not_called()
 
     def test_announcement_claim_closes_replacement_window_for_dialogue(self):
         reader, tracker, old, authority, *_ = self.candidate()
@@ -163,9 +237,11 @@ class LiveUnheardReplacementTest(unittest.TestCase):
 
         reader.play_prepared = play
         reader.speech.workers.play(old, OLD)
-        self.assertEqual(results, [None])
+        self.assertEqual(results, [[]])
         self.assertIsNone(pcm_admission_context.get())
-        self.assertIn(old.generation, reader.pcm_admitted_generations)
+        self.assertFalse(reader.speech.corrections.allow_replacement(old))
+        self.assertIs(reader.last_spoken_chunk, old)
+        self.assertEqual(reader.current_canonical_chunk().line_id, "line")
 
     def block_replacement(self, reader, old, barrier):
         attributes = {
@@ -191,16 +267,44 @@ class LiveUnheardReplacementTest(unittest.TestCase):
             reader.frames.latest = replace(
                 reader.frames.latest, frame="other", fingerprint="other"
             )
-        elif barrier == "pcm":
-            reader.current_chunk = old
-            self.assertTrue(reader.claim_first_pcm(old))
-        elif barrier == "replay":
-            reader.unheard_candidate = None
-            self.assertFalse(
-                reader.allow_unheard_replacement(replace(old, explicit_replay=True))
-            )
 
-    def test_stop_pause_replay_and_admitted_or_stale_owners_cannot_be_replaced(self):
+    def test_same_words_do_not_authorize_replacing_another_occurrence(self):
+        for qualify in (False, True):
+            for case in ("speaker", "transition", "accepted", "cursor"):
+                with self.subTest(case=case, qualify=qualify):
+                    reader, tracker, old, authority, speech, *_ = self.candidate(
+                        qualify=qualify
+                    )
+                    character = "Ada" if case == "speaker" else "Narrator"
+                    if case == "transition":
+                        tracker.expect_new_dialog()
+                    if case == "accepted":
+                        tracker.accepted_line_ids.add("line")
+                    line_id = "cursor" if case == "cursor" else None
+                    authority = replace(
+                        authority, dialog=replace(authority.dialog, character=character)
+                    )
+                    chunks = LiveDialogue(reader, tracker)._track(
+                        character, FULL, authority, line_id
+                    )
+                    self.assertFalse(speech.jobs[0][0].cancelled())
+                    self.assertTrue(reader.wait_until_playable(old))
+                    if case == "accepted":
+                        self.assertIsNone(chunks)
+                        self.assertEqual(tracker.committed_text, OLD)
+                    else:
+                        self.assertEqual(
+                            [chunk.line_id for chunk in chunks], [line_id or "line"]
+                        )
+
+    def test_explicit_replay_is_never_an_unheard_correction_candidate(self):
+        reader, tracker, old, authority, speech, *_ = self.candidate(replay=True)
+        self.assertEqual(self.correct(reader, tracker, authority), [])
+        self.assertFalse(speech.jobs[0][0].cancelled())
+        self.assertTrue(reader.wait_until_playable(old))
+        self.assertIsNone(reader.current_canonical_chunk())
+
+    def test_stop_pause_and_stale_owners_cannot_replace_speech(self):
         for barrier in (
             "stop",
             "pause",
@@ -212,19 +316,11 @@ class LiveUnheardReplacementTest(unittest.TestCase):
             "frame",
             "owner",
             "focus",
-            "rewrite",
-            "pcm",
-            "replay",
         ):
             with self.subTest(barrier=barrier):
                 reader, tracker, old, authority, *_ = self.candidate()
                 self.block_replacement(reader, old, barrier)
-                if barrier == "rewrite":
-                    result = reader._replace_unheard_candidate(
-                        tracker, authority, "Someone else", FULL
-                    )
-                else:
-                    result = self.correct(reader, tracker, authority)
+                result = self.correct(reader, tracker, authority)
                 self.assertIsNone(result)
                 self.assertEqual(tracker.committed_text, OLD)
 

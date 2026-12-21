@@ -10,6 +10,7 @@ from vntts.reading.observation import PLAIN_DIALOGUE, ReadingLayout, ReadingObse
 
 if TYPE_CHECKING:
     from vntts.reading.live import LiveDialogReader
+    from vntts.reading.live_ocr.contracts import RecognizedDialog
 
 
 Frame: TypeAlias = object
@@ -54,6 +55,7 @@ class ReaderFrames:
     latest: FrameSnapshot = field(default_factory=FrameSnapshot)
     observed: FrameSnapshot = field(default_factory=FrameSnapshot)
     routed: FrameSnapshot = field(default_factory=FrameSnapshot)
+    fully_observed: RecognizedDialog | None = None
     processed_version: int = 0
     epoch: int = 0
     uncertain: bool = False
@@ -89,6 +91,7 @@ class ReaderFrames:
             return False
         self._layout_context = context
         self.routed = FrameSnapshot()
+        self.fully_observed = None
         self.invalidate_locked()
         return True
 
