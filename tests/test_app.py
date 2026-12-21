@@ -7247,9 +7247,9 @@ class TrayApplicationTest(unittest.TestCase):
         dialog = SettingsDialog(
             AppSettings(
                 capture_mode="screen",
-                speech_backend="fish-s2-pro",
+                speech_backend="pocket-tts",
                 live_model_selected=True,
-                offline_speech_backend="fish-s2-pro",
+                offline_speech_backend="pocket-tts",
             )
         )
         self.addCleanup(delete_dialog, dialog)
@@ -7279,7 +7279,7 @@ class TrayApplicationTest(unittest.TestCase):
                     self.assertTrue(dialog.model_options.isVisible())
                     dialog.model_options.click()
                     self.assertEqual(picker_rects(), initial)
-                    select(picker, "fish-s2-pro")
+                    select(picker, "pocket-tts")
                     self.assertFalse(dialog.model_options.isVisible())
 
             select(story, "moss-tts")
@@ -7287,8 +7287,8 @@ class TrayApplicationTest(unittest.TestCase):
             select(live, "moss-tts")
             self.assertTrue(dialog.tts_model.isVisible())
             self.assertLess(story.geometry().bottom(), dialog.tts_model.y())
-            select(story, "fish-s2-pro")
-            select(live, "fish-s2-pro")
+            select(story, "pocket-tts")
+            select(live, "pocket-tts")
 
     def test_settings_section_headings_keep_visible_controls(self):
         dialog = SettingsDialog(AppSettings())
@@ -8737,6 +8737,8 @@ class TrayApplicationTest(unittest.TestCase):
         delete_dialog(dialog)
 
     def test_settings_can_change_and_save_engines_without_assigned_voices(self):
+        from vntts.release_backends import SPEECH_BACKEND_LABELS
+
         for live_backend, offline_backend in (
             ("moss-tts", "pocket-tts"),
             ("qwen-tts", "pocket-tts"),
@@ -8744,13 +8746,29 @@ class TrayApplicationTest(unittest.TestCase):
             ("pocket-tts", "qwen-tts"),
             ("coqui-xtts", "pocket-tts"),
         ):
-            with self.subTest(live=live_backend, offline=offline_backend):
+            # The host catalogue can omit Qwen. Exercise both roles with the
+            # selected engines installed and no voice references configured.
+            installed = {
+                backend: (SPEECH_BACKEND_LABELS[backend], None)
+                for backend in (live_backend, offline_backend)
+            }
+            with (
+                self.subTest(live=live_backend, offline=offline_backend),
+                patch(
+                    "vntts.model_download_ui.ModelSetup.ready_model_entries",
+                    return_value=installed,
+                ),
+            ):
                 dialog = SettingsDialog(AppSettings(xtts_terms_accepted=True))
                 dialog.speech_backend.setCurrentIndex(
                     dialog.speech_backend.findData(live_backend)
                 )
                 dialog.offline_speech_backend.setCurrentIndex(
                     dialog.offline_speech_backend.findData(offline_backend)
+                )
+                self.assertEqual(dialog.speech_backend.currentData(), live_backend)
+                self.assertEqual(
+                    dialog.offline_speech_backend.currentData(), offline_backend
                 )
                 self.assertEqual(dialog.validation_errors(), ())
                 dialog.save_button.click()
