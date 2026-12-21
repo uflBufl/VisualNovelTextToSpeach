@@ -9,7 +9,6 @@ from unittest.mock import Mock, patch
 from PIL import Image
 
 from tests.capture.native_fixtures import native_frame
-from vntts.caption_layout import select_caption
 from vntts.capture.targets import DisplayCaptureTarget
 from vntts.controller import AppController
 from vntts.dialog_capture import (
@@ -21,6 +20,7 @@ from vntts.dialog_capture import (
     fingerprint_dialog_frame,
     recognize_live_frame,
 )
+from vntts.games.captions import select_caption
 from vntts.live_replay import _recognize_replay_frame, load_live_replay_corpus
 from vntts.live_replay_capture import LiveReplayCaptureSession
 from vntts.ocr.regions import DialogRegion, OCRRegions
@@ -85,7 +85,7 @@ class CaptionLayoutTest(unittest.TestCase):
                     with self.subTest(
                         text=text, confidence=confidence, outside=outside
                     ):
-                        matcher = Mock(
+                        prepare_matcher = Mock(
                             side_effect=AssertionError(
                                 "Outside source matching must not run"
                             )
@@ -97,10 +97,10 @@ class CaptionLayoutTest(unittest.TestCase):
                                 *outside,
                             ),
                             60,
-                            story_matcher=matcher,
+                            prepare_matcher=prepare_matcher,
                         )
                         self.assertIs(selected, original)
-                        matcher.assert_not_called()
+                        prepare_matcher.assert_not_called()
 
     def test_body_line_in_a_crossing_group_keeps_the_ordinary_crop(self):
         original = self.frame()

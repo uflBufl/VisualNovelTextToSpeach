@@ -9,13 +9,13 @@ from unittest.mock import Mock
 from PIL import ImageDraw
 
 from tests.ocr.anecdote_fixtures import dialogue, sheet
-from vntts.caption_layout import select_caption
 from vntts.dialog_capture import (
     CapturedDialogFrame,
     dialog_completion_cue_visible,
     fingerprint_dialog_frame,
     recognize_live_frame,
 )
+from vntts.games.captions import select_caption
 from vntts.games.reverse1999.anecdote_ocr import anecdote_paragraph
 from vntts.live_replay import _load_frame, _recognize_replay_frame
 from vntts.ocr.detection import ScreenTextDetector
@@ -325,7 +325,7 @@ class AnecdoteTest(unittest.TestCase):
             self.frame(image),
             detected,
             60,
-            story_matcher=source.resolve_observation_among,
+            prepare_matcher=lambda: source.resolve_observation_among,
         )
         self.assertEqual(selected.layout_kind, "anecdote")
         self.assertEqual(
@@ -365,7 +365,9 @@ class AnecdoteTest(unittest.TestCase):
             self.assertLess(first.box.top, last.box.top)
             frame = self.frame(scaled)
             self.assertFalse(select_caption(frame, detected, 60).navigation_allowed)
-            selected = select_caption(frame, detected, 60, silent_event_id="second")
+            selected = select_caption(
+                frame, detected, 60, silent_reply=lambda _: "second"
+            )
             self.assertEqual(
                 selected.continue_point[1], last.box.top + last.box.height / 2
             )
@@ -398,7 +400,7 @@ class AnecdoteTest(unittest.TestCase):
                 self.frame(image),
                 detection,
                 60,
-                story_matcher=source.resolve_observation_among,
+                prepare_matcher=lambda: source.resolve_observation_among,
             )
             self.assertEqual(selected.layout_kind, "pending")
             self.assertIsNone(selected.recognized_result)

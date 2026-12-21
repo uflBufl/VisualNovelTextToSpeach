@@ -3,8 +3,8 @@
 from PIL import Image, ImageDraw, ImageFont
 
 from vntts.application_bundle import get_bundle_root, is_bundled_path
-from vntts.caption_layout import select_caption
 from vntts.dialog_capture import CapturedDialogFrame
+from vntts.games.captions import select_caption
 from vntts.ocr.detection import cached_text_detection_models
 from vntts.ocr.detection_worker import TextDetectionWorker
 from vntts.ocr.regions import DialogRegion, OCRRegions

@@ -503,6 +503,31 @@ class MapPlaybackTest(unittest.TestCase):
         self.assertIsNone(self.reader.open_document)
         self.assertFalse(self.playback.jobs)
 
+    def test_selected_map_line_cannot_borrow_caption_permission_from_story_copy(self):
+        self.controller.settings = self.controller.settings.updated(
+            read_map_content=False
+        )
+        note = self.note[1]
+        story = row("story", 1, note.text)
+        matcher = DialogueMatcher((*self.note, story))
+        self.controller.dialogue_matcher = matcher
+
+        for current in (note, story):
+            with self.subTest(chapter=current.chapter):
+                self.assertEqual(matcher.select_line_id(current.line_id), current)
+                position = matcher.current_match
+                frame = self.capture(line(note.text))
+                self.assertEqual(matcher.current_match, position)
+                if current is note:
+                    self.assertEqual(frame.layout_kind, "dialogue")
+                    self.assertIs(frame.image, self.frame.image)
+                    self.assertIsNone(frame.recognized_result)
+                else:
+                    self.assertEqual(frame.layout_kind, "caption")
+                    self.assertEqual(frame.recognized_result.text, story.text)
+                self.assertIsNone(frame.document)
+        self.assertFalse(self.playback.jobs)
+
     def read_once(self, *lines):
         self.detector.detect.return_value = ScreenTextDetection(lines)
         executor = Mock()

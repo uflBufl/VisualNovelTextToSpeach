@@ -105,7 +105,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         frame = replace(self.frame, canonical_image=self.frame.image)
 
         def select(line):
-            return self.controller.recognition.select_caption(
+            return self.controller.scene.select_caption(
                 frame,
                 ScreenTextDetection((line,), anecdote="confirmation"),
                 60,
@@ -264,7 +264,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         )
         frame = replace(self.frame, canonical_image=self.frame.image)
         first, fresh = (
-            controller.recognition.select_caption(
+            controller.scene.select_caption(
                 frame, detected, 60, controller.scene.begin(Event())
             )
             for _ in range(2)

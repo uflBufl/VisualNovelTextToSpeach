@@ -17,7 +17,6 @@ from typing import NotRequired, Protocol, TypedDict, runtime_checkable
 
 from PIL import Image
 
-from vntts.caption_layout import select_caption
 from vntts.capture.screenshot import get_screenshot_directory
 from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
 from vntts.cleanup import cleanup_on_exit
@@ -34,6 +33,7 @@ from vntts.dialog_capture import (
     recognize_screenshot_result,
 )
 from vntts.document_identity import sha256_file
+from vntts.games.captions import select_caption
 from vntts.numeric_values import optional_finite_scalar, optional_milliseconds_seconds
 from vntts.ocr.corrections import OCRCorrectionStore
 from vntts.ocr.detection import cached_text_detection_models

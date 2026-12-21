@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from vntts.dialogue_search import DialogueStore
     from vntts.games.reverse1999.map_text import MapTextIndex
+    from vntts.reading.dialogue import ChapterDialogue
 
 NOTE_PREFIX = "map:note:"
 DIALOGUE_PREFIX = "map:dialogue:"
@@ -17,6 +18,19 @@ PANEL_LABELS = "map_panel_labels"
 def is_map_chapter(chapter: str) -> bool:
     """Map rows need panel evidence even when regular story text is identical."""
     return chapter.startswith("map:")
+
+
+def allows_caption(
+    selected: ChapterDialogue | None, equivalents: tuple[ChapterDialogue, ...]
+) -> bool:
+    """A selected map row needs its panel even if an ordinary copy exists."""
+    if selected is not None and is_map_chapter(selected.chapter):
+        return False
+    # Ambiguous speech can lack a selected row. A genuine story occurrence
+    # must independently support the caption even when map reading is off.
+    return not equivalents or any(
+        not is_map_chapter(row.chapter) for row in equivalents
+    )
 
 
 def map_index(store: DialogueStore) -> MapTextIndex | None:

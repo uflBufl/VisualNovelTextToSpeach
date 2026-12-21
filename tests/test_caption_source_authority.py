@@ -16,7 +16,7 @@ from vntts.ocr.result import OCRResult
 from vntts.ocr.screen_text import ScreenTextDetection, TextLine
 from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.areas import CaptureCalibration
-from vntts.reading.dialogue import ChapterDialogue
+from vntts.reading.dialogue import ChapterDialogue, StoryMatchingCancelled
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.snapshot import SnapshotSource
@@ -574,6 +574,24 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
                 ):
                     self.select(self.line(self.caption.text))
 
+    def test_interrupted_caption_search_cancels_the_scene_without_moving_the_story(
+        self,
+    ):
+        position = self.matcher.current_match
+        with (
+            patch.object(
+                DialogueMatcher,
+                "resolve_observation_among",
+                side_effect=StoryMatchingCancelled,
+            ),
+            self.assertRaises(OCRPreviewCancelled),
+        ):
+            self.select(self.line(self.caption.text))
+        self.assertEqual(self.matcher.current_match, position)
+        self.assertEqual(
+            self.select(self.line(self.caption.text)).layout_kind, "caption"
+        )
+
     def test_stale_silent_reply_cannot_publish_selected_page(self):
         detection = ScreenTextDetection((self.line("..."),), anecdote="ellipsis")
         for reason, invalidate in (
@@ -599,7 +617,7 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
                     ),
                     self.assertRaises(OCRPreviewCancelled),
                 ):
-                    self.controller.recognition.select_caption(
+                    self.controller.scene.select_caption(
                         self.frame,
                         detection,
                         60,
@@ -627,7 +645,7 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
                         ) as silent,
                         patch.object(self.matcher, "matching_snapshot") as snapshot,
                     ):
-                        selected = self.controller.recognition.select_caption(
+                        selected = self.controller.scene.select_caption(
                             self.frame,
                             detection,
                             60,

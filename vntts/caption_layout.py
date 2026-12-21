@@ -1,10 +1,9 @@
-"""Select and crop scene text for reading, replay capture and offline checks."""
+"""Select ordinary scene text and crop captions from the original frame."""
 
 from collections.abc import Callable
 from dataclasses import replace
 
 from vntts.dialog_capture import CapturedDialogFrame
-from vntts.games.reverse1999.anecdote_caption import select_anecdote
 from vntts.ocr.result import OCRResult
 from vntts.ocr.screen_text import (
     ScreenTextDetection,
@@ -16,44 +15,17 @@ from vntts.ocr.screen_text import (
 from vntts.reading.dialogue import StoryObservationMatch
 
 type StoryMatcher = Callable[[str, str], StoryObservationMatch]
-_NO_MATCH = {"expected-no-match", "no-expected-candidates"}
+type PrepareMatcher = Callable[[], StoryMatcher | None]
 
 
-def select_caption(
+def select_ordinary_caption(
     frame: CapturedDialogFrame,
     detection: ScreenTextDetection,
     minimum_confidence: float,
     *,
-    story_matcher: StoryMatcher | None = None,
-    silent_event_id: str | None = None,
+    prepare_matcher: PrepareMatcher | None = None,
 ) -> CapturedDialogFrame:
-    """Select among already permitted blocks; never concatenate ambiguous groups."""
-    if frame.canonical_image is None or detection.dialogue_text_present:
-        return frame
-    if detection.anecdote:
-        entry = select_anecdote(
-            detection,
-            minimum_confidence,
-            has_story_source=story_matcher is not None,
-            silent_event_id=silent_event_id,
-        )
-        if entry is None:
-            return frame.as_pending("anecdote")
-        if story_matcher is not None:
-            speaker = entry.speaker.text if entry.speaker else ""
-            match = story_matcher(speaker, entry.body.text)
-            if match.method in _NO_MATCH or not match.complete:
-                return frame.as_pending("anecdote")
-        return _crop_block(
-            frame,
-            entry.body,
-            minimum_confidence,
-            layout="anecdote",
-            speaker=entry.speaker,
-            continue_point=entry.continue_point,
-            silent_event_id=silent_event_id,
-        )
-
+    """Keep the dialogue crop when its body is visible, even at low confidence."""
     dialogue = frame.dialogue_text_region
     if dialogue is not None and any(
         line.text.strip() and center_in_region(line.box, dialogue)
@@ -68,11 +40,13 @@ def select_caption(
     )
     if not candidates:
         return frame
+    story_matcher = prepare_matcher() if prepare_matcher is not None else None
     if story_matcher is not None:
         matches = [
             (block, match)
             for block in candidates
-            if (match := story_matcher("", block.text)).method not in _NO_MATCH
+            if (match := story_matcher("", block.text)).method
+            not in ("expected-no-match", "no-expected-candidates")
         ]
         if not matches:
             return frame
@@ -83,28 +57,23 @@ def select_caption(
         candidate = candidates[0]
     else:
         return frame.as_pending()
-    return _crop_block(
-        frame,
-        candidate,
-        minimum_confidence,
-        layout="caption",
-        silent_event_id=silent_event_id,
-    )
+    return crop_caption(frame, candidate, minimum_confidence)
 
 
-def _crop_block(
+def crop_caption(
     frame: CapturedDialogFrame,
     candidate: TextBlock,
     minimum: float,
     *,
-    layout: str,
+    layout: str | None = None,
     speaker: TextLine | None = None,
     continue_point: tuple[float, float] | None = None,
     silent_event_id: str | None = None,
 ) -> CapturedDialogFrame:
     confidence = min(line.confidence for line in candidate.lines)
     if confidence < minimum:
-        return frame.as_pending("anecdote" if layout == "anecdote" else None)
+        return frame.as_pending(layout)
+    layout = layout or "caption"
     image = frame.canonical_image
     assert image is not None
     box = TextBlock((speaker, *candidate.lines)).box if speaker else candidate.box

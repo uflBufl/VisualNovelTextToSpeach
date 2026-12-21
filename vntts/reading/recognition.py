@@ -8,17 +8,14 @@ from difflib import SequenceMatcher
 from time import monotonic
 from typing import TYPE_CHECKING
 
-from vntts.caption_layout import StoryMatcher, select_caption
 from vntts.dialog_capture import (
     CapturedDialogFrame,
     DialogFrameEquivalence,
     OCRUncertainError,
     recognize_live_frame,
 )
-from vntts.games.reverse1999.anecdote_caption import requires_script
-from vntts.games.reverse1999.map_chapters import is_map_chapter
+from vntts.games.captions import caption_match
 from vntts.ocr.result import OCRResult
-from vntts.ocr.screen_text import ScreenTextDetection
 from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.dialogue import (
@@ -42,6 +39,7 @@ from vntts.reading_diagnostics import record_diagnostic_event, retain_ocr_resolu
 from vntts.voices import is_narrator, is_unattributed_speaker, normalize_character_name
 
 if TYPE_CHECKING:
+    from vntts.caption_layout import StoryMatcher
     from vntts.controller import AppController
     from vntts.reading.scene import SceneRequest
 
@@ -555,34 +553,8 @@ class StoryRecognition:
             else None
         )
 
-    def select_caption(
-        self,
-        frame: CapturedDialogFrame,
-        detection: ScreenTextDetection,
-        minimum_confidence: float,
-        request: SceneRequest,
-    ) -> CapturedDialogFrame:
-        app = self._app
-        try:
-            silent_id = (
-                app.anecdotes.silent_reply(detection) if detection.anecdote else None
-            )
-            match = None
-            if silent_id is None and not requires_script(detection):
-                match = self._caption_matcher(request)
-            selected = select_caption(
-                frame,
-                detection,
-                minimum_confidence,
-                story_matcher=match,
-                silent_event_id=silent_id,
-            )
-        except StoryMatchingCancelled:
-            raise OCRPreviewCancelled("Story caption selection cancelled") from None
-        self.require_current(request.lease)
-        return selected
-
-    def _caption_matcher(self, request: SceneRequest) -> StoryMatcher | None:
+    def caption_matcher(self, request: SceneRequest) -> StoryMatcher | None:
+        """Use one read-only matching snapshot for all candidates in a frame."""
         if not request.matcher.has_dialogue:
             return None
 
@@ -606,24 +578,14 @@ class StoryRecognition:
                 recover_crop_noise=True,
                 fully_observed_line_id=fully_observed_line_id,
             )
-            if matched.line is not None and is_map_chapter(matched.line.chapter):
-                # A fragment must pass the map matcher, including when the
-                # setting is disabled or the game is still typing a reply.
-                return StoryObservationMatch(None, "expected-no-match")
-            if matched.complete:
-                return matched
-            equivalents = matcher.equivalent_speech_candidates(
-                speaker or "Narrator", corrected
-            )
-            if equivalents:
-                # Ambiguous duplicates have no matched.line. Only an ordinary
-                # story occurrence can authorize the caption in that case.
-                if all(is_map_chapter(row.chapter) for row in equivalents):
-                    return StoryObservationMatch(None, "expected-no-match")
-                return StoryObservationMatch(
-                    None, "expected-equivalent-speech", complete=True
+            equivalents = (
+                ()
+                if matched.complete
+                else matcher.equivalent_speech_candidates(
+                    speaker or "Narrator", corrected
                 )
-            return matched
+            )
+            return caption_match(matched, equivalents)
 
         return match
 

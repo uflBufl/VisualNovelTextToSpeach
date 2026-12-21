@@ -8,8 +8,10 @@ from time import monotonic
 from typing import TYPE_CHECKING
 
 from vntts.dialog_capture import CapturedDialogFrame
+from vntts.games.captions import select_caption
 from vntts.ocr.result import OCRResult
-from vntts.ocr.timeout import CancellationSignal
+from vntts.ocr.timeout import CancellationSignal, OCRPreviewCancelled
+from vntts.reading.dialogue import StoryMatchingCancelled
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.scene_documents import SceneDocuments, hold_document
 
@@ -249,9 +251,25 @@ class ReadingScene:
                 return opened, detection
         if detection.dialogue_text_present:
             return frame, detection
-        return app.recognition.select_caption(
-            frame,
-            detection,
-            minimum,
-            request,
-        ), detection
+        return self.select_caption(frame, detection, minimum, request), detection
+
+    def select_caption(
+        self,
+        frame: CapturedDialogFrame,
+        detection: ScreenTextDetection,
+        minimum: float,
+        request: SceneRequest,
+    ) -> CapturedDialogFrame:
+        app = self._app
+        try:
+            selected = select_caption(
+                frame,
+                detection,
+                minimum,
+                prepare_matcher=partial(app.recognition.caption_matcher, request),
+                silent_reply=app.anecdotes.silent_reply,
+            )
+        except StoryMatchingCancelled:
+            raise OCRPreviewCancelled("Story caption selection cancelled") from None
+        app.recognition.require_current(request.lease)
+        return selected
