@@ -441,7 +441,8 @@ class StoryOCRAuthorityTest(unittest.TestCase):
 
         harness.reader.recognize_frame = recognize
         with patch(
-            "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+            "vntts.reading.advance.coordinator.Timer",
+            side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
             self.addCleanup(harness.stop)
@@ -451,7 +452,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                     line.speaker, line.text, background="current", complete=True
                 )
             harness.finish_playback()
-            harness.timer_scheduler.fire_next("_run_auto_advance")
+            harness.timer_scheduler.fire_next("request")
             harness.push(line.speaker, line.text, background="recheck", complete=True)
             self.assertEqual(harness.advance_calls, [1])
             self.assertEqual(len(harness.played), 1)
@@ -499,7 +500,8 @@ class StoryOCRAuthorityTest(unittest.TestCase):
         harness.reader.recognize_frame = recognize
         harness.reader.play_prepared = play
         with patch(
-            "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+            "vntts.reading.advance.coordinator.Timer",
+            side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
             self.addCleanup(harness.stop)
@@ -521,7 +523,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
             self.assertFalse(resolved.is_confident())
             self.assertTrue(resolved.is_readable())
             harness.push(line.speaker, line.text, background="completed", complete=True)
-            harness.timer_scheduler.fire_next("_run_auto_advance")
+            harness.timer_scheduler.fire_next("request")
             self.assertEqual(harness.advance_calls, [])
             harness.push(
                 line.speaker, line.text, background="advance-recheck", complete=True
@@ -1214,7 +1216,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
 
                 harness.reader.recognize_frame = recognize
                 with patch(
-                    "vntts.reading.live.Timer",
+                    "vntts.reading.advance.coordinator.Timer",
                     side_effect=harness.timer_scheduler.create,
                 ):
                     harness.start()
@@ -1241,10 +1243,10 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                                 complete=True,
                                 expected=(line.speaker, canonical),
                             )
-                        self.assertEqual(harness.reader.dialog_ready_generation, 1)
+                        self.assertEqual(harness.reader.advance.ready_generation, 1)
                         self.assertEqual(harness.advance_calls, [])
                         harness.finish_playback()
-                        harness.timer_scheduler.fire_next("_run_auto_advance")
+                        harness.timer_scheduler.fire_next("request")
                         self.assertEqual(harness.advance_calls, [])
                         harness.push(
                             line.speaker,

@@ -16,13 +16,14 @@ from vntts.dialog import ocr_texts_equivalent
 from vntts.dialog_capture import OCRError
 from vntts.generated_audio import GeneratedAudioReference, PreparedGeneratedAudio
 from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.reading.advance.confirmation import PendingAdvance
+from vntts.reading.advance.request import AutoAdvanceAttempt, FrameRequest
 from vntts.reading.audio_routes import AudioRouteTrace, GeneratedAudioRoute
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.documents import ReadingDocument
 from vntts.reading.live import (
     AdaptiveCapturePolicy,
     AdaptiveSpeechBackpressure,
-    AutoAdvanceAttempt,
     CanonicalDialogRoute,
     LiveDialogReader,
     RecognizedDialog,
@@ -311,7 +312,7 @@ class AutoAdvanceFakeFrameHarness:
             )
 
     def fire_advance(self):
-        timer = self.timer_scheduler.fire_next("_run_auto_advance")
+        timer = self.timer_scheduler.fire_next("request")
         frame = self.reader.latest_frame
         self.push(frame["character"], frame["text"], background="advance-recheck")
         return timer
@@ -394,7 +395,8 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
         first = {"character": "Ada", "text": "The first reply."}
         successor = {"character": "Ada", "text": "A different answer."}
         with patch(
-            "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+            "vntts.reading.advance.coordinator.Timer",
+            side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
             capture_worker.start()
@@ -403,8 +405,8 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
                     capture(first)
                 harness.finish_playback()
                 generation = reader.active_generation
-                harness.timer_scheduler.fire_next("_run_auto_advance")
-                self.assertEqual(reader._advance_requested_generation, generation)
+                harness.timer_scheduler.fire_next("request")
+                self.assertEqual(reader.advance.frame_request.generation, generation)
 
                 capture(failure)
 
@@ -414,7 +416,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
                 for _ in range(3):
                     capture(successor)
                 self.assertGreater(reader.active_generation, generation)
-                self.assertIsNone(reader._advance_requested_generation)
+                self.assertIsNone(reader.advance.frame_request)
                 self.assertEqual(harness.advance_calls, [])
                 harness.finish_playback()
                 capture(successor)
@@ -441,7 +443,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
                 )
                 text = "I ..."
                 with patch(
-                    "vntts.reading.live.Timer",
+                    "vntts.reading.advance.coordinator.Timer",
                     side_effect=harness.timer_scheduler.create,
                 ):
                     harness.start()
@@ -451,16 +453,16 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
                             harness.push("Narrator", text, background="same-dialogue")
                         harness.finish_playback()
                         generation = harness.reader.active_generation
-                        pending = harness.timer_scheduler.pending("_run_auto_advance")
+                        pending = harness.timer_scheduler.pending("request")
                         self.assertTrue(pending)
                         harness.push("Narrator", "", background="empty-ocr")
                         self.assertEqual(harness.reader.active_generation, generation)
-                        self.assertIsNone(harness.reader.dialog_ready_generation)
+                        self.assertIsNone(harness.reader.advance.ready_generation)
                         self.assertFalse(pending[0].fire())
                         self.assertEqual(harness.advance_calls, [])
                         self.assertTrue(harness.reader.repeat_last())
                         harness.finish_playback()
-                        self.assertIsNone(harness.reader.dialog_ready_generation)
+                        self.assertIsNone(harness.reader.advance.ready_generation)
                         for _ in range(3):
                             harness.clock.advance(0.2)
                             harness.push("Narrator", text, background="same-dialogue")
@@ -542,7 +544,8 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
             else (frame["character"], frame["text"])
         )
         with patch(
-            "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+            "vntts.reading.advance.coordinator.Timer",
+            side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
             try:
@@ -757,14 +760,15 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
     def test_timer_requires_ocr_of_a_capture_taken_after_request(self):
         harness = AutoAdvanceFakeFrameHarness()
         with patch(
-            "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+            "vntts.reading.advance.coordinator.Timer",
+            side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
             self.addCleanup(harness.stop)
             harness.prepare_ready_dialogue()
             harness.finish_playback()
-            harness.timer_scheduler.fire_next("_run_auto_advance")
-            requested_at = harness.reader._advance_requested_at
+            harness.timer_scheduler.fire_next("request")
+            requested_at = harness.reader.advance.frame_request.requested_at
             self.assertEqual(harness.advance_calls, [])
             harness.push(
                 "Rhiannon",
@@ -779,34 +783,36 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
     def test_newer_ocr_dialogue_cancels_old_key_even_with_permissive_comparator(self):
         harness = AutoAdvanceFakeFrameHarness()
         with patch(
-            "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+            "vntts.reading.advance.coordinator.Timer",
+            side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
             self.addCleanup(harness.stop)
             harness.prepare_ready_dialogue()
             harness.finish_playback()
             harness.reader.frame_equivalent = lambda *_frames: True
-            harness.timer_scheduler.fire_next("_run_auto_advance")
+            harness.timer_scheduler.fire_next("request")
             harness.push(
                 "Rhiannon", "I, erhm ... but there is more.", background="successor"
             )
             self.assertEqual(harness.advance_calls, [])
-            self.assertIsNone(harness.reader._advance_requested_generation)
+            self.assertIsNone(harness.reader.advance.frame_request)
 
     def test_disabling_auto_advance_cancels_delayed_key_press(self):
         harness = AutoAdvanceFakeFrameHarness()
         with patch(
-            "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+            "vntts.reading.advance.coordinator.Timer",
+            side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
             self.addCleanup(harness.stop)
             harness.prepare_ready_dialogue()
             harness.speech_executor.run_next()
             harness.playback_executor.run_next()
-            pending = harness.timer_scheduler.pending("_run_auto_advance")
+            pending = harness.timer_scheduler.pending("request")
             self.assertEqual(len(pending), 1)
 
-            self.assertFalse(harness.reader.set_auto_advance(None))
+            self.assertFalse(harness.reader.advance.set_callback(None))
 
             self.assertTrue(pending[0].cancelled)
             self.assertFalse(pending[0].fire())
@@ -815,7 +821,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
     def test_delayed_next_screen_confirms_after_playback_without_duplicate_press(self):
         harness = AutoAdvanceFakeFrameHarness()
         with patch(
-            "vntts.reading.live.Timer",
+            "vntts.reading.advance.coordinator.Timer",
             side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
@@ -823,13 +829,13 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
             harness.prepare_ready_dialogue()
 
             self.assertEqual(
-                harness.timer_scheduler.pending("_run_auto_advance"),
+                harness.timer_scheduler.pending("request"),
                 [],
             )
-            self.assertEqual(harness.reader.dialog_ready_generation, 1)
+            self.assertEqual(harness.reader.advance.ready_generation, 1)
             harness.speech_executor.run_next()
             self.assertEqual(
-                harness.timer_scheduler.pending("_run_auto_advance"),
+                harness.timer_scheduler.pending("request"),
                 [],
             )
 
@@ -840,7 +846,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
                 harness.reader.get_pipeline_metrics().last_playback_completed_at
             )
             self.assertEqual(
-                len(harness.timer_scheduler.pending("_run_auto_advance")),
+                len(harness.timer_scheduler.pending("request")),
                 1,
             )
             harness.fire_advance()
@@ -868,7 +874,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
             harness.push("Rhiannon", "I, erhm ... again.", background="next-b")
 
             self.assertEqual(harness.reader.active_generation, 2)
-            self.assertIsNone(harness.reader.pending_auto_advance_generation)
+            self.assertIsNone(harness.reader.advance.pending_generation)
             self.assertEqual(harness.advance_calls, [1])
             self.assertEqual(
                 harness.states,
@@ -891,7 +897,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
                 }.issubset(stages)
             )
             self.assertEqual(
-                harness.timer_scheduler.pending("_auto_advance_confirmation_expired"),
+                harness.timer_scheduler.pending("_confirmation_expired"),
                 [],
             )
             self.assertEqual(harness.errors, [])
@@ -904,7 +910,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
                     tracker_options={"complete_dialogue_only": True},
                 )
                 with patch(
-                    "vntts.reading.live.Timer",
+                    "vntts.reading.advance.coordinator.Timer",
                     side_effect=harness.timer_scheduler.create,
                 ):
                     harness.start()
@@ -917,18 +923,10 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
                             stale_text,
                             background="unrecognized-next-frame",
                         )
-                        harness.timer_scheduler.fire_next(
-                            "_auto_advance_confirmation_expired"
-                        )
-                        harness.timer_scheduler.fire_next(
-                            "_auto_advance_confirmation_expired"
-                        )
-                        self.assertIsNone(
-                            harness.reader.pending_auto_advance_generation
-                        )
-                        self.assertEqual(
-                            harness.reader.failed_auto_advance_generation, 1
-                        )
+                        harness.timer_scheduler.fire_next("_confirmation_expired")
+                        harness.timer_scheduler.fire_next("_confirmation_expired")
+                        self.assertIsNone(harness.reader.advance.pending_generation)
+                        self.assertEqual(harness.reader.advance.failed_generation, 1)
                         recognized_before_recovery = len(harness.recognized_frames)
 
                         for background in ("recovery-a", "recovery-b"):
@@ -954,7 +952,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
                             ["I, erhm ...", "The recovered line."],
                         )
                         self.assertEqual(harness.advance_calls, [1])
-                        self.assertIsNone(harness.reader.failed_auto_advance_generation)
+                        self.assertIsNone(harness.reader.advance.failed_generation)
                         self.assertEqual(harness.errors, [])
                     finally:
                         harness.stop()
@@ -963,7 +961,8 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
         harness = AutoAdvanceFakeFrameHarness()
         self.enterContext(
             patch(
-                "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+                "vntts.reading.advance.coordinator.Timer",
+                side_effect=harness.timer_scheduler.create,
             )
         )
         harness.start()
@@ -971,15 +970,30 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
         harness.prepare_ready_dialogue()
         harness.finish_playback()
         if diagnostic:
-            harness.reader._run_auto_advance(1, input_origin="user-diagnostic")
+            harness.reader.advance.request(1, input_origin="user-diagnostic")
             harness.push("Rhiannon", "I, erhm ...", background="diagnostic")
         else:
             harness.fire_advance()
         return harness
 
+    def test_replacing_sender_preserves_confirmation_without_repeating_input(self):
+        harness = self._waiting_for_advance()
+        advance = harness.reader.advance
+        confirmation = advance.timer
+        replacement = Mock(return_value=True)
+        advance.set_callback(replacement)
+        self.assertIs(advance.timer, confirmation)
+        harness.timer_scheduler.fire_next("_confirmation_expired")
+        for background in ("a", "b"):
+            harness.push("Rhiannon", "I, erhm ...", background=background)
+        self.assertEqual(harness.advance_calls, [1])
+        replacement.assert_not_called()
+        self.assertEqual(advance.pending_generation, 1)
+        self.assertEqual(harness.errors, [])
+
     def test_user_diagnostic_press_is_never_repeated(self):
         harness = self._waiting_for_advance(diagnostic=True)
-        harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
+        harness.timer_scheduler.fire_next("_confirmation_expired")
         for background in ("a", "b"):
             harness.push("Rhiannon", "I, erhm ...", background=background)
         self.assertEqual(harness.advance_calls, [1])
@@ -990,7 +1004,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
     ):
         harness = self._waiting_for_advance()
         cached = monotonic()
-        harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
+        harness.timer_scheduler.fire_next("_confirmation_expired")
         fresh = monotonic()
         for sequence, source in ((1, cached), (2, fresh), (2, fresh), (2, monotonic())):
             harness.push(
@@ -1010,10 +1024,10 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
         )
         self.assertEqual(harness.advance_calls, [1, 1])
         self.assertEqual(harness.states[-1], ("dispatched", 1, 2))
-        harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
+        harness.timer_scheduler.fire_next("_confirmation_expired")
         for background in ("a", "b", "c"):
             harness.push("Rhiannon", "I, erhm ...", background=background)
-        harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
+        harness.timer_scheduler.fire_next("_confirmation_expired")
         self.assertEqual(harness.states[-1], ("failed", 1, 2))
         self.assertEqual(harness.advance_calls, [1, 1])
         self.assertEqual(len(harness.played), 1)
@@ -1021,7 +1035,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
 
     def test_single_successor_confirms_retry_without_replaying_original(self):
         harness = self._waiting_for_advance()
-        harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
+        harness.timer_scheduler.fire_next("_confirmation_expired")
         for background in ("a", "b"):
             harness.push("Rhiannon", "I, erhm ...", background=background)
         for background in ("next-a", "next-b"):
@@ -1033,7 +1047,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
 
     def test_transient_partial_line_disarms_retry_even_if_original_returns(self):
         harness = self._waiting_for_advance()
-        harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
+        harness.timer_scheduler.fire_next("_confirmation_expired")
         for text in ("I, erhm ...", "I, er", "I, erhm ...", "I, erhm ..."):
             harness.push("Rhiannon", text, background="changing")
         self.assertEqual(harness.advance_calls, [1])
@@ -1043,7 +1057,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
         for change in ("capture", "focus", "owner", "pause", "disabled"):
             with self.subTest(change=change):
                 harness = self._waiting_for_advance()
-                harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
+                harness.timer_scheduler.fire_next("_confirmation_expired")
                 harness.push("Rhiannon", "I, erhm ...", background="before")
                 reader = harness.reader
                 if change == "capture":
@@ -1063,8 +1077,8 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
                     reader.toggle_pause()
                     reader.toggle_pause()
                 else:
-                    reader.set_auto_advance(None)
-                    reader.set_auto_advance(harness._advance)
+                    reader.advance.set_callback(None)
+                    reader.advance.set_callback(harness._advance)
                 for background in ("returned", "held"):
                     harness.push("Rhiannon", "I, erhm ...", background=background)
                 self.assertEqual(harness.advance_calls, [1])
@@ -1074,7 +1088,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
     def test_puzzle_after_advance_waits_for_dialogue_without_manual_warning(self):
         harness = AutoAdvanceFakeFrameHarness()
         with patch(
-            "vntts.reading.live.Timer",
+            "vntts.reading.advance.coordinator.Timer",
             side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
@@ -1084,21 +1098,21 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
             harness.fire_advance()
             for background in ("puzzle-start", "puzzle-wait", "puzzle-still-open"):
                 harness.push(None, "", background=background, visible=False)
-                harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
+                harness.timer_scheduler.fire_next("_confirmation_expired")
 
             self.assertEqual(
                 harness.states,
                 [("dispatched", 1, 1), ("dialogue-hidden", 1, 1)],
             )
-            self.assertEqual(harness.reader.pending_auto_advance_generation, 1)
-            self.assertIsNone(harness.reader.failed_auto_advance_generation)
+            self.assertEqual(harness.reader.advance.pending_generation, 1)
+            self.assertIsNone(harness.reader.advance.failed_generation)
             self.assertIsNone(
                 harness.reader.get_pipeline_metrics().last_auto_advance_at
             )
             self.assertEqual(harness.advance_calls, [1])
 
             def timeout_during_recognition(frame):
-                harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
+                harness.timer_scheduler.fire_next("_confirmation_expired")
                 return harness._recognize(frame)
 
             with patch.object(
@@ -1108,7 +1122,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
             harness.push("Hotelier", "The recovered line.", background="recovery-b")
 
             self.assertEqual(harness.reader.active_generation, 2)
-            self.assertIsNone(harness.reader.pending_auto_advance_generation)
+            self.assertIsNone(harness.reader.advance.pending_generation)
             self.assertEqual(
                 [state for state, _, _ in harness.states],
                 ["dispatched", "dialogue-hidden", "confirmed"],
@@ -1121,7 +1135,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
     ):
         harness = AutoAdvanceFakeFrameHarness()
         with patch(
-            "vntts.reading.live.Timer",
+            "vntts.reading.advance.coordinator.Timer",
             side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
@@ -1130,14 +1144,14 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
             harness.finish_playback()
             harness.fire_advance()
             harness.push(None, "", background="temporary-hide", visible=False)
-            harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
+            harness.timer_scheduler.fire_next("_confirmation_expired")
             harness.push("Rhiannon", "I, erhm ...", background="original-returns")
             harness.push("Rhiannon", "I, erhm ...", background="still-visible")
-            harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
+            harness.timer_scheduler.fire_next("_confirmation_expired")
 
             self.assertEqual(harness.states[-1], ("failed", 1, 1))
-            self.assertEqual(harness.reader.failed_auto_advance_generation, 1)
-            self.assertIsNone(harness.reader.pending_auto_advance_generation)
+            self.assertEqual(harness.reader.advance.failed_generation, 1)
+            self.assertIsNone(harness.reader.advance.pending_generation)
             self.assertIsNone(
                 harness.reader.get_pipeline_metrics().last_auto_advance_at
             )
@@ -1149,7 +1163,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
             with self.subTest(text=text):
                 harness = AutoAdvanceFakeFrameHarness()
                 with patch(
-                    "vntts.reading.live.Timer",
+                    "vntts.reading.advance.coordinator.Timer",
                     side_effect=harness.timer_scheduler.create,
                 ):
                     harness.start()
@@ -1160,13 +1174,9 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
                         harness.push(speaker, text, background="transient")
                         harness.push("Rhiannon", "I, erhm ...", background="unchanged")
                         for _ in range(2):
-                            harness.timer_scheduler.fire_next(
-                                "_auto_advance_confirmation_expired"
-                            )
+                            harness.timer_scheduler.fire_next("_confirmation_expired")
                         self.assertEqual(harness.states[-1], ("failed", 1, 1))
-                        self.assertIsNone(
-                            harness.reader.pending_auto_advance_generation
-                        )
+                        self.assertIsNone(harness.reader.advance.pending_generation)
                         self.assertEqual(harness.advance_calls, [1])
                         self.assertEqual(harness.errors, [])
                     finally:
@@ -1175,7 +1185,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
     def test_unconfirmed_press_is_not_retried_after_focus_returns(self):
         harness = AutoAdvanceFakeFrameHarness()
         with patch(
-            "vntts.reading.live.Timer",
+            "vntts.reading.advance.coordinator.Timer",
             side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
@@ -1186,28 +1196,24 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
 
             self.assertEqual(harness.advance_calls, [1])
             harness.focused = False
-            harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
+            harness.timer_scheduler.fire_next("_confirmation_expired")
             self.assertEqual(
-                len(
-                    harness.timer_scheduler.pending(
-                        "_auto_advance_confirmation_expired"
-                    )
-                ),
+                len(harness.timer_scheduler.pending("_confirmation_expired")),
                 1,
             )
 
             harness.focused = True
-            harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
+            harness.timer_scheduler.fire_next("_confirmation_expired")
             self.assertEqual(harness.advance_calls, [1])
             self.assertEqual(harness.states[-1], ("waiting", 1, 1))
             harness.push("Rhiannon", "I, erhm ...", background="focus-returned")
             harness.push("Rhiannon", "I, erhm ...", background="same-line")
             self.assertEqual(harness.advance_calls, [1])
-            self.assertIsNone(harness.reader.failed_auto_advance_generation)
-            harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
+            self.assertIsNone(harness.reader.advance.failed_generation)
+            harness.timer_scheduler.fire_next("_confirmation_expired")
             self.assertEqual(harness.states[-1], ("failed", 1, 1))
-            self.assertEqual(harness.reader.failed_auto_advance_generation, 1)
-            self.assertIsNone(harness.reader.pending_auto_advance_generation)
+            self.assertEqual(harness.reader.advance.failed_generation, 1)
+            self.assertIsNone(harness.reader.advance.pending_generation)
             self.assertEqual(harness.errors, [])
 
             harness.push(
@@ -1233,7 +1239,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
                 ],
             )
             self.assertEqual(harness.advance_calls, [1])
-            self.assertIsNone(harness.reader.failed_auto_advance_generation)
+            self.assertIsNone(harness.reader.advance.failed_generation)
             timeout_events = [
                 event
                 for event in harness.pipeline_events
@@ -2371,21 +2377,20 @@ class LiveDialogReaderTest(unittest.TestCase):
             auto_advance_state_changed=lambda *args: states.append(args)
         )
         reader.active_generation = 1
-        reader.pending_auto_advance_generation = 1
-        reader.auto_advance_attempts = 1
-        reader.pending_transition_seen = True
-        reader.pending_transition_typing = True
+        reader.advance.pending = PendingAdvance(1)
+        reader.advance.observe_text("Narrator", "New")
+        reader.advance.observe_text("Narrator", "New line")
         scheduler = ManualTimerScheduler()
-        with patch("vntts.reading.live.Timer", side_effect=scheduler.create):
-            reader._auto_advance_confirmation_expired(1, 1, True)
+        with patch(
+            "vntts.reading.advance.coordinator.Timer", side_effect=scheduler.create
+        ):
+            reader.advance._confirmation_expired(1, 1, True)
         self.assertEqual(states[-1], ("typing", 1, 1))
-        self.assertIsNone(reader.failed_auto_advance_generation)
-        self.assertEqual(reader.pending_auto_advance_generation, 1)
-        (timer,) = scheduler.pending("_auto_advance_confirmation_expired")
+        self.assertIsNone(reader.advance.failed_generation)
+        self.assertEqual(reader.advance.pending_generation, 1)
+        (timer,) = scheduler.pending("_confirmation_expired")
         self.assertEqual(timer.args[:3], (1, 1, True))
-        self.assertEqual(
-            timer.interval, reader.auto_advance_confirmation_timeout_seconds
-        )
+        self.assertEqual(timer.interval, reader.advance.confirmation_timeout_seconds)
 
     def test_failed_capture_submission_quiesces_ocr_and_allows_restart(self):
         with ThreadPoolExecutor(max_workers=1) as ocr_executor:
@@ -3067,7 +3072,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         chunks = tracker.observe_canonical("Alice", "Hello.", "story:1")
         chunk = chunks[0]
 
-        with patch("vntts.reading.live.Timer") as timer:
+        with patch("vntts.reading.advance.coordinator.Timer") as timer:
             reader._schedule_tracked_chunks(tracker, chunks)
             speech_executor.run_next()
             reader._schedule_tracked_chunks(
@@ -3078,8 +3083,8 @@ class LiveDialogReaderTest(unittest.TestCase):
         self.assertEqual(len(playback_executor.jobs), 0)
         advance.assert_not_called()
         timer.assert_not_called()
-        self.assertEqual(reader.auto_advance_blocked_generation, chunk.generation)
-        self.assertIn("Audio preparation failed", reader.auto_advance_block_reason)
+        self.assertEqual(reader.advance.blocked_generation, chunk.generation)
+        self.assertIn("Audio preparation failed", reader.advance.block_reason)
         self.assertNotIn(chunk.chunk_id, reader.prepared_chunk_ids)
         state_changed.assert_called_once_with("preparation-failed", 1, 2)
         self.assertTrue(
@@ -3116,7 +3121,7 @@ class LiveDialogReaderTest(unittest.TestCase):
 
         prepare.assert_called_once_with(chunk)
         self.assertEqual(reader.prepared_chunk_ids, {successor.chunk_id})
-        self.assertIsNone(reader.auto_advance_blocked_generation)
+        self.assertIsNone(reader.advance.blocked_generation)
 
     def test_emergency_stop_after_preparation_failure_prevents_retry(self):
         reader = self.create_reader()
@@ -3144,7 +3149,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         self.assertIsNone(reader._prepare_if_current(chunk))
 
         prepare.assert_called_once_with(chunk)
-        self.assertIsNone(reader.auto_advance_blocked_generation)
+        self.assertIsNone(reader.advance.blocked_generation)
 
     def test_streaming_backend_records_first_pcm_from_backend_callback(self):
         reader = self.create_reader(first_pcm_on_prepare=False)
@@ -3333,14 +3338,14 @@ class LiveDialogReaderTest(unittest.TestCase):
             auto_advance_state_changed=state_changed,
         )
         reader.active_generation = 3
-        reader.dialog_ready_generation = 3
+        reader.advance.ready_generation = 3
 
-        with patch("vntts.reading.live.Timer") as timer:
-            reader._run_auto_advance(3)
+        with patch("vntts.reading.advance.coordinator.Timer") as timer:
+            reader.advance.request(3)
 
         auto_advance.assert_called_once_with()
-        self.assertEqual(reader.last_auto_advance_dispatched_generation, 3)
-        self.assertEqual(reader.pending_auto_advance_generation, 3)
+        self.assertEqual(reader.advance.last_dispatched_generation, 3)
+        self.assertEqual(reader.advance.pending_generation, 3)
         self.assertIsNone(reader.get_pipeline_metrics().last_auto_advance_at)
         self.assertIsNotNone(
             reader.get_pipeline_metrics().last_auto_advance_dispatched_at
@@ -3350,7 +3355,7 @@ class LiveDialogReaderTest(unittest.TestCase):
 
         reader._set_generation(4)
 
-        self.assertIsNone(reader.pending_auto_advance_generation)
+        self.assertIsNone(reader.advance.pending_generation)
         self.assertIsNotNone(reader.get_pipeline_metrics().last_auto_advance_at)
         state_changed.assert_called_with("confirmed", 3, 1)
 
@@ -3364,17 +3369,17 @@ class LiveDialogReaderTest(unittest.TestCase):
             auto_advance_state_changed=state_changed,
         )
         reader.active_generation = 3
-        reader.dialog_ready_generation = 3
+        reader.advance.ready_generation = 3
 
-        with patch("vntts.reading.live.Timer"):
-            reader._run_auto_advance(3)
-            reader._auto_advance_confirmation_expired(3, 1)
-            reader._auto_advance_confirmation_expired(3, 1, True)
+        with patch("vntts.reading.advance.coordinator.Timer"):
+            reader.advance.request(3)
+            reader.advance._confirmation_expired(3, 1)
+            reader.advance._confirmation_expired(3, 1, True)
 
         auto_advance.assert_called_once_with()
-        self.assertEqual(reader.failed_auto_advance_generation, 3)
-        self.assertIsNone(reader.pending_auto_advance_generation)
-        self.assertIsNone(reader.auto_advance_timer)
+        self.assertEqual(reader.advance.failed_generation, 3)
+        self.assertIsNone(reader.advance.pending_generation)
+        self.assertIsNone(reader.advance.timer)
         report_error.assert_not_called()
         state_changed.assert_any_call("waiting", 3, 1)
         state_changed.assert_any_call("failed", 3, 1)
@@ -3387,34 +3392,96 @@ class LiveDialogReaderTest(unittest.TestCase):
             auto_advance_state_changed=state_changed,
         )
         reader.active_generation = 3
-        reader.dialog_ready_generation = 3
+        reader.advance.ready_generation = 3
         reader.latest_frame_captured_at = 0.0
         reader.latest_frame_visible = False
 
-        with patch("vntts.reading.live.Timer"):
-            reader._run_auto_advance(3)
-            reader._auto_advance_confirmation_expired(3, 1, True)
+        with patch("vntts.reading.advance.coordinator.Timer"):
+            reader.advance.request(3)
+            reader.advance._confirmation_expired(3, 1, True)
 
         state_changed.assert_called_with("failed", 3, 1)
         self.assertNotIn(call("dialogue-hidden", 3, 1), state_changed.call_args_list)
         auto_advance.assert_called_once_with()
+
+    def test_generation_reports_and_confirmation_run_outside_reader_lock(self):
+        for source in ("tracker", "explicit"):
+            with self.subTest(source=source):
+                reports = []
+
+                def report(state, *_args, **_details):
+                    if state in ("stable-text", "confirmed-next-dialogue", "confirmed"):
+                        reports.append((state, reader.state_lock._is_owned()))
+
+                reader = self.create_reader(
+                    auto_advance_state_changed=report,
+                    pipeline_event_handler=report,
+                )
+                reader.active_generation = 3
+                reader.advance.pending = PendingAdvance(3)
+                if source == "tracker":
+                    tracker = IncrementalDialogTracker()
+                    tracker.generation = 4
+                    reader._schedule_tracked_chunks(tracker, ())
+                else:
+                    reader.enqueue("Alice", "A different line.")
+
+                self.assertEqual(
+                    reports,
+                    [
+                        ("stable-text", False),
+                        ("confirmed-next-dialogue", False),
+                        ("confirmed", False),
+                    ],
+                )
+
+    def test_repeated_readiness_during_dispatch_preserves_confirmation(self):
+        scheduler = ManualTimerScheduler()
+        state_changed = Mock()
+
+        def send():
+            # Another OCR pass can report the same ready line before we return.
+            reader.advance.maybe_schedule()
+            return True
+
+        reader = self.create_reader(
+            auto_advance=send, auto_advance_state_changed=state_changed
+        )
+        reader.active_generation = reader.advance.ready_generation = 3
+        with patch(
+            "vntts.reading.advance.coordinator.Timer", side_effect=scheduler.create
+        ):
+            reader.advance.maybe_schedule()
+            scheduler.fire_next("request")
+            self.assertEqual(scheduler.pending("request"), [])
+            self.assertTrue(scheduler.pending("_confirmation_expired"))
+            reader._set_generation(4)
+
+        self.assertEqual(
+            state_changed.call_args_list,
+            [call("dispatched", 3, 1), call("confirmed", 3, 1)],
+        )
+        self.assertIsNone(reader.advance.timer)
+        reader.report_error.assert_not_called()
 
     def test_cancelled_auto_advance_timer_cannot_dispatch_after_replacement(self):
         scheduler = ManualTimerScheduler()
         auto_advance = Mock(return_value=True)
         reader = self.create_reader(auto_advance=auto_advance)
         reader.active_generation = 3
-        reader.dialog_ready_generation = 3
+        reader.advance.ready_generation = 3
 
-        with patch("vntts.reading.live.Timer", side_effect=scheduler.create):
-            reader._maybe_auto_advance()
-            cancelled = reader.auto_advance_timer
+        with patch(
+            "vntts.reading.advance.coordinator.Timer", side_effect=scheduler.create
+        ):
+            reader.advance.maybe_schedule()
+            cancelled = reader.advance.timer
             reader.toggle_pause()
             reader.toggle_pause()
-            current = reader.auto_advance_timer
+            current = reader.advance.timer
             cancelled.function(*cancelled.args)
 
-        self.assertIs(reader.auto_advance_timer, current)
+        self.assertIs(reader.advance.timer, current)
         auto_advance.assert_not_called()
 
     def test_refused_operator_request_preserves_pending_automatic_timer(self):
@@ -3422,38 +3489,42 @@ class LiveDialogReaderTest(unittest.TestCase):
         reader = self.create_reader(
             auto_advance=Mock(return_value=True), require_visible_auto_advance=True
         )
-        reader.active_generation = reader.dialog_ready_generation = 3
-        with patch("vntts.reading.live.Timer", side_effect=scheduler.create):
-            reader._maybe_auto_advance()
-            timer = reader.auto_advance_timer
+        reader.active_generation = reader.advance.ready_generation = 3
+        with patch(
+            "vntts.reading.advance.coordinator.Timer", side_effect=scheduler.create
+        ):
+            reader.advance.maybe_schedule()
+            timer = reader.advance.timer
             reader.latest_frame = SimpleNamespace(navigation_allowed=False)
-            reader._run_auto_advance(
-                3, reader._auto_advance_timer_serial, input_origin="user-diagnostic"
+            reader.advance.request(
+                3, reader.advance.timer_serial, input_origin="user-diagnostic"
             )
-            self.assertIsNone(reader._advance_requested_generation)
-            self.assertIs(reader.auto_advance_timer, timer)
+            self.assertIsNone(reader.advance.frame_request)
+            self.assertIs(reader.advance.timer, timer)
             reader.latest_frame = SimpleNamespace(navigation_allowed=True)
             self.assertTrue(timer.fire())
-        self.assertEqual(reader._advance_requested_generation, 3)
-        self.assertEqual(reader._advance_input_origin, "automatic")
-        reader.auto_advance.assert_not_called()
+        self.assertEqual(reader.advance.frame_request.generation, 3)
+        self.assertEqual(reader.advance.input_origin, "automatic")
+        reader.advance.callback.assert_not_called()
 
     def test_cancelled_confirmation_timer_cannot_replace_new_timer(self):
         scheduler = ManualTimerScheduler()
         reader = self.create_reader(auto_advance=Mock(return_value=True))
         reader.active_generation = 3
-        reader.dialog_ready_generation = 3
+        reader.advance.ready_generation = 3
 
-        with patch("vntts.reading.live.Timer", side_effect=scheduler.create):
-            reader._maybe_auto_advance()
-            reader.auto_advance_timer.fire()
-            cancelled = reader.auto_advance_timer
+        with patch(
+            "vntts.reading.advance.coordinator.Timer", side_effect=scheduler.create
+        ):
+            reader.advance.maybe_schedule()
+            reader.advance.timer.fire()
+            cancelled = reader.advance.timer
             reader.toggle_pause()
             reader.toggle_pause()
-            current = reader.auto_advance_timer
+            current = reader.advance.timer
             cancelled.function(*cancelled.args)
 
-        self.assertIs(reader.auto_advance_timer, current)
+        self.assertIs(reader.advance.timer, current)
 
     def test_expired_timeout_cannot_fail_confirmation_resumed_during_clock_read(self):
         scheduler = ManualTimerScheduler()
@@ -3461,35 +3532,37 @@ class LiveDialogReaderTest(unittest.TestCase):
         reader = self.create_reader(
             auto_advance=Mock(return_value=True), auto_advance_state_changed=states
         )
-        reader.active_generation = reader.dialog_ready_generation = 3
+        reader.active_generation = reader.advance.ready_generation = 3
 
         def resume_while_checking_progress():
-            with patch("vntts.reading.live.monotonic", monotonic):
+            with patch("vntts.reading.advance.coordinator.monotonic", monotonic):
                 reader.toggle_pause()
                 reader.toggle_pause()
             return monotonic()
 
-        with patch("vntts.reading.live.Timer", side_effect=scheduler.create):
-            reader._maybe_auto_advance()
-            scheduler.fire_next("_run_auto_advance")
-            scheduler.fire_next("_auto_advance_confirmation_expired")
-            reader.pending_transition_seen = True
-            reader.pending_transition_progress_at = (
-                monotonic() - reader.auto_advance_terminal_timeout_seconds
+        with patch(
+            "vntts.reading.advance.coordinator.Timer", side_effect=scheduler.create
+        ):
+            reader.advance.maybe_schedule()
+            scheduler.fire_next("request")
+            scheduler.fire_next("_confirmation_expired")
+            reader.advance.observe_text("Narrator", "Next line")
+            reader.advance.pending.progress_at = (
+                monotonic() - reader.advance.terminal_timeout_seconds
             )
             with patch(
-                "vntts.reading.live.monotonic",
+                "vntts.reading.advance.coordinator.monotonic",
                 side_effect=resume_while_checking_progress,
             ):
-                scheduler.fire_next("_auto_advance_confirmation_expired")
-            (replacement,) = scheduler.pending("_auto_advance_confirmation_expired")
-            self.assertIs(reader.auto_advance_timer, replacement)
-            self.assertEqual(reader.pending_auto_advance_generation, 3)
-            self.assertIsNone(reader.failed_auto_advance_generation)
+                scheduler.fire_next("_confirmation_expired")
+            (replacement,) = scheduler.pending("_confirmation_expired")
+            self.assertIs(reader.advance.timer, replacement)
+            self.assertEqual(reader.advance.pending_generation, 3)
+            self.assertIsNone(reader.advance.failed_generation)
             states.assert_called_with("waiting", 3, 1)
             reader._set_generation(4)
         states.assert_called_with("confirmed", 3, 1)
-        reader.auto_advance.assert_called_once_with()
+        reader.advance.callback.assert_called_once_with()
 
     def test_late_next_dialogue_confirms_without_another_key(self):
         auto_advance = Mock(return_value=True)
@@ -3499,30 +3572,30 @@ class LiveDialogReaderTest(unittest.TestCase):
             auto_advance_state_changed=state_changed,
         )
         reader.active_generation = 3
-        reader.dialog_ready_generation = 3
+        reader.advance.ready_generation = 3
 
-        with patch("vntts.reading.live.Timer"):
-            reader._run_auto_advance(3)
-            reader._auto_advance_confirmation_expired(3, 1)
+        with patch("vntts.reading.advance.coordinator.Timer"):
+            reader.advance.request(3)
+            reader.advance._confirmation_expired(3, 1)
             reader._set_generation(4)
 
         auto_advance.assert_called_once_with()
         state_changed.assert_called_with("confirmed", 3, 1)
-        self.assertIsNone(reader.failed_auto_advance_generation)
+        self.assertIsNone(reader.advance.failed_generation)
 
     def test_disabling_auto_advance_cancels_pending_confirmation(self):
         reader = self.create_reader(auto_advance=Mock(return_value=True))
         reader.active_generation = 3
-        reader.dialog_ready_generation = 3
-        with patch("vntts.reading.live.Timer"):
-            reader._run_auto_advance(3)
-            confirmation_timer = reader.auto_advance_timer
+        reader.advance.ready_generation = 3
+        with patch("vntts.reading.advance.coordinator.Timer"):
+            reader.advance.request(3)
+            confirmation_timer = reader.advance.timer
 
-            self.assertFalse(reader.set_auto_advance(None))
+            self.assertFalse(reader.advance.set_callback(None))
 
         confirmation_timer.cancel.assert_called_once_with()
-        self.assertIsNone(reader.pending_auto_advance_generation)
-        self.assertIsNone(reader.last_auto_advance_dispatched_generation)
+        self.assertIsNone(reader.advance.pending_generation)
+        self.assertIsNone(reader.advance.last_dispatched_generation)
 
     def test_initial_auto_advance_waits_for_focus_without_consuming_the_press(self):
         state_changed = Mock()
@@ -3533,10 +3606,10 @@ class LiveDialogReaderTest(unittest.TestCase):
             auto_advance_state_changed=state_changed,
         )
         reader.active_generation = 3
-        reader.dialog_ready_generation = 3
+        reader.advance.ready_generation = 3
 
-        with patch("vntts.reading.live.Timer") as timer:
-            reader._run_auto_advance(3)
+        with patch("vntts.reading.advance.coordinator.Timer") as timer:
+            reader.advance.request(3)
 
         auto_advance.assert_not_called()
         timer.assert_called_once()
@@ -3552,18 +3625,18 @@ class LiveDialogReaderTest(unittest.TestCase):
             auto_advance_state_changed=state_changed,
         )
         reader.active_generation = 3
-        reader.dialog_ready_generation = 3
+        reader.advance.ready_generation = 3
         reader.latest_frame_visible = True
         reader.latest_frame_fingerprint = "newer"
         reader.routed_frame_fingerprint = "older"
 
-        with patch("vntts.reading.live.Timer") as timer:
-            reader._run_auto_advance(3)
+        with patch("vntts.reading.advance.coordinator.Timer") as timer:
+            reader.advance.request(3)
 
         auto_advance.assert_not_called()
         timer.assert_not_called()
         state_changed.assert_not_called()
-        self.assertEqual(reader._advance_requested_generation, 3)
+        self.assertEqual(reader.advance.frame_request.generation, 3)
 
     def test_quiet_successor_cannot_rebind_previous_prefix_for_auto_advance(self):
         auto_advance = Mock(return_value=True)
@@ -3572,23 +3645,23 @@ class LiveDialogReaderTest(unittest.TestCase):
             require_visible_auto_advance=True,
         )
         reader.active_generation = 3
-        reader.dialog_ready_generation = 3
+        reader.advance.ready_generation = 3
         reader.latest_frame_visible = True
         reader.latest_frame_complete = True
         reader.latest_frame_fingerprint = "new-dialogue"
         reader.routed_frame_fingerprint = "early-prefix"
 
-        with patch("vntts.reading.live.Timer"):
-            reader._run_auto_advance(3)
+        with patch("vntts.reading.advance.coordinator.Timer"):
+            reader.advance.request(3)
 
         auto_advance.assert_not_called()
         self.assertEqual(reader.routed_frame_fingerprint, "early-prefix")
-        self.assertEqual(reader._advance_requested_generation, 3)
+        self.assertEqual(reader.advance.frame_request.generation, 3)
         reader.frame_equivalent = lambda *_: True
-        with patch("vntts.reading.live.Timer"):
+        with patch("vntts.reading.advance.coordinator.Timer"):
             process_advance_ocr(reader, text="A different successor line.")
         auto_advance.assert_not_called()
-        self.assertIsNone(reader._advance_requested_generation)
+        self.assertIsNone(reader.advance.frame_request)
 
     def test_focused_callback_refusal_blocks_generation_without_retry(self):
         state_changed = Mock()
@@ -3597,13 +3670,13 @@ class LiveDialogReaderTest(unittest.TestCase):
             auto_advance_state_changed=state_changed,
         )
         reader.active_generation = 3
-        reader.dialog_ready_generation = 3
+        reader.advance.ready_generation = 3
 
-        with patch("vntts.reading.live.Timer") as timer:
-            reader._run_auto_advance(3)
+        with patch("vntts.reading.advance.coordinator.Timer") as timer:
+            reader.advance.request(3)
 
         timer.assert_not_called()
-        self.assertEqual(reader.failed_auto_advance_generation, 3)
+        self.assertEqual(reader.advance.failed_generation, 3)
         state_changed.assert_called_once_with("blocked", 3, 0)
 
     def test_focus_loss_inside_callback_window_reschedules_without_consuming_key(self):
@@ -3614,14 +3687,14 @@ class LiveDialogReaderTest(unittest.TestCase):
             auto_advance_state_changed=state_changed,
         )
         reader.active_generation = 3
-        reader.dialog_ready_generation = 3
+        reader.advance.ready_generation = 3
 
-        with patch("vntts.reading.live.Timer") as timer:
-            reader._run_auto_advance(3)
+        with patch("vntts.reading.advance.coordinator.Timer") as timer:
+            reader.advance.request(3)
 
         timer.assert_called_once()
         timer.return_value.start.assert_called_once_with()
-        self.assertIsNone(reader.failed_auto_advance_generation)
+        self.assertIsNone(reader.advance.failed_generation)
         state_changed.assert_called_once_with("focus-wait", 3, 0)
 
     def test_pausing_during_focus_probe_prevents_auto_advance(self):
@@ -3636,8 +3709,8 @@ class LiveDialogReaderTest(unittest.TestCase):
         auto_advance = Mock(return_value=True)
         reader = self.create_reader(auto_advance=auto_advance, focus_probe=focus_probe)
         reader.active_generation = 3
-        reader.dialog_ready_generation = 3
-        worker = Thread(target=reader._run_auto_advance, args=(3, 0))
+        reader.advance.ready_generation = 3
+        worker = Thread(target=reader.advance.request, args=(3, 0))
         worker.start()
         self.assertTrue(entered.wait(1))
         reader.toggle_pause()
@@ -3658,13 +3731,12 @@ class LiveDialogReaderTest(unittest.TestCase):
 
         reader = self.create_reader(focus_probe=focus_probe)
         reader.active_generation = 3
-        reader.pending_auto_advance_generation = 3
-        reader.auto_advance_attempts = 1
+        reader.advance.pending = PendingAdvance(3)
         worker = Thread(
-            target=reader._auto_advance_confirmation_expired,
+            target=reader.advance._confirmation_expired,
             args=(3, 1, False, 0),
         )
-        with patch("vntts.reading.live.Timer") as timer:
+        with patch("vntts.reading.advance.coordinator.Timer") as timer:
             worker.start()
             self.assertTrue(entered.wait(1))
             reader.toggle_pause()
@@ -3705,7 +3777,7 @@ class LiveDialogReaderTest(unittest.TestCase):
                     auto_advance_state_changed=state_changed,
                 )
                 reader.active_generation = 3
-                reader.dialog_ready_generation = 3
+                reader.advance.ready_generation = 3
                 reader.latest_frame_visible = True
                 reader.latest_frame_fingerprint = "current"
                 reader.routed_frame_fingerprint = "current"
@@ -3714,32 +3786,33 @@ class LiveDialogReaderTest(unittest.TestCase):
                 reader.last_observation = ("Alice", "Hello.")
                 reader.frame_equivalent = lambda *_: True
 
-                with patch("vntts.reading.live.Timer", side_effect=scheduler.create):
-                    reader._maybe_auto_advance()
-                    scheduler.fire_next("_run_auto_advance")
+                with patch(
+                    "vntts.reading.advance.coordinator.Timer",
+                    side_effect=scheduler.create,
+                ):
+                    reader.advance.maybe_schedule()
+                    scheduler.fire_next("request")
                     process_advance_ocr(reader)
 
                     self.assertEqual(callback_calls, [control])
                     self.assertEqual(dispatched_keys, [])
-                    self.assertIsNone(reader.failed_auto_advance_generation)
-                    self.assertIsNone(reader.pending_auto_advance_generation)
-                    self.assertEqual(scheduler.pending("_run_auto_advance"), [])
+                    self.assertIsNone(reader.advance.failed_generation)
+                    self.assertIsNone(reader.advance.pending_generation)
+                    self.assertEqual(scheduler.pending("request"), [])
                     state_changed.assert_not_called()
 
                     if control == "pause":
                         self.assertFalse(reader.toggle_pause())
-                        scheduler.fire_next("_run_auto_advance")
+                        scheduler.fire_next("request")
                         process_advance_ocr(reader)
-                        reader._maybe_auto_advance()
+                        reader.advance.maybe_schedule()
 
                         self.assertEqual(callback_calls, [control, control])
                         self.assertEqual(dispatched_keys, ["space"])
-                        self.assertEqual(reader.pending_auto_advance_generation, 3)
-                        self.assertEqual(scheduler.pending("_run_auto_advance"), [])
+                        self.assertEqual(reader.advance.pending_generation, 3)
+                        self.assertEqual(scheduler.pending("request"), [])
                         self.assertEqual(
-                            len(
-                                scheduler.pending("_auto_advance_confirmation_expired")
-                            ),
+                            len(scheduler.pending("_confirmation_expired")),
                             1,
                         )
                     else:
@@ -3749,8 +3822,8 @@ class LiveDialogReaderTest(unittest.TestCase):
 
                         self.assertEqual(callback_calls, [control])
                         self.assertEqual(dispatched_keys, [])
-                        self.assertEqual(scheduler.pending("_run_auto_advance"), [])
-                        self.assertIsNone(reader.pending_auto_advance_generation)
+                        self.assertEqual(scheduler.pending("request"), [])
+                        self.assertIsNone(reader.advance.pending_generation)
                         if control == "clear":
                             self.assertEqual(reader.suppressed_generation, 3)
                         else:
@@ -3759,11 +3832,11 @@ class LiveDialogReaderTest(unittest.TestCase):
     def _recheck_stopped_occurrence(self, reader):
         self.assertTrue(reader.bind_current_frame_route())
         reader._set_generation(3)
-        reader.dialog_ready_generation = 3
+        reader.advance.ready_generation = 3
         self.assertTrue(reader.toggle_pause())
         self.assertFalse(reader.toggle_pause())
-        reader._maybe_auto_advance()
-        reader._run_auto_advance(3)
+        reader.advance.maybe_schedule()
+        reader.advance.request(3)
 
     def test_typed_focus_refusal_reschedules_without_probing_after_callback(self):
         state_changed = Mock()
@@ -3774,15 +3847,15 @@ class LiveDialogReaderTest(unittest.TestCase):
             auto_advance_state_changed=state_changed,
         )
         reader.active_generation = 3
-        reader.dialog_ready_generation = 3
+        reader.advance.ready_generation = 3
 
-        with patch("vntts.reading.live.Timer") as timer:
-            reader._run_auto_advance(3)
+        with patch("vntts.reading.advance.coordinator.Timer") as timer:
+            reader.advance.request(3)
 
         self.assertEqual(focus_probe.call_args_list, [call(), call()])
         timer.assert_called_once()
         timer.return_value.start.assert_called_once_with()
-        self.assertIsNone(reader.failed_auto_advance_generation)
+        self.assertIsNone(reader.advance.failed_generation)
         state_changed.assert_called_once_with("focus-wait", 3, 0)
 
     def test_cursor_visual_confirmation_cancels_terminal_retry(self):
@@ -3792,16 +3865,16 @@ class LiveDialogReaderTest(unittest.TestCase):
             auto_advance_state_changed=state_changed,
         )
         reader.active_generation = 3
-        reader.dialog_ready_generation = 3
+        reader.advance.ready_generation = 3
 
-        with patch("vntts.reading.live.Timer"):
-            reader._run_auto_advance(3)
-            confirmation_timer = reader.auto_advance_timer
+        with patch("vntts.reading.advance.coordinator.Timer"):
+            reader.advance.request(3)
+            confirmation_timer = reader.advance.timer
 
-            self.assertTrue(reader.confirm_pending_auto_advance())
+            self.assertTrue(reader.advance.confirm_pending())
 
         confirmation_timer.cancel.assert_called_once_with()
-        self.assertIsNone(reader.pending_auto_advance_generation)
+        self.assertIsNone(reader.advance.pending_generation)
         state_changed.assert_called_with("confirmed", 3, 1)
 
     def test_focus_probe_failure_is_fail_closed_and_reported_once(self):
@@ -3825,11 +3898,11 @@ class LiveDialogReaderTest(unittest.TestCase):
             auto_advance_state_changed=state_changed,
         )
         reader.active_generation = 3
-        reader.dialog_ready_generation = 3
+        reader.advance.ready_generation = 3
 
-        with patch("vntts.reading.live.Timer"):
-            reader._run_auto_advance(3)
-            reader._run_auto_advance(3)
+        with patch("vntts.reading.advance.coordinator.Timer"):
+            reader.advance.request(3)
+            reader.advance.request(3)
 
         state_changed.assert_called_once_with("focus-wait", 3, 0)
 
@@ -3842,11 +3915,11 @@ class LiveDialogReaderTest(unittest.TestCase):
             auto_advance_state_changed=state_changed,
         )
         reader.active_generation = 3
-        reader.dialog_ready_generation = 3
+        reader.advance.ready_generation = 3
 
-        with patch("vntts.reading.live.Timer"):
-            reader._run_auto_advance(3)
-            reader._run_auto_advance(3)
+        with patch("vntts.reading.advance.coordinator.Timer"):
+            reader.advance.request(3)
+            reader.advance.request(3)
 
         auto_advance.assert_called_once_with()
         self.assertEqual(
@@ -3867,25 +3940,25 @@ class LiveDialogReaderTest(unittest.TestCase):
         auto_advance = Mock(return_value=True)
         reader = self.create_reader(auto_advance=auto_advance)
         reader.active_generation = 3
-        reader.dialog_ready_generation = 3
+        reader.advance.ready_generation = 3
 
         self.assertTrue(
-            reader.block_auto_advance_for_generation(
+            reader.advance.block_generation(
                 3,
                 "Original game audio completion is unavailable",
             )
         )
-        with patch("vntts.reading.live.Timer") as timer:
-            reader._maybe_auto_advance()
+        with patch("vntts.reading.advance.coordinator.Timer") as timer:
+            reader.advance.maybe_schedule()
 
         timer.assert_not_called()
-        self.assertEqual(reader.auto_advance_blocked_generation, 3)
-        self.assertIn("completion", reader.auto_advance_block_reason)
+        self.assertEqual(reader.advance.blocked_generation, 3)
+        self.assertIn("completion", reader.advance.block_reason)
 
         reader._set_generation(4)
 
-        self.assertIsNone(reader.auto_advance_blocked_generation)
-        self.assertIsNone(reader.auto_advance_block_reason)
+        self.assertIsNone(reader.advance.blocked_generation)
+        self.assertIsNone(reader.advance.block_reason)
 
     def test_new_dialog_allows_active_playback_to_finish_cleanly(self):
         interrupt_speech = Mock(return_value=True)
@@ -4426,11 +4499,11 @@ class LiveDialogReaderTest(unittest.TestCase):
         reader.active_generation = 4
         reader.last_spoken_chunk = SpeechChunk(4, "Alice", "Repeat me.", line_id="a")
         reader.seal_generation(4)
-        reader.last_auto_advance_dispatched_generation = 4
-        with patch("vntts.reading.live.Timer"):
-            reader.dialog_ready_generation = 4
+        reader.advance.last_dispatched_generation = 4
+        with patch("vntts.reading.advance.coordinator.Timer"):
+            reader.advance.ready_generation = 4
             self.assertTrue(reader.repeat_last())
-            reader._run_auto_advance(4)
+            reader.advance.request(4)
         self.assertFalse(reader.wait_until_playable(SpeechChunk(4, "Alice", "suffix")))
         reader._schedule([SpeechChunk(4, "Alice", "suffix")])
         self.assertEqual(played, ["Repeat me."])
@@ -4475,19 +4548,19 @@ class LiveDialogReaderTest(unittest.TestCase):
         reader.active_generation = 4
         reader.last_spoken_chunk = SpeechChunk(4, "Alice", "Repeat me.", line_id="a")
         reader.seal_generation(4)
-        reader.dialog_ready_generation = 4
-        reader.last_auto_advance_dispatched_generation = 4
-        reader.pending_auto_advance_generation = 4
-        reader.auto_advance_timer = Mock()
+        reader.advance.ready_generation = 4
+        reader.advance.last_dispatched_generation = 4
+        reader.advance.pending = PendingAdvance(4)
+        reader.advance.timer = Mock()
 
         self.assertTrue(reader.repeat_last())
-        reader._run_auto_advance(4)
+        reader.advance.request(4)
         queued.run_next()
-        reader._run_auto_advance(4)
+        reader.advance.request(4)
 
         self.assertEqual(played, [prepared])
         controller.navigation.playback.begin.assert_not_called()
-        self.assertEqual(reader.pending_auto_advance_generation, 4)
+        self.assertEqual(reader.advance.pending_generation, 4)
         self.assertIn(4, reader.sealed_generations)
         self.assertFalse(reader.cancelled_chunk_ids)
         advance.assert_not_called()
@@ -4556,13 +4629,13 @@ class LiveDialogReaderTest(unittest.TestCase):
         reader.capture_future = Mock()
         reader.capture_future.done.return_value = False
         timer = Mock()
-        reader.auto_advance_timer = timer
+        reader.advance.timer = timer
 
         self.assertTrue(reader.emergency_stop())
 
         self.assertTrue(reader.stop_event.is_set())
         timer.cancel.assert_called_once_with()
-        self.assertIsNone(reader.auto_advance_timer)
+        self.assertIsNone(reader.advance.timer)
 
     def test_emergency_stop_cancels_queued_synthesis(self):
         speech_executor = Mock()
@@ -5045,8 +5118,9 @@ class LiveDialogReaderTest(unittest.TestCase):
                 clock.advance(0.15)
                 reader.processed_frame_version = reader.frame_version
                 if len(captures) == 1:
-                    reader._advance_requested_generation = 1
-                    reader._advance_requested_at = clock.now
+                    reader.advance.frame_request = FrameRequest(
+                        1, clock.now, reader.routed_frame
+                    )
             else:
                 stop_event.set()
 
@@ -5161,7 +5235,7 @@ class LiveDialogReaderTest(unittest.TestCase):
             reader.pause_condition.notify_all()
         self.assertTrue(second_observed.wait(timeout=1))
         with reader.pause_condition:
-            reader.pending_auto_advance_generation = reader.active_generation
+            reader.advance.pending = PendingAdvance(reader.active_generation)
             reader.latest_frame = "first frame after auto advance"
             reader.latest_frame_fingerprint = "same text"
             reader.frame_version = 3

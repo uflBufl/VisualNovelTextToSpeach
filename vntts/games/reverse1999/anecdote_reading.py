@@ -97,9 +97,9 @@ class AnecdoteReading:
                 sent = reader.pipeline_metrics.last_auto_advance_dispatched_at
                 if (
                     frame.layout_id != "anecdote"
-                    or reader.pending_auto_advance_generation != generation
+                    or reader.advance.pending_generation != generation
                     or sent is None
-                    or monotonic() - sent < reader.auto_advance_terminal_timeout_seconds
+                    or monotonic() - sent < reader.advance.terminal_timeout_seconds
                 ):
                     return frame
             waiting = (

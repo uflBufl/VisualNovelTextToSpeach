@@ -44,7 +44,7 @@ class MapPlaybackTest(unittest.TestCase):
             play_prepared=Mock(),
             report_error=Mock(),
         )
-        self.reader.auto_advance = Mock()
+        self.reader.advance.callback = Mock()
         self.reader.interrupt_speech = Mock()
         self.note = (
             row("map:note:journal", 0, "Journal"),
@@ -117,7 +117,7 @@ class MapPlaybackTest(unittest.TestCase):
         self.assertIsNone(self.reader.notices.open_document)
         self.assertFalse(self.playback.jobs)
         self.live.assert_not_called()
-        self.reader.auto_advance.assert_not_called()
+        self.reader.advance.callback.assert_not_called()
 
     def test_open_letter_precedes_a_map_note_with_the_same_visible_text(self):
         self.controller.settings = self.controller.settings.updated(
@@ -134,7 +134,7 @@ class MapPlaybackTest(unittest.TestCase):
         self.assertFalse(frame.navigation_allowed)
         self.playback.run_next().result()
         self.assertEqual(self.live.call_args.args[:2], ("Narrator", letter.text))
-        self.reader.auto_advance.assert_not_called()
+        self.reader.advance.callback.assert_not_called()
 
     def test_visible_anecdote_entry_cannot_open_an_overlapping_document(self):
         self.controller.settings = self.controller.settings.updated(
@@ -216,7 +216,7 @@ class MapPlaybackTest(unittest.TestCase):
         self.assertFalse(fresh.navigation_allowed)
         self.playback.run_next().result()
         self.assertEqual(self.live.call_args.args[:2], ("Narrator", letter.text))
-        self.reader.auto_advance.assert_not_called()
+        self.reader.advance.callback.assert_not_called()
 
     def test_live_progress_does_not_cancel_an_independent_snapshot(self):
         area = self.controller._capture_calibration().scene
@@ -294,7 +294,7 @@ class MapPlaybackTest(unittest.TestCase):
             [(r.speaker, r.text) for r in self.note],
         )
         self.assertFalse(self.playback.jobs)
-        self.reader.auto_advance.assert_not_called()
+        self.reader.advance.callback.assert_not_called()
         self.capture()
         self.capture()
         self.assertIsNone(self.reader.notices.open_document)
@@ -329,7 +329,7 @@ class MapPlaybackTest(unittest.TestCase):
                 self.assertIsNone(frame.continue_point)
             self.playback.run_next().result()
         self.live.assert_not_called()
-        self.reader.auto_advance.assert_not_called()
+        self.reader.advance.callback.assert_not_called()
         for label in ("Paper Trail", "On the pier", "Read the log"):
             self.assertNotEqual(self.capture(line(label)).layout_id, "map")
 
@@ -410,7 +410,7 @@ class MapPlaybackTest(unittest.TestCase):
             self.playback.run_next().result()
             self.assertEqual(self.live.call_args.args[:2], (turn.speaker, turn.text))
             self.assertFalse(self.playback.jobs)
-        self.reader.auto_advance.assert_not_called()
+        self.reader.advance.callback.assert_not_called()
 
     def test_prepared_audio_uses_exact_line_and_stops_when_closed(self):
         backend = self.controller.speech_backend = Mock(
@@ -433,7 +433,7 @@ class MapPlaybackTest(unittest.TestCase):
             [call(first.speaker, first.text, line_id=first.line_id)],
         )
         self.reader.interrupt_speech.assert_called_once()
-        self.reader.auto_advance.assert_not_called()
+        self.reader.advance.callback.assert_not_called()
         self.live.assert_not_called()
 
     def test_interrupted_prepared_row_stops_the_note_while_it_is_open(self):
@@ -453,7 +453,7 @@ class MapPlaybackTest(unittest.TestCase):
             [call(first.speaker, first.text, line_id=first.line_id)],
         )
         self.live.assert_not_called()
-        self.reader.auto_advance.assert_not_called()
+        self.reader.advance.callback.assert_not_called()
 
     def test_disabled_map_and_ordinary_dialogue_preserve_existing_capture(self):
         ordinary = self.capture(line("Our train leaves in an hour.", y=0.85))
@@ -585,7 +585,7 @@ class MapPlaybackTest(unittest.TestCase):
         dialogue.assert_not_called()
         self.assertEqual(snapshot.preprocessing_profile, "layout-pending")
         self.assertFalse(self.reader.accepted_chunks)
-        self.reader.auto_advance.assert_not_called()
+        self.reader.advance.callback.assert_not_called()
 
     def test_one_time_read_keeps_the_exact_rows_in_a_single_manual_generation(self):
         self.read_once(line(self.note[1].text))
@@ -605,9 +605,9 @@ class MapPlaybackTest(unittest.TestCase):
             )
         )
         self.assertEqual(
-            self.reader.active_generation, self.reader.auto_advance_blocked_generation
+            self.reader.active_generation, self.reader.advance.blocked_generation
         )
-        self.reader.auto_advance.assert_not_called()
+        self.reader.advance.callback.assert_not_called()
 
     def preview(self, *lines, read_map_content=None):
         self.detector.detect.return_value = ScreenTextDetection(lines)

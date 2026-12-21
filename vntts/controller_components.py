@@ -794,11 +794,11 @@ class RuntimeLifecycleComponent:
         reader.frame_equivalent = DialogFrameEquivalence(
             controller._live_frame_evidence_context,
         )
-        reader.require_visible_auto_advance = True
-        reader.set_auto_advance(controller.navigation.advance.callback())
-        reader.auto_advance_delay_seconds = get_auto_advance_delay_seconds(
+        reader.advance.require_visible = True
+        reader.advance.delay_seconds = get_auto_advance_delay_seconds(
             controller.settings
         )
+        reader.advance.set_callback(controller.navigation.advance.callback())
         # The reader and executor survive settings changes. Each accepted
         # shortcut samples the current window, settings and corrections together.
         if controller.schedule_dialog_read is None:
@@ -1513,7 +1513,7 @@ class LiveSessionComponent:
             auto_advance_enabled=effective
         )
         if controller.live_reader is not None:
-            controller.live_reader.set_auto_advance(
+            controller.live_reader.advance.set_callback(
                 controller.navigation.advance.callback()
             )
         if enabled and not allowed:

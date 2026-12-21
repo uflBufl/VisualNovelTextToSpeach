@@ -17,6 +17,7 @@ from vntts.generated_audio import PreparedGeneratedAudio
 from vntts.ocr import worker as ocr_worker
 from vntts.ocr.regions import DialogRegion, OCRRegions
 from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.reading.advance.confirmation import PendingAdvance
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_routes import (
     AudioEventOmissionRoute,
@@ -341,7 +342,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                     (previous, skipped, line, following)
                 )
                 if not app_advance:
-                    harness.reader.auto_advance = None
+                    harness.reader.advance.callback = None
 
                 def recognize(frame):
                     raw = replace(
@@ -364,7 +365,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                     )
                 )
                 with patch(
-                    "vntts.reading.live.Timer",
+                    "vntts.reading.advance.coordinator.Timer",
                     side_effect=harness.timer_scheduler.create,
                 ):
                     harness.start()
@@ -473,7 +474,8 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
 
         harness.reader.recognize_frame = recognize
         with patch(
-            "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+            "vntts.reading.advance.coordinator.Timer",
+            side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
             try:
@@ -484,7 +486,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                 harness.finish_playback()
                 observe(event, "2 2 2", "animated")
                 observe(event, "2Z2", "animated")
-                harness.timer_scheduler.fire_next("_run_auto_advance")
+                harness.timer_scheduler.fire_next("request")
                 observe(event, "222", "recheck")
                 self.assertEqual(len(harness.advance_calls), 2)
                 observe(mixed, "222", "new")
@@ -591,7 +593,8 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
             )
         )
         with patch(
-            "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+            "vntts.reading.advance.coordinator.Timer",
+            side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
             try:
@@ -642,7 +645,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                     chunk, route = harness.played[-1]
                     self.assertEqual(chunk.line_id, line.line_id)
                     self.assertIsInstance(route, route_type)
-                    harness.timer_scheduler.fire_next("_run_auto_advance")
+                    harness.timer_scheduler.fire_next("request")
                     harness.push(
                         line.speaker,
                         observed_text,
@@ -663,8 +666,8 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         self.allow_audio_event_omission(library, event)
         reader = harness.reader
         generation = reader.active_generation
-        reader.last_auto_advance_dispatched_generation = generation
-        reader.pending_auto_advance_generation = generation
+        reader.advance.last_dispatched_generation = generation
+        reader.advance.pending = PendingAdvance(generation)
         reader._set_generation(generation + 1)
 
         with self.assertRaises(OCRUncertainError):
@@ -687,8 +690,8 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         controller, harness, _ = self.ordinary((previous, successor), owner=previous)
         reader = harness.reader
         generation = reader.active_generation
-        reader.last_auto_advance_dispatched_generation = generation
-        reader.pending_auto_advance_generation = generation
+        reader.advance.last_dispatched_generation = generation
+        reader.advance.pending = PendingAdvance(generation)
         reader._set_generation(generation + 1)
 
         raw = replace(authority.observed(successor.text, "222", 0), confidence=0)
@@ -717,9 +720,9 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                     )
                     reader = harness.reader
                     generation = reader.active_generation
-                    reader.last_auto_advance_dispatched_generation = generation
+                    reader.advance.last_dispatched_generation = generation
                     if after_image_change:
-                        reader.pending_auto_advance_generation = generation
+                        reader.advance.pending = PendingAdvance(generation)
                         reader._set_generation(generation + 1)
                     raw = authority.observed(observed, "222", 0)
                     resolution = controller.recognition.resolve_result(raw)
@@ -807,9 +810,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                 controller, harness, library = self.ordinary(rows, owner=previous)
                 reader = harness.reader
                 if case != "no dispatch":
-                    reader.last_auto_advance_dispatched_generation = (
-                        reader.active_generation
-                    )
+                    reader.advance.last_dispatched_generation = reader.active_generation
                 if case == "old run":
                     reader.run_id = "other-run"
                 elif case == "cancelled owner":
@@ -818,7 +819,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                     reader.toggle_pause()
                 elif case == "expired origin":
                     generation = reader.active_generation
-                    reader.pending_auto_advance_generation = generation
+                    reader.advance.pending = PendingAdvance(generation)
                     reader._set_generation(generation + 1)
                     reader._set_generation(generation + 2)
                 resolution = controller.recognition.resolve_result(raw)
@@ -878,7 +879,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                     rows, owner=previous, prepared=(mixed,)
                 )
                 if case != "no dispatch":
-                    harness.reader.last_auto_advance_dispatched_generation = (
+                    harness.reader.advance.last_dispatched_generation = (
                         harness.reader.active_generation
                     )
                 if case != "missing omission":
@@ -972,7 +973,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
             self.assertEqual(result.rechecked_text, band.return_value[0])
             self.assertEqual(result.ocr_result.confidence, raw.confidence)
             self.assertTrue(result.ocr_result.source_text_confirmed)
-            harness.reader.last_auto_advance_dispatched_generation = (
+            harness.reader.advance.last_dispatched_generation = (
                 harness.reader.active_generation
             )
             band.return_value = (following.text, 95)
@@ -1055,7 +1056,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
 
                 with (
                     patch(
-                        "vntts.reading.live.Timer",
+                        "vntts.reading.advance.coordinator.Timer",
                         side_effect=harness.timer_scheduler.create,
                     ),
                     patch(
@@ -1066,7 +1067,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                     try:
                         push(previous, previous.text)
                         harness.finish_playback()
-                        harness.timer_scheduler.fire_next("_run_auto_advance")
+                        harness.timer_scheduler.fire_next("request")
                         push(previous, previous.text)
                         self.assertEqual(harness.advance_calls, [1])
                         native.return_value = ("", 0) if late else (line.text, 94)
@@ -1084,7 +1085,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                             reader.accepted_chunks[spoken.playback_id], spoken
                         )
                         native.return_value = line.text, 94
-                        harness.timer_scheduler.fire_next("_run_auto_advance")
+                        harness.timer_scheduler.fire_next("request")
                         push(line, line.text + " | c oO")
                         self.assertEqual(harness.advance_calls, [1, 2])
                         self.assertEqual(harness.speech_executor.jobs, [])
@@ -1108,10 +1109,8 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                 controller.dialogue_matcher.select_line_id(previous.line_id)
                 reader = harness.reader
                 if case != "no key":
-                    reader.last_auto_advance_dispatched_generation = (
-                        reader.active_generation
-                    )
-                    reader.pending_auto_advance_generation = reader.active_generation
+                    reader.advance.last_dispatched_generation = reader.active_generation
+                    reader.advance.pending = PendingAdvance(reader.active_generation)
                     reader._set_generation(reader.active_generation + 1)
                 if case == "expired":
                     reader._set_generation(reader.active_generation + 1)
@@ -1167,7 +1166,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
             self.assertEqual((actual.line_id, actual.text), (line.line_id, line.text))
             self.assertEqual(actual.observed_text, observed)
             self.assertFalse(actual.exact_match)
-            reader.last_auto_advance_dispatched_generation = reader.active_generation
+            reader.advance.last_dispatched_generation = reader.active_generation
             self.assertIsNone(resolve(raw, frame=frame).line)
             native.assert_called_once()
 

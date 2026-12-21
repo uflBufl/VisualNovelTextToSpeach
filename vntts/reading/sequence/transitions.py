@@ -420,7 +420,7 @@ class SequenceTransitions:
                 and snapshot.current_event_id != previous_event_id
                 and app.live_reader is not None
             ):
-                app.live_reader.confirm_pending_auto_advance()
+                app.live_reader.advance.confirm_pending()
             app.pipeline_event_handler(
                 (
                     "sequence-shadow"
@@ -610,7 +610,7 @@ class SequenceTransitions:
             reason = "dispatch-lease-not-current"
         reader = app.live_reader
         if reason is None and reader is not None:
-            if reader.failed_auto_advance_generation == reader.active_generation:
+            if reader.advance.failed_generation == reader.active_generation:
                 reason = "advance-confirmation-timed-out"
             elif reader.paused is True:
                 reason = "reading-paused"
@@ -723,8 +723,8 @@ class SequenceTransitions:
                 app.settings.live_sequence_mode == "audio-auto"
                 and cursor.state == StoryCursorState.WAITING_TRANSITION
                 and reader is not None
-                and reader.failed_auto_advance_generation == reader.active_generation
-                and reader.last_auto_advance_dispatched_generation
+                and reader.advance.failed_generation == reader.active_generation
+                and reader.advance.last_dispatched_generation
                 == reader.active_generation
             ):
                 return "post-advance-recovery"

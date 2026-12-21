@@ -139,7 +139,8 @@ class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
                 "vntts.reading.recognition.recognize_live_frame", side_effect=recognize
             ),
             patch(
-                "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+                "vntts.reading.advance.coordinator.Timer",
+                side_effect=harness.timer_scheduler.create,
             ),
         ):
             harness.start()
@@ -167,9 +168,9 @@ class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
                 self.assertFalse(reader.observation_uncertain)
                 self.assertEqual(reader.routed_frame_fingerprint, "missing-last-letter")
                 self.assertEqual(
-                    reader.dialog_ready_generation, reader.active_generation
+                    reader.advance.ready_generation, reader.active_generation
                 )
-                self.assertTrue(harness.timer_scheduler.pending("_run_auto_advance"))
+                self.assertTrue(harness.timer_scheduler.pending("request"))
                 self.assertEqual(harness.errors, [])
             finally:
                 harness.stop()

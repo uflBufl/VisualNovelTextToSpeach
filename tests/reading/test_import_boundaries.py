@@ -9,6 +9,16 @@ from tempfile import TemporaryDirectory
 
 
 class ReadingImportTest(unittest.TestCase):
+    def test_advance_result_does_not_load_reader_or_native_input(self):
+        self.run_probe("""
+from vntts.reading.advance.request import AutoAdvanceAttempt
+
+for name in ("vntts.reading.live", "vntts.reading.advance.coordinator",
+             "vntts.reading.auto_advance", "pynput"):
+    if name in sys.modules:
+        raise AssertionError(f"Importing the input result loaded {name}")
+""")
+
     def test_document_selection_is_independent_of_live_playback(self):
         self.run_probe("""
 from vntts.reading.map_text import MapReader

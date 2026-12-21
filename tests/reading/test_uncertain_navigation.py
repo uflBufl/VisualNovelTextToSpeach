@@ -20,7 +20,8 @@ class UncertainNavigationTest(unittest.TestCase):
             harness.reader.invalidate_observation()
         )
         with patch(
-            "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+            "vntts.reading.advance.coordinator.Timer",
+            side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
             try:
@@ -50,7 +51,7 @@ class UncertainNavigationTest(unittest.TestCase):
                 ):
                     if uncertainty_before_timer:
                         self.uncertain_frame(harness)
-                    harness.timer_scheduler.fire_next("_run_auto_advance")
+                    harness.timer_scheduler.fire_next("request")
                     self.assertEqual(harness.advance_calls, [])
                     self.uncertain_frame(harness)
                     self.uncertain_frame(harness)
@@ -70,7 +71,7 @@ class UncertainNavigationTest(unittest.TestCase):
                 self.ready_dialogue() as harness,
             ):
                 harness.fire_advance()
-                harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
+                harness.timer_scheduler.fire_next("_confirmation_expired")
                 text = "I, erhm ..."
                 harness.push("Rhiannon", text, background="before")
                 if interruption == "uncertain":
@@ -93,8 +94,8 @@ class UncertainNavigationTest(unittest.TestCase):
 
     def test_recovery_still_requires_a_capture_after_the_request(self):
         with self.ready_dialogue() as harness:
-            harness.timer_scheduler.fire_next("_run_auto_advance")
-            requested_at = harness.reader._advance_requested_at
+            harness.timer_scheduler.fire_next("request")
+            requested_at = harness.reader.advance.frame_request.requested_at
             self.uncertain_frame(harness)
             harness.push(
                 "Rhiannon",
@@ -110,7 +111,7 @@ class UncertainNavigationTest(unittest.TestCase):
         for barrier in ("dialogue", "layout", "clear", "stop", "failed-speech"):
             with self.subTest(barrier=barrier), self.ready_dialogue() as harness:
                 reader = harness.reader
-                harness.timer_scheduler.fire_next("_run_auto_advance")
+                harness.timer_scheduler.fire_next("request")
                 self.uncertain_frame(harness)
                 reader.frame_equivalent = lambda *_frames: True
                 if barrier == "dialogue":
@@ -127,7 +128,7 @@ class UncertainNavigationTest(unittest.TestCase):
                 elif barrier == "stop":
                     reader.emergency_stop()
                 else:
-                    reader.block_auto_advance_for_generation(1, "Audio failed")
-                self.assertIsNone(reader._advance_requested_generation)
-                reader._dispatch_auto_advance(1)
+                    reader.advance.block_generation(1, "Audio failed")
+                self.assertIsNone(reader.advance.frame_request)
+                reader.advance.dispatch(1)
                 self.assertEqual(harness.advance_calls, [])

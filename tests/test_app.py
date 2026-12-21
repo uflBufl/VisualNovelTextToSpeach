@@ -14842,7 +14842,7 @@ class TrayApplicationTest(unittest.TestCase):
         self.assertNotIn(
             "resynchronize", tray.compact_controller.action_reason.toPlainText()
         )
-        reader.auto_advance_blocked_generation = 4
+        reader.advance.blocked_generation = 4
         controller._report_preparation_failure(4)
         tray._refresh_speech_runtime()
         self.assertIn(

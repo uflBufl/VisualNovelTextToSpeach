@@ -980,12 +980,12 @@ class LiveReplayRunner:
                 isinstance(prepared, SourceAudioRoute)
                 and outcome.status is PlaybackStatus.PASSTHROUGH_UNOBSERVED
             ):
-                reader.block_auto_advance_for_generation(
+                reader.advance.block_generation(
                     chunk.generation,
                     "Replay cannot observe original game-audio completion",
                 )
             elif not outcome.successful:
-                reader.block_auto_advance_for_generation(
+                reader.advance.block_generation(
                     chunk.generation,
                     "Replay playback was interrupted or failed",
                 )

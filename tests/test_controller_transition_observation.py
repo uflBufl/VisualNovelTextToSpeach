@@ -652,8 +652,8 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         reader.prepare_chunk = controller.audio_routing.prepare_chunk
         reader.play_prepared = controller.dialogue_playback.play
         reader.recognize_frame = controller.recognition.recognize_frame
-        reader.auto_advance = controller.navigation.advance.dispatch
-        reader.require_visible_auto_advance = True
+        reader.advance.callback = controller.navigation.advance.dispatch
+        reader.advance.require_visible = True
         controller._auto_advance_dialog = Mock(return_value=True)
         return harness
 
@@ -929,7 +929,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                     self.generated_transition_harness(next_speaker, next_text)
                 )
                 with patch(
-                    "vntts.reading.live.Timer",
+                    "vntts.reading.advance.coordinator.Timer",
                     side_effect=harness.timer_scheduler.create,
                 ):
                     harness.start()
@@ -942,7 +942,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                         )
                         harness.finish_playback()
                         harness.push("Ada", current.text, background="full")
-                        harness.timer_scheduler.fire_next("_run_auto_advance")
+                        harness.timer_scheduler.fire_next("request")
                         harness.push("Ada", current.text, background="full")
                         origin = controller.navigation.cursor.snapshot()
                         self.assertEqual(
@@ -952,9 +952,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
 
                         # Two fresh captures normally permit a guarded retry. Neither
                         # the speaker nor punctuation may be filled from the plan.
-                        harness.timer_scheduler.fire_next(
-                            "_auto_advance_confirmation_expired"
-                        )
+                        harness.timer_scheduler.fire_next("_confirmation_expired")
                         for sequence in (1, 2):
                             harness.push(
                                 speaker,
@@ -1160,7 +1158,8 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             (mixed, ("*whimper™ ... Doris ...",), GeneratedAudioRoute),
         )
         with patch(
-            "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+            "vntts.reading.advance.coordinator.Timer",
+            side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
             try:
@@ -1189,7 +1188,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                     harness.finish_playback()
                     self.assertIsInstance(harness.played[-1], route_type)
                     self.assertEqual(harness.played[-1].trace.line_id, line.line_id)
-                    harness.timer_scheduler.fire_next("_run_auto_advance")
+                    harness.timer_scheduler.fire_next("request")
                     harness.push(
                         line.speaker,
                         texts[-1],
@@ -1264,19 +1263,20 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             )
 
         with patch(
-            "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+            "vntts.reading.advance.coordinator.Timer",
+            side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
             try:
                 symbols("Ada", ".")
                 silent = controller.navigation.cursor.snapshot()
                 self.assertEqual(silent.current_event_id, "event-2")
-                harness.timer_scheduler.fire_next("_run_auto_advance")
+                harness.timer_scheduler.fire_next("request")
                 symbols("", "...")
                 controller._auto_advance_dialog.assert_not_called()
                 symbols("Ada", "...")
                 self.assertEqual(controller.navigation.cursor.snapshot(), silent)
-                harness.timer_scheduler.fire_next("_run_auto_advance")
+                harness.timer_scheduler.fire_next("request")
                 symbols("Ada", "...")
                 symbols("Ada", "...")
                 controller._auto_advance_dialog.assert_called_once_with(
@@ -1317,7 +1317,8 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             )
         )
         with patch(
-            "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+            "vntts.reading.advance.coordinator.Timer",
+            side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
             try:
@@ -1361,7 +1362,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 )
                 self.assertIsNone(controller.navigation.prefix_confirmation_event_id)
                 self.assertEqual(controller.navigation.cursor.occurrence_id, occurrence)
-                harness.timer_scheduler.fire_next("_run_auto_advance")
+                harness.timer_scheduler.fire_next("request")
                 harness.push(
                     "Ada", lines[1].text, background="full", fingerprint="full"
                 )
@@ -1385,7 +1386,8 @@ class ControllerTransitionObservationTest(unittest.TestCase):
     def test_fresh_exact_text_confirms_the_same_accepted_prefix_occurrence(self):
         controller, lines, harness = self.expected_prefix_harness()
         with patch(
-            "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+            "vntts.reading.advance.coordinator.Timer",
+            side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
             try:
@@ -1460,7 +1462,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
 
                 reader.recognize_frame = recognize
                 with patch(
-                    "vntts.reading.live.Timer",
+                    "vntts.reading.advance.coordinator.Timer",
                     side_effect=harness.timer_scheduler.create,
                 ):
                     harness.start()
@@ -1519,7 +1521,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                         release.set()
                         worker.join(timeout=1)
                         self.assertFalse(worker.is_alive())
-                        reader._run_auto_advance(reader.active_generation)
+                        reader.advance.request(reader.active_generation)
                         self.assertFalse(controller.navigation.advance.dispatch())
                         controller._auto_advance_dialog.assert_not_called()
 
@@ -1564,7 +1566,8 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         controller, lines, harness = self.sequence_playback_harness()
         reader = harness.reader
         with patch(
-            "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+            "vntts.reading.advance.coordinator.Timer",
+            side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
             try:
@@ -1587,7 +1590,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                         self.assertEqual(
                             controller.navigation.cursor.snapshot(), visible
                         )
-                        reader._run_auto_advance(reader.active_generation)
+                        reader.advance.request(reader.active_generation)
                         self.assertFalse(controller.navigation.advance.dispatch())
                         controller._auto_advance_dialog.assert_not_called()
                 self.assertEqual(len(reader.accepted_chunks), 3)
@@ -1615,7 +1618,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             controller, AppController
         )
         controller._is_game_focused = lambda: True
-        reader.auto_advance = controller.navigation.advance.callback()
+        reader.advance.callback = controller.navigation.advance.callback()
         reader.prepare_chunk = lambda chunk: chunk.text
         reader.play_prepared = harness._play
         return controller, lines, harness
@@ -1632,7 +1635,8 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         )
         with (
             patch(
-                "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+                "vntts.reading.advance.coordinator.Timer",
+                side_effect=harness.timer_scheduler.create,
             ),
             patch("vntts.controller.DialogueAdvancer") as advancer,
         ):
@@ -1672,14 +1676,15 @@ class ControllerTransitionObservationTest(unittest.TestCase):
 
         def intercept(tracker, character, text, *args):
             if text == raw_text:
-                self.assertIsNone(reader.dialog_ready_generation)
-                reader._run_auto_advance(reader.active_generation)
+                self.assertIsNone(reader.advance.ready_generation)
+                reader.advance.request(reader.active_generation)
             return original(tracker, character, text, *args)
 
         reader._track_routed_dialog = intercept
         with (
             patch(
-                "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+                "vntts.reading.advance.coordinator.Timer",
+                side_effect=harness.timer_scheduler.create,
             ),
             patch("vntts.controller.DialogueAdvancer") as advancer,
         ):
@@ -1688,13 +1693,11 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 harness.push("Ada", lines[0].text, background="a", fingerprint="a")
                 harness.speech_executor.run_next()
                 harness.playback_executor.run_next()
-                timer = harness.timer_scheduler.pending("_run_auto_advance")[0]
+                timer = harness.timer_scheduler.pending("request")[0]
                 harness.push("Ada", lines[0].text, background="same-a", fingerprint="a")
-                self.assertIs(
-                    harness.timer_scheduler.pending("_run_auto_advance")[0], timer
-                )
+                self.assertIs(harness.timer_scheduler.pending("request")[0], timer)
                 harness.push("Ada", raw_text, background="raw-c", fingerprint="raw-c")
-                self.assertIsNone(reader.dialog_ready_generation)
+                self.assertIsNone(reader.advance.ready_generation)
                 self.assertEqual(reader.active_generation, 1)
                 advancer.return_value.advance.assert_not_called()
                 self.assertEqual(harness.errors, [])
@@ -1741,16 +1744,17 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             chunks = original(tracker, character, text, *args)
             if text == lines[-1].text:
                 self.assertIsNone(chunks)
-                self.assertIsNone(reader.dialog_ready_generation)
+                self.assertIsNone(reader.advance.ready_generation)
                 self.assertIs(reader.routed_frame, captured[0])
                 self.assertIsNot(reader.routed_frame, reader.latest_frame)
-                reader._run_auto_advance(reader.active_generation)
+                reader.advance.request(reader.active_generation)
             return chunks
 
         reader._track_routed_dialog = intercept
         with (
             patch(
-                "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+                "vntts.reading.advance.coordinator.Timer",
+                side_effect=harness.timer_scheduler.create,
             ),
             patch("vntts.controller.DialogueAdvancer") as advancer,
         ):
@@ -1776,7 +1780,8 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         )
         with (
             patch(
-                "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+                "vntts.reading.advance.coordinator.Timer",
+                side_effect=harness.timer_scheduler.create,
             ),
             patch("vntts.controller.DialogueAdvancer") as advancer,
         ):
@@ -1794,9 +1799,9 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 harness.push(
                     "Ada", lines[0].text, background="old-a", fingerprint="old-a"
                 )
-                self.assertIsNone(reader.dialog_ready_generation)
+                self.assertIsNone(reader.advance.ready_generation)
                 self.assertEqual(reader.active_generation, 2)
-                reader._run_auto_advance(reader.active_generation)
+                reader.advance.request(reader.active_generation)
                 advancer.return_value.advance.assert_not_called()
                 harness.push(
                     "Ada", lines[-1].text, background="new-c", fingerprint="new-c"
@@ -1813,7 +1818,8 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         text = "An unnamed unindexed sentence about a harbor and a lost captain."
         reader.recognize_frame = lambda frame: (None, frame["text"])
         with patch(
-            "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+            "vntts.reading.advance.coordinator.Timer",
+            side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
             try:
@@ -1829,13 +1835,11 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 )
                 harness.speech_executor.run_next()
                 harness.playback_executor.run_next()
-                timer = harness.timer_scheduler.pending("_run_auto_advance")[0]
+                timer = harness.timer_scheduler.pending("request")[0]
 
                 harness.push(None, text, background="same", fingerprint="narration")
 
-                self.assertIs(
-                    harness.timer_scheduler.pending("_run_auto_advance")[0], timer
-                )
+                self.assertIs(harness.timer_scheduler.pending("request")[0], timer)
                 self.assertEqual(harness.errors, [])
             finally:
                 harness.stop()
@@ -1854,7 +1858,8 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             else ("Ada", frame["text"])
         )
         with patch(
-            "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+            "vntts.reading.advance.coordinator.Timer",
+            side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
             try:
@@ -1864,15 +1869,13 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 harness.push(
                     "Ada", variant, background="variant", fingerprint="variant"
                 )
-                timer = harness.timer_scheduler.pending("_run_auto_advance")[0]
+                timer = harness.timer_scheduler.pending("request")[0]
 
                 harness.push(
                     "Ada", variant, background="same-variant", fingerprint="variant"
                 )
 
-                self.assertIs(
-                    harness.timer_scheduler.pending("_run_auto_advance")[0], timer
-                )
+                self.assertIs(harness.timer_scheduler.pending("request")[0], timer)
                 self.assertEqual(harness.errors, [])
             finally:
                 harness.stop()

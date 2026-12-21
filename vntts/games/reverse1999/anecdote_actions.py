@@ -14,9 +14,9 @@ from vntts.dialog_capture import CapturedDialogFrame
 from vntts.games.reverse1999.layout import anecdote_click_window_matches
 from vntts.json_types import decode_json
 from vntts.path_safety import read_regular_text
+from vntts.reading.advance.request import AutoAdvanceAttempt
 from vntts.reading.advance_click import ClickContinueResult, click_continue
 from vntts.reading.documents import ReadingDocument
-from vntts.reading.live import AutoAdvanceAttempt
 
 
 @dataclass

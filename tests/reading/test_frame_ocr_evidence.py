@@ -169,7 +169,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
                 ocr.assert_called_once()
 
         with (
-            patch("vntts.reading.live.Timer"),
+            patch("vntts.reading.advance.coordinator.Timer"),
             patch("vntts.controller.DialogueAdvancer") as advancer,
         ):
             advancer.return_value.advance.return_value = True
@@ -181,17 +181,17 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
             self.assertEqual(
                 reader.last_accepted_observation, SilentDialogRoute("event-2")
             )
-            self.assertEqual(reader.dialog_ready_generation, tracker.generation)
+            self.assertEqual(reader.advance.ready_generation, tracker.generation)
             self.assertIs(reader.routed_frame, before)
-            reader._run_auto_advance(tracker.generation)
+            reader.advance.request(tracker.generation)
             advancer.return_value.advance.assert_not_called()
             process(after, result, "fresh-offset")
             self.assertTrue(reader.frame_equivalent(before, after))
             advancer.return_value.advance.assert_called_once_with()
             generation = tracker.generation
-            self.assertEqual(reader.pending_auto_advance_generation, generation)
+            self.assertEqual(reader.advance.pending_generation, generation)
             process(self.ellipsis_frame(offset=2), result, "duplicate")
-            reader._run_auto_advance(tracker.generation)
+            reader.advance.request(tracker.generation)
             advancer.return_value.advance.assert_called_once_with()
             self.assertEqual(reader.active_generation, generation)
             self.assertEqual(
@@ -206,7 +206,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
                 "next-dialogue",
             )
             self.assertEqual(cursor.current_event_id, "event-3")
-            self.assertIsNone(reader.pending_auto_advance_generation)
+            self.assertIsNone(reader.advance.pending_generation)
             advancer.return_value.advance.assert_called_once_with()
             controller.error_handler.assert_not_called()
 
@@ -488,7 +488,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         self.reader.latest_frame_fingerprint = "latest"
         self.reader.latest_frame_visible = True
         self.reader.active_generation = 3
-        self.reader.dialog_ready_generation = 3
+        self.reader.advance.ready_generation = 3
         dispatch = Mock(return_value=True)
 
         def guarded_dispatch():
@@ -496,12 +496,12 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
                 return False
             return dispatch()
 
-        self.reader.auto_advance = guarded_dispatch
-        with patch("vntts.reading.live.Timer"):
-            self.reader._dispatch_auto_advance(3)
+        self.reader.advance.callback = guarded_dispatch
+        with patch("vntts.reading.advance.coordinator.Timer"):
+            self.reader.advance.dispatch(3)
 
         dispatch.assert_called_once_with()
-        self.assertEqual(self.reader.pending_auto_advance_generation, 3)
+        self.assertEqual(self.reader.advance.pending_generation, 3)
 
     def test_matching_fingerprint_cannot_authorize_unrecognized_frame(self):
         before, after = self.frame(), self.frame()

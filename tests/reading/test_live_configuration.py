@@ -130,27 +130,32 @@ class LiveConfigurationTest(unittest.TestCase):
 
     def test_runtime_updates_reject_invalid_values_without_replacing_state(self):
         reader = make_reader()
-        for name, values in (
-            ("interval_seconds", (float("nan"), float("inf"), 0, TIMEOUT_MAX + 1)),
+        for owner, name, values in (
             (
-                "auto_advance_delay_seconds",
+                reader,
+                "interval_seconds",
+                (float("nan"), float("inf"), 0, TIMEOUT_MAX + 1),
+            ),
+            (
+                reader.advance,
+                "delay_seconds",
                 (float("nan"), float("inf"), -1, TIMEOUT_MAX + 1),
             ),
-            ("max_speech_jobs", (float("nan"), 1.5, 0)),
+            (reader, "max_speech_jobs", (float("nan"), 1.5, 0)),
         ):
-            previous = getattr(reader, name)
+            previous = getattr(owner, name)
             for value in values:
                 with self.subTest(field=name, value=value):
                     with self.assertRaisesRegex(ValueError, name):
-                        setattr(reader, name, value)
-                    self.assertEqual(getattr(reader, name), previous)
+                        setattr(owner, name, value)
+                    self.assertEqual(getattr(owner, name), previous)
         reader.interval_seconds = 0.001
-        reader.auto_advance_delay_seconds = 0
+        reader.advance.delay_seconds = 0
         reader.max_speech_jobs = 3
         self.assertEqual(
             (
                 reader.interval_seconds,
-                reader.auto_advance_delay_seconds,
+                reader.advance.delay_seconds,
                 reader.max_speech_jobs,
             ),
             (0.001, 0, 3),
@@ -172,8 +177,8 @@ class LiveConfigurationTest(unittest.TestCase):
             auto_advance_terminal_timeout_seconds=TIMEOUT_MAX + 2,
         )
         self.assertEqual(
-            reader.auto_advance_terminal_timeout_seconds
-            - reader.auto_advance_confirmation_timeout_seconds,
+            reader.advance.terminal_timeout_seconds
+            - reader.advance.confirmation_timeout_seconds,
             TIMEOUT_MAX,
         )
         make_reader(
@@ -222,7 +227,7 @@ class LiveConfigurationTest(unittest.TestCase):
             auto_advance_delay_seconds=False,
         )
         self.assertEqual(reader.interval_seconds, 1)
-        self.assertEqual(reader.auto_advance_delay_seconds, 0)
+        self.assertEqual(reader.advance.delay_seconds, 0)
         for factory, name in (
             (AdaptiveSpeechBackpressure, "cooldown_seconds"),
             (AdaptiveCapturePolicy, "base_interval"),

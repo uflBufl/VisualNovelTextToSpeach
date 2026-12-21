@@ -44,7 +44,8 @@ class NavigationDispatchTest(unittest.TestCase):
         reader.play_prepared = finish_sequence_playback
         self.enterContext(
             patch(
-                "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+                "vntts.reading.advance.coordinator.Timer",
+                side_effect=harness.timer_scheduler.create,
             )
         )
         self.select_visible_event(controller, harness, "event-1", lines[0])
@@ -59,19 +60,19 @@ class NavigationDispatchTest(unittest.TestCase):
         self.assertTrue(controller.resync_live_sequence(event_id))
         harness.finish_playback()
         self.assertTrue(controller.navigation.cursor.can_auto_advance)
-        reader.dialog_ready_generation = reader.active_generation
+        reader.advance.ready_generation = reader.active_generation
 
     def dispatch(self, controller, harness, line, around_callback):
         reader = harness.reader
         callback = controller.navigation.advance.callback()
         self.assertIsNotNone(callback)
-        reader.auto_advance = lambda *args, **kwargs: around_callback(
+        reader.advance.callback = lambda *args, **kwargs: around_callback(
             lambda: callback(*args, **kwargs)
         )
-        reader._run_auto_advance(reader.active_generation)
-        reader._dispatch_auto_advance(
+        reader.advance.request(reader.active_generation)
+        reader.advance.dispatch(
             reader.active_generation,
-            reader._auto_advance_timer_serial,
+            reader.advance.timer_serial,
             dialog=RecognizedDialog(line.speaker, line.text, line.line_id),
         )
         self.assertEqual(harness.errors, [])
@@ -92,27 +93,62 @@ class NavigationDispatchTest(unittest.TestCase):
 
                 self.send_key.assert_called_once_with()
                 self.assertEqual(
-                    harness.timer_scheduler.pending(
-                        "_auto_advance_confirmation_expired"
-                    ),
+                    harness.timer_scheduler.pending("_confirmation_expired"),
                     [],
                 )
-                self.assertIsNone(harness.reader._advance_retry)
+                self.assertIsNone(harness.reader.advance.retry)
                 if action == "stop_live":
-                    self.assertIsNone(harness.reader.pending_auto_advance_generation)
+                    self.assertIsNone(harness.reader.advance.pending_generation)
                 else:
                     self.assertFalse(harness.reader.toggle_pause())
                     self.assertEqual(
-                        harness.reader.pending_auto_advance_generation,
+                        harness.reader.advance.pending_generation,
                         harness.reader.active_generation,
                     )
                     self.assertTrue(
-                        harness.timer_scheduler.pending(
-                            "_auto_advance_confirmation_expired"
-                        )
+                        harness.timer_scheduler.pending("_confirmation_expired")
                     )
-                    self.assertIsNone(harness.reader._advance_retry)
+                    self.assertIsNone(harness.reader.advance.retry)
                     self.send_key.assert_called_once_with()
+
+    def test_replacing_sender_revokes_an_in_flight_sequence_request(self):
+        controller, harness, lines = self.session()
+        reader = harness.reader
+        original = controller.navigation.cursor.snapshot()
+        replacement = Mock(return_value=True)
+
+        def replace_before_send(callback):
+            reader.advance.set_callback(replacement)
+            return callback()
+
+        self.dispatch(controller, harness, lines[0], replace_before_send)
+        self.send_key.assert_not_called()
+        replacement.assert_not_called()
+        self.assertEqual(controller.navigation.cursor.snapshot(), original)
+        self.assertIsNone(reader.advance.pending)
+        self.assertIsNone(reader.advance.frame_request)
+        self.assertTrue(harness.timer_scheduler.pending("request"))
+
+    def test_replacing_sender_during_receipt_still_monitors_the_sent_key(self):
+        controller, harness, lines = self.session()
+        advance = harness.reader.advance
+        replacement = Mock(return_value=True)
+
+        def replace_after_send(callback):
+            receipt = callback()
+            self.assertTrue(receipt.dispatched)
+            advance.set_callback(replacement)
+            return receipt
+
+        self.dispatch(controller, harness, lines[0], replace_after_send)
+        self.assertEqual(advance.pending_generation, harness.reader.active_generation)
+        self.assertIsNone(advance.retry)
+        self.assertFalse(harness.timer_scheduler.pending("request"))
+        harness.timer_scheduler.fire_next("_confirmation_expired")
+        self.assertTrue(advance.confirm_pending())
+        self.assertFalse(harness.timer_scheduler.pending("_confirmation_expired"))
+        self.send_key.assert_called_once_with()
+        replacement.assert_not_called()
 
     def test_new_visible_frame_requires_its_own_accepted_observation(self):
         controller, harness, lines = self.session()
@@ -130,8 +166,8 @@ class NavigationDispatchTest(unittest.TestCase):
         self.dispatch(controller, harness, lines[0], replace_before_send)
         self.send_key.assert_not_called()
         self.assertEqual(controller.navigation.cursor.snapshot(), original)
-        self.assertIsNone(reader.failed_auto_advance_generation)
-        self.assertIsNone(reader.pending_auto_advance_generation)
+        self.assertIsNone(reader.advance.failed_generation)
+        self.assertIsNone(reader.advance.pending_generation)
 
     def test_late_refusal_cannot_block_a_resumed_dialogue(self):
         controller, harness, lines = self.session()
@@ -143,8 +179,8 @@ class NavigationDispatchTest(unittest.TestCase):
 
         self.dispatch(controller, harness, lines[0], pause_before_failure)
         self.assertFalse(reader.toggle_pause())
-        self.assertIsNone(reader.failed_auto_advance_generation)
-        self.assertIsNone(reader.pending_auto_advance_generation)
+        self.assertIsNone(reader.advance.failed_generation)
+        self.assertIsNone(reader.advance.pending_generation)
         self.assertTrue(controller.navigation.cursor.can_auto_advance)
 
     def test_repeat_before_input_keeps_the_selected_occurrence(self):
@@ -158,7 +194,7 @@ class NavigationDispatchTest(unittest.TestCase):
         self.dispatch(controller, harness, lines[0], replay_before_send)
         self.send_key.assert_not_called()
         self.assertEqual(controller.navigation.cursor.snapshot(), original)
-        self.assertIsNone(harness.reader.pending_auto_advance_generation)
+        self.assertIsNone(harness.reader.advance.pending_generation)
 
     def test_manual_selection_does_not_inherit_the_previous_event_key_request(self):
         controller, harness, lines = self.session()

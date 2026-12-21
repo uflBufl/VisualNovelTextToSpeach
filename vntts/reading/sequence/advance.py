@@ -9,12 +9,12 @@ from functools import partial
 from time import monotonic
 from typing import TYPE_CHECKING
 
-from vntts.reading.auto_advance_policy import auto_advance_allowed
-from vntts.reading.live import (
+from vntts.reading.advance.request import (
     AutoAdvanceAttempt,
-    LiveDialogReader,
     advance_request_current_locked,
 )
+from vntts.reading.auto_advance_policy import auto_advance_allowed
+from vntts.reading.live import LiveDialogReader
 from vntts.reading.sequence.contracts import SequenceEventLease
 from vntts.reading.sequence.cursor import StoryCursorError, StoryCursorState
 
@@ -146,7 +146,7 @@ class SequenceAdvance:
 
     def visual_guard(self, reader: LiveDialogReader | None) -> Callable[[], bool]:
         app = self._app
-        if reader is None or reader.require_visible_auto_advance is not True:
+        if reader is None or reader.advance.require_visible is not True:
             return lambda: True
         with reader.state_lock:
             latest, routed = reader.latest_frame, reader.routed_frame

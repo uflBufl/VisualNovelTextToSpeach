@@ -122,14 +122,14 @@ class LiveQueueTransitionsTest(unittest.TestCase):
         reader.enqueue("Ada", "First.", line_id="first")
         reader.enqueue("Ada", "Second.", line_id="second")
         reader.enqueue("Ada", "Third.", line_id="third")
-        reader.auto_advance = Mock()
-        reader.dialog_ready_generation = reader.active_generation
+        reader.advance.callback = Mock()
+        reader.advance.ready_generation = reader.active_generation
         self.drain()
 
         self.assertTrue(reader.paused)
         self.assertTrue(reader.runtime_control_snapshot()["output_interrupted"])
         self.assertEqual(self.played, ["First."])
-        reader.auto_advance.assert_not_called()
+        reader.advance.callback.assert_not_called()
         self.assertFalse(reader.toggle_pause())
         self.drain()
 

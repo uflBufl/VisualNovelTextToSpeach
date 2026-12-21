@@ -51,9 +51,9 @@ class LiveShutdownTest(unittest.TestCase):
                     reader.paused = True
                     reader.active_generation = 3
                     reader.current_chunk = chunk = SpeechChunk(3, "Ada", "line")
-                    reader.auto_advance_timer = Mock()
-                    reader.auto_advance_timer.cancel.side_effect = primary
-                    serial = reader._auto_advance_timer_serial
+                    reader.advance.timer = Mock()
+                    reader.advance.timer.cancel.side_effect = primary
+                    serial = reader.advance.timer_serial
 
                 def paused_playback():
                     with reader.pause_condition:
@@ -72,7 +72,7 @@ class LiveShutdownTest(unittest.TestCase):
                 self.assertFalse(reader.paused)
                 self.assertTrue(reader.stop_event.is_set())
                 interrupt.assert_called_once_with()
-                reader._run_auto_advance(3, serial)
+                reader.advance.request(3, serial)
                 advance.assert_not_called()
                 release_capture.set()
                 reader.wait(timeout_seconds=1)
@@ -86,8 +86,8 @@ class LiveShutdownTest(unittest.TestCase):
             with self.subTest(primary=type(primary).__name__):
                 interrupt = Mock(side_effect=KeyboardInterrupt("speech interruption"))
                 reader = create_reader(interrupt_speech=interrupt)
-                reader.auto_advance_timer = Mock()
-                reader.auto_advance_timer.cancel.side_effect = primary
+                reader.advance.timer = Mock()
+                reader.advance.timer.cancel.side_effect = primary
                 first, second = Future(), Future()
                 first.cancel = Mock(side_effect=RuntimeError("first future"))
                 chunk = SpeechChunk(3, "Ada", "line")
@@ -105,7 +105,7 @@ class LiveShutdownTest(unittest.TestCase):
                     ],
                 )
                 self.assertTrue(second.cancelled())
-                self.assertIsNone(reader.auto_advance_timer)
+                self.assertIsNone(reader.advance.timer)
                 self.assertTrue(reader.emergency_stopped)
                 self.assertFalse(reader.paused)
                 interrupt.assert_called_once_with()
@@ -116,8 +116,8 @@ class LiveShutdownTest(unittest.TestCase):
             reader = create_reader()
             chunk = SpeechChunk(0, "Ada", "line")
             reader.paused = True
-            reader.auto_advance_timer = Mock()
-            reader.auto_advance_timer.cancel.side_effect = OSError("timer cancellation")
+            reader.advance.timer = Mock()
+            reader.advance.timer.cancel.side_effect = OSError("timer cancellation")
 
             def paused_playback():
                 with reader.pause_condition:

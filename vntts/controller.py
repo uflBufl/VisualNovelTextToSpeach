@@ -71,6 +71,7 @@ from vntts.profiles import (
     resolve_capture_calibration,
     resolve_story_region,
 )
+from vntts.reading.advance.request import AutoAdvanceAttempt
 from vntts.reading.announcements import ReadingSpeakerAnnouncements
 from vntts.reading.areas import CaptureCalibration
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
@@ -89,7 +90,6 @@ from vntts.reading.diagnostics import ReadingDiagnostics
 from vntts.reading.dialogue_playback import ReadingDialoguePlayback
 from vntts.reading.live import (
     AdaptiveSpeechBackpressure,
-    AutoAdvanceAttempt,
     CanonicalDialogRoute,
     DialogObservationDecision,
     LiveDialogReader,
@@ -1415,7 +1415,7 @@ class AppController:
         generation = reader.active_generation if reader is not None else 0
         dispatch_id = uuid4().hex
         origin = (
-            reader._advance_input_origin
+            reader.advance.input_origin
             if isinstance(reader, LiveDialogReader)
             else "automatic"
         )
@@ -1552,7 +1552,7 @@ class AppController:
         with reader.state_lock:
             if (
                 generation == reader.active_generation
-                and generation == reader.auto_advance_blocked_generation
+                and generation == reader.advance.blocked_generation
             ):
                 reader.notices.set_message(
                     generation,
@@ -1569,8 +1569,8 @@ class AppController:
         reader = self.live_reader
         if isinstance(reader, LiveDialogReader):
             with reader.state_lock:
-                if reader.auto_advance_blocked_generation == reader.active_generation:
-                    blocked_reason = reader.auto_advance_block_reason
+                if reader.advance.blocked_generation == reader.active_generation:
+                    blocked_reason = reader.advance.block_reason
         if was_focused and not focused:
             self.navigation.revoke_dispatch()
             focus_status = (

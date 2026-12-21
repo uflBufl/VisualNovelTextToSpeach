@@ -21,6 +21,7 @@ from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
 from vntts.ocr.screen_text import ScreenTextDetection, TextLine
 from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.reading.advance.confirmation import PendingAdvance
 from vntts.reading.advance_click import ClickContinueResult
 from vntts.reading.anecdote_documents import visible_document
 from vntts.reading.dialogue import ChapterDialogue
@@ -382,7 +383,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         self.controller.settings = self.controller.settings.updated(
             speak_anecdote_hints=False
         )
-        self.reader.auto_advance = Mock()
+        self.reader.advance.callback = Mock()
         self.controller.anecdotes.script.hints.clear()
         self.controller._auto_advance_state_changed("failed", 1, 1)
         self.assertIn(
@@ -390,7 +391,7 @@ class AnecdoteActionsTest(unittest.TestCase):
             self.reader.runtime_control_snapshot()["reading_notice"],
         )
         self.assertFalse(self.playback.jobs)
-        self.reader.auto_advance.assert_not_called()
+        self.reader.advance.callback.assert_not_called()
 
     def test_modal_is_not_lower_dialogue_and_notice_expires_with_entry(self):
         held = self.hold(self.frame)
@@ -452,7 +453,7 @@ class AnecdoteActionsTest(unittest.TestCase):
 
     def test_normal_typing_only_prompts_for_unknown_action_after_timeout(self):
         self.controller.anecdotes.script.hints = {}
-        self.reader.pending_auto_advance_generation = 1
+        self.reader.advance.pending = PendingAdvance(1)
         self.reader.pipeline_metrics = replace(
             self.reader.pipeline_metrics, last_auto_advance_dispatched_at=100.0
         )
@@ -472,7 +473,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         self.assertFalse(self.playback.jobs)
         with patch(
             "vntts.games.reverse1999.anecdote_reading.monotonic",
-            return_value=100.0 + self.reader.auto_advance_terminal_timeout_seconds,
+            return_value=100.0 + self.reader.advance.terminal_timeout_seconds,
         ):
             self.hold(pending)
         self.assertIn(
@@ -757,7 +758,7 @@ class AnecdoteActionsTest(unittest.TestCase):
 
     def test_closing_letter_stops_current_paragraph_and_does_not_advance(self):
         self.reader.interrupt_speech = Mock()
-        self.reader.auto_advance = Mock()
+        self.reader.advance.callback = Mock()
         frame = replace(
             self.frame,
             layout_id="anecdote",
@@ -786,14 +787,14 @@ class AnecdoteActionsTest(unittest.TestCase):
         self.assertEqual(
             self.reader.runtime_control_snapshot()["speaking_text"], "Look here."
         )
-        self.reader.auto_advance.assert_not_called()
+        self.reader.advance.callback.assert_not_called()
 
     def test_choice_notice_survives_timeout_without_suggesting_a_key(self):
         self.controller.anecdotes.script.hints = {
             "line": 'Select "Left" or "Right" in the game.'
         }
         completed = self.reader.last_completed_chunk
-        self.reader.auto_advance = Mock()
+        self.reader.advance.callback = Mock()
         for state in ("dispatched", "dialogue-hidden", "waiting", "failed"):
             self.controller._auto_advance_state_changed(state, 1, 1)
             if state == "dispatched":
@@ -809,7 +810,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         )
         self.assertIs(self.reader.last_completed_chunk, completed)
         self.assertFalse(self.reader.completed_playback_ids)
-        self.reader.auto_advance.assert_not_called()
+        self.reader.advance.callback.assert_not_called()
 
     def test_manual_gesture_waits_for_dialogue_and_has_text_fallback(self):
         self.reader.current_chunk = self.reader.last_completed_chunk

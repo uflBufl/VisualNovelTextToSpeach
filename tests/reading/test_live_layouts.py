@@ -9,8 +9,9 @@ from vntts.controller import AppController
 from vntts.games.reverse1999.anecdote_actions import AnecdoteScript
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.screen_text import ScreenTextDetection, TextLine
+from vntts.reading.advance.request import AutoAdvanceAttempt
 from vntts.reading.documents import ReadingDocument
-from vntts.reading.live import AutoAdvanceAttempt, LiveDialogReader, RecognizedDialog
+from vntts.reading.live import LiveDialogReader, RecognizedDialog
 from vntts.reading.tracking import IncrementalDialogTracker
 from vntts.settings import AppSettings
 
@@ -116,23 +117,25 @@ class LiveLayoutsTest(unittest.TestCase):
         )
         controller.status_handler = Mock()
         controller._speak_with_live_backend = Mock()
-        self.reader.auto_advance_state_changed = controller._auto_advance_state_changed
+        self.reader.advance.state_changed = controller._auto_advance_state_changed
         self.reader.recognize_frame = lambda frame: RecognizedDialog(
             "Narrator", frame.text, "source:" + frame.text
         )
         self.push("First.", kind="anecdote", allowed=True, complete=True)
-        self.reader.auto_advance = Mock(
+        self.reader.advance.callback = Mock(
             return_value=AutoAdvanceAttempt(True, "dispatched", retry=Mock())
         )
         scheduler = ManualTimerScheduler()
-        with patch("vntts.reading.live.Timer", side_effect=scheduler.create):
-            self.reader._dispatch_auto_advance(self.reader.active_generation)
-            self.reader.auto_advance.assert_not_called()
+        with patch(
+            "vntts.reading.advance.coordinator.Timer", side_effect=scheduler.create
+        ):
+            self.reader.advance.dispatch(self.reader.active_generation)
+            self.reader.advance.callback.assert_not_called()
             self.speech.run_next()
             self.playback.run_next()
-            self.reader._dispatch_auto_advance(self.reader.active_generation)
-            self.reader.auto_advance.assert_called_once_with()
-            self.assertIsNone(self.reader._advance_retry)
+            self.reader.advance.dispatch(self.reader.active_generation)
+            self.reader.advance.callback.assert_called_once_with()
+            self.assertIsNone(self.reader.advance.retry)
             self.push("Select a route", kind="pending", allowed=False)
             self.assertIn(
                 "Select a route.",
@@ -149,30 +152,31 @@ class LiveLayoutsTest(unittest.TestCase):
                 self.assertFalse(self.playback.jobs)
                 controller._speak_with_live_backend.assert_not_called()
             self.push("First.", kind="anecdote", allowed=True, complete=True)
-            self.reader._dispatch_auto_advance(self.reader.active_generation)
-            self.reader.auto_advance.assert_called_once_with()
+            self.reader.advance.dispatch(self.reader.active_generation)
+            self.reader.advance.callback.assert_called_once_with()
             self.push("Chosen route.", kind="anecdote", allowed=True, complete=True)
             self.assertFalse(self.reader.runtime_control_snapshot()["reading_notice"])
             self.speech.run_next()
             self.playback.run_next()
-            self.reader._dispatch_auto_advance(self.reader.active_generation)
+            self.reader.advance.dispatch(self.reader.active_generation)
         self.assertEqual(self.played, ["First.", "Chosen route."])
-        self.assertEqual(self.reader.auto_advance.call_count, 2)
+        self.assertEqual(self.reader.advance.callback.call_count, 2)
 
     def test_scripted_silent_reply_advances_once_without_speech(self):
         self.reader.recognize_frame = lambda frame: RecognizedDialog(
             "Narrator", frame.text, "source:" + frame.text
         )
-        self.reader.auto_advance = Mock(
+        self.reader.advance.callback = Mock(
             return_value=AutoAdvanceAttempt(True, "dispatched")
         )
         with patch(
-            "vntts.reading.live.Timer", side_effect=ManualTimerScheduler().create
+            "vntts.reading.advance.coordinator.Timer",
+            side_effect=ManualTimerScheduler().create,
         ):
             self.push("First.", kind="anecdote", allowed=True, complete=True)
             self.speech.run_next().result()
             self.playback.run_next().result()
-            self.reader._dispatch_auto_advance(self.reader.active_generation)
+            self.reader.advance.dispatch(self.reader.active_generation)
             for _ in range(2):
                 self.push(
                     '"...!"',
@@ -181,8 +185,8 @@ class LiveLayoutsTest(unittest.TestCase):
                     complete=True,
                     silent_id="pause",
                 )
-                self.reader._dispatch_auto_advance(self.reader.active_generation)
-            self.assertEqual(self.reader.auto_advance.call_count, 2)
+                self.reader.advance.dispatch(self.reader.active_generation)
+            self.assertEqual(self.reader.advance.callback.call_count, 2)
             self.assertFalse(self.speech.jobs)
             self.push("Next.", kind="anecdote", allowed=True, complete=True)
             self.speech.run_next().result()
@@ -191,13 +195,15 @@ class LiveLayoutsTest(unittest.TestCase):
 
     def test_expired_timer_rearms_after_a_transient_silent_reply(self):
         reader = self.reader
-        reader.require_visible_auto_advance = True
-        reader.auto_advance = Mock(return_value=True)
+        reader.advance.require_visible = True
+        reader.advance.callback = Mock(return_value=True)
         reader.recognize_frame = lambda frame: RecognizedDialog(
             "Narrator", frame.text, "source:" + frame.text
         )
         timers = ManualTimerScheduler()
-        self.enterContext(patch("vntts.reading.live.Timer", side_effect=timers.create))
+        self.enterContext(
+            patch("vntts.reading.advance.coordinator.Timer", side_effect=timers.create)
+        )
         original = self.push("First.", kind="anecdote", allowed=True, complete=True)
         self.speech.run_next().result()
         self.playback.run_next().result()
@@ -208,26 +214,26 @@ class LiveLayoutsTest(unittest.TestCase):
         transient.silent_event_id = "pause"
         with reader.pause_condition:
             reader._publish_frame(transient, monotonic(), one_shot=False)
-            expired = timers.fire_next("_run_auto_advance")
-            self.assertIsNone(reader._advance_requested_generation)
+            expired = timers.fire_next("request")
+            self.assertIsNone(reader.advance.frame_request)
             reader._publish_frame(original, monotonic(), one_shot=False)
         self.push(original.text, kind="anecdote", allowed=True, complete=True)
 
-        (replacement,) = timers.pending("_run_auto_advance")
+        (replacement,) = timers.pending("request")
         expired.function(*expired.args)
-        self.assertIs(reader.auto_advance_timer, replacement)
+        self.assertIs(reader.advance.timer, replacement)
         self.assertTrue(replacement.fire())
-        reader.auto_advance.assert_not_called()
+        reader.advance.callback.assert_not_called()
         self.push(original.text, kind="anecdote", allowed=True, complete=True)
-        reader.auto_advance.assert_called_once_with()
+        reader.advance.callback.assert_called_once_with()
         self.assertEqual(self.played, [original.text])
 
     def start_refused_click(self, timers):
-        self.reader.require_visible_auto_advance = True
+        self.reader.advance.require_visible = True
         self.reader.recognize_frame = lambda frame: RecognizedDialog(
             "Narrator", frame.text, "source:" + frame.text
         )
-        self.reader.auto_advance = Mock(
+        self.reader.advance.callback = Mock(
             return_value=AutoAdvanceAttempt(
                 False, "click-window-list-unavailable", retryable_before_dispatch=True
             )
@@ -235,45 +241,51 @@ class LiveLayoutsTest(unittest.TestCase):
         self.push("First.", kind="anecdote", allowed=True, complete=True)
         self.speech.run_next().result()
         self.playback.run_next().result()
-        timers.fire_next("_run_auto_advance")
+        timers.fire_next("request")
         self.push("First.", kind="anecdote", allowed=True, complete=True)
-        self.reader.auto_advance.assert_called_once_with()
+        self.reader.advance.callback.assert_called_once_with()
 
     def test_transient_pre_click_refusal_waits_for_fresh_ocr(self):
         timers = ManualTimerScheduler()
-        with patch("vntts.reading.live.Timer", side_effect=timers.create):
+        with patch(
+            "vntts.reading.advance.coordinator.Timer", side_effect=timers.create
+        ):
             self.start_refused_click(timers)
-            self.reader.auto_advance.return_value = AutoAdvanceAttempt(
+            self.reader.advance.callback.return_value = AutoAdvanceAttempt(
                 True, "dispatched"
             )
-            timers.fire_next("_run_auto_advance")
-            self.reader.auto_advance.assert_called_once_with()
+            timers.fire_next("request")
+            self.reader.advance.callback.assert_called_once_with()
             self.push("First.", kind="anecdote", allowed=True, complete=True)
-            self.assertEqual(self.reader.auto_advance.call_count, 2)
-            self.assertEqual(self.reader.auto_advance_attempts, 1)
-            self.assertIsNone(self.reader._advance_retry)
+            self.assertEqual(self.reader.advance.callback.call_count, 2)
+            self.assertEqual(self.reader.advance.pending.attempt, 1)
+            self.assertIsNone(self.reader.advance.retry)
 
     def test_persistent_pre_click_refusal_blocks_after_recheck(self):
         timers = ManualTimerScheduler()
-        with patch("vntts.reading.live.Timer", side_effect=timers.create):
+        with patch(
+            "vntts.reading.advance.coordinator.Timer", side_effect=timers.create
+        ):
             self.start_refused_click(timers)
-            timers.fire_next("_run_auto_advance")
+            timers.fire_next("request")
             self.push("First.", kind="anecdote", allowed=True, complete=True)
-            self.assertEqual(self.reader.auto_advance.call_count, 2)
+            self.assertEqual(self.reader.advance.callback.call_count, 2)
             self.assertEqual(
-                self.reader.failed_auto_advance_generation,
+                self.reader.advance.failed_generation,
                 self.reader.active_generation,
             )
-            self.assertFalse(timers.pending("_run_auto_advance"))
+            self.assertFalse(timers.pending("request"))
 
     def test_recheck_does_not_click_a_choice_or_an_unheard_successor(self):
         timers = ManualTimerScheduler()
-        with patch("vntts.reading.live.Timer", side_effect=timers.create):
+        with patch(
+            "vntts.reading.advance.coordinator.Timer", side_effect=timers.create
+        ):
             self.start_refused_click(timers)
-            timers.fire_next("_run_auto_advance")
+            timers.fire_next("request")
             self.push("Pick one.", kind="pending", allowed=False)
             self.push("Next.", kind="anecdote", allowed=True, complete=True)
-            self.reader.auto_advance.assert_called_once_with()
+            self.reader.advance.callback.assert_called_once_with()
 
     def test_anecdote_without_a_text_target_or_successful_audio_cannot_advance(self):
         self.reader.recognize_frame = lambda frame: RecognizedDialog(
@@ -286,9 +298,9 @@ class LiveLayoutsTest(unittest.TestCase):
         self.playback.run_next()
         self.push("First.", kind="anecdote", allowed=True, complete=True)
         self.assertTrue(self.reader.layout_navigation_allowed())
-        self.reader.auto_advance = Mock()
-        self.reader._dispatch_auto_advance(self.reader.active_generation)
-        self.reader.auto_advance.assert_not_called()
+        self.reader.advance.callback = Mock()
+        self.reader.advance.dispatch(self.reader.active_generation)
+        self.reader.advance.callback.assert_not_called()
 
     def test_unindexed_anecdote_preserves_all_sentences_and_remarks(self):
         prefix = "A complete sentence."
@@ -358,10 +370,12 @@ class LiveLayoutsTest(unittest.TestCase):
         self.assertEqual(controller.anecdotes.pending_documents(), ())
 
     def start_split_anecdote(self):
-        self.reader.require_visible_auto_advance = True
-        self.reader.auto_advance = Mock(return_value=True)
+        self.reader.advance.require_visible = True
+        self.reader.advance.callback = Mock(return_value=True)
         timers = ManualTimerScheduler()
-        self.enterContext(patch("vntts.reading.live.Timer", side_effect=timers.create))
+        self.enterContext(
+            patch("vntts.reading.advance.coordinator.Timer", side_effect=timers.create)
+        )
         text = "The first sentence. The second sentence."
         self.push(text, kind="anecdote", allowed=True, complete=True)
         # Exercise the advance gate independently of whole-entry admission.
@@ -374,10 +388,10 @@ class LiveLayoutsTest(unittest.TestCase):
         return text, timers
 
     def assert_split_anecdote_does_not_advance(self, text, timers):
-        self.assertFalse(timers.pending("_run_auto_advance"))
-        self.reader._run_auto_advance(self.reader.active_generation)
+        self.assertFalse(timers.pending("request"))
+        self.reader.advance.request(self.reader.active_generation)
         self.push(text, kind="anecdote", allowed=True, complete=True)
-        self.reader.auto_advance.assert_not_called()
+        self.reader.advance.callback.assert_not_called()
 
     def test_failed_first_sentence_blocks_advance_after_later_success(self):
         text, timers = self.start_split_anecdote()
@@ -395,9 +409,9 @@ class LiveLayoutsTest(unittest.TestCase):
         self.speech.run_next().result()
         self.playback.run_next().result()
         self.push(successor, kind="anecdote", allowed=True, complete=True)
-        timers.fire_next("_run_auto_advance")
+        timers.fire_next("request")
         self.push(successor, kind="anecdote", allowed=True, complete=True)
-        self.reader.auto_advance.assert_called_once_with()
+        self.reader.advance.callback.assert_called_once_with()
 
     def test_failed_last_sentence_blocks_advance_after_earlier_success(self):
         text, timers = self.start_split_anecdote()
@@ -434,18 +448,20 @@ class LiveLayoutsTest(unittest.TestCase):
         self.push("Temporary caption", kind="caption")
         self.push(text, kind="anecdote", allowed=True, complete=True)
         self.assertGreater(self.reader.active_generation, original_generation)
-        self.assertFalse(timers.pending("_run_auto_advance"))
+        self.assertFalse(timers.pending("request"))
 
         self.playback.run_next().result()
-        timers.fire_next("_run_auto_advance")
+        timers.fire_next("request")
         self.push(text, kind="anecdote", allowed=True, complete=True)
-        self.reader.auto_advance.assert_called_once_with()
+        self.reader.advance.callback.assert_called_once_with()
 
     def test_output_resume_finishes_the_interrupted_anecdote_part(self):
-        self.reader.require_visible_auto_advance = True
-        self.reader.auto_advance = Mock(return_value=True)
+        self.reader.advance.require_visible = True
+        self.reader.advance.callback = Mock(return_value=True)
         timers = ManualTimerScheduler()
-        self.enterContext(patch("vntts.reading.live.Timer", side_effect=timers.create))
+        self.enterContext(
+            patch("vntts.reading.advance.coordinator.Timer", side_effect=timers.create)
+        )
         text = "The complete anecdote entry."
         self.stable(text, kind="anecdote", allowed=True, complete=True)
 
@@ -456,18 +472,18 @@ class LiveLayoutsTest(unittest.TestCase):
         self.reader.play_prepared = interrupt
         self.speech.run_next().result()
         self.playback.run_next().result()
-        self.assertFalse(timers.pending("_run_auto_advance"))
+        self.assertFalse(timers.pending("request"))
         self.assertFalse(self.reader.toggle_pause())
         self.reader.play_prepared = Mock(return_value=True)
         self.speech.run_next().result()
         self.playback.run_next().result()
         # A device change invalidates the old frame. Confirm the same entry
         # is still visible before allowing the resumed speech to advance it.
-        self.assertFalse(timers.pending("_run_auto_advance"))
+        self.assertFalse(timers.pending("request"))
         self.push(text, kind="anecdote", allowed=True, complete=True)
-        timers.fire_next("_run_auto_advance")
+        timers.fire_next("request")
         self.push(text, kind="anecdote", allowed=True, complete=True)
-        self.reader.auto_advance.assert_called_once_with()
+        self.reader.advance.callback.assert_called_once_with()
 
     def test_complete_unidentified_heading_can_advance_without_repeating(self):
         tracker = IncrementalDialogTracker(
@@ -488,7 +504,7 @@ class LiveLayoutsTest(unittest.TestCase):
             [chunk.text for chunk in self.reader.accepted_chunks.values()],
             ["A temporary caption."],
         )
-        self.assertIsNone(self.reader.dialog_ready_generation)
+        self.assertIsNone(self.reader.advance.ready_generation)
         self.assertFalse(self.reader.layout_navigation_allowed())
 
     def test_dialogue_caption_return_keeps_fifo_without_repeating_dialogue(self):
@@ -504,7 +520,7 @@ class LiveLayoutsTest(unittest.TestCase):
         )
         self.assertGreater(caption.generation, first.generation)
         self.assertGreater(self.reader.active_generation, caption.generation)
-        self.assertIsNone(self.reader.dialog_ready_generation)
+        self.assertIsNone(self.reader.advance.ready_generation)
         self.speech.run_next()
         self.speech.run_next()
         self.playback.run_next()
@@ -558,16 +574,18 @@ class LiveLayoutsTest(unittest.TestCase):
         self.speech.run_next()
         self.playback.run_next()
         self.stable("The lower dialogue.")
-        self.assertIsNone(self.reader.dialog_ready_generation)
+        self.assertIsNone(self.reader.advance.ready_generation)
         self.push("The lower dialogue.", complete=True)
         self.assertEqual(
-            self.reader.dialog_ready_generation, self.reader.active_generation
+            self.reader.advance.ready_generation, self.reader.active_generation
         )
         scheduler = ManualTimerScheduler()
-        self.reader.auto_advance = Mock()
-        with patch("vntts.reading.live.Timer", side_effect=scheduler.create):
-            self.reader._dispatch_auto_advance(self.reader.active_generation)
-        self.reader.auto_advance.assert_called_once_with()
+        self.reader.advance.callback = Mock()
+        with patch(
+            "vntts.reading.advance.coordinator.Timer", side_effect=scheduler.create
+        ):
+            self.reader.advance.dispatch(self.reader.active_generation)
+        self.reader.advance.callback.assert_called_once_with()
         self.assertEqual(self.played, ["The lower dialogue.", "A temporary caption."])
 
     def test_returned_dialogue_never_repeats_an_already_dispatched_key(self):
@@ -576,17 +594,19 @@ class LiveLayoutsTest(unittest.TestCase):
         self.speech.run_next()
         self.playback.run_next()
         self.push("The lower dialogue.", complete=True)
-        self.reader.auto_advance = Mock()
+        self.reader.advance.callback = Mock()
         scheduler = ManualTimerScheduler()
-        with patch("vntts.reading.live.Timer", side_effect=scheduler.create):
-            self.reader._dispatch_auto_advance(self.reader.active_generation)
+        with patch(
+            "vntts.reading.advance.coordinator.Timer", side_effect=scheduler.create
+        ):
+            self.reader.advance.dispatch(self.reader.active_generation)
             self.stable("A temporary caption.", kind="caption")
             self.speech.run_next()
             self.playback.run_next()
             self.stable("The lower dialogue.", complete=True)
-            self.reader._dispatch_auto_advance(self.reader.active_generation)
-        self.reader.auto_advance.assert_called_once_with()
-        self.assertIsNone(self.reader.dialog_ready_generation)
+            self.reader.advance.dispatch(self.reader.active_generation)
+        self.reader.advance.callback.assert_called_once_with()
+        self.assertIsNone(self.reader.advance.ready_generation)
 
     def test_clear_queue_blocks_restored_occurrence_but_not_new_dialogue(self):
         self.reader.ocr_purpose = lambda: "legacy"
@@ -594,11 +614,11 @@ class LiveLayoutsTest(unittest.TestCase):
         self.reader.clear_queue()
         self.stable("A temporary caption.", kind="caption")
         self.stable("The lower dialogue.", complete=True)
-        self.assertIsNone(self.reader.dialog_ready_generation)
+        self.assertIsNone(self.reader.advance.ready_generation)
         self.stable("Birds gather beside the fountain.", complete=True)
         self.push("Birds gather beside the fountain.", complete=True)
         self.assertEqual(
-            self.reader.dialog_ready_generation, self.reader.active_generation
+            self.reader.advance.ready_generation, self.reader.active_generation
         )
 
     def test_late_audio_failure_blocks_restored_occurrence(self):
@@ -606,11 +626,9 @@ class LiveLayoutsTest(unittest.TestCase):
         self.stable("The lower dialogue.", complete=True)
         original = self.reader.active_generation
         self.stable("A temporary caption.", kind="caption")
-        self.assertFalse(
-            self.reader.block_auto_advance_for_generation(original, "Audio failed")
-        )
+        self.assertFalse(self.reader.advance.block_generation(original, "Audio failed"))
         self.stable("The lower dialogue.", complete=True)
-        self.assertIsNone(self.reader.dialog_ready_generation)
+        self.assertIsNone(self.reader.advance.ready_generation)
 
     def test_restored_completion_cue_must_belong_to_the_routed_frame(self):
         self.reader.ocr_purpose = lambda: "legacy"
@@ -622,10 +640,10 @@ class LiveLayoutsTest(unittest.TestCase):
                 layout_id="dialogue", layout_kind="dialogue", navigation_allowed=True
             )
             self.reader.latest_frame_complete = True
-        self.reader._update_dialog_ready(
+        self.reader.advance.update_ready(
             self.reader.reading_session.tracker, self.reader.active_generation
         )
-        self.assertIsNone(self.reader.dialog_ready_generation)
+        self.assertIsNone(self.reader.advance.ready_generation)
 
     def switch_layout_after_sequence_dispatch(self):
         self.reader.ocr_purpose = lambda: "legacy"
@@ -634,43 +652,47 @@ class LiveLayoutsTest(unittest.TestCase):
         self.playback.run_next()
         self.push("The lower dialogue.", complete=True)
         states = []
-        self.reader.auto_advance_state_changed = lambda state, *_: states.append(state)
-        self.reader.auto_advance = Mock(
+        self.reader.advance.state_changed = lambda state, *_: states.append(state)
+        self.reader.advance.callback = Mock(
             return_value=AutoAdvanceAttempt(
                 True, "dispatched", requires_cursor_confirmation=True
             )
         )
         scheduler = ManualTimerScheduler()
         self.enterContext(
-            patch("vntts.reading.live.Timer", side_effect=scheduler.create)
+            patch(
+                "vntts.reading.advance.coordinator.Timer", side_effect=scheduler.create
+            )
         )
         origin = self.reader.active_generation
-        self.reader._dispatch_auto_advance(origin)
+        self.reader.advance.dispatch(origin)
         self.push("A temporary caption.", kind="caption")
         self.assertNotEqual(self.reader.active_generation, origin)
-        self.assertEqual(self.reader.pending_auto_advance_generation, origin)
+        self.assertEqual(self.reader.advance.pending_generation, origin)
         self.assertEqual(states, ["dispatched"])
         return scheduler, states
 
     def test_layout_switch_cannot_confirm_a_sequence_dispatch(self):
         scheduler, states = self.switch_layout_after_sequence_dispatch()
-        self.assertTrue(self.reader.confirm_pending_auto_advance())
-        self.assertFalse(self.reader.confirm_pending_auto_advance())
+        self.assertTrue(self.reader.advance.confirm_pending())
+        self.assertFalse(self.reader.advance.confirm_pending())
         self.assertEqual(states, ["dispatched", "confirmed"])
-        self.assertFalse(scheduler.pending("_auto_advance_confirmation_expired"))
+        self.assertFalse(scheduler.pending("_confirmation_expired"))
 
     def test_sequence_confirmation_can_still_time_out_after_layout_switch(self):
         scheduler, states = self.switch_layout_after_sequence_dispatch()
-        scheduler.fire_next("_auto_advance_confirmation_expired")
-        deadline = monotonic() + self.reader.auto_advance_terminal_timeout_seconds
-        with patch("vntts.reading.live.monotonic", return_value=deadline):
-            scheduler.fire_next("_auto_advance_confirmation_expired")
-        self.assertIsNone(self.reader.pending_auto_advance_generation)
+        scheduler.fire_next("_confirmation_expired")
+        deadline = monotonic() + self.reader.advance.terminal_timeout_seconds
+        with patch(
+            "vntts.reading.advance.coordinator.monotonic", return_value=deadline
+        ):
+            scheduler.fire_next("_confirmation_expired")
+        self.assertIsNone(self.reader.advance.pending_generation)
         self.assertEqual(
-            self.reader.failed_auto_advance_generation, self.reader.active_generation
+            self.reader.advance.failed_generation, self.reader.active_generation
         )
         self.assertNotIn("confirmed", states)
-        self.reader.auto_advance.assert_called_once_with()
+        self.reader.advance.callback.assert_called_once_with()
 
     def test_unknown_key_failure_cannot_be_retried_through_layout_switch(self):
         self.reader.ocr_purpose = lambda: "legacy"
@@ -678,18 +700,19 @@ class LiveLayoutsTest(unittest.TestCase):
         self.speech.run_next()
         self.playback.run_next()
         self.push("The lower dialogue.", complete=True)
-        self.reader.auto_advance = Mock(side_effect=OSError("Input result unknown"))
+        self.reader.advance.callback = Mock(side_effect=OSError("Input result unknown"))
         with patch(
-            "vntts.reading.live.Timer", side_effect=ManualTimerScheduler().create
+            "vntts.reading.advance.coordinator.Timer",
+            side_effect=ManualTimerScheduler().create,
         ):
-            self.reader._dispatch_auto_advance(self.reader.active_generation)
+            self.reader.advance.dispatch(self.reader.active_generation)
             self.errors.clear()
             self.stable("A temporary caption.", kind="caption")
             self.speech.run_next()
             self.playback.run_next()
             self.stable("The lower dialogue.", complete=True)
-            self.reader._dispatch_auto_advance(self.reader.active_generation)
-        self.reader.auto_advance.assert_called_once_with()
+            self.reader.advance.dispatch(self.reader.active_generation)
+        self.reader.advance.callback.assert_called_once_with()
 
     def test_known_no_input_refusal_can_retry_after_layout_returns(self):
         self.reader.ocr_purpose = lambda: "legacy"
@@ -697,22 +720,23 @@ class LiveLayoutsTest(unittest.TestCase):
         self.speech.run_next()
         self.playback.run_next()
         self.push("The lower dialogue.", complete=True)
-        self.reader.auto_advance = Mock(
+        self.reader.advance.callback = Mock(
             side_effect=[
                 AutoAdvanceAttempt(False, "visual-wait"),
                 AutoAdvanceAttempt(True, None),
             ]
         )
         with patch(
-            "vntts.reading.live.Timer", side_effect=ManualTimerScheduler().create
+            "vntts.reading.advance.coordinator.Timer",
+            side_effect=ManualTimerScheduler().create,
         ):
-            self.reader._dispatch_auto_advance(self.reader.active_generation)
+            self.reader.advance.dispatch(self.reader.active_generation)
             self.stable("A temporary caption.", kind="caption")
             self.speech.run_next()
             self.playback.run_next()
             self.stable("The lower dialogue.", complete=True)
-            self.reader._dispatch_auto_advance(self.reader.active_generation)
-        self.assertEqual(self.reader.auto_advance.call_count, 2)
+            self.reader.advance.dispatch(self.reader.active_generation)
+        self.assertEqual(self.reader.advance.callback.call_count, 2)
 
     def test_key_in_flight_is_consumed_even_if_layout_changes_before_return(self):
         self.reader.ocr_purpose = lambda: "legacy"
@@ -728,12 +752,13 @@ class LiveLayoutsTest(unittest.TestCase):
                 raise RuntimeError("Test did not release input")
             return True
 
-        self.reader.auto_advance = Mock(side_effect=send)
+        self.reader.advance.callback = Mock(side_effect=send)
         with patch(
-            "vntts.reading.live.Timer", side_effect=ManualTimerScheduler().create
+            "vntts.reading.advance.coordinator.Timer",
+            side_effect=ManualTimerScheduler().create,
         ):
             dispatch = Thread(
-                target=self.reader._dispatch_auto_advance,
+                target=self.reader.advance.dispatch,
                 args=(self.reader.active_generation,),
             )
             dispatch.start()
@@ -747,8 +772,8 @@ class LiveLayoutsTest(unittest.TestCase):
                 release.set()
                 dispatch.join(2)
             self.assertFalse(dispatch.is_alive())
-            self.reader._dispatch_auto_advance(self.reader.active_generation)
-        self.reader.auto_advance.assert_called_once_with()
+            self.reader.advance.dispatch(self.reader.active_generation)
+        self.reader.advance.callback.assert_called_once_with()
 
     def test_adjacent_equivalent_layouts_keep_one_ocr_occurrence(self):
         self.reader.ocr_purpose = lambda: "legacy"
@@ -868,7 +893,7 @@ class LiveLayoutsTest(unittest.TestCase):
         self.push("A late caption.", kind="caption")
         self.assertEqual(self.reader.accepted_chunks, {})
         self.assertIsNone(self.reader.routed_frame)
-        self.assertIsNone(self.reader.dialog_ready_generation)
+        self.assertIsNone(self.reader.advance.ready_generation)
 
     def test_late_caption_cannot_rebind_same_id_anecdote(self):
         def recognize(frame):
@@ -886,7 +911,7 @@ class LiveLayoutsTest(unittest.TestCase):
         self.assertFalse(self.speech.jobs)
         self.assertFalse(self.reader.layout_navigation_allowed())
         self.assertIsNone(self.reader.routed_frame)
-        self.assertIsNone(self.reader.dialog_ready_generation)
+        self.assertIsNone(self.reader.advance.ready_generation)
 
         self.reader.recognize_frame = lambda frame: RecognizedDialog(
             "Narrator", frame.text, "current-anecdote"
@@ -924,46 +949,50 @@ class LiveLayoutsTest(unittest.TestCase):
     def test_caption_revokes_delayed_key_without_cancelling_admitted_speech(self):
         self.reader.ocr_purpose = lambda: "legacy"
         scheduler = ManualTimerScheduler()
-        with patch("vntts.reading.live.Timer", side_effect=scheduler.create):
+        with patch(
+            "vntts.reading.advance.coordinator.Timer", side_effect=scheduler.create
+        ):
             self.stable("The lower dialogue.")
             self.speech.run_next()
             self.playback.run_next()
             self.push("The lower dialogue.")
-            self.reader.auto_advance = Mock()
-            self.reader._maybe_auto_advance()
+            self.reader.advance.callback = Mock()
+            self.reader.advance.maybe_schedule()
             timer = scheduler.timers[-1]
             admitted = tuple(self.reader.accepted_chunks.values())
             self.push("A temporary caption.", kind="caption")
             timer.function(*timer.args)
-            self.reader._dispatch_auto_advance(self.reader.active_generation)
-            self.reader.auto_advance.assert_not_called()
+            self.reader.advance.dispatch(self.reader.active_generation)
+            self.reader.advance.callback.assert_not_called()
             self.assertEqual(tuple(self.reader.accepted_chunks.values()), admitted)
 
     def test_same_id_permission_change_revokes_delayed_key_until_fresh_ocr(self):
         self.reader.ocr_purpose = lambda: "legacy"
-        self.reader.auto_advance = Mock(
+        self.reader.advance.callback = Mock(
             return_value=AutoAdvanceAttempt(True, "dispatched")
         )
         scheduler = ManualTimerScheduler()
         text = "The lower dialogue."
-        with patch("vntts.reading.live.Timer", side_effect=scheduler.create):
+        with patch(
+            "vntts.reading.advance.coordinator.Timer", side_effect=scheduler.create
+        ):
             self.stable(text, complete=True)
             self.speech.run_next().result()
             self.playback.run_next().result()
             self.push(text, complete=True)
-            (previous_timer,) = scheduler.pending("_run_auto_advance")
+            (previous_timer,) = scheduler.pending("request")
 
             self.push(text, allowed=False, complete=True)
             self.assertFalse(self.reader.layout_navigation_allowed())
             previous_timer.function(*previous_timer.args)
-            self.reader.auto_advance.assert_not_called()
+            self.reader.advance.callback.assert_not_called()
 
             self.push(text, complete=True)
             self.assertTrue(self.reader.layout_navigation_allowed())
             previous_timer.function(*previous_timer.args)
-            self.reader.auto_advance.assert_not_called()
-            scheduler.fire_next("_run_auto_advance")
-            self.reader.auto_advance.assert_called_once_with()
+            self.reader.advance.callback.assert_not_called()
+            scheduler.fire_next("request")
+            self.reader.advance.callback.assert_called_once_with()
         self.assertEqual(self.played, [text])
         self.assertFalse(self.speech.jobs)
 

@@ -357,7 +357,10 @@ class StoryMatch:
             # A noisy first read can otherwise reach live TTS before we learn
             # the line ID. A dispatched key owns only its immediate successor,
             # including the first visual generation after the transition.
-            if reader.auto_advance is None or not reader.layout_navigation_allowed():
+            if (
+                reader.advance.callback is None
+                or not reader.layout_navigation_allowed()
+            ):
                 return None
             previous, dispatched, _ = story_ocr_anchor(
                 reader, matcher, allow_advance_origin=True
@@ -421,7 +424,7 @@ def story_ocr_anchor(
             using_origin = chunk is not None
         if chunk is None or not chunk.line_id:
             return None, False, False
-        dispatched = reader.last_auto_advance_dispatched_generation == chunk.generation
+        dispatched = reader.advance.last_dispatched_generation == chunk.generation
     line = matcher.line_for_id(chunk.line_id)
     if line is None or (chunk.character, chunk.text) != (line.speaker, line.text):
         return None, False, False

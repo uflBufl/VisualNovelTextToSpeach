@@ -519,7 +519,7 @@ class RustAudioProtocolTest(unittest.TestCase):
                     self.assertTrue(finished.empty())
                     self.assertEqual(worker.next_id, 1)
                     self.assertIn(1, reader.sealed_generations)
-                    self.assertIsNone(reader.auto_advance_blocked_generation)
+                    self.assertIsNone(reader.advance.blocked_generation)
                     self.assertEqual(errors, [])
                 finally:
                     reader.emergency_stop()

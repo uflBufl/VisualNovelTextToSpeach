@@ -3784,7 +3784,7 @@ class MainTest(unittest.TestCase):
             frame_equivalent=lambda *_: True,
         )
         reader.active_generation = chunk.generation
-        reader.dialog_ready_generation = chunk.generation
+        reader.advance.ready_generation = chunk.generation
         reader.latest_frame = object()
         reader.latest_frame_fingerprint = "current"
         reader.latest_frame_visible = True
@@ -3806,16 +3806,18 @@ class MainTest(unittest.TestCase):
 
         reader.recognize_frame = recognize
         scheduler = ManualTimerScheduler()
-        with patch("vntts.reading.live.Timer", side_effect=scheduler.create):
-            reader._maybe_auto_advance()
-            timer = reader.auto_advance_timer
+        with patch(
+            "vntts.reading.advance.coordinator.Timer", side_effect=scheduler.create
+        ):
+            reader.advance.maybe_schedule()
+            timer = reader.advance.timer
             self.assertIsNotNone(timer)
             controller._ocr_uncertain(OCRResult("Narrator", "noise", 0, "test", 1), 60)
             self.assertIsNone(reader.suppressed_generation)
             self.assertTrue(reader.observation_uncertain)
-            self.assertIs(reader.auto_advance_timer, timer)
+            self.assertIs(reader.advance.timer, timer)
             timer.fire()
-            self.assertEqual(reader._advance_requested_generation, chunk.generation)
+            self.assertEqual(reader.advance.frame_request.generation, chunk.generation)
             controller._auto_advance_dialog.assert_not_called()
             self.assertEqual(
                 controller.navigation.transitions.ocr_purpose(),
@@ -3824,10 +3826,10 @@ class MainTest(unittest.TestCase):
             reader._run_ocr(stopped_worker)
             self.assertFalse(reader.observation_uncertain)
             self.assertEqual(reader.active_generation, chunk.generation)
-            self.assertIsNone(reader.auto_advance_timer)
+            self.assertIsNone(reader.advance.timer)
             controller._auto_advance_dialog.assert_not_called()
             reader.latest_frame = object()
-            reader.latest_frame_captured_at = reader._advance_requested_at
+            reader.latest_frame_captured_at = reader.advance.frame_request.requested_at
             reader.frame_version += 1
             stopped_worker.clear()
             reader._run_ocr(stopped_worker)
@@ -3865,10 +3867,10 @@ class MainTest(unittest.TestCase):
                     reader.suppressed_generation, None if control == "playing" else 4
                 )
                 reader.bind_current_frame_route()
-                reader.dialog_ready_generation = 4
-                with patch("vntts.reading.live.Timer"):
-                    reader._maybe_auto_advance()
-                self.assertIsNone(reader.auto_advance_timer)
+                reader.advance.ready_generation = 4
+                with patch("vntts.reading.advance.coordinator.Timer"):
+                    reader.advance.maybe_schedule()
+                self.assertIsNone(reader.advance.timer)
 
     def test_uncertainty_admission_serializes_pause_resume_with_state_mutation(self):
         for canonical in (False, True):
@@ -4021,7 +4023,7 @@ class MainTest(unittest.TestCase):
             return "Alice", "Trusted line."
 
         reader.recognize_frame = recognize
-        with patch("vntts.reading.live.Timer"):
+        with patch("vntts.reading.advance.coordinator.Timer"):
             reader._run_ocr(stopped_worker)
         self.assertFalse(reader.observation_uncertain)
         self.assertEqual(reader.active_generation, generation)
@@ -4039,7 +4041,7 @@ class MainTest(unittest.TestCase):
         playback.run_next()
         self.assertEqual(played, ["admitted audio"])
         self.assertTrue(reader.observation_uncertain)
-        self.assertIsNone(reader.auto_advance_timer)
+        self.assertIsNone(reader.advance.timer)
         advance.assert_not_called()
         interrupt.assert_not_called()
         self.assertFalse(any(stage == "queue-cancelled" for stage, _, _ in events))
@@ -4249,8 +4251,7 @@ class MainTest(unittest.TestCase):
         controller.dialogue_matcher = DialogueMatcher((*lines, unrelated))
         reader = Mock(
             active_generation=1,
-            failed_auto_advance_generation=None,
-            last_auto_advance_dispatched_generation=1,
+            advance=Mock(failed_generation=None, last_dispatched_generation=1),
         )
         controller.live_reader = reader
         controller.dialog_handler = Mock()
@@ -4263,13 +4264,13 @@ class MainTest(unittest.TestCase):
             controller.navigation.transitions.ocr_purpose(),
             "visible-dialogue-confirmation",
         )
-        reader.failed_auto_advance_generation = 1
-        reader.last_auto_advance_dispatched_generation = None
+        reader.advance.failed_generation = 1
+        reader.advance.last_dispatched_generation = None
         self.assertEqual(
             controller.navigation.transitions.ocr_purpose(),
             "visible-dialogue-confirmation",
         )
-        reader.last_auto_advance_dispatched_generation = 1
+        reader.advance.last_dispatched_generation = 1
         self.assertEqual(
             controller.navigation.transitions.ocr_purpose(), "post-advance-recovery"
         )
@@ -4895,7 +4896,7 @@ class MainTest(unittest.TestCase):
             matcher.dialogue[1]
         )
         controller._offer_unknown_speaker_mapping.assert_not_called()
-        controller.live_reader.confirm_pending_auto_advance.assert_called_once_with()
+        controller.live_reader.advance.confirm_pending.assert_called_once_with()
         self.assertEqual(controller.navigation.cursor.current_event_id, "event-2")
         self.assertEqual(controller.navigation.cursor.state, StoryCursorState.LOCKED)
         self.assertEqual(
@@ -5077,7 +5078,7 @@ class MainTest(unittest.TestCase):
         self.assertEqual(routed, SilentDialogRoute("event-78"))
         self.assertEqual(controller.navigation.cursor.current_event_id, "event-78")
         self.assertTrue(controller.navigation.cursor.can_auto_advance)
-        controller.live_reader.confirm_pending_auto_advance.assert_called_once_with()
+        controller.live_reader.advance.confirm_pending.assert_called_once_with()
         self.assertEqual(pipeline[-1][0][0], "sequence-audio-auto")
         self.assertEqual(pipeline[-1][1]["match_result"], "expected-silent-symbols")
 
@@ -5252,7 +5253,7 @@ class MainTest(unittest.TestCase):
         self.assertEqual(routed, ("Hotelier", "This ..."))
         self.assertEqual(controller.navigation.cursor.current_event_id, "event-2")
         self.assertEqual(controller.navigation.cursor.state, StoryCursorState.LOCKED)
-        controller.live_reader.confirm_pending_auto_advance.assert_called_once_with()
+        controller.live_reader.advance.confirm_pending.assert_called_once_with()
 
     def test_sequence_audio_manual_reanchors_exact_known_active_chapter_line(self):
         rows = [
@@ -5848,7 +5849,7 @@ class MainTest(unittest.TestCase):
         backend.reserve_generated_line_for_early_playback.assert_called_once_with(
             matcher.dialogue[1]
         )
-        controller.live_reader.confirm_pending_auto_advance.assert_called_once_with()
+        controller.live_reader.advance.confirm_pending.assert_called_once_with()
         transition = next(
             event for event in pipeline if event[0][0] == "sequence-audio-auto"
         )
@@ -5894,7 +5895,7 @@ class MainTest(unittest.TestCase):
                 controller.speech_backend = backend
                 controller.voice_warmup.lookahead = Mock()
                 controller.live_reader = Mock(
-                    active_generation=12, failed_auto_advance_generation=None
+                    active_generation=12, advance=Mock(failed_generation=None)
                 )
                 cursor = controller.navigation.cursor
                 cursor.anchor_event("event-1")
@@ -5917,7 +5918,7 @@ class MainTest(unittest.TestCase):
                     controller._capture_state_changed(False, 0.1)
                     controller._capture_state_changed(True, 0.1)
                 elif condition == "timed-out":
-                    controller.live_reader.failed_auto_advance_generation = 12
+                    controller.live_reader.advance.failed_generation = 12
                 elif condition == "branch":
                     cursor.plan.events["event-1"] = replace(
                         cursor.plan.events["event-1"],
@@ -5962,7 +5963,7 @@ class MainTest(unittest.TestCase):
         controller.speech_backend = backend
         controller.live_reader = Mock(
             active_generation=1,
-            failed_auto_advance_generation=None,
+            advance=Mock(failed_generation=None),
             paused=False,
             emergency_stopped=False,
         )
@@ -6006,7 +6007,7 @@ class MainTest(unittest.TestCase):
                 controller.speech_backend = backend
                 controller.live_reader = Mock(
                     active_generation=1,
-                    failed_auto_advance_generation=None,
+                    advance=Mock(failed_generation=None),
                     paused=False,
                     emergency_stopped=False,
                 )
@@ -7699,7 +7700,7 @@ class MainTest(unittest.TestCase):
 
         self.assertTrue(controller.dialogue_playback.play(chunk, prepared))
 
-        controller.live_reader.block_auto_advance_for_generation.assert_called_once_with(
+        controller.live_reader.advance.block_generation.assert_called_once_with(
             7,
             ANY,
         )
@@ -7930,7 +7931,7 @@ class MainTest(unittest.TestCase):
             )
         )
 
-        controller.live_reader.block_auto_advance_for_generation.assert_not_called()
+        controller.live_reader.advance.block_generation.assert_not_called()
         controller.live_reader.seal_generation.assert_called_once_with(7)
 
     def test_explicit_sequence_repeat_does_not_reopen_completed_cursor(self):
@@ -7952,7 +7953,7 @@ class MainTest(unittest.TestCase):
         self.assertTrue(controller.dialogue_playback.play(chunk, prepared))
         controller.navigation.playback.begin.assert_not_called()
         controller.live_reader.seal_generation.assert_not_called()
-        controller.live_reader.block_auto_advance_for_generation.assert_not_called()
+        controller.live_reader.advance.block_generation.assert_not_called()
 
     def test_generated_audio_completion_seals_late_ocr_suffixes(self):
         controller = AppController(AppSettings(), tts_factory=Mock())
@@ -8028,7 +8029,7 @@ class MainTest(unittest.TestCase):
 
         self.assertFalse(result)
         controller.live_reader.seal_generation.assert_not_called()
-        controller.live_reader.block_auto_advance_for_generation.assert_called_once()
+        controller.live_reader.advance.block_generation.assert_called_once()
 
     def test_interrupted_playback_after_first_pcm_seals_the_occurrence(self):
         controller = AppController(AppSettings(), tts_factory=Mock())
@@ -8060,7 +8061,7 @@ class MainTest(unittest.TestCase):
 
         self.assertFalse(result)
         controller.live_reader.seal_generation.assert_called_once_with(4)
-        controller.live_reader.block_auto_advance_for_generation.assert_called_once()
+        controller.live_reader.advance.block_generation.assert_called_once()
 
     def test_failed_typed_playback_blocks_auto_advance_before_error_surfaces(self):
         timeline_events = []
@@ -8110,7 +8111,7 @@ class MainTest(unittest.TestCase):
             )
 
         controller.live_reader.seal_generation.assert_not_called()
-        controller.live_reader.block_auto_advance_for_generation.assert_called_once()
+        controller.live_reader.advance.block_generation.assert_called_once()
         outcome = next(
             event for event in timeline_events if event[0] == "playback-outcome"
         )
@@ -8461,8 +8462,8 @@ class MainTest(unittest.TestCase):
                 )
                 reader = self._sequence_reader(controller)
                 reader.active_generation = 3
-                reader.auto_advance_blocked_generation = 3
-                reason = reader.auto_advance_block_reason = "Audio preparation failed"
+                reader.advance.blocked_generation = 3
+                reason = reader.advance.block_reason = "Audio preparation failed"
                 reader.toggle_pause()
 
                 controller._capture_state_changed(False, 1.0)
@@ -8538,7 +8539,7 @@ class MainTest(unittest.TestCase):
 
         self.assertFalse(controller.set_auto_advance_enabled(False))
 
-        controller.live_reader.set_auto_advance.assert_called_once_with(None)
+        controller.live_reader.advance.set_callback.assert_called_once_with(None)
 
     def test_preparation_failure_remains_visible_after_focus_returns(self):
         statuses = []
@@ -8556,9 +8557,7 @@ class MainTest(unittest.TestCase):
         )
         controller.live_reader = reader
         reader._set_generation(1)
-        reader.block_auto_advance_for_generation(
-            1, "Audio preparation failed after retry"
-        )
+        reader.advance.block_generation(1, "Audio preparation failed after retry")
         controller._auto_advance_state_changed("preparation-failed", 1, 2)
         self.assertIn("not played", statuses[-1])
         controller._capture_state_changed(False, 1)

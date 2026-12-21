@@ -72,11 +72,12 @@ class InputDispatchDiagnosticsTest(unittest.TestCase):
             input_focus_snapshot=snapshot, is_focused=lambda: True
         )
         controller.live_reader = harness.reader
-        harness.reader.auto_advance = controller._auto_advance_dialog
+        harness.reader.advance.callback = controller._auto_advance_dialog
         harness.reader.pipeline_event_handler = record
         with (
             patch(
-                "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+                "vntts.reading.advance.coordinator.Timer",
+                side_effect=harness.timer_scheduler.create,
             ),
             patch("vntts.controller.DialogueAdvancer", side_effect=advancer),
         ):
@@ -91,7 +92,7 @@ class InputDispatchDiagnosticsTest(unittest.TestCase):
     def test_input_dispatch_and_confirmation_share_id_with_native_focus(self):
         with self.ordinary() as (_, harness, events, keys, timeline):
             harness.fire_advance()
-            self.assertTrue(harness.reader.confirm_pending_auto_advance())
+            self.assertTrue(harness.reader.advance.confirm_pending())
             relevant = [
                 event
                 for event in events
@@ -129,8 +130,8 @@ class InputDispatchDiagnosticsTest(unittest.TestCase):
     def test_timeout_keeps_native_dispatch_id_without_a_second_key(self):
         with self.ordinary() as (_, harness, events, keys, _):
             harness.fire_advance()
-            harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
-            harness.timer_scheduler.fire_next("_auto_advance_confirmation_expired")
+            harness.timer_scheduler.fire_next("_confirmation_expired")
+            harness.timer_scheduler.fire_next("_confirmation_expired")
             native = next(e[2] for e in events if e[0] == "key-input")
             timeout = next(e[2] for e in events if e[0] == "auto-advance-timeout")
             self.assertEqual(timeout["dispatch_id"], native["dispatch_id"])
@@ -139,16 +140,16 @@ class InputDispatchDiagnosticsTest(unittest.TestCase):
     def test_operator_request_cancels_timer_and_still_requires_fresh_ocr(self):
         with self.ordinary() as (_, harness, events, keys, _):
             reader = harness.reader
-            timer = harness.timer_scheduler.pending("_run_auto_advance")[0]
-            reader._run_auto_advance(
+            timer = harness.timer_scheduler.pending("request")[0]
+            reader.advance.request(
                 reader.active_generation,
-                reader._auto_advance_timer_serial,
+                reader.advance.timer_serial,
                 input_origin="user-diagnostic",
             )
             self.assertTrue(timer.cancelled)
             self.assertEqual(keys, [])
             timer.function(*timer.args)
-            self.assertEqual(reader._advance_input_origin, "user-diagnostic")
+            self.assertEqual(reader.advance.input_origin, "user-diagnostic")
             frame = reader.latest_frame
             harness.push(frame["character"], frame["text"], background="fresh")
             native = next(e[2] for e in events if e[0] == "key-input")
@@ -166,7 +167,7 @@ class InputDispatchDiagnosticsTest(unittest.TestCase):
                     harness.push(frame["character"], frame["text"], background="later")
                     self.assertEqual(len(keys), 2)
                     self.assertEqual(
-                        harness.reader.last_auto_advance_dispatched_generation, 1
+                        harness.reader.advance.last_dispatched_generation, 1
                     )
                     if broken_probe:
                         native = next(e[2] for e in events if e[0] == "key-input")
@@ -194,13 +195,13 @@ class InputDispatchDiagnosticsTest(unittest.TestCase):
                             if barrier == "audio-manual"
                             else "off",
                         )
-                        reader.set_auto_advance(
+                        reader.advance.set_callback(
                             controller.navigation.advance.callback()
                         )
-                    reader._run_auto_advance(
+                    reader.advance.request(
                         reader.active_generation, input_origin="user-diagnostic"
                     )
-                    self.assertIsNone(reader._advance_requested_generation)
+                    self.assertIsNone(reader.advance.frame_request)
                     self.assertEqual(keys, [])
 
     def test_sequence_sender_and_authorization_share_id(self):

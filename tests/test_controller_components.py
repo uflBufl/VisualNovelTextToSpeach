@@ -762,7 +762,7 @@ class ControllerComponentsTest(unittest.TestCase):
                 self.assertEqual(controller.settings.auto_advance_enabled, enabled)
 
         controller.status_handler.assert_not_called()
-        self.assertEqual(controller.live_reader.set_auto_advance.call_count, 2)
+        self.assertEqual(controller.live_reader.advance.set_callback.call_count, 2)
 
     def test_auto_advance_enable_fails_closed_without_capture_authority(self):
         for capture_mode, sequence_mode, expected_reason in (
@@ -783,7 +783,7 @@ class ControllerComponentsTest(unittest.TestCase):
                 self.assertFalse(component.set_auto_advance_enabled(True))
 
                 self.assertFalse(controller.settings.auto_advance_enabled)
-                controller.live_reader.set_auto_advance.assert_called_once_with(
+                controller.live_reader.advance.set_callback.assert_called_once_with(
                     controller.navigation.advance.callback.return_value
                 )
                 self.assertIn(

@@ -170,7 +170,7 @@ class ReadingDialoguePlayback:
             app.status_handler(OUTPUT_CHANGED)
         if not chunk.explicit_replay:
             if not outcome.successful and not (chunk.anecdote and output_interrupted):
-                reader.block_auto_advance_for_generation(
+                reader.advance.block_generation(
                     chunk.generation,
                     "Playback was interrupted; retry or wait for a new dialogue",
                 )
@@ -215,7 +215,7 @@ class ReadingDialoguePlayback:
                 "completion timing is unavailable. Wait for the original game voice "
                 "to finish, then advance manually in the game."
             )
-            if reader.block_auto_advance_for_generation(
+            if reader.advance.block_generation(
                 chunk.generation,
                 reason,
             ):

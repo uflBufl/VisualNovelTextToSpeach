@@ -279,7 +279,7 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
         ):
             self.assertFalse(controller.dialogue_playback.play(chunk, prepared()))
         reader.mark_output_interrupted.assert_called_once_with(chunk)
-        reader.block_auto_advance_for_generation.assert_called_once()
+        reader.advance.block_generation.assert_called_once()
         controller.status_handler.assert_any_call(
             "Audio output changed. Reading paused; resume to restart this line."
         )
@@ -308,7 +308,7 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
             self.assertFalse(controller.dialogue_playback.play(chunk, audio))
         play_dialogue.assert_not_called()
         controller.live_reader.mark_output_interrupted.assert_called_once_with(chunk)
-        controller.live_reader.block_auto_advance_for_generation.assert_called_once()
+        controller.live_reader.advance.block_generation.assert_called_once()
         controller.live_reader.seal_generation.assert_not_called()
 
     def test_pcm_admission_rejection_is_interruption_for_dialogue_and_announcement(

@@ -43,7 +43,8 @@ class IdentifiedReadingTest(unittest.TestCase):
             before.text == after.text
         )
         with patch(
-            "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+            "vntts.reading.advance.coordinator.Timer",
+            side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
             try:
@@ -66,7 +67,7 @@ class IdentifiedReadingTest(unittest.TestCase):
                 self.assertEqual(harness.played[0][0].first_observed_at, 10.0)
                 self.assertEqual(tracker.accepted_line_ids, {"successor"})
                 self.assertFalse(harness.reader.layout_navigation_allowed())
-                self.assertIsNone(harness.reader.dialog_ready_generation)
+                self.assertIsNone(harness.reader.advance.ready_generation)
                 self.assertEqual(harness.advance_calls, [])
                 self.assertEqual(harness.errors, [])
             finally:
@@ -84,7 +85,8 @@ class IdentifiedReadingTest(unittest.TestCase):
         )
         texts = ("The room falls silent.", "The room falls dark.")
         with patch(
-            "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+            "vntts.reading.advance.coordinator.Timer",
+            side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
             try:
@@ -137,7 +139,8 @@ class IdentifiedReadingTest(unittest.TestCase):
             else ("Ada", frame["text"])
         )
         with patch(
-            "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+            "vntts.reading.advance.coordinator.Timer",
+            side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
             try:
@@ -178,7 +181,8 @@ class IdentifiedReadingTest(unittest.TestCase):
     def test_one_frame_exact_lines_are_queued_in_order_without_a_game_key(self):
         harness, recognized = self.harness()
         with patch(
-            "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+            "vntts.reading.advance.coordinator.Timer",
+            side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
             try:
@@ -199,7 +203,8 @@ class IdentifiedReadingTest(unittest.TestCase):
     def test_unseen_middle_line_and_repeated_frames_do_not_block_or_repeat(self):
         harness, _ = self.harness()
         with patch(
-            "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+            "vntts.reading.advance.coordinator.Timer",
+            side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
             try:
@@ -219,7 +224,8 @@ class IdentifiedReadingTest(unittest.TestCase):
     def test_approximate_identity_requires_fresh_ocr_even_for_unchanged_pixels(self):
         harness, recognized = self.harness(exact=False)
         with patch(
-            "vntts.reading.live.Timer", side_effect=harness.timer_scheduler.create
+            "vntts.reading.advance.coordinator.Timer",
+            side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
             try:
@@ -252,7 +258,7 @@ class IdentifiedReadingTest(unittest.TestCase):
 
                 harness.reader.dialog_observed = observe
                 with patch(
-                    "vntts.reading.live.Timer",
+                    "vntts.reading.advance.coordinator.Timer",
                     side_effect=harness.timer_scheduler.create,
                 ):
                     harness.start()
