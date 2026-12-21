@@ -1859,6 +1859,136 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertEqual(dialog.selected_story_ids(), ("main-1", "anecdote-1"))
             dialog.selection_panel.stories.setCurrentItem(groups[2])
 
+    def _minigame_dialog(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        content = inspect_story_index(write_story_index(root / "content"))
+        first, second = content.selections
+        college_map = replace(
+            first,
+            kind="college",
+            order=1,
+            selection_id="college:map:node:12",
+            title="Dreamscape - Lullaby",
+            parent_story_id="college",
+            parent_story_title="Dreamscape",
+            episode_titles=("Lullaby",),
+        )
+        college_stage = replace(
+            second,
+            kind="college",
+            order=1,
+            selection_id="college:stage:7",
+            title="Dreamscape - First Meeting",
+            parent_story_id="college",
+            parent_story_title="Dreamscape",
+            episode_titles=("First Meeting",),
+        )
+        content = replace(
+            content,
+            selections=(
+                college_map,
+                replace(first, selection_id="main", kind="main_story"),
+                replace(
+                    first,
+                    kind="exploration",
+                    selection_id="door:map:all",
+                    title="The Silent Gallery - Map notes",
+                    parent_story_id="door",
+                    parent_story_title="The Silent Gallery",
+                ),
+                replace(first, selection_id="event", kind="event"),
+                college_stage,
+            ),
+        )
+        dialog = OfflineAudioPreparationDialog(
+            AppSettings(),
+            discovery=lambda: ContentDiscovery((content,)),
+            job_store=PregenerationJobStore(root / "jobs"),
+            thread_pool=ManualThreadPool(),
+        )
+        self.addCleanup(dialog.deleteLater)
+        return content, dialog
+
+    def test_minigames_keep_mode_and_named_story_order_in_the_library_and_progress(
+        self,
+    ):
+        _, dialog = self._minigame_dialog()
+        tree = dialog.selection_panel.stories
+        self.assertEqual(
+            [tree.topLevelItem(row).text(0) for row in range(tree.topLevelItemCount())],
+            ["Main story", "Events", "Mini-games"],
+        )
+        minigames = tree.topLevelItem(2)
+        doors, college = minigames.child(0), minigames.child(1)
+        self.assertEqual(
+            [minigames.child(row).text(0) for row in range(minigames.childCount())],
+            ["The Three Doors", "Corner of the Otherworld"],
+        )
+        self.assertEqual(doors.child(0).text(0), "The Silent Gallery")
+        self.assertEqual(doors.child(0).child(0).text(0), "Map notes")
+        theme = college.child(0)
+        self.assertEqual(theme.text(0), "Dreamscape")
+        self.assertEqual(
+            [theme.child(row).text(0) for row in range(theme.childCount())],
+            ["Lullaby", "First Meeting"],
+        )
+
+        theme.setCheckState(0, Qt.CheckState.Checked)
+        self.assertEqual(
+            dialog.selected_story_ids(), ("college:map:node:12", "college:stage:7")
+        )
+        dialog._render_progress_story_readiness()
+        progress_theme = dialog.progress_panel.story_readiness.topLevelItem(0)
+        self.assertEqual(progress_theme.text(0), "Dreamscape")
+        self.assertEqual(progress_theme.child(0).text(0), "Lullaby")
+        self.assertEqual(progress_theme.child(1).text(0), "First Meeting")
+
+    def test_minigame_categories_limit_checks_and_readiness_to_filtered_stories(self):
+        content, dialog = self._minigame_dialog()
+        panel = dialog.selection_panel
+        minigames = panel.stories.topLevelItem(2)
+        doors, college = minigames.child(0), minigames.child(1)
+        theme = college.child(0)
+        college.setExpanded(False)
+        panel.update_statuses(
+            lambda selection: (
+                "ready"
+                if selection.selection_id == "college:map:node:12"
+                else "not_started",
+                "",
+                False,
+            )
+        )
+        panel.search.setText("Lullaby")
+        self.assertTrue(doors.isHidden())
+        self.assertTrue(college.isExpanded())
+        self.assertTrue(theme.isExpanded())
+        self.assertEqual(minigames.text(1), "1/1 ready")
+        self.assertEqual(college.text(1), "1/1 ready")
+        self.assertEqual(theme.text(1), "1/2 ready")
+
+        minigames.setCheckState(0, Qt.CheckState.Checked)
+        self.assertEqual(dialog.selected_story_ids(), ("college:map:node:12",))
+        self.assertEqual(college.checkState(0), Qt.CheckState.Checked)
+        self.assertEqual(theme.checkState(0), Qt.CheckState.PartiallyChecked)
+        theme.setCheckState(0, Qt.CheckState.Checked)
+        college.setCheckState(0, Qt.CheckState.Unchecked)
+        self.assertEqual(dialog.selected_story_ids(), ("college:stage:7",))
+
+        panel.expand_stories_button.click()
+        self.assertFalse(theme.isExpanded())
+        self.assertFalse(college.isExpanded())
+        panel.expand_stories_button.click()
+        self.assertTrue(theme.isExpanded())
+        self.assertTrue(college.isExpanded())
+        panel.search.clear()
+        self.assertFalse(theme.isExpanded())
+        self.assertFalse(college.isExpanded())
+        dialog.story_selection.populate(content)
+        minigames = panel.stories.topLevelItem(2)
+        self.assertFalse(minigames.child(1).isExpanded())
+        self.assertEqual(dialog.selected_story_ids(), ("college:stage:7",))
+
     def _nested_stage_dialog(self, root, *, thread_pool=None):
         content = inspect_story_index(write_story_index(root / "content"))
         stages = tuple(

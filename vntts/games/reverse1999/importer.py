@@ -444,18 +444,22 @@ class Reverse1999GameImporter:
                 with self._stage("map-content"):
                     _require_extractor()
                     from r1999extractor.reverse1999_config import Reverse1999ConfigError
+                    from r1999extractor.story_index import Reverse1999StoryError
 
                     try:
-                        revised = include_map_content(story_index, roots[1])
+                        revised = include_map_content(
+                            story_index, roots[1], resource_root=roots[0]
+                        )
                     except (
                         Reverse1999ConfigError,
+                        Reverse1999StoryError,
                         OSError,
                         ValueError,
                         KeyError,
                         TypeError,
                     ) as error:
                         raise GameContentImportError(
-                            f"Unable to import map text: {error}"
+                            f"Unable to import story and map text: {error}"
                         ) from error
                 if revised:
                     self._refresh_story_portraits(story_index, cancel_event, progress)
@@ -610,6 +614,7 @@ class Reverse1999GameImporter:
             if (
                 type(saved.get("version")) is not int
                 or saved.get("version") != 5
+                or saved.get("map_content_version") != MAP_CONTENT_VERSION
                 or saved.get("source_audio_completeness_policy")
                 != SOURCE_AUDIO_COMPLETENESS_POLICY
                 or not isinstance(inputs, dict)
@@ -674,6 +679,7 @@ class Reverse1999GameImporter:
                 story_index.parent / "source-inputs.json",
                 {
                     "version": 5,
+                    "map_content_version": MAP_CONTENT_VERSION,
                     "source_audio_completeness_policy": SOURCE_AUDIO_COMPLETENESS_POLICY,
                     "story_index": self._file_signature(story_index),
                     "inputs": inputs,

@@ -36,6 +36,8 @@ class StorySelection:
     character_names: tuple[str, ...] = ()
     parent_story_id: str | None = None
     parent_story_title: str | None = None
+    release_label: str | None = None
+    release_order: int = 0
 
     @property
     def is_map_content(self) -> bool:
@@ -105,9 +107,13 @@ def story_selections(
             )
         )
 
+    releases = metadata.get("story_releases")
     return tuple(
         _selection_from_records(
             group,
+            release=releases.get(group.parent_story_id or group.selection_id)
+            if isinstance(releases, dict)
+            else None,
             completion_contract=completion_contract,
             authoritative_source_lines=authoritative_source_lines,
         )
@@ -133,6 +139,11 @@ def _collection_groups(
         collection_id = collection.collection_id
         records = tuple(records_by_collection.get(collection_id, ()))
         map_rows = tuple(map_records.get(collection_id, ()))
+        if collection.kind == "college":
+            yield from _college_groups(
+                collection_id, collection.title, collection.order, records, map_rows
+            )
+            continue
         split_map = legacy_map_sections or any(
             f"{collection_id}:map:{map_kind}" in origin_selection_ids
             for map_kind in _MAP_CONTENT_TITLES
@@ -182,6 +193,36 @@ def _collection_groups(
         yield from supplements
 
 
+def _college_groups(
+    collection_id: str,
+    title: str,
+    order: int,
+    scenes: tuple[StoryIndexRecord, ...],
+    map_rows: tuple[StoryIndexRecord, ...],
+) -> Iterator[_StoryGroup]:
+    """The reading club interleaves documents, conversations and story scenes."""
+    nodes: dict[tuple[int, str], list[StoryIndexRecord]] = {}
+    for scene in scenes:
+        position = scene.document["event_episode_order"]
+        nodes.setdefault((position, f"stage:{scene.chapter}"), []).append(scene)
+    for row in map_rows:
+        position = row.document["story_node_order"]
+        marker = row.document["map_marker_id"]
+        nodes.setdefault((position, f"map:node:{marker}"), []).append(row)
+    for (position, suffix), rows in sorted(nodes.items()):
+        fields = rows[0].document
+        name = fields.get("map_marker_title") or fields.get("episode_title")
+        yield _StoryGroup(
+            selection_id=f"{collection_id}:{suffix}",
+            title=f"{title} - {name or f'Story {position}'}",
+            kind="college",
+            order=order,
+            records=tuple(rows),
+            parent_story_id=collection_id,
+            parent_story_title=title,
+        )
+
+
 def _collection_stage_groups(
     collection_id: str,
     title: str,
@@ -193,11 +234,11 @@ def _collection_stage_groups(
     grouped: bool = False,
 ) -> tuple[_StoryGroup, ...]:
     """Split a collection only when its source story-step IDs prove stages."""
-    if kind == "event":
-        event_episodes = _event_episode_groups(collection_id, title, order, records)
-        if event_episodes:
-            return event_episodes
-        grouped = True
+    if kind == "event" or "episode_order" in getattr(records[0], "document", {}):
+        episodes = _linked_episode_groups(collection_id, title, kind, order, records)
+        if episodes:
+            return episodes
+        grouped = grouped or kind == "event"
 
     whole_story = _StoryGroup(
         selection_id=collection_id,
@@ -257,16 +298,20 @@ def _collection_stage_groups(
     )
 
 
-def _event_episode_groups(
+def _linked_episode_groups(
     collection_id: str,
     title: str,
+    kind: str,
     order: int,
     records: tuple[StoryIndexRecord, ...],
 ) -> tuple[_StoryGroup, ...]:
+    label = {"event": "Episode", "main_story": "Episode", "branch_game": "Scene"}.get(
+        kind, "Stage"
+    )
     by_episode: dict[tuple[int, str], list[StoryIndexRecord]] = {}
     for record in records:
         fields = getattr(record, "document", {})
-        position = fields.get("event_episode_order")
+        position = fields.get("episode_order", fields.get("event_episode_order"))
         if type(position) is not int or position < 0:
             return ()
         episode_start = fields.get("episode_start_chapter")
@@ -276,10 +321,17 @@ def _event_episode_groups(
     return tuple(
         _StoryGroup(
             selection_id=f"{collection_id}:stage:{chapter}",
-            title=f"{title} - " + (f"Episode {position}" if position else "Prologue"),
-            kind="event",
+            title=f"{title} - " + (f"{label} {position}" if position else "Prologue"),
+            kind=kind,
             order=order,
-            records=tuple(sorted(rows, key=lambda row: row.chapter != chapter)),
+            records=tuple(
+                sorted(
+                    rows,
+                    key=lambda row: row.document.get(
+                        "episode_part", row.chapter != chapter
+                    ),
+                )
+            ),
             parent_story_id=collection_id,
             parent_story_title=title,
         )
@@ -290,10 +342,20 @@ def _event_episode_groups(
 def _selection_from_records(
     group: _StoryGroup,
     *,
+    release: object,
     completion_contract: str | None,
     authoritative_source_lines: Mapping[str, str] | None,
 ) -> StorySelection:
     records = group.records
+    label = release.get("label") if isinstance(release, dict) else None
+    position = release.get("order") if isinstance(release, dict) else None
+    if (
+        not isinstance(label, str)
+        or not label.strip()
+        or type(position) is not int
+        or position < 1
+    ):
+        label, position = None, 0
     speakable = tuple(record for record in records if record.speakable)
     coverage = authoritative_source_lines or {}
     original = tuple(
@@ -320,6 +382,8 @@ def _selection_from_records(
         title=group.title,
         kind=group.kind,
         order=group.order,
+        release_label=label,
+        release_order=position,
         line_ids=tuple(record.line_id for record in records),
         line_count=len(records),
         speakable_lines=len(speakable),

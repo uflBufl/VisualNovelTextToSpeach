@@ -5,7 +5,6 @@ import re
 from collections import Counter
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
-from html import unescape
 from pathlib import Path
 from textwrap import wrap
 from typing import Any
@@ -13,16 +12,40 @@ from typing import Any
 from durable_file import atomic_output_path
 from vntts_artifacts.hashing import text_sha256
 
+from vntts.games.reverse1999.branch_stories import BRANCH_TABLES, branch_episodes
 from vntts.games.reverse1999.map_chapters import (
     DIALOGUE_PREFIX,
     NOTE_PREFIX,
     PANEL_LABELS,
 )
+from vntts.games.reverse1999.releases import story_releases
+from vntts.games.reverse1999.side_stories import (
+    SIDE_TABLES,
+    level_scripts,
+    side_episodes,
+)
+from vntts.games.reverse1999.special_maps import SPECIAL_MAP_TABLES, special_episodes
+from vntts.games.reverse1999.story_episodes import (
+    Row,
+    Tables,
+    _chapter_parent,
+    _clean,
+    _Episode,
+    _Parent,
+    main_episodes,
+)
+from vntts.games.reverse1999.story_parts import StoryParts, story_labels
 from vntts.path_safety import open_regular_binary
 
-MAP_CONTENT_VERSION = 2
+MAP_CONTENT_VERSION = 4
 _TABLES = {
     "json_activity",
+    "json_bp_task",
+    "json_handbook_story_group",
+    "json_handbook_story_chapter",
+    *SIDE_TABLES,
+    *BRANCH_TABLES,
+    *SPECIAL_MAP_TABLES,
     "json_chapter",
     "json_chapter_map",
     "json_chapter_map_element",
@@ -43,8 +66,6 @@ _COLLEGE = "json_college_story_dialog"
 _ILLUSTRATED_CARDS = (0, 1)
 # Story campaigns and the alternate campaign format used by Drama in Athens.
 _EVENT_ACTIVITIES = (113, 202)
-type Tables = Mapping[str, list[list[Any]]]
-type Row = dict[str, Any]
 
 
 def _load_tables(root: Path) -> tuple[dict[str, str], Tables]:
@@ -67,20 +88,6 @@ def _load_tables(root: Path) -> tuple[dict[str, str], Tables]:
     return language, tables
 
 
-def _clean(text: str) -> str:
-    text = re.sub(r"█+\.?", "...", text.replace("\u200b", ""))
-    text = re.sub(r"<br\s*/?>|\{p\}|\{img\}", "\n", text, flags=re.I)
-    text = re.sub(r"<space=[^>]+>", " ", text, flags=re.I)
-    return unescape(
-        re.sub(
-            r"</?(?:b|i|u|s|nobr|size|color|voffset|align|line-height|#[a-f0-9]+)(?:=[^>]+)?>",
-            "",
-            text,
-            flags=re.I,
-        )
-    ).strip()
-
-
 def _paragraphs(text: str) -> Iterator[str]:
     # Printed articles wrap lines for layout. Keep short passages together and
     # cut long passages at sentence boundaries for the speech backends.
@@ -99,58 +106,8 @@ def _paragraphs(text: str) -> Iterator[str]:
             buffer = ""
 
 
-@dataclass(frozen=True)
-class _Parent:
-    id: str
-    title: str
-    kind: str
-    order: int
-
-    def collection(self) -> Row:
-        return {
-            "collection_id": self.id,
-            "title": self.title,
-            "kind": self.kind,
-            "order": self.order,
-        }
-
-    def fields(self) -> Row:
-        return {
-            "collection_id": self.id,
-            "collection_title": self.title,
-            "collection_kind": self.kind,
-            "collection_order": self.order,
-        }
-
-
-def _chapter_parent(chapter: list[Any], language: Mapping[str, str]) -> _Parent | None:
-    name = _clean(language.get(chapter[1], ""))
-    if not name:
-        return None
-    kind = "main_story" if chapter[9] == 1 else "event"
-    return _Parent(f"reverse1999:{kind}:chapter:{chapter[0]}", name, kind, chapter[0])
-
-
-@dataclass(frozen=True)
-class _Episode:
-    parent: _Parent
-    title: str
-    order: int
-    start: str
-
-    def annotate(self, line: Row) -> None:
-        line.update(
-            self.parent.fields(),
-            story_group=self.parent.id,
-            story_title=self.parent.title,
-            episode_title=self.title,
-            episode_start_chapter=self.start,
-            event_episode_order=self.order,
-        )
-
-
 def _event_episodes(
-    tables: Tables, language: Mapping[str, str], available: Counter[str]
+    tables: Tables, language: Mapping[str, str], available: set[str], parts: StoryParts
 ) -> dict[str, _Episode]:
     # The same activity can own several difficulty maps. Only its story
     # episodes refer to scripts. Preserve table order, not numeric asset order.
@@ -170,17 +127,18 @@ def _event_episodes(
         if len(row) <= 9 or (chapter := chapters.get(row[1])) is None:
             continue
         scripts = [
-            str(asset)
-            for asset in (row[7], row[9])
-            if asset and str(asset) in available and str(asset) not in links
+            asset
+            for asset in parts.expand((row[7], row[9]))
+            if asset in available and asset not in links
         ]
         if not scripts or not (parent := _chapter_parent(chapter, language)):
             continue
         positions[parent.id] += 1
         title = _clean(language.get(row[3]) or row[4] or "")
-        episode = _Episode(parent, title, positions[parent.id], scripts[0])
-        for script in scripts:
-            links[script] = episode
+        for part, script in enumerate(scripts):
+            links[script] = _Episode(
+                parent, title, positions[parent.id], scripts[0], part
+            )
         activity = activities[chapter[26]]
         if len(activity) > 19 and (opening := str(activity[19])) in available:
             # Linked events may share an introduction. Give it one owner.
@@ -194,6 +152,12 @@ class _Object:
     marker: int
     title: str
     action: str = ""
+    node_order: int | None = None
+
+    def node_fields(self) -> Row:
+        return (
+            {"story_node_order": self.node_order} if self.node_order is not None else {}
+        )
 
     def note(
         self, source: str, key: int, body: str, *, heading: str = ""
@@ -248,6 +212,7 @@ class _Object:
             "episode_title": self.title,
             "map_content_kind": kind,
             "map_marker_id": self.marker,
+            **self.node_fields(),
             "line_id": f"reverse1999:{chapter}:{sequence}",
             "sequence": sequence,
             "speaker": speaker,
@@ -311,7 +276,7 @@ def _content(
     tables: Tables,
     language: Mapping[str, str],
     assets: Mapping[str, _Parent],
-    available: Counter[str],
+    available: set[str],
     episodes: dict[str, _Episode],
 ) -> tuple[list[Row], dict[str, _Object], list[tuple[str, str]]]:
     from r1999extractor.story_index import classify_speakable_english
@@ -333,11 +298,11 @@ def _content(
             heading = _clean(language.get(fragment[1], ""))
             # Standard illustrated Paper Trail cards are handled by the game.
             # Their heading is a screen guard only, never a selectable line.
-            if fragment[3] in _ILLUSTRATED_CARDS:
+            if fragment[3] in _ILLUSTRATED_CARDS and item.parent.kind != "college":
                 if heading:
                     controls.append((heading, ""))
                 return
-            if fragment[3] not in (3, 4, 5, 101):
+            if fragment[3] not in (*_ILLUSTRATED_CARDS, 3, 4, 5, 101):
                 return
             additions.extend(
                 item.note(
@@ -350,7 +315,6 @@ def _content(
 
     conversations: dict[str, _Object] = {}
     college: dict[str, _Object] = {}
-    college_positions: Counter[str] = Counter()
     for item, marker in _map_objects(tables, language, assets):
         # Only action 18 opens the two-sided conversation. Action 4 opens
         # a different player with its own voices, prompts and choices.
@@ -368,13 +332,15 @@ def _content(
         for row in tables.get("json_college_story_theme", [])
         if len(row) > 1
     }
-    for node in tables.get("json_college_story_node", []):
+    for position, node in enumerate(tables.get("json_college_story_node", []), 1):
         if len(node) <= 10 or not (theme := themes.get(node[1])):
             continue
         parent = _Parent(
-            f"reverse1999:event:college:{node[1]}", theme, "event", node[1]
+            f"reverse1999:event:college:{node[1]}", theme, "college", node[1]
         )
-        item = _Object(parent, node[0], _clean(language.get(node[2], "")))
+        item = _Object(
+            parent, node[0], _clean(language.get(node[2], "")), node_order=position
+        )
         action = node[9].partition("#")[0]
         target = str(node[10])
         if action == "fragment":
@@ -384,10 +350,7 @@ def _content(
         elif action == "imageText1":
             college[target] = item
         elif action == "avg" and target in available and target not in episodes:
-            college_positions[parent.id] += 1
-            episodes[target] = _Episode(
-                parent, item.title, college_positions[parent.id], target
-            )
+            episodes[target] = _Episode(parent, item.title, position, target)
 
     for turn in tables.get(_COLLEGE, []):
         if len(turn) < 7 or turn[6] != 1 or not (owner := college.get(str(turn[0]))):
@@ -427,7 +390,9 @@ def _encode(row: Row) -> bytes:
     ).encode()
 
 
-def include_map_content(index: Path, configs: Path) -> bool:
+def include_map_content(
+    index: Path, configs: Path, *, resource_root: Path | None = None
+) -> bool:
     """Extend a fresh managed index and report whether its revision changed."""
     with open_regular_binary(index) as stream:
         metadata = json.loads(stream.readline())
@@ -446,21 +411,41 @@ def include_map_content(index: Path, configs: Path) -> bool:
             for c in metadata.get("collections") or ()
         }
         assets: dict[str, _Parent] = {}
-        available: Counter[str] = Counter()
+        scripts: Counter[str] = Counter()
+        previous_groups: dict[str, str] = {}
+        available: set[str] = set()
         dialogue: list[Row] = []
         for raw in stream:
             if b'"json_story_step_' in raw:
                 line = json.loads(raw)
+                chapter = line["chapter"]
+                if line.get("source") != f"json_story_step_{chapter}":
+                    continue
+                scripts[chapter] += 1
+                if line.get("story_group"):
+                    previous_groups[chapter] = line["story_group"]
                 parent = parents.get(line.get("collection_id"))
                 if parent and parent.kind in ("main_story", "event"):
                     assets[line["chapter"]] = parent
-                elif not line.get("collection_id") and line.get("source") == (
-                    f"json_story_step_{line['chapter']}"
-                ):
-                    available[line["chapter"]] += 1
+                elif not line.get("collection_id"):
+                    available.add(chapter)
             elif b'"json_dialog_step"' in raw:
                 dialogue.append(json.loads(raw))
-        episodes = _event_episodes(tables, language, available)
+        labels = story_labels(resource_root or configs.parent)
+        parts = StoryParts(labels, set(scripts), level_scripts(tables))
+        episodes = main_episodes(tables, language, set(scripts))
+        episodes.update(
+            special_episodes(tables, language, scripts.keys() - episodes.keys())
+        )
+        episodes.update(
+            _event_episodes(tables, language, available - episodes.keys(), parts)
+        )
+        episodes.update(
+            side_episodes(tables, language, scripts.keys() - episodes.keys(), parts)
+        )
+        episodes.update(
+            branch_episodes(tables, language, available - episodes.keys(), labels)
+        )
         assets.update({key: ep.parent for key, ep in episodes.items()})
         additions, conversations, controls = _content(
             tables, language, assets, available, episodes
@@ -468,8 +453,12 @@ def include_map_content(index: Path, configs: Path) -> bool:
         for key, episode in episodes.items():
             parents[episode.parent.id] = episode.parent
             if (groups := metadata.get("story_group_counts")) is not None:
+                if previous := previous_groups.get(key):
+                    groups[previous] -= scripts[key]
+                    if not groups[previous]:
+                        del groups[previous]
                 group = episode.parent.id
-                groups[group] = groups.get(group, 0) + available[key]
+                groups[group] = groups.get(group, 0) + scripts[key]
         spoken = {
             (str(row[0]), row[1])
             for row in tables.get(_STEPS, [])
@@ -491,6 +480,7 @@ def include_map_content(index: Path, configs: Path) -> bool:
             parents[item.parent.id] = item.parent
             line.update(
                 item.parent.fields(),
+                **item.node_fields(),
                 map_marker_id=item.marker,
                 map_content_kind="dialogue",
                 story_title=item.title,
@@ -509,6 +499,9 @@ def include_map_content(index: Path, configs: Path) -> bool:
             ),
         )
     metadata["map_content_version"] = MAP_CONTENT_VERSION
+    metadata["story_releases"] = story_releases(
+        tables, language, parents, episodes, labels
+    )
     metadata[PANEL_LABELS] = controls
     if parents:
         # A flat catalog uses chapters for ordinary rows. Adding the first
@@ -538,11 +531,9 @@ def include_map_content(index: Path, configs: Path) -> bool:
                 raw = replacements.get(json.loads(raw)["line_id"], raw)
             elif episodes and b'"json_story_step_' in raw:
                 line = json.loads(raw)
-                if (
-                    not line.get("collection_id")
-                    and (linked_episode := episodes.get(line["chapter"]))
-                    and line.get("source") == f"json_story_step_{line['chapter']}"
-                ):
+                if (linked_episode := episodes.get(line["chapter"])) and line.get(
+                    "source"
+                ) == f"json_story_step_{line['chapter']}":
                     linked_episode.annotate(line)
                     raw = _encode(line)
             output.write(raw)

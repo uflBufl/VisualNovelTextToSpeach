@@ -328,25 +328,149 @@ class MapContentImportTest(unittest.TestCase):
             [s.title for s in subset.selections], [event[1].title, event[3].title]
         )
 
-    def test_college_avg_script_and_map_note_share_the_same_event(self):
-        self._write_index([_line("json_story_step_800841", 800841, 1, "Come in.")])
+    def _write_scenes(self, assets):
+        write_story_index_document(
+            self.index,
+            {"game": "Reverse: 1999", "language": "en"},
+            [
+                dict(
+                    _line(f"json_story_step_{asset}", asset, 1, "The ferry is ready."),
+                    line_id=f"game:{asset}",
+                    source_kind="story",
+                    kind="dialogue",
+                )
+                for asset in assets
+            ],
+        )
+
+    def test_event_includes_intermediate_scene_in_authored_order(self):
+        self._write_scenes([101, 102, 103, 104])
+        level = _episode(71, opening=103, continuation=101)
+        level[1], level[3] = 7, "name"
+        tables = {
+            "json_activity": [[8, "", "", "", "", "", 113]],
+            "json_chapter": [_chapter(7, "event", 201) + [None] * 16 + [8]],
+            "json_episode": [level],
+        }
+        labels = {
+            "101": "【4.9】Festival13.3",
+            "102": "【4.8】Festival13.2",
+            "103": "【4.9】Festival13.1",
+            "104": "【4.9】Festival13.2",
+        }
+        with patch(
+            "vntts.games.reverse1999.map_content.story_labels", return_value=labels
+        ):
+            self._import({"event": "Festival", "name": "The Fair"}, tables)
+        content = inspect_story_index(self.index)
+        selection = next(s for s in content.selections if s.kind == "event")
+        self.assertEqual(selection.line_ids, ("game:103", "game:104", "game:101"))
+
+    def test_archive_parts_and_new_levels_follow_named_chapters(self):
+        def chapter(key, label):
+            row = _chapter(key, "chapter", 1)
+            row[4] = label
+            return row
+
+        def level(key, owner, title, **kwargs):
+            row = _episode(key, **kwargs)
+            row[1], row[3] = owner, title
+            return row
+
+        self._write_scenes([100, 301, 302, 303, 304, 500, 501])
+        tables = {
+            "json_chapter": [chapter(777, "27TH"), chapter(778, "27SP")],
+            "json_episode": [
+                level(71, 777, "title", legacy=31),
+                level(31, 27, "", opening=303, continuation=301),
+                level(70, 777, "second", opening=304),
+                level(86, 778, "special", opening=500, continuation=501),
+            ],
+            "json_handbook_story_chapter": [
+                [1, 1, 0, "prologue", ""],
+                [21, 1, 0, "chapter", ""],
+            ],
+            "json_handbook_story_group": [
+                [123, 0, 1, 0, "start", "", "", "", "", "100"],
+                [211, 0, 21, 31, "short", "", "", "", "", "303#302#301"],
+            ],
+        }
+        language = {
+            "chapter": "Harbor",
+            "prologue": "Before",
+            "start": "The Tide",
+            "title": "The Crossing",
+            "second": "Arrival",
+            "special": "Afterwards",
+            "short": "Crossing",
+        }
+        self._import(language, tables)
+        content = inspect_story_index(self.index)
+        intro, first, second, special = content.selections
+        self.assertEqual(intro.title, "Prologue: Before - Episode 1")
+        self.assertEqual(first.title, "Chapter 27: Harbor - Episode 1")
+        self.assertEqual(first.episode_titles, ("The Crossing",))
+        self.assertEqual(first.line_ids, ("game:303", "game:302", "game:301"))
+        self.assertEqual(second.title, "Chapter 27: Harbor - Episode 2")
+        self.assertEqual(special.title, "27SP: Harbor - Episode 1")
+        self.assertEqual(special.line_ids, ("game:500", "game:501"))
+        store = PregenerationJobStore(self.index.parent / "jobs")
+        job = store.create_or_resume(content, [second.selection_id])
+        (selected,) = store.selected_content(job).selections
+        self.assertEqual(
+            (selected.title, selected.line_ids), (second.title, second.line_ids)
+        )
+
+    def test_college_keeps_named_nodes_including_illustrated_reading_club_text(self):
+        self._write_scenes([800841])
         language = {
             "theme": "Winter Seminar",
             "title": "The tutor",
+            "card": "A letter",
             "note": "See you tomorrow.",
+            "talk": "The classroom",
+            "speaker": "Ada",
+            "text": "Welcome back.",
         }
+
+        def node(key, title, action, target):
+            return [key, 8, title, None, None, None, None, None, None, action, target]
+
         tables = {
             "json_college_story_theme": [[8, "theme"]],
             "json_college_story_node": [
-                [1, 8, "title", None, None, None, None, None, None, "avg#1", 800841],
-                [2, 8, "title", None, None, None, None, None, None, "fragment", 40],
+                node(91, "card", "fragment", 40),
+                node(7, "title", "avg#1", 800841),
+                node(6, "talk", "imageText1#1", 20),
             ],
-            FRAGMENT: [[40, None, None, 5, "note"]],
+            "json_college_story_dialog": [[20, 1, None, None, "speaker", "text", 1]],
+            FRAGMENT: [[40, "card", "picture", 1, "note"]],
         }
-        _, lines = self._import(language, tables)
+        metadata, lines = self._import(language, tables)
         self.assertEqual(lines[0]["episode_title"], "The tutor")
-        self.assertEqual(lines[0]["event_episode_order"], 1)
         self.assertEqual(lines[0]["collection_id"], lines[-1]["collection_id"])
+        self.assertEqual(metadata["map_panel_labels"], [])
+        self.assertIn(language["note"], [row["text"] for row in lines])
+        content = inspect_story_index(self.index)
+        card, scene, talk = content.selections
+        self.assertEqual({s.kind for s in content.selections}, {"college"})
+        self.assertEqual(
+            [s.title for s in content.selections],
+            [
+                "Winter Seminar - A letter",
+                "Winter Seminar - The tutor",
+                "Winter Seminar - The classroom",
+            ],
+        )
+        self.assertTrue(card.is_map_content)
+        self.assertTrue(scene.is_stage)
+        self.assertEqual(talk.speakers, ("Ada",))
+        store = PregenerationJobStore(self.index.parent / "jobs")
+        job = store.create_or_resume(content, [card.selection_id, talk.selection_id])
+        self.assertEqual(
+            [s.title for s in store.selected_content(job).selections],
+            [card.title, talk.title],
+        )
 
     def test_event_and_exploration_notes_get_clean_ordered_text_and_collections(self):
         original = _line(MAP_DIALOGUE, 41, 1, "An unrelated conversation.")

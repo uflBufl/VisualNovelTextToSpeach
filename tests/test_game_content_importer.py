@@ -698,6 +698,10 @@ class Reverse1999GameImporterTest(unittest.TestCase):
                 self.assertTrue(importer.installed_story_changed())
                 bank_index.write_text("{}")
                 self.assertFalse(importer.installed_story_changed())
+                importer._remember_story_inputs(story, roots)
+                with patch("vntts.games.reverse1999.importer.MAP_CONTENT_VERSION", 999):
+                    self.assertTrue(importer.installed_story_changed())
+                self.assertFalse(importer.installed_story_changed())
                 bundle.write_bytes(b"newer story content")
                 self.assertTrue(importer.installed_story_changed())
                 importer._remember_story_inputs(story, roots)
@@ -759,6 +763,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
             importer = Reverse1999GameImporter(output_root=root)
             saved = {
                 "version": 5,
+                "map_content_version": importer_module.MAP_CONTENT_VERSION,
                 "source_audio_completeness_policy": SOURCE_AUDIO_COMPLETENESS_POLICY,
                 "story_index": importer._file_signature(story),
                 "inputs": {
@@ -768,6 +773,7 @@ class Reverse1999GameImporterTest(unittest.TestCase):
             self.assertFalse(importer._saved_story_inputs_changed(story, saved))
             for outdated in (
                 saved | {"version": 4},
+                saved | {"map_content_version": 2},
                 saved | {"source_audio_completeness_policy": "old-policy"},
             ):
                 self.assertTrue(importer._saved_story_inputs_changed(story, outdated))
@@ -1602,7 +1608,9 @@ class Reverse1999GameImporterTest(unittest.TestCase):
         load.assert_called_once_with(configs)
         self.assertEqual(importer._previous_installation(), (resources, configs, audio))
         metadata = load_story_index_document(content.story_index).metadata
-        self.assertEqual(metadata["map_content_version"], 2)
+        self.assertEqual(
+            metadata["map_content_version"], importer_module.MAP_CONTENT_VERSION
+        )
 
     def test_import_publishes_portraits_for_the_final_story_before_voice_selection(
         self,

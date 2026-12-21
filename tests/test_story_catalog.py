@@ -83,6 +83,18 @@ class StoryCatalogTest(unittest.TestCase):
         self.first = inspect_story_index(self.path)
         cached_story_index_document.cache_clear()
 
+    def test_release_label_and_position_survive_reopening_the_catalog(self):
+        document = self.document()
+        document["selections"][0].update(release_label="S01", release_order=14)
+        StoryCatalog(self.catalog).save(
+            document, story=load_story_index_document(self.path)
+        )
+        warm = inspect_story_index(self.path)
+        first, second = warm.selections
+        self.assertIsInstance(first.line_ids, LazyLineIds)
+        self.assertEqual((first.release_label, first.release_order), ("S01", 14))
+        self.assertEqual((second.release_label, second.release_order), (None, 0))
+
     def test_cold_index_rejects_replaced_bytes_before_parsing_or_publishing(self):
         self.catalog.unlink()
         original = self.path.read_bytes()

@@ -29,7 +29,7 @@ def _voiced_event(row: Mapping[str, object], source: Mapping[str, object]) -> bo
         return False
     collection = row.get("collection_kind")
     if collection is not None:
-        return collection in {"event", "event_story"}
+        return collection in {"event", "event_story", "college"}
     # The current extractor leaves the json_episode event assets ungrouped.
     # Its "activity_story" sources are character stories, even with ActivityVoc.
     chapter = row.get("chapter")

@@ -127,7 +127,7 @@ def is_event_episode_source(record: Mapping[str, object]) -> bool:
     order = record.get("event_episode_order")
     chapter = record.get("chapter")
     return (
-        record.get("collection_kind") == "event"
+        record.get("collection_kind") in ("event", "college")
         and type(order) is int
         and order >= 0
         and record.get("source_kind") == "story"

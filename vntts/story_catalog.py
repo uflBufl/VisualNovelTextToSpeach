@@ -325,9 +325,15 @@ class StoryCatalog:
             )
         )
         texts: dict[str, dict[str, list[str]]] = {}
-        for selection_id, field, value in connection.execute(
-            "SELECT selection_id, field, value FROM selection_text ORDER BY selection_id, field, ordinal"
+        releases: dict[str, tuple[int, str]] = {}
+        for selection_id, field, ordinal, value in connection.execute(
+            "SELECT selection_id, field, ordinal, value FROM selection_text ORDER BY selection_id, field, ordinal"
         ):
+            if field == "release":
+                if selection_id in releases or ordinal < 1:
+                    raise StoryCatalogError("Story catalog release is invalid")
+                releases[selection_id] = (ordinal, value)
+                continue
             if field not in _TEXT_FIELDS:
                 raise StoryCatalogError("Story catalog text field is invalid")
             texts.setdefault(selection_id, {}).setdefault(field, []).append(value)
@@ -343,6 +349,9 @@ class StoryCatalog:
             }
             for field in _TEXT_FIELDS:
                 document[field] = texts.get(row["selection_id"], {}).get(field, [])
+            document["release_order"], document["release_label"] = releases.pop(
+                row["selection_id"], (0, None)
+            )
             document["line_ids"] = LazyLineIds(
                 self,
                 row["selection_id"],
@@ -351,9 +360,11 @@ class StoryCatalog:
                 evidence_sha256,
             )
             selections.append(document)
-        if set(counts) - ordinals or set(texts) - {
-            str(value["selection_id"]) for value in selections
-        }:
+        if (
+            releases
+            or set(counts) - ordinals
+            or set(texts) - {str(value["selection_id"]) for value in selections}
+        ):
             raise StoryCatalogError("Story catalog contains foreign line identities")
         return selections
 
@@ -844,6 +855,16 @@ class StoryCatalog:
                     for position, line_id in enumerate(selection["line_ids"])
                 ),
             )
+            # A release has one display label at its position in the timeline.
+            if selection.get("release_label"):
+                connection.execute(
+                    "INSERT INTO selection_text VALUES (?, 'release', ?, ?)",
+                    (
+                        selection["selection_id"],
+                        selection["release_order"],
+                        selection["release_label"],
+                    ),
+                )
             for field in _TEXT_FIELDS:
                 connection.executemany(
                     "INSERT INTO selection_text VALUES (?, ?, ?, ?)",

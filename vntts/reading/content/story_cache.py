@@ -26,8 +26,8 @@ from vntts.reading.content.story_selections import StorySelection
 from vntts.reading.content.story_source import RowLocation, StoryContentChanged
 from vntts.story_catalog import DialogueCatalog, LazyLineIds, StoryCatalog
 
-# Rebuild rows admitted before strict media identity and playback timeout checks.
-story_catalog_schema_version = 20
+# Cached selections now include the first release and its position.
+story_catalog_schema_version = 21
 story_catalog_minimum_bytes = 8 * 1024 * 1024
 _SELECTION_FIELDS = frozenset(field.name for field in fields(StorySelection))
 
@@ -261,6 +261,8 @@ def _cached_story_selection(document: object) -> StorySelection:
         character_names=text_tuple(document, "character_names", allow_empty=True),
         parent_story_id=optional_text(document.get("parent_story_id")),
         parent_story_title=optional_text(document.get("parent_story_title")),
+        release_label=optional_text(document.get("release_label")),
+        release_order=nonnegative_int(document, "release_order"),
     )
     if (
         selection.line_count != len(line_ids)

@@ -38,7 +38,15 @@ from vntts.speech.ui.model_picker import InstalledModelPicker, ModelPickerRow
 from vntts.speech.ui.pocket_setup import PocketSetupControl
 from vntts.theme import set_style_flag
 
+_GROUP_KEY_ROLE = Qt.ItemDataRole.UserRole + 3
+_WHOLE_STORY_ROLE = Qt.ItemDataRole.UserRole + 6
 _IS_STAGE_ROLE = Qt.ItemDataRole.UserRole + 7
+_MINI_GAMES = "Mini-games"
+_CAMPAIGNS = {"main_story", "event"}
+_MINI_GAME_MODES = {
+    "exploration": "The Three Doors",
+    "college": "Corner of the Otherworld",
+}
 _STORY_CHECK_HINT = "Check a story to select its contents, or check individual items."
 
 
@@ -116,7 +124,8 @@ class StorySelectionPanel(WrappingPanel):
         super().resizeEvent(event)
 
     def configure_tab_order(self) -> None:
-        self.setTabOrder(self.search, self.status_filter)
+        self.setTabOrder(self.search, self.story_order)
+        self.setTabOrder(self.story_order, self.status_filter)
         self.setTabOrder(self.status_filter, self.expand_stories_button)
         self.setTabOrder(self.expand_stories_button, self.header.checkbox)
         self.setTabOrder(self.header.checkbox, self.stories)
@@ -264,6 +273,15 @@ class StorySelectionPanel(WrappingPanel):
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self.filter_stories)
         self.search.returnPressed.connect(self._open_story_match)
+        self.story_order = QComboBox()
+        self.story_order.setAccessibleName("Story order")
+        self.story_order.addItem("By category", "category")
+        self.story_order.addItem("Release order", "release")
+        self.story_order.setToolTip(
+            "Show main chapters and events together in release order"
+        )
+        self.story_order.currentIndexChanged.connect(self._change_story_order)
+        self.story_order.hide()
         self.status_filter = QComboBox()
         self.status_filter.setAccessibleName("Filter stories")
         for label, status in (
@@ -279,6 +297,7 @@ class StorySelectionPanel(WrappingPanel):
         self.status_filter.currentIndexChanged.connect(self.filter_stories)
         story_filters = QHBoxLayout()
         story_filters.addWidget(self.search, 1)
+        story_filters.addWidget(self.story_order)
         story_filters.addWidget(self.status_filter)
         self.expand_stories_button = QPushButton("Expand all")
         set_action_icon(self.expand_stories_button, "expand")
@@ -390,6 +409,7 @@ class StorySelectionPanel(WrappingPanel):
         self.engine_controls.setEnabled(can_change)
         self.stories.setEnabled(enabled)
         self.search.setEnabled(enabled)
+        self.story_order.setEnabled(enabled)
         self.status_filter.setEnabled(enabled)
         self.update_expansion_toggle()
         self.header.checkbox.setEnabled(
@@ -430,13 +450,21 @@ class StorySelectionPanel(WrappingPanel):
             if self.stories.item(row).checkState(0) == Qt.CheckState.Checked
         )
 
-    def _story_type_group(
-        self, content: GameContent, selection: StorySelection
+    def _story_group(
+        self,
+        content: GameContent,
+        parent: QTreeWidgetItem | StoryTree,
+        key: str,
+        title: str,
+        *,
+        whole_story: bool = False,
     ) -> QTreeWidgetItem:
-        group = self._story_groups.get(selection.kind)
+        group = self._story_groups.get(key)
         if group is None:
-            group = QTreeWidgetItem(self.stories)
-            group.setData(0, Qt.ItemDataRole.UserRole + 3, selection.kind)
+            group = QTreeWidgetItem(parent)
+            group.setText(0, title)
+            group.setData(0, _GROUP_KEY_ROLE, key)
+            group.setData(0, _WHOLE_STORY_ROLE, whole_story)
             group.setFlags(group.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             group.setCheckState(0, Qt.CheckState.Unchecked)
             group_font = group.font(0)
@@ -444,70 +472,103 @@ class StorySelectionPanel(WrappingPanel):
             group.setFont(0, group_font)
             group.setToolTip(
                 0,
-                "Select or clear matching items in this category. Filters limit this selection.",
+                "Check to select all items in this story, including those hidden by filters."
+                if whole_story
+                else "Select or clear matching items in this category. Filters limit this selection.",
             )
             group.setExpanded(
                 self._story_group_expansion.get(
-                    (content.story_index_sha256, selection.kind), True
+                    (content.story_index_sha256, key), not whole_story
                 )
             )
-            self._story_groups[selection.kind] = group
+            self._story_groups[key] = group
         return group
 
     def set_stories(self, content: GameContent | None, selected_ids: set[str]) -> None:
         self.content = content
+        self.story_order.setVisible(
+            bool(
+                content
+                and any(
+                    s.release_label and s.kind in _CAMPAIGNS for s in content.selections
+                )
+            )
+        )
+        self._populate_stories(selected_ids, {})
+
+    def _change_story_order(self) -> None:
+        # Reparent the existing leaves so audio status, checkboxes and the
+        # current row survive switching views without another catalog read.
+        current = self.stories.current_story_item()
+        with QSignalBlocker(self.stories):
+            items = {}
+            for row in range(self.stories.count()):
+                item = self.stories.item(row)
+                items[item.data(0, Qt.ItemDataRole.UserRole)] = item
+                parent = item.parent()
+                assert parent is not None
+                parent.removeChild(item)
+            self._populate_stories(set(), items)
+            if current is not None:
+                self.stories.setCurrentItem(current)
+        self.filter_stories()
+        if current is not None and not current.isHidden():
+            self.stories.scrollToItem(current)
+
+    def _populate_stories(
+        self, selected_ids: set[str], items: dict[str, QTreeWidgetItem]
+    ) -> None:
+        content = self.content
+        by_release = (
+            self.story_order.currentData() == "release"
+            and not self.story_order.isHidden()
+        )
         with QSignalBlocker(self.stories):
             self.stories.clear()
             self._story_groups.clear()
             if content is None:
                 return
-            story_parents: dict[tuple[str, str], QTreeWidgetItem] = {}
             ordered_selections = sorted(
                 content.selections,
-                key=lambda value: (_story_type_order(value.kind), value.order),
+                key=lambda value: _story_sort_key(value, by_release),
             )
             for selection in ordered_selections:
-                group = self._story_type_group(content, selection)
-                parent = group
-                if (
-                    selection.parent_story_id is not None
-                    and selection.parent_story_title is not None
-                ):
-                    parent_key = (selection.kind, selection.parent_story_id)
-                    story_parent = story_parents.get(parent_key)
-                    if story_parent is None:
-                        story_parent = QTreeWidgetItem(group)
-                        story_parent.setText(0, selection.parent_story_title)
-                        parent_font = story_parent.font(0)
-                        parent_font.setBold(True)
-                        story_parent.setFont(0, parent_font)
-                        story_parent.setData(
-                            0, Qt.ItemDataRole.UserRole + 3, selection.kind
-                        )
-                        story_parent.setData(
-                            0,
-                            Qt.ItemDataRole.UserRole + 6,
-                            selection.parent_story_id,
-                        )
-                        story_parent.setFlags(
-                            story_parent.flags() | Qt.ItemFlag.ItemIsUserCheckable
-                        )
-                        story_parent.setCheckState(0, Qt.CheckState.Unchecked)
-                        story_parent.setExpanded(
-                            self._story_group_expansion.get(
-                                (
-                                    content.story_index_sha256,
-                                    f"story:{selection.kind}:{selection.parent_story_id}",
-                                ),
-                                False,
-                            )
-                        )
-                        story_parent.setToolTip(
-                            0,
-                            "Check to select all items in this story, including those hidden by filters.",
-                        )
-                        story_parents[parent_key] = story_parent
-                    parent = story_parent
+                kind = selection.kind
+                mode = _MINI_GAME_MODES.get(kind)
+                category: QTreeWidgetItem | StoryTree = self.stories
+                if mode is not None or kind == "branch_game":
+                    category = self._story_group(
+                        content, self.stories, "mini_games", _MINI_GAMES
+                    )
+                title = selection.parent_story_title
+                if by_release and kind in _CAMPAIGNS:
+                    parent = self._story_group(
+                        content, category, "campaigns", "Main story and events"
+                    )
+                    if title is not None:
+                        version = selection.release_label or "Unknown release"
+                        title = f"{version} - {title}"
+                elif kind == "branch_game":
+                    assert isinstance(category, QTreeWidgetItem)
+                    parent = category
+                else:
+                    parent = self._story_group(
+                        content,
+                        category,
+                        f"type:{kind}",
+                        mode or _story_type_label(kind),
+                    )
+                if selection.parent_story_id is not None and title is not None:
+                    parent = self._story_group(
+                        content,
+                        parent,
+                        f"story:{kind}:{selection.parent_story_id}",
+                        title,
+                        whole_story=True,
+                    )
+                if selection.selection_id in items:
+                    self.stories.add_story(parent, items[selection.selection_id])
+                    continue
                 item = QTreeWidgetItem()
                 grouped_title = story_title(selection, grouped=True)
                 item.setText(0, grouped_title)
@@ -519,13 +580,19 @@ class StorySelectionPanel(WrappingPanel):
                         (
                             selection.title,
                             grouped_title,
+                            selection.release_label or "",
+                            _story_type_label(kind),
                             *selection.character_names,
                             *selection.playback_speakers,
                             *selection.episode_titles,
+                            *(
+                                (_MINI_GAMES, mode or "")
+                                if mode or kind == "branch_game"
+                                else ()
+                            ),
                         )
                     ).casefold(),
                 )
-                item.setData(0, Qt.ItemDataRole.UserRole + 3, selection.kind)
                 item.setData(0, _IS_STAGE_ROLE, selection.is_stage)
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                 item.setCheckState(
@@ -585,25 +652,19 @@ class StorySelectionPanel(WrappingPanel):
                 if item.checkState(0) == Qt.CheckState.Unchecked
                 else Qt.CheckState.Checked
             )
+            whole_story = item.data(0, _WHOLE_STORY_ROLE)
             with QSignalBlocker(self.stories):
                 for child in self.stories.story_descendants(item):
-                    # Only an explicit whole-story check includes hidden items.
-                    if item.parent() is not None or not child.isHidden():
+                    if whole_story or not child.isHidden():
                         child.setCheckState(0, state)
         self.selectionChanged.emit()
 
     def _story_group_expansion_changed(self, item: QTreeWidgetItem) -> None:
         self.update_expansion_toggle()
         content = self.content
-        if content is None:
+        if content is None or not item.childCount():
             return
-        kind = item.data(0, Qt.ItemDataRole.UserRole + 3)
-        parent_id = item.data(0, Qt.ItemDataRole.UserRole + 6)
-        if item.parent() is not None and not isinstance(parent_id, str):
-            return
-        expansion_key = (
-            f"story:{kind}:{parent_id}" if isinstance(parent_id, str) else kind
-        )
+        expansion_key = item.data(0, _GROUP_KEY_ROLE)
         if self.search.text().strip() or self.status_filter.currentData() is not None:
             self._filtered_story_group_expansion[expansion_key] = item.isExpanded()
         else:
@@ -619,17 +680,7 @@ class StorySelectionPanel(WrappingPanel):
             self.stories.setCurrentItem(item)
 
     def _story_expansion_groups(self) -> list[QTreeWidgetItem]:
-        groups = []
-        for category in self._story_groups.values():
-            if category.isHidden():
-                continue
-            groups.append(category)
-            for row in range(category.childCount()):
-                child = category.child(row)
-                assert child is not None
-                if child.childCount() and not child.isHidden():
-                    groups.append(child)
-        return groups
+        return [group for group in self._story_groups.values() if not group.isHidden()]
 
     def update_expansion_toggle(self) -> None:
         groups = self._story_expansion_groups()
@@ -685,13 +736,14 @@ class StorySelectionPanel(WrappingPanel):
 
         def update_group(
             item: QTreeWidgetItem,
-            leaves: list[QTreeWidgetItem],
             expansion_key: str,
-            unit: str,
-        ) -> int:
+        ) -> None:
+            nonlocal episode_count
+            whole_story = item.data(0, _WHOLE_STORY_ROLE)
+            leaves = self.stories.story_descendants(item)
             visible = [leaf for leaf in leaves if not leaf.isHidden()]
             matches = len(visible)
-            scope = visible if item.parent() is None else leaves
+            scope = leaves if whole_story else visible
             checked_count = sum(
                 leaf.checkState(0) == Qt.CheckState.Checked for leaf in scope
             )
@@ -701,7 +753,7 @@ class StorySelectionPanel(WrappingPanel):
             item.setHidden(matches == 0)
             expanded = (
                 self._story_group_expansion.get(
-                    (content.story_index_sha256, expansion_key), item.parent() is None
+                    (content.story_index_sha256, expansion_key), not whole_story
                 )
                 if content is not None
                 else True
@@ -720,12 +772,17 @@ class StorySelectionPanel(WrappingPanel):
                 else Qt.CheckState.Unchecked,
             )
             item.setText(1, f"{ready}/{len(scope)} ready")
+            unit = "selections"
+            if whole_story:
+                episodes_only = all(leaf.data(0, _IS_STAGE_ROLE) for leaf in leaves)
+                unit = "episodes" if episodes_only else "items"
+                if episodes_only and checked_count and checked_count == selected:
+                    episode_count = len(leaves)
             item.setToolTip(
                 1,
                 f"{ready} of {len(scope)} {unit} ready; {checked_count} selected"
                 + (f"; {matches} match filters" if filtered else ""),
             )
-            return checked_count
 
         with QSignalBlocker(self.stories):
             for row in range(self.stories.count()):
@@ -740,39 +797,12 @@ class StorySelectionPanel(WrappingPanel):
                 shown += visible
                 selected += checked
                 parent = item.parent()
-                if checked and parent is not None and parent.parent() is not None:
+                if checked and parent is not None and parent.data(0, _WHOLE_STORY_ROLE):
                     selected_nested += 1
                     selected_episodes += bool(item.data(0, _IS_STAGE_ROLE))
                 hidden_selected += checked and not visible
-            for kind, group in self._story_groups.items():
-                for row in range(group.childCount()):
-                    child = group.child(row)
-                    assert child is not None
-                    parent_id = child.data(0, Qt.ItemDataRole.UserRole + 6)
-                    if isinstance(parent_id, str):
-                        leaves = self.stories.story_descendants(child)
-                        episodes_only = all(
-                            leaf.data(0, _IS_STAGE_ROLE) for leaf in leaves
-                        )
-                        checked_items = update_group(
-                            child,
-                            leaves,
-                            f"story:{kind}:{parent_id}",
-                            "episodes" if episodes_only else "items",
-                        )
-                        if (
-                            episodes_only
-                            and checked_items
-                            and checked_items == selected
-                        ):
-                            episode_count = len(leaves)
-                update_group(
-                    group,
-                    self.stories.story_descendants(group),
-                    kind,
-                    "selections",
-                )
-                group.setText(0, _story_type_label(kind))
+            for expansion_key, group in self._story_groups.items():
+                update_group(group, expansion_key)
             current = self.stories.current_story_item()
             ancestor = current
             while ancestor is not None and not ancestor.isHidden():
@@ -823,15 +853,27 @@ class StorySelectionPanel(WrappingPanel):
         self.update_expansion_toggle()
 
 
-def _story_type_order(kind: str) -> int:
-    return {
+def _story_sort_key(
+    selection: StorySelection, by_release: bool
+) -> tuple[int, int, int]:
+    kind = selection.kind
+    if by_release and kind in _CAMPAIGNS:
+        return (
+            (0, selection.release_order, selection.order)
+            if selection.release_label
+            else (1, 0, selection.order)
+        )
+    category = {
         "main_story": 0,
         "chapter": 0,
         "anecdote": 1,
         "character_story": 2,
         "event": 3,
         "exploration": 4,
-    }.get(kind.replace("-", "_"), 5)
+        "college": 5,
+        "branch_game": 6,
+    }.get(kind.replace("-", "_"), 7)
+    return (category + 2, 0, selection.order)
 
 
 def _story_type_label(kind: str) -> str:
@@ -841,5 +883,4 @@ def _story_type_label(kind: str) -> str:
         "anecdote": "Anecdotes",
         "character_story": "Character stories",
         "event": "Events",
-        "exploration": "The Three Doors",
     }.get(kind.replace("-", "_"), "Other stories")

@@ -17,7 +17,7 @@ from vntts.reading.content.story_index import inspect_story_index  # noqa: E402
 from vntts.selected_story_snapshot import create_selected_story_snapshot  # noqa: E402
 
 
-def _story_index(path):
+def _story_index(path, *, releases=None):
     collections = (
         ("main", "The City", "main_story"),
         ("event", "The Fair", "event"),
@@ -50,6 +50,7 @@ def _story_index(path):
         {
             "game": "Synthetic Game",
             "language": "en",
+            **({"story_releases": releases} if releases else {}),
             "collections": [
                 {"collection_id": key, "title": title, "kind": kind, "order": order}
                 for order, (key, title, kind) in enumerate(collections, start=1)
@@ -180,6 +181,66 @@ class MapStoryTreeTest(unittest.TestCase):
     def setUpClass(cls):
         cls.application = QApplication.instance() or QApplication([])
 
+    def test_release_order_keeps_status_selection_and_filters_on_the_same_items(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        path = _story_index(
+            root / "stories.jsonl",
+            releases={
+                "main": {"label": "3.7", "order": 2},
+                "event": {"label": "S02", "order": 1},
+            },
+        )
+        content = inspect_story_index(path)
+        panel = StorySelectionPanel(ModelSetup())
+        self.addCleanup(flush_deferred_deletes)
+        self.addCleanup(panel.deleteLater)
+        panel.selectionChanged.connect(panel.filter_stories)
+        selected = {"event:map:all", "main:stage:step-1"}
+        panel.set_stories(content, selected)
+        panel.update_statuses(lambda _: ("ready", "Saved", False))
+        tree = panel.stories
+        city = tree.topLevelItem(0).child(0)
+        city.setExpanded(True)
+        lobby = city.child(0)
+        tree.setCurrentItem(lobby)
+        count = tree.count()
+        self.assertFalse(panel.story_order.isHidden())
+        panel.story_order.setCurrentIndex(panel.story_order.findData("release"))
+        releases = tree.topLevelItem(0)
+        self.assertEqual(releases.text(0), "Main story and events")
+        self.assertEqual(
+            [releases.child(n).text(0) for n in range(releases.childCount())],
+            ["S02 - The Fair", "3.7 - The City", "Unknown release - The Festival"],
+        )
+        self.assertEqual(tree.topLevelItem(1).text(0), "Mini-games")
+        self.assertEqual(releases.child(1).child(2).text(0), "Map notes")
+        self.assertTrue(releases.child(1).isExpanded())
+        self.assertIs(tree.current_story_item(), lobby)
+        self.assertEqual(lobby.text(1), "Ready")
+        self.assertEqual(tree.count(), count)
+        self.assertEqual(set(panel.selected_story_ids()), selected)
+        panel.search.setText("3.7")
+        self.assertTrue(releases.child(0).isHidden())
+        self.assertFalse(releases.child(1).isHidden())
+        releases.setCheckState(0, Qt.CheckState.Checked)
+        self.assertEqual(
+            set(panel.selected_story_ids()),
+            selected | {"main:stage:step-2", "main:map:all"},
+        )
+        panel.story_order.setCurrentIndex(0)
+        self.assertEqual(tree.topLevelItem(0).text(0), "Main story")
+        self.assertTrue(tree.topLevelItem(1).isHidden())
+        self.assertEqual(panel.search.text(), "3.7")
+        panel.search.clear()
+        self.assertTrue(tree.topLevelItem(0).child(0).isExpanded())
+        self.assertFalse(tree.topLevelItem(1).isHidden())
+        panel.story_order.setCurrentIndex(1)
+        panel.set_stories(content, selected)
+        self.assertEqual(tree.topLevelItem(0).text(0), "Main story and events")
+        panel.set_stories(inspect_story_index(_story_index(root / "old.jsonl")), set())
+        self.assertTrue(panel.story_order.isHidden())
+        self.assertEqual(tree.topLevelItem(0).text(0), "Main story")
+
     def test_grouped_labels_and_tree_selection_with_map_content(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         content = inspect_story_index(_story_index(root / "story-index.jsonl"))
@@ -190,9 +251,11 @@ class MapStoryTreeTest(unittest.TestCase):
         panel.set_stories(content, set())
         panel.update_statuses(lambda _: ("not_started", "Audio needed", False))
 
-        main_category, events, exploration = (
+        main_category, events, mini_games = (
             panel.stories.topLevelItem(i) for i in range(3)
         )
+        self.assertEqual(mini_games.text(0), "Mini-games")
+        exploration = mini_games.child(0)
         city, fair, market = (
             main_category.child(0),
             events.child(0),
