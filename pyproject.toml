@@ -105,10 +105,10 @@ torchcodec = [
     { index = "pytorch-cpu", marker = "sys_platform != 'linux' and sys_platform != 'win32'" },
     { index = "pytorch-cu130", marker = "sys_platform == 'linux'" },
 ]
-vntts-artifacts = { git = "https://github.com/AlexRedby/vntts-artifacts.git", rev = "2c6147ea90891f069597d8689f063d66b5e24087" }
-reverse1999-extractor = { git = "https://github.com/AlexRedby/r1999-extractor.git", rev = "60f31761a20864df631d3c50589f432ffbb7a14d" }
+vntts-artifacts = { git = "https://github.com/AlexRedby/vntts-artifacts.git", rev = "683d82212f11c47416ce027fbbcb56dde299eacf" }
+reverse1999-extractor = { git = "https://github.com/AlexRedby/r1999-extractor.git", rev = "21c01e58fb9fd7264bd120ba9bc1edc4afe2405a" }
 
-durable-file = { git = "https://github.com/AlexRedby/durable-file.git", rev = "c4e136f64958dddfb966441a4804c2d68336ad08" }
+durable-file = { git = "https://github.com/AlexRedby/durable-file.git", rev = "555b88979d3790c875871485a8f5d8fb73dd4183" }
 
 [dependency-groups]
 reverse1999 = ["reverse1999-extractor"]

@@ -347,8 +347,8 @@ wheels = [
 
 [[package]]
 name = "durable-file"
-version = "0.1.0"
-source = { git = "https://github.com/AlexRedby/durable-file.git?rev=c4e136f64958dddfb966441a4804c2d68336ad08#c4e136f64958dddfb966441a4804c2d68336ad08" }
+version = "0.1.3"
+source = { git = "https://github.com/AlexRedby/durable-file.git?rev=555b88979d3790c875871485a8f5d8fb73dd4183#555b88979d3790c875871485a8f5d8fb73dd4183" }
 
 [[package]]
 name = "einops"
@@ -2028,7 +2028,7 @@ wheels = [
 [[package]]
 name = "vntts-artifacts"
 version = "0.7.5"
-source = { git = "https://github.com/AlexRedby/vntts-artifacts.git?rev=2c6147ea90891f069597d8689f063d66b5e24087#2c6147ea90891f069597d8689f063d66b5e24087" }
+source = { git = "https://github.com/AlexRedby/vntts-artifacts.git?rev=683d82212f11c47416ce027fbbcb56dde299eacf#683d82212f11c47416ce027fbbcb56dde299eacf" }
 dependencies = [
     { name = "durable-file" },
 ]
@@ -2058,7 +2058,7 @@ requires-dist = [
     { name = "torchaudio", marker = "sys_platform == 'linux'", specifier = "==2.10.0+cu128", index = "https://download.pytorch.org/whl/cu128" },
     { name = "torchcodec", marker = "sys_platform == 'linux'", specifier = "==0.10.0", index = "https://download.pytorch.org/whl/cu128" },
     { name = "torchvision", marker = "sys_platform == 'linux'", specifier = "==0.25.0+cu128", index = "https://download.pytorch.org/whl/cu128" },
-    { name = "vntts-artifacts", extras = ["audio"], git = "https://github.com/AlexRedby/vntts-artifacts.git?rev=2c6147ea90891f069597d8689f063d66b5e24087" },
+    { name = "vntts-artifacts", extras = ["audio"], git = "https://github.com/AlexRedby/vntts-artifacts.git?rev=683d82212f11c47416ce027fbbcb56dde299eacf" },
 ]
 
 [[package]]

@@ -18,4 +18,4 @@ exclude-dependencies = ["gradio"]
 override-dependencies = ["transformers==5.21.1", "safetensors>=0.8,<0.9"]
 
 [tool.uv.sources]
-vntts-artifacts = { git = "https://github.com/AlexRedby/vntts-artifacts.git", rev = "2c6147ea90891f069597d8689f063d66b5e24087" }
+vntts-artifacts = { git = "https://github.com/AlexRedby/vntts-artifacts.git", rev = "683d82212f11c47416ce027fbbcb56dde299eacf" }
