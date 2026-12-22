@@ -219,6 +219,7 @@ class PregenerationInput:
     audio_event_omission_queue_ids: tuple[str, ...] = ()
     source_audio_semantic_evidence: Path | None = None
     fish_context_plan_sha256: str | None = None
+    story_effects_sha256: str | None = None
     # A replaced input may point at a different file or digest.
     _queue_cache: _QueueCache = field(
         default_factory=_QueueCache, init=False, compare=False, repr=False
@@ -440,12 +441,18 @@ class _PreparedDialogue:
     queue: VoiceGenerationQueue
     references: _InputReferences
     context_version: int
+    effect_line_ids: frozenset[str]
+    input_before_effects: str | None
     history: _RecordingHistory
     playback: SequencePreparation
     pending_plan: VoicePlan | None = None
 
     def matches(
-        self, job: PregenerationJob, effective: EffectiveVoiceRoutes, backend: str
+        self,
+        job: PregenerationJob,
+        effective: EffectiveVoiceRoutes,
+        backend: str,
+        effect_line_ids: frozenset[str],
     ) -> bool:
         # A voice's samples and transcript live in the manifest. The queue only
         # names roles. A split role can, however, change the projected story.
@@ -457,6 +464,7 @@ class _PreparedDialogue:
             and self.job.created_at == job.created_at
             and self.backend == backend
             and self.context_version == FISH_CONTEXT_VERSION
+            and self.effect_line_ids == effect_line_ids
             and self.effective["line_voice_characters"]
             == effective["line_voice_characters"]
             and self.effective["routes"].keys() == effective["routes"].keys()
@@ -594,11 +602,48 @@ class PregenerationInputStore:
 
     def was_confirmed(self, prepared: PregenerationInput) -> bool:
         """Match explicit voice approval against already validated inputs."""
-        return confirmation_matches(prepared.directory, _voice_confirmation(prepared))
+        if confirmation_matches(prepared.directory, _voice_confirmation(prepared)):
+            return True
+        previous = self._previous
+        if (
+            previous is None
+            or previous.prepared != prepared
+            or previous.input_before_effects is None
+        ):
+            return False
+        identity = previous.input_before_effects
+        directory = prepared.directory.with_name(f"generation-input-{identity[:16]}")
+        if (
+            directory.is_symlink()
+            or directory.is_junction()
+            or not (directory / "voice-confirmation.json").is_file()
+        ):
+            return False
+        try:
+            original, queue, _manifest = _load_existing(
+                directory, identity, previous.effective, previous.context
+            )
+        except PregenerationQueueError:
+            return False
+        if not confirmation_matches(directory, _voice_confirmation(original)):
+            return False
+        expected = _voice_confirmation(prepared)
+        expected.update(identity=identity, queue_sha256=original.queue_sha256)
+        return (
+            _voice_confirmation(original) == expected
+            and original.fish_context_plan_sha256 == prepared.fish_context_plan_sha256
+            and original.narrator_fallback_roles == prepared.narrator_fallback_roles
+            and tuple(
+                item
+                for item in queue.items
+                if item.line_id not in previous.effect_line_ids
+            )
+            == previous.queue.items
+        )
 
     def confirm(self, prepared: PregenerationInput) -> None:
         """Persist explicit approval separately from immutable input metadata."""
-        if not self.was_confirmed(prepared):
+        if not confirmation_matches(prepared.directory, _voice_confirmation(prepared)):
             write_versioned_json(
                 prepared.directory / "voice-confirmation.json",
                 1,
@@ -618,6 +663,7 @@ class PregenerationInputStore:
         dialogue, registry = self._load_materialize_sources(job, plan, cancellation)
         phase_started, cpu_started = perf_counter(), process_time()
         story, selected = dialogue.story, dialogue.selected
+        effect_line_ids = dialogue.effect_line_ids
         prior = self._previous
         effective = _effective_voice_routes(
             plan, registry, anecdote_speech_version=_anecdote_speech_version(dialogue)
@@ -626,7 +672,7 @@ class PregenerationInputStore:
             effective, prior.references if prior else None
         )
         if prior is not None and not prior.matches(
-            job, effective, plan.synthesis_backend
+            job, effective, plan.synthesis_backend, effect_line_ids
         ):
             prior = None
         # A cancelled playback worker may still be running for the prior input.
@@ -703,18 +749,37 @@ class PregenerationInputStore:
                 queue,
                 references,
                 FISH_CONTEXT_VERSION,
+                effect_line_ids,
+                input_before_effects,
                 history,
                 playback,
                 plan if defer_recordings else None,
             )
             return result
 
+        effects_sha256 = (
+            canonical_document_sha256(sorted(effect_line_ids))
+            if effect_line_ids
+            else None
+        )
         identity = _generation_input_identity(
             job,
             plan,
             fish_context_sha256=context.sha256 if context else None,
             extra_narrator_sha256=effective["extra_narrator_sha256"],
             anecdote_speech_version=effective["anecdote_speech_version"],
+            story_effects_sha256=effects_sha256,
+        )
+        input_before_effects = (
+            _generation_input_identity(
+                job,
+                plan,
+                fish_context_sha256=context.sha256 if context else None,
+                extra_narrator_sha256=effective["extra_narrator_sha256"],
+                anecdote_speech_version=effective["anecdote_speech_version"],
+            )
+            if effects_sha256 is not None
+            else None
         )
         _record_input_phase("identity", phase_started, cpu_started)
         transcripts = {
@@ -898,6 +963,11 @@ class PregenerationInputStore:
                     "identity": identity,
                     "job_id": job.job_id,
                     "source_story_index_sha256": job.story_index_sha256,
+                    **(
+                        {"story_effects_sha256": effects_sha256}
+                        if effects_sha256 is not None
+                        else {}
+                    ),
                     "voice_plan_controls_sha256": plan.synthesis_controls_sha256,
                     "voice_groups": voice_groups(plan),
                     **(
@@ -963,6 +1033,7 @@ class PregenerationInputStore:
                         fish_context_plan_sha256=context.plan_sha256
                         if context
                         else None,
+                        story_effects_sha256=effects_sha256,
                     )
                 else:
                     # Another publisher won the race. Its actual files are authoritative.
@@ -2515,6 +2586,7 @@ def _generation_input_identity(
     fish_context_sha256: str | None = None,
     extra_narrator_sha256: str | None = None,
     anecdote_speech_version: int | None = None,
+    story_effects_sha256: str | None = None,
 ) -> str:
     return voice_input_identity(
         job,
@@ -2525,6 +2597,7 @@ def _generation_input_identity(
         fish_context_sha256=fish_context_sha256,
         extra_narrator_sha256=extra_narrator_sha256,
         anecdote_speech_version=anecdote_speech_version,
+        story_effects_sha256=story_effects_sha256,
     )
 
 
@@ -3129,6 +3202,9 @@ def _load_existing(
             semantic_path = directory / "source-audio-semantic-evidence.json"
             if sha256_file(semantic_path) != semantic_sha256:
                 raise ValueError("source audio semantic evidence changed")
+        effects_sha256 = document.get("story_effects_sha256")
+        if effects_sha256 is not None and not is_lowercase_sha256(effects_sha256):
+            raise ValueError("source audio effect identity is invalid")
         prepared = PregenerationInput(
             identity=identity,
             directory=directory,
@@ -3160,6 +3236,7 @@ def _load_existing(
             ],
             source_audio_semantic_evidence=semantic_path,
             fish_context_plan_sha256=plan_sha256,
+            story_effects_sha256=effects_sha256,
         )
         return prepared, queue, manifest
     except (BulkGenerationError, OSError, TypeError, ValueError) as error:

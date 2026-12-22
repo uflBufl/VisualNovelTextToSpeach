@@ -4303,6 +4303,71 @@ class PregenerationInputStoreTest(unittest.TestCase):
             self.assertEqual(first, second)
             self.assertEqual(second.queue.stat().st_mtime_ns, timestamp)
 
+    @pocket_model_readiness(True)
+    def test_resume_rebuilds_queue_for_changed_effect_coverage(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        covered = set()
+        self.enterContext(
+            patch(
+                "vntts.reading.content.original_speech.native_story_effect",
+                side_effect=lambda record, *, reverse_story: (
+                    object() if reverse_story and record["line_id"] in covered else None
+                ),
+            )
+        )
+        job, jobs, _initial_plan, manifest = self.fixture(root)
+        planner = VoicePlanStore(jobs, voice_library=VoiceLibrary(root / "library"))
+        settings = AppSettings(speech_backend="pocket-tts")
+        plan = planner.create(job, settings, manifest_path=manifest)
+        store = PregenerationInputStore(jobs)
+        old = store.materialize(job, plan)
+        store.confirm(old)
+        generate_prepared(old, PocketRenderer())
+        old_state = generation_state_path(old.output_directory)
+        old_items = load_generation_state(old_state, old.queue)["items"]
+        old_queue = old.queue.read_bytes()
+        publisher = OfflinePackPublisher()
+        self.assertEqual(publisher.inspect_changes(job, old).original, 0)
+        dialogue, _ = jobs._selected_dialogue(job)
+        self.assertIn("rhiannon", {line.line_id for line in dialogue.to_voice})
+
+        covered.add("not-selected")
+        self.assertEqual(store.materialize(job, plan), old)
+
+        covered.add("rhiannon")
+        updated_plan = planner.create(job, settings, manifest_path=manifest)
+        updated = store.materialize(job, updated_plan)
+        self.assertNotEqual(updated.identity, old.identity)
+        self.assertTrue(store.was_confirmed(updated))
+        self.assertEqual(publisher.inspect_changes(job, updated).original, 1)
+        dialogue, _ = jobs._selected_dialogue(job)
+        self.assertNotIn("rhiannon", {line.line_id for line in dialogue.to_voice})
+        remaining = {
+            item.queue_id
+            for item in old.checked_queue().items
+            if item.line_id != "rhiannon"
+        }
+        self.assertEqual(
+            {item.queue_id for item in updated.checked_queue().items}, remaining
+        )
+        updated_state = generation_state_path(updated.output_directory)
+        updated_items = load_generation_state(updated_state, updated.queue)["items"]
+        self.assertEqual(
+            {key: value["file_sha256"] for key, value in updated_items.items()},
+            {key: old_items[key]["file_sha256"] for key in remaining},
+        )
+        restarted = PregenerationInputStore(PregenerationJobStore(jobs.root))
+        self.assertEqual(restarted.materialize(job, updated_plan), updated)
+        self.assertTrue(restarted.was_confirmed(updated))
+
+        covered.clear()
+        self.assertEqual(store.materialize(job, plan), old)
+        self.assertEqual(publisher.inspect_changes(job, old).original, 0)
+        self.assertEqual(old.queue.read_bytes(), old_queue)
+        self.assertEqual(
+            load_generation_state(old_state, old.queue)["items"], old_items
+        )
+
     def test_all_speaker_names_use_current_narrator_outside_the_cast(self):
         from vntts.authoring.cli_generation import (
             create_generation_parser,

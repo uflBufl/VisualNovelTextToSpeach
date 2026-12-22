@@ -46,6 +46,8 @@ from vntts.generation_database import state_path as generation_state_path
 from vntts.prepared_audio import PregenerationSetupError
 from vntts.prepared_audio.store import PreparedAudioStore
 from vntts.reading.content.original_speech import (
+    GAME_EFFECT,
+    available_effect_lines,
     has_authoritative_source_audio,
     read_source_audio_evidence_bytes,
     validated_source_audio_coverage,
@@ -551,13 +553,26 @@ class _PreparationDialogue:
     game_id: str | None
 
     @cached_property
-    def to_voice(self) -> tuple[StoryIndexRecord, ...]:
-        coverage = validated_source_audio_coverage(
+    def source_audio_coverage(self) -> dict[str, str]:
+        return validated_source_audio_coverage(
             self.story.path,
             self.story,
             evidence_payload=self.evidence,
             game_id=self.game_id,
         )
+
+    @cached_property
+    def effect_line_ids(self) -> frozenset[str]:
+        return frozenset(
+            record.line_id
+            for record in self.selected
+            if record.speakable
+            and self.source_audio_coverage.get(record.line_id) == GAME_EFFECT
+        )
+
+    @cached_property
+    def to_voice(self) -> tuple[StoryIndexRecord, ...]:
+        coverage = self.source_audio_coverage
         completion = self.story.metadata.get("source_audio_completion")
         return tuple(
             record
@@ -588,7 +603,14 @@ class PregenerationJobStore(PreparedAudioStore):
         revision = _DialogueRevision.capture(job, path)
         previous = self._dialogue
         if previous is not None and previous[0] == revision:
-            return previous[1], True
+            dialogue = previous[1]
+            # Only the selected captions can change this queue between resumes.
+            if dialogue.effect_line_ids != available_effect_lines(
+                dialogue.selected, dialogue.story.metadata, game_id=job.game_id
+            ):
+                dialogue = replace(dialogue)
+                self._dialogue = previous[0], dialogue
+            return dialogue, True
         self._dialogue = None
         story = load_verified_story_records(
             path, job.story_index_sha256, job.selected_line_ids

@@ -19,6 +19,7 @@ from vntts.document_fields import (
     text_tuple,
 )
 from vntts.games import reverse1999
+from vntts.games.reverse1999.source_audio import story_effect_revision
 from vntts.reading.content import story_source
 from vntts.reading.content.original_speech import read_source_audio_evidence_bytes
 from vntts.reading.content.story_content import GameContent, selections_from_document
@@ -42,6 +43,8 @@ def story_catalog_path(
         key += f":pack:{binding}"
     if not reverse1999.extractor_available():
         key += ":text-only"
+    elif effects := story_effect_revision():
+        key += f":effects:{effects}"
     identity = hashlib.sha256(key.encode()).hexdigest()
     return (
         Path(get_local_data_directory())

@@ -1,12 +1,22 @@
 """Load Reverse: 1999's source-audio policy only for records that use it."""
 
+from __future__ import annotations
+
+import json
 from collections.abc import Mapping
+from pathlib import Path
 from types import ModuleType
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from vntts_artifacts.story_index import StoryIndexError
 
+from vntts.application_directories import get_config_directory
+from vntts.document_identity import canonical_document_sha256
 from vntts.games.reverse1999 import GAME_ID, GAME_NAME, extractor_available
+from vntts.path_safety import read_regular_bytes
+
+if TYPE_CHECKING:
+    from r1999extractor.story_effects import StoryEffect
 
 SOURCE_AUDIO_SUPPORT_REQUIRED = (
     "Install optional Reverse: 1999 support to verify original source audio."
@@ -16,6 +26,53 @@ SOURCE_AUDIO_SUPPORT_REQUIRED = (
 def require_source_audio_support() -> None:
     if not extractor_available():
         raise StoryIndexError(SOURCE_AUDIO_SUPPORT_REQUIRED)
+
+
+def _effect_resources() -> tuple[Path, Path] | None:
+    """Use only the locally selected game and an already installed decoder."""
+    try:
+        saved = json.loads(
+            read_regular_bytes(get_config_directory() / "reverse1999-installation.json")
+        )
+        audio = Path(saved["audio_directory"])
+    except OSError, KeyError, TypeError, ValueError:
+        return None
+    if not audio.is_absolute():
+        return None
+    from vntts.game_audio_decoder import find_game_decoder
+
+    decoder = find_game_decoder()
+    return (audio, decoder) if decoder is not None else None
+
+
+def story_effect_revision() -> str:
+    """The same story index can acquire or lose common banks between imports."""
+    resources = _effect_resources()
+    if resources is None or not extractor_available():
+        return ""
+    from r1999extractor.story_effects import effect_bank_stamp
+
+    audio, decoder = resources
+    return canonical_document_sha256(
+        (str(audio), str(decoder), effect_bank_stamp(audio))
+    )
+
+
+def native_story_effect(
+    record: Mapping[str, object], *, reverse_story: bool
+) -> StoryEffect | None:
+    if not reverse_story or not record.get("story_audio_cues"):
+        return None
+    require_source_audio_support()
+    from r1999extractor.effect_captions import matched_story_cue
+
+    cue = matched_story_cue(record)
+    if cue is None or (resources := _effect_resources()) is None:
+        return None
+    from r1999extractor.story_effects import story_effect
+
+    audio, decoder = resources
+    return story_effect(cue, audio, decoder=decoder)
 
 
 def uses_source_audio_policy(

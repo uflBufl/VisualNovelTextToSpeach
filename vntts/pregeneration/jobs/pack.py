@@ -99,6 +99,7 @@ from vntts.pregeneration.jobs.setup import (
 )
 from vntts.prepared_audio import PregenerationSetupError
 from vntts.reading.content.original_speech import (
+    GAME_EFFECT,
     has_authoritative_source_audio,
     read_source_audio_evidence_bytes,
     validated_source_audio_coverage,
@@ -643,30 +644,36 @@ def _story_audio_route(
 ) -> str:
     if pack.explicit and saved is None:
         return "missing"
+    effective = saved or record
+    source_matches = saved is not None and (
+        record.line_id,
+        record.text_sha256,
+        record.speaker,
+        record.chapter,
+    ) == (saved.line_id, saved.text_sha256, saved.speaker, saved.chapter)
+    coverage = (
+        pack.source_audio_coverage if saved is not None else source_audio_coverage
+    )
+    if effective.speakable and (
+        coverage.get(record.line_id) == GAME_EFFECT
+        or (source_matches and source_audio_coverage.get(record.line_id) == GAME_EFFECT)
+    ):
+        return "original"
     library = pack.library
     if library and library.find_audio_event_omission(
         record.line_id, record.text_sha256
     ):
         return "omitted"
-    effective = saved or record
     if not effective.speakable:
         return "non_spoken"
-    if (
-        saved is not None
-        and (record.line_id, record.text_sha256, record.speaker, record.chapter)
-        == (saved.line_id, saved.text_sha256, saved.speaker, saved.chapter)
-        and has_authoritative_source_audio(
-            record,
-            source.metadata.get("source_audio_completion"),
-            source_audio_coverage,
-        )
+    if source_matches and has_authoritative_source_audio(
+        record,
+        source.metadata.get("source_audio_completion"),
+        source_audio_coverage,
     ):
         return "original"
     completion_document = (
         pack.story if saved is not None and pack.story is not None else source
-    )
-    coverage = (
-        pack.source_audio_coverage if saved is not None else source_audio_coverage
     )
     if has_authoritative_source_audio(
         effective, completion_document.metadata.get("source_audio_completion"), coverage
@@ -714,9 +721,11 @@ def _load_publication_sources(
 class _ForecastStory:
     sha256: str
     document: StoryIndexDocument
-    _original: tuple[tuple[str, str | None], frozenset[str]] | None = None
+    _original: tuple[tuple[str, str | None, str | None], frozenset[str]] | None = None
 
-    def original_lines(self, *, game_id: str) -> frozenset[str]:
+    def original_lines(
+        self, *, game_id: str, story_effects_sha256: str | None
+    ) -> frozenset[str]:
         story = self.document
         evidence = (
             read_source_audio_evidence_bytes(story.path)
@@ -724,7 +733,7 @@ class _ForecastStory:
             else None
         )
         digest = hashlib.sha256(evidence).hexdigest() if evidence is not None else None
-        key = game_id, digest
+        key = game_id, digest, story_effects_sha256
         previous = self._original
         if previous is not None and previous[0] == key:
             return previous[1]
@@ -862,7 +871,13 @@ class OfflinePackPublisher:
         phase_started, cpu_started = perf_counter(), process_time()
         queued = {item.line_id for item in queue.items}
         game_id = _publication_game_id(job, story)
-        original = len(projection.original_lines(game_id=game_id) - queued)
+        original = len(
+            projection.original_lines(
+                game_id=game_id,
+                story_effects_sha256=generation_input.story_effects_sha256,
+            )
+            - queued
+        )
         _record_acceptance_phase("source-coverage", phase_started, cpu_started)
         _raise_if_cancelled(cancel_event)
         phase_started, cpu_started = perf_counter(), process_time()

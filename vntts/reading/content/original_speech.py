@@ -15,6 +15,7 @@ from vntts.document_identity import is_lowercase_sha256
 from vntts.games.reverse1999.source_audio import (
     has_event_episode_original,
     has_full_main_story_source_audio,
+    native_story_effect,
     project_source_audio,
     require_source_audio_support,
     uses_source_audio_policy,
@@ -29,6 +30,7 @@ from vntts.source_audio_semantics import (
 )
 
 VERIFIED_SOURCE_AUDIO_COMPLETION = "verified-media-duration-seconds"
+GAME_EFFECT = "effect"
 SOURCE_AUDIO_COMPLETION_MARGIN_SECONDS = 0.35
 
 
@@ -194,6 +196,21 @@ def _semantic_coverage(
     }
 
 
+def available_effect_lines(
+    records: Sequence[StoryIndexRecord],
+    metadata: Mapping[str, object],
+    *,
+    game_id: str | None,
+) -> frozenset[str]:
+    if not uses_source_audio_policy(metadata, game_id=game_id):
+        return frozenset()
+    return frozenset(
+        record.line_id
+        for record in records
+        if native_story_effect(record.document, reverse_story=True) is not None
+    )
+
+
 def validated_source_audio_coverage(
     path: str | Path,
     document: StoryIndexDocument,
@@ -201,11 +218,17 @@ def validated_source_audio_coverage(
     evidence_payload: bytes | None = None,
     game_id: str | None = None,
 ) -> dict[str, str]:
-    """Combine installed story originals with bound transcript evidence."""
+    """Keep caption-only effects distinct from speech and its transcript evidence."""
     coverage = _semantic_coverage(path, document, evidence_payload)
     reverse_story = uses_source_audio_policy(document.metadata, game_id=game_id)
     completion = str(document.metadata.get("source_audio_completion") or "")
     for record in document.records:
+        if (
+            native_story_effect(record.document, reverse_story=reverse_story)
+            is not None
+        ):
+            coverage[record.line_id] = GAME_EFFECT
+            continue
         if has_full_main_story_source_audio(
             record.document, reverse_story=reverse_story
         ) or (
@@ -229,6 +252,8 @@ def has_authoritative_source_audio(
     completion_contract: str | None,
     coverage: Mapping[str, str],
 ) -> bool:
+    if coverage.get(record.line_id) == GAME_EFFECT:
+        return True
     if coverage.get(record.line_id) != "full":
         return False
     entry, main_story = project_source_audio(record.document, reverse_story=True)
@@ -258,6 +283,12 @@ class SourceAudioPolicy:
     def project(
         self, entry: Mapping[str, object], semantic_coverage: str | None = None
     ) -> SourceAudio:
+        effect = native_story_effect(entry, reverse_story=self.reverse_story)
+        if effect is not None:
+            # Reuse timed game playback without claiming a recorded character voice.
+            return SourceAudio(
+                "available", effect.audio_id, effect.wait_seconds, "full"
+            )
         event_original = (
             self.reverse_story
             and semantic_coverage != "partial"
