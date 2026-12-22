@@ -147,7 +147,7 @@ nvtx = [
 [[package]]
 name = "durable-file"
 version = "0.1.0"
-source = { git = "https://github.com/AlexRedby/vntts-artifacts.git?rev=durable-file-v0.1.0#3557679180502da3bf2695dd2646224ef012c6b6" }
+source = { git = "https://github.com/AlexRedby/durable-file.git?rev=c4e136f64958dddfb966441a4804c2d68336ad08#c4e136f64958dddfb966441a4804c2d68336ad08" }
 
 [[package]]
 name = "filelock"
@@ -943,8 +943,8 @@ wheels = [
 
 [[package]]
 name = "vntts-artifacts"
-version = "0.7.2"
-source = { git = "https://github.com/AlexRedby/vntts-artifacts.git?rev=dd0459df41d596d649a5a3e33fb03f93024d5af9#dd0459df41d596d649a5a3e33fb03f93024d5af9" }
+version = "0.7.5"
+source = { git = "https://github.com/AlexRedby/vntts-artifacts.git?rev=2c6147ea90891f069597d8689f063d66b5e24087#2c6147ea90891f069597d8689f063d66b5e24087" }
 dependencies = [
     { name = "durable-file" },
 ]
@@ -986,5 +986,5 @@ requires-dist = [
     { name = "torchcodec", marker = "sys_platform != 'linux' and sys_platform != 'win32'", specifier = "==0.16.0", index = "https://download.pytorch.org/whl/cpu" },
     { name = "torchcodec", marker = "sys_platform == 'linux' or sys_platform == 'win32'", specifier = "==0.16.0", index = "https://download.pytorch.org/whl/cu130" },
     { name = "transformers", specifier = "==5.17.0" },
-    { name = "vntts-artifacts", extras = ["audio"], git = "https://github.com/AlexRedby/vntts-artifacts.git?rev=dd0459df41d596d649a5a3e33fb03f93024d5af9" },
+    { name = "vntts-artifacts", extras = ["audio"], git = "https://github.com/AlexRedby/vntts-artifacts.git?rev=2c6147ea90891f069597d8689f063d66b5e24087" },
 ]

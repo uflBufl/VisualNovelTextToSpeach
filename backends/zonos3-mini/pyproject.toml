@@ -22,4 +22,4 @@ exclude-dependencies = ["descript-audio-codec", "fusealign-hub", "kernels", "pyi
 [tool.uv.sources]
 zonos3 = { url = "https://github.com/Zyphra/ZONOS3-Mini/archive/a50e14117d99181ba7f28047b451ba03ba1a09a9.tar.gz", subdirectory = "model" }
 zonos3-mlx = { url = "https://github.com/Zyphra/ZONOS3-Mini/archive/a50e14117d99181ba7f28047b451ba03ba1a09a9.tar.gz", subdirectory = "servers/mlx" }
-vntts-artifacts = { git = "https://github.com/AlexRedby/vntts-artifacts.git", rev = "dd0459df41d596d649a5a3e33fb03f93024d5af9" }
+vntts-artifacts = { git = "https://github.com/AlexRedby/vntts-artifacts.git", rev = "2c6147ea90891f069597d8689f063d66b5e24087" }
