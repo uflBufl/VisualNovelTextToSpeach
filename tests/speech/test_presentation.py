@@ -123,6 +123,10 @@ class SpeechPresentationTest(unittest.TestCase):
                 "Original game audio (line private-id, completion 1.25s)",
                 "Original game audio",
             ),
+            (
+                "Original game audio (line private-id, completion unavailable)",
+                "Original game audio (duration unknown)",
+            ),
             ("Live TTS (pocket-tts)", "New speech"),
             ("MOSS fresh generation (voice private-id)", "New speech"),
             (
@@ -156,7 +160,7 @@ class SpeechPresentationTest(unittest.TestCase):
             "Audio source for Narrator: Authorized live fallback (moss-tts/model)",
             "Audio source for Narrator: Waiting for prepared audio (line private-id)",
             "Audio source for Narrator: Authorized silent audio event omission",
-            "Audio source for Narrator: Original game audio (line private-id, completion unavailable)",
+            "Audio source for Narrator: Original game audio (line private-id, completion unavailable) - check audio",
             "Audio source for Narrator: Original game cue (1.00s including post-roll), then Authorized live fallback (moss-tts/model)",
             "Audio source for Narrator: unknown route details",
             "Audio source for Narrator: Generated audio failed to load",

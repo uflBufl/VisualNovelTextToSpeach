@@ -106,6 +106,7 @@ class StoryAreaPreviewTest(unittest.TestCase):
             dialogue_region=self.dialogue,
             detect_anecdotes=True,
             cancel_event=self.cancel,
+            detailed=False,
         )
         self.assertEqual(asdict(self.controller.settings), settings)
         self.assertEqual(tuple(self.controller.profile_store.profiles), profile_state)

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, cast
@@ -21,6 +23,9 @@ if TYPE_CHECKING:
 SOURCE_AUDIO_SUPPORT_REQUIRED = (
     "Install optional Reverse: 1999 support to verify original source audio."
 )
+_import_audio_directory: ContextVar[Path | None] = ContextVar(
+    "reverse1999_import_audio_directory", default=None
+)
 
 
 def require_source_audio_support() -> None:
@@ -28,8 +33,17 @@ def require_source_audio_support() -> None:
         raise StoryIndexError(SOURCE_AUDIO_SUPPORT_REQUIRED)
 
 
-def _effect_resources() -> tuple[Path, Path] | None:
-    """Use only the locally selected game and an already installed decoder."""
+@contextmanager
+def importing_story_effects(audio_directory: Path | None) -> Iterator[None]:
+    """Inspect an import against its own audio before publishing the installation."""
+    token = _import_audio_directory.set(audio_directory)
+    try:
+        yield
+    finally:
+        _import_audio_directory.reset(token)
+
+
+def _saved_audio_directory() -> Path | None:
     try:
         saved = json.loads(
             read_regular_bytes(get_config_directory() / "reverse1999-installation.json")
@@ -37,7 +51,13 @@ def _effect_resources() -> tuple[Path, Path] | None:
         audio = Path(saved["audio_directory"])
     except OSError, KeyError, TypeError, ValueError:
         return None
-    if not audio.is_absolute():
+    return audio if audio.is_absolute() else None
+
+
+def _effect_resources() -> tuple[Path, Path] | None:
+    """Use only the locally selected game and an already installed decoder."""
+    audio = _import_audio_directory.get() or _saved_audio_directory()
+    if audio is None:
         return None
     from vntts.game_audio_decoder import find_game_decoder
 

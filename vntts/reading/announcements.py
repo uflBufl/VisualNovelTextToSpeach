@@ -368,7 +368,7 @@ class ReadingSpeakerAnnouncements:
             outcome = PlaybackOutcome(PlaybackStatus.INTERRUPTED, None)
         finally:
             audio_lifecycle_context.reset(context_token)
-            reader.finish_audible_playback(chunk)
+            reader.finish_playback(chunk)
         if not isinstance(outcome, PlaybackOutcome):
             raise TypeError("Live backend returned an untyped announcement outcome")
         if (

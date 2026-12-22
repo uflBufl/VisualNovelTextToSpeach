@@ -50,10 +50,22 @@ def _allows_lead(text: str) -> bool:
 
 
 def game_audio_timing(
-    line: ChapterDialogue | None, first_observed_at: float | None
+    line: ChapterDialogue | None,
+    first_observed_at: float | None,
+    *,
+    complete_at_start: bool = False,
 ) -> PreparedSourceAudioPassThrough | NativeCue:
     if line is None:
         return NativeCue()
+    if complete_at_start and line.has_original_speech:
+        # Joining a scene with a complete subtitle gives no new audio onset.
+        return PreparedSourceAudioPassThrough(
+            line.line_id,
+            line.text_sha256,
+            line.source_audio_id,
+            0.0,
+            "complete-caption-at-start",
+        )
     duration = line.source_audio_duration_seconds
     # Original speech still suppresses synthesis when its duration is unverified.
     if line.has_original_speech and not line.has_full_source_audio:

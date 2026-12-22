@@ -304,6 +304,65 @@ class MapPlaybackTest(unittest.TestCase):
         self.capture(line(self.note[2].text))
         self.assertEqual(len(self.playback.jobs), 1)
 
+    def test_start_reads_note_when_only_the_heading_survives_standard_detection(self):
+        heading = line(self.note[0].text, y=0.25, height=0.05)
+        body = line(self.note[1].text, y=0.34)
+        self.detector.detect.side_effect = (
+            ScreenTextDetection((heading,)),
+            ScreenTextDetection((heading, body)),
+            ScreenTextDetection((heading, body)),
+        )
+
+        frame = self.controller._capture_live_frame()
+        self.assertEqual(frame.document.rows, self.note)
+        self.assertFalse(frame.navigation_allowed)
+        normal, detail = self.detector.detect.call_args_list
+        self.assertFalse(normal.kwargs["detailed"])
+        self.assertTrue(detail.kwargs["detailed"])
+        self.assertEqual(
+            detail.kwargs["allowed_region"], normal.kwargs["allowed_region"]
+        )
+        self.playback.run_next().result()
+        self.assertEqual(
+            [item.args[:2] for item in self.live.call_args_list],
+            [(r.speaker, r.text) for r in self.note],
+        )
+
+        self.controller._capture_live_frame()
+        self.assertFalse(self.detector.detect.call_args.kwargs["detailed"])
+        self.assertFalse(self.playback.jobs)
+        self.reader.advance.callback.assert_not_called()
+
+    def test_detail_detection_requires_body_near_the_heading_and_keeps_map_controls(
+        self,
+    ):
+        heading = line(self.note[0].text, y=0.25, height=0.05)
+        body = line(self.note[1].text, y=0.34)
+        for detail, layout in (
+            ((heading,), "dialogue"),
+            ((heading, line(self.note[1].text, y=0.8)), "dialogue"),
+            ((heading, line("An unrelated observation from the map.")), "dialogue"),
+            ((heading, body, line("On the pier"), line("Read the log")), "map"),
+        ):
+            self.detector.detect.side_effect = (
+                ScreenTextDetection((heading,)),
+                ScreenTextDetection(detail),
+            )
+            frame = self.controller._capture_live_frame()
+            self.assertEqual(frame.layout_id, layout)
+            self.assertIsNone(frame.document)
+            self.assertFalse(self.playback.jobs)
+
+        self.detector.detect.reset_mock(side_effect=True)
+        card = self.capture(
+            line("Letter from home", y=0.3, height=0.05),
+            line("A long day at sea."),
+        )
+        self.assertEqual(card.layout_id, "map")
+        self.assertFalse(card.navigation_allowed)
+        self.assertIsNone(card.document)
+        self.detector.detect.assert_called_once()
+
     def test_return_to_replay_list_or_marker_prompt_stops_immediately_without_clicks(
         self,
     ):

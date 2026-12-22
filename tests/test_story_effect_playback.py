@@ -1,18 +1,28 @@
+import hashlib
 import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from r1999extractor.story_effects import StoryEffect
+from vntts_artifacts.audio import write_pcm16_wav
 from vntts_artifacts.story_index import write_story_index_document
 from vntts_artifacts.voice_manifest import write_voice_manifest
 
 from vntts.authoring.queue_builder import plan_generation_queue
+from vntts.game_audio_decoder import VERSION, find_game_decoder
+from vntts.games.reverse1999.importer import Reverse1999GameImporter
+from vntts.pregeneration.jobs.queue import PregenerationInputStore
+from vntts.pregeneration.jobs.setup import PregenerationJobStore
+from vntts.pregeneration.jobs.voices import VoicePlanStore
 from vntts.reading.audio_routes import PreparedSourceAudioPassThrough
 from vntts.reading.audio_timing import game_audio_timing
 from vntts.reading.content.original_speech import SOURCE_AUDIO_COMPLETION_MARGIN_SECONDS
 from vntts.reading.content.story_index import inspect_story_index, open_reading_catalog
+from vntts.settings import AppSettings
+from vntts.speech.backends.fish.model import MODEL_GGUF
 
 
 def radio_story(root):
@@ -170,3 +180,125 @@ class StoryEffectPlaybackTests(unittest.TestCase):
         queue = plan_generation_queue(self.story, (), self.manifest)
         self.assertEqual(len(queue.items), 3)
         self.effect.assert_not_called()
+
+    def test_first_import_inspects_effects_from_the_selected_installation(self):
+        install = self.root / "game"
+        audio = install / "audios" / "Windows" / "en"
+        audio.mkdir(parents=True)
+        (audio / "plotvoice.bnk").touch()
+        (install / "bundles").mkdir()
+        configs = install / "configs"
+        (configs / "language").mkdir(parents=True)
+        (configs / "language" / "json_language_en.json.dat").touch()
+        (configs / "datacfg_1.dat").touch()
+        installation_file = self.root / "reverse1999-installation.json"
+        installation_file.unlink()
+        importer = Reverse1999GameImporter(
+            command=("extractor",),
+            output_root=self.root / "import",
+            installation_file=installation_file,
+        )
+
+        def finish(_arguments, _cancel):
+            output = importer.output_root / "reverse1999"
+            output.mkdir()
+            radio_story(output)
+
+        def verify_effect_resources(_cue, directory, *, decoder):
+            self.assertEqual(directory, audio.resolve())
+            self.assertEqual(decoder, self.decoder.return_value)
+            self.assertFalse(installation_file.exists())
+            return StoryEffect("500724", 2.8)
+
+        self.effect.side_effect = verify_effect_resources
+        with (
+            patch.object(importer, "_run", side_effect=finish),
+            patch(
+                "vntts.games.reverse1999.importer.include_map_content",
+                return_value=False,
+            ),
+        ):
+            content = importer.import_installed(installation_root=install)
+        self.assertEqual(content.selections[0].generation_lines, 2)
+        self.assertEqual(
+            Path(json.loads(installation_file.read_bytes())["audio_directory"]),
+            audio.resolve(),
+        )
+
+    def test_windows_fish_stories_use_the_managed_decoder(self):
+        from vntts import game_audio_decoder
+
+        decoder = (
+            self.root / "tools" / "vgmstream" / f"{VERSION}-win32" / "vgmstream-cli.exe"
+        )
+        decoder.parent.mkdir(parents=True)
+        decoder.write_bytes(b"fixture decoder")
+        reference = self.root / "reference.wav"
+        write_pcm16_wav(reference, [0.0, 0.3, -0.3, 0.0], 24_000)
+        write_voice_manifest(
+            self.manifest,
+            {
+                "version": 2,
+                "voices": [
+                    {
+                        "character": "Narrator",
+                        "speaker": "narrator",
+                        "references": [reference.name],
+                    }
+                ],
+            },
+        )
+        self.decoder.side_effect = find_game_decoder
+        self.enterContext(
+            patch("vntts.reading.content.story_cache.story_catalog_minimum_bytes", 1)
+        )
+
+        def prepare(jobs, job):
+            plan = VoicePlanStore(jobs).create(
+                job,
+                AppSettings(speech_backend="fish-s2-pro", tts_model=MODEL_GGUF),
+                manifest_path=self.manifest,
+            )
+            return PregenerationInputStore(jobs).materialize(job, plan)
+
+        with (
+            patch.object(game_audio_decoder, "sys", SimpleNamespace(platform="win32")),
+            patch.object(game_audio_decoder, "get_bundle_root", return_value=None),
+            patch.object(game_audio_decoder, "_find_host_tool", return_value=None),
+            patch.object(
+                game_audio_decoder, "get_local_data_directory", return_value=self.root
+            ),
+        ):
+            content = inspect_story_index(self.story.path)
+            jobs = PregenerationJobStore(self.root / "jobs")
+            job = jobs.create_or_resume(content, (content.selections[0].selection_id,))
+            selected = jobs.selected_content(job)
+            job = jobs.create_or_resume(selected, job.selected_story_ids)
+            before = prepare(jobs, job)
+            self.assertEqual(
+                [item.line_id for item in before.checked_queue().items],
+                [record.line_id for record in self.story.records],
+            )
+            self.effect.assert_not_called()
+            verified = decoder.parent / "verified.json"
+            checksums = json.dumps(
+                {decoder.name: hashlib.sha256(decoder.read_bytes()).hexdigest()}
+            )
+            verified.write_text(checksums, encoding="utf-8")
+            self.assertEqual(
+                inspect_story_index(self.story.path).selections[0].generation_lines, 2
+            )
+            after = prepare(jobs, job)
+            self.assertNotEqual(before.identity, after.identity)
+            self.assertEqual(prepare(PregenerationJobStore(jobs.root), job), after)
+            verified.write_text("{", encoding="utf-8")
+            self.assertIsNone(find_game_decoder())
+            verified.write_text(checksums, encoding="utf-8")
+            decoder.write_bytes(b"damaged")
+            self.assertIsNone(find_game_decoder())
+            self.assertEqual(prepare(jobs, job), before)
+        self.assertEqual(
+            [item.line_id for item in after.checked_queue().items],
+            [record.line_id for record in self.story.records[1:]],
+        )
+        self.assertEqual(self.effect.call_args.kwargs["decoder"], decoder)

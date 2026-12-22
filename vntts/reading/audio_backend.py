@@ -320,18 +320,28 @@ class GeneratedAudioFallbackBackend:
             return True
 
     def reserve_equivalent_audio(
-        self, character: str, candidates: Iterable[ChapterDialogue]
+        self,
+        character: str,
+        candidates: Iterable[ChapterDialogue],
+        *,
+        matches: Callable[[ChapterDialogue, GeneratedAudioReference], bool]
+        | None = None,
     ) -> GeneratedAudioReference | None:
         """Keep ready speech independently of its canonical story location."""
-        if self.library is None or not self._allows_generated(character):
+        library = self.library
+        if library is None or not self._allows_generated(character):
             return None
         for line in candidates:
             key = _recording_key(line)
             if key and not line.has_original_speech:
-                reference = self.library.reserve(*key)
-                if reference is not None and not (
-                    has_native_events(line)
-                    and entry_renders_audio_events(reference.entry)
+                reference = library.reserve(*key)
+                if (
+                    reference is not None
+                    and not (
+                        has_native_events(line)
+                        and entry_renders_audio_events(reference.entry)
+                    )
+                    and (matches is None or matches(line, reference))
                 ):
                     return reference
         return None
@@ -345,6 +355,7 @@ class GeneratedAudioFallbackBackend:
         resolve_unidentified: bool = True,
         prepared_audio: GeneratedAudioReference | None = None,
         first_observed_at: float | None = None,
+        complete_at_start: bool = False,
     ) -> RouteDecision:
         voice_overridden = self.voice_override is not None and self.voice_override(
             character
@@ -352,7 +363,19 @@ class GeneratedAudioFallbackBackend:
         source_line, match_result = self._resolve_route_line(
             character, text, line_id, resolve_unidentified, voice_overridden
         )
-        timing = game_audio_timing(source_line, first_observed_at)
+        if (
+            not complete_at_start
+            and source_line is not None
+            and source_line.has_original_speech
+            and not source_line.has_full_source_audio
+            and self.source_audio_resolver is not None
+        ):
+            measured = self.source_audio_resolver(source_line)
+            if measured.has_full_source_audio:
+                source_line = measured
+        timing = game_audio_timing(
+            source_line, first_observed_at, complete_at_start=complete_at_start
+        )
         if isinstance(timing, PreparedSourceAudioPassThrough):
             return SourceAudioRoute(
                 timing,
@@ -430,7 +453,7 @@ class GeneratedAudioFallbackBackend:
         *,
         voice_overridden: bool,
     ) -> _RecordingCheck:
-        """Try the admitted recording before the current library's canonical take."""
+        """Prefer a canonical take and preserve the recording admitted with the chunk."""
         if voice_overridden:
             return _RecordingCheck(
                 None, "skipped-manual-voice-override", ("manual-voice-override",)
@@ -448,13 +471,18 @@ class GeneratedAudioFallbackBackend:
                 state = f"source-audio-{line.source_audio_status}"
             reasons += (state,)
 
+        admitted = None
+        admitted_state = state
         if reference is not None and self._generated_enabled():
-            audio, state = _compatible_recording(
+            admitted, admitted_state = _compatible_recording(
                 reference.load(), native_events=cue.has_events
             )
-            if audio is not None:
-                return _RecordingCheck(audio, state)
-            reasons += (state,)
+            if admitted is not None:
+                if line is None or admitted.line_id == line.line_id:
+                    return _RecordingCheck(admitted, admitted_state)
+            else:
+                state = admitted_state
+                reasons += (state,)
 
         key = _recording_key(line)
         if key and self._generated_enabled() and self.library is not None:
@@ -462,7 +490,9 @@ class GeneratedAudioFallbackBackend:
                 audio, state = self._recording(key, native_events=cue.has_events)
             if audio is not None:
                 return _RecordingCheck(audio, state, reasons)
-        elif line is None or self.audio_source_policy != "prefer-generated":
+        if admitted is not None:
+            return _RecordingCheck(admitted, admitted_state)
+        if line is None or self.audio_source_policy != "prefer-generated":
             return _RecordingCheck(None, state, reasons)
         elif self.library is None:
             state = "generated-audio-library-not-configured"
@@ -633,15 +663,6 @@ class GeneratedAudioFallbackBackend:
             match_result = "exact"
         else:
             line, match_result = self._resolve_line(character, text)
-        if (
-            line is not None
-            and line.has_original_speech
-            and not line.has_full_source_audio
-            and self.source_audio_resolver is not None
-        ):
-            measured = self.source_audio_resolver(line)
-            if measured.has_full_source_audio:
-                line = measured
         return line, match_result
 
     def _resolve_line(

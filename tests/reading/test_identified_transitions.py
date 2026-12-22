@@ -151,6 +151,7 @@ class IdentifiedReadingTest(unittest.TestCase):
                 harness.finish_playback()
                 chunk = harness.played[0][0]
                 self.assertEqual(chunk.first_observed_at, 10.0)
+                self.assertFalse(chunk.complete_at_start)
                 self.assertEqual(chunk.line_id, "A")
                 self.assertTrue(harness.reader.repeat_last())
                 harness.finish_playback()
@@ -160,6 +161,42 @@ class IdentifiedReadingTest(unittest.TestCase):
                 self.assertEqual(harness.errors, [])
             finally:
                 harness.stop()
+
+    def test_only_a_complete_opening_observation_can_skip_the_game_wait(self):
+        complete = "The garden is quiet today."
+        for observed, exact, ready in (
+            (complete, True, True),
+            (complete, False, True),
+            ("The garden", True, False),
+        ):
+            with self.subTest(observed=observed, exact=exact):
+                harness = AutoAdvanceFakeFrameHarness(
+                    tracker_options={"complete_dialogue_only": True}
+                )
+                harness.reader.recognize_frame = lambda frame: (
+                    RecognizedDialog(
+                        "Ada", complete, "A", exact_match=exact, observed_text=observed
+                    )
+                    if frame["text"] == complete
+                    else RecognizedDialog("Ada", frame["text"], "B")
+                )
+                with patch(
+                    "vntts.reading.advance.coordinator.Timer",
+                    side_effect=harness.timer_scheduler.create,
+                ):
+                    harness.start()
+                    try:
+                        harness.push("Ada", complete, background="start")
+                        if not exact:
+                            harness.push("Ada", complete, background="confirm")
+                        harness.finish_playback()
+                        self.assertEqual(harness.played[0][0].complete_at_start, ready)
+                        harness.push("Ada", "It is getting late.", background="next")
+                        harness.finish_playback()
+                        self.assertFalse(harness.played[1][0].complete_at_start)
+                        self.assertEqual(harness.errors, [])
+                    finally:
+                        harness.stop()
 
     def harness(self, *, exact=True):
         harness = AutoAdvanceFakeFrameHarness(

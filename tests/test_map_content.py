@@ -705,15 +705,18 @@ class MapContentImportTest(unittest.TestCase):
                     ),
                 )
 
-    def test_illustrated_card_is_a_silent_screen_guard_not_a_generation_item(self):
-        self._write_index([])
+    def test_illustrated_notes_are_read_but_choices_and_empty_cards_stay_in_game(self):
+        self._write_scenes([])
         language = {
             "name": "The Port",
             "marker_201": "A parcel",
             "action_201": "Read it",
             "heading": "Letter from home",
             "other_heading": "Handbook",
-            "body": "This standard card stays silent.",
+            "body": "We should reach the harbor by sunrise.",
+            "other_body": "Wait until the storm has passed.",
+            "empty": "Picture gallery",
+            "voiced": "What would you say?",
         }
         tables = {
             "json_chapter": [_chapter(1, "name", 1)],
@@ -721,20 +724,29 @@ class MapContentImportTest(unittest.TestCase):
             "json_chapter_map_element": [
                 _marker(201, 101, action=1, fragment=701),
                 _marker(202, 101, action=2, fragment=702),
+                _marker(203, 101, action=4, parameter="64", fragment=703),
+                _marker(204, 101, action=1, fragment=704),
             ],
             FRAGMENT: [
                 [701, "heading", "picture", 1, "body"],
-                [702, "other_heading", "picture", 0, "body"],
+                [702, "other_heading", "picture", 0, "other_body"],
+                [703, "heading", "picture", 1, "voiced"],
+                [704, "empty", "picture", 1, ""],
             ],
         }
         metadata, lines = self._import(language, tables)
-        self.assertEqual(lines, [])
-        self.assertNotIn("collections", metadata)
+        self.assertEqual(
+            [row["text"] for row in lines],
+            [language[k] for k in ("heading", "body", "other_heading", "other_body")],
+        )
+        self.assertTrue(all(row["map_content_kind"] == "note" for row in lines))
+        (notes,) = inspect_story_index(self.index).selections
+        self.assertTrue(notes.is_map_content)
+        self.assertEqual(notes.generation_lines, len(lines))
         self.assertEqual(
             metadata["map_panel_labels"],
-            [["A parcel", "Read it"], ["Letter from home", ""], ["Handbook", ""]],
+            [["A parcel", "Read it"], ["Picture gallery", ""]],
         )
-        self.assertNotIn(language["body"], self.index.read_text())
 
     def test_event_nodes_and_special_chapter_turns_only_include_linked_speech(self):
         self._write_index([])

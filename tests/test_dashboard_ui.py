@@ -1,6 +1,8 @@
 import os
 import sys
 import unittest
+from ctypes import addressof
+from ctypes.wintypes import MSG
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,7 +11,7 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer  # noqa: E402
+from PySide6.QtCore import QByteArray, QEvent, QPoint, QPointF, Qt, QTimer  # noqa: E402
 from PySide6.QtGui import (  # noqa: E402
     QFont,
     QKeySequence,
@@ -24,6 +26,7 @@ from PySide6.QtWidgets import (  # noqa: E402
     QLabel,
     QSizePolicy,
 )
+from shiboken6 import VoidPtr  # noqa: E402
 
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from tests.qt_window_fixtures import observe_window_shows  # noqa: E402
@@ -1888,7 +1891,7 @@ class ControlDashboardTest(unittest.TestCase):
             ),
             (
                 RuntimeControlState(ready=True, live=True, paused=True),
-                "Speech paused",
+                "Reading paused",
                 "Current line",
             ),
             (
@@ -1956,7 +1959,7 @@ class ControlDashboardTest(unittest.TestCase):
                 (replace(waiting, speaking=True), FOCUS_LOST, "Speaking"),
                 (live, FOCUS_RESTORED, "Waiting for text"),
                 (replace(live, speaking=True), "", "Reading current line"),
-                (replace(waiting, paused=True), "Speech paused", "Speech paused"),
+                (replace(waiting, paused=True), "Reading paused", "Reading paused"),
             ):
                 dashboard.set_status(message)
                 dashboard.set_runtime_controls(state)
@@ -2984,6 +2987,31 @@ class ControlDashboardTest(unittest.TestCase):
                 QTest.keyClick(controls.live_button, Qt.Key.Key_Space)
                 self.assertEqual(requested, ["pause", "pause", "stop"])
                 controls.close()
+
+    def test_windows_compact_transport_clicks_do_not_activate_the_panel(self):
+        compact = CompactController(platform="win32")
+        self.addCleanup(compact.deleteLater)
+        self.addCleanup(compact.close)
+        compact.set_runtime_controls(RuntimeControlState(ready=True, live=True))
+        compact.show()
+        self.application.processEvents()
+        message = MSG()
+        message.message = 0x0021  # WM_MOUSEACTIVATE
+        event_type = QByteArray(b"windows_generic_MSG")
+        for control in (compact.live_button, compact.pause_button, compact.full_button):
+            with (
+                self.subTest(control=control.accessibleName()),
+                patch("vntts.dashboard_ui.QCursor") as cursor,
+            ):
+                cursor.pos.return_value = control.mapToGlobal(control.rect().center())
+                handled, result = compact.nativeEvent(
+                    event_type, VoidPtr(addressof(message))
+                )
+                if control is compact.full_button:
+                    self.assertFalse(handled)
+                else:
+                    self.assertEqual((handled, result), (True, 3))  # MA_NOACTIVATE
+                    self.assertEqual(control.focusPolicy(), Qt.FocusPolicy.TabFocus)
 
     def test_runtime_capability_state_matches_dashboard_and_compact_controls(self):
         dashboard = ControlDashboard(AppSettings())

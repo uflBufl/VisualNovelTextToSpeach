@@ -48,6 +48,7 @@ from vntts.games.reverse1999 import GAME_ID, GAME_NAME, extractor_available
 from vntts.games.reverse1999.map_content import MAP_CONTENT_VERSION, include_map_content
 from vntts.games.reverse1999.source_audio import (
     has_full_story_source_audio,
+    importing_story_effects,
     is_event_episode_source,
 )
 from vntts.json_types import decode_json
@@ -465,7 +466,10 @@ class Reverse1999GameImporter:
                     self._refresh_story_portraits(story_index, cancel_event, progress)
             self._index_reference_durations(story_index.parent, cancel_event, progress)
             catalog_progress(0, 0)
-            with self._stage("story-catalog-validation"):
+            with (
+                self._stage("story-catalog-validation"),
+                importing_story_effects(roots[2] if roots is not None else None),
+            ):
                 result = inspect_story_index(
                     story_index,
                     provider_id=self.provider_id,

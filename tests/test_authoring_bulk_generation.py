@@ -943,6 +943,25 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
 
         self.assertEqual(renderer.requests[0].cache_policy, SynthesisCachePolicy.USE)
 
+    def test_openmoss_waits_for_an_identical_recording_before_prefetching(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            items = [queue_item(name, text="Here we go.") for name in ("one", "two")]
+            queue = write_queue(root / "queue.jsonl", items)
+            renderer = SyntheticRenderer()
+            renderer.name = "moss-tts"
+            renderer.synthesis_key = lambda request: request.text
+            result = run_bulk_generation(
+                queue,
+                root / "output",
+                renderer,
+                provider=renderer.name,
+                model=renderer.model_name,
+                synthesis_cache_policy=SynthesisCachePolicy.USE,
+            )
+            self.assertEqual(len(renderer.requests), 1)
+            self.assertEqual(result.generated, 2)
+
     def test_openmoss_renders_next_line_while_current_wav_is_validated(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -6109,6 +6128,88 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                 self.assertEqual(
                     state["items"][key]["failure"]["kind"], "speech_content"
                 )
+
+    def test_fish_reuses_checked_batch_takes_across_lines_but_keeps_delivery(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            items = [
+                queue_item(str(i), character=speaker, text="Look here.")
+                for i, speaker in enumerate(
+                    ("Hero", "Rival", "Rival", "Rival", "Hero", "Hero")
+                )
+            ]
+            context = "Previous lines:\nRival: Where are you?"
+            items[-1]["vntts.fish_context_instruction"] = context
+            queue = write_queue(root / "queue.jsonl", items)
+            ids = tuple(item["queue_id"] for item in items)
+            renderer = SyntheticRenderer()
+            renderer.name = "fish-s2-pro"
+            renderer.synthesis_key = lambda request: repr(
+                (request.voice, request.text, request.instruction, request.seed)
+            )
+            renderer.render_batch = lambda requests: [
+                renderer.render(request).collect() for request in requests
+            ]
+            prefetch = bulk_module.FishBatchPrefetch(next_queue_ids=ids[3:])
+
+            def generate(selection):
+                return run_bulk_generation(
+                    queue,
+                    root / "fish",
+                    renderer,
+                    provider=renderer.name,
+                    model=renderer.model_name,
+                    include_queue_ids=selection,
+                    batch_render=True,
+                    fish_prefetch=prefetch,
+                    transcribe_fish_batch=lambda _: "Look here.",
+                    synthesis_cache_policy=SynthesisCachePolicy.USE,
+                )
+
+            generate(ids[:3])
+            self.assertIsNone(prefetch.ready)
+            prefetch.next_queue_ids = ()
+            result = generate(ids[3:])
+            self.assertEqual(
+                [(r.voice, r.instruction) for r in renderer.requests],
+                [("Hero", None), ("Rival", None), ("Hero", context)],
+            )
+            records = load_generation_state(result.state, queue)["items"]
+            self.assertEqual(set(records), set(ids))
+            self.assertEqual(
+                len({entry["path"] for entry in records.values()}), len(ids)
+            )
+
+    def test_fish_duplicate_can_render_if_the_first_lane_fails(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            items = [
+                queue_item(str(i), text=text)
+                for i, text in enumerate(("Hi!", "Bye!", "Hi!"))
+            ]
+            queue = write_queue(root / "queue.jsonl", items)
+            renderer = SyntheticRenderer([SynthesisCompletion.LIMITED])
+            renderer.name = "fish-s2-pro"
+            renderer.synthesis_key = lambda request: request.text
+            renderer.render_batch = lambda requests: [
+                renderer.render(request).collect() for request in requests
+            ]
+            result = run_bulk_generation(
+                queue,
+                root / "fish",
+                renderer,
+                provider=renderer.name,
+                model=renderer.model_name,
+                batch_render=True,
+                retries=0,
+                synthesis_cache_policy=SynthesisCachePolicy.USE,
+            )
+            records = load_generation_state(result.state, queue)["items"]
+            self.assertEqual(records[items[0]["queue_id"]]["status"], "failed")
+            self.assertEqual(result.generated, 2)
+            self.assertEqual(
+                [r.text for r in renderer.requests], ["Hi!", "Bye!", "Hi!"]
+            )
 
     def test_fish_single_prefetch_respects_saved_wavs_and_populates_scalar_key(self):
         with TemporaryDirectory() as directory:

@@ -10,6 +10,7 @@ import sys
 import wave
 from collections.abc import Callable, Sequence
 from contextlib import suppress
+from functools import lru_cache
 from os import PathLike
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Protocol, TypeAlias
@@ -69,9 +70,10 @@ def _cancel(event: Cancellation | None) -> None:
         raise DecoderSetupCancelled("Game-audio preparation cancelled")
 
 
-def find_game_decoder() -> Path | None:
+def find_game_decoder(*, include_managed: bool = True) -> Path | None:
+    """Find an installed decoder without provisioning it or launching a probe."""
     bundle = get_bundle_root()
-    name = "vgmstream-cli.exe" if sys.platform == "win32" else "vgmstream-cli"
+    name = _decoder_name()
     if bundle is not None:
         path = bundle / "vgmstream" / name
         return (
@@ -79,7 +81,25 @@ def find_game_decoder() -> Path | None:
             if path.is_file() and path.resolve().is_relative_to(bundle.resolve())
             else None
         )
-    return _find_host_tool(name)
+    if (host_tool := _find_host_tool(name)) is not None:
+        return host_tool
+    if include_managed and sys.platform in ARCHIVES:
+        path = _managed_decoder(_decoder_storage())
+        if _managed_decoder_files_match(path, reuse_digests=True):
+            return path
+    return None
+
+
+def _decoder_name() -> str:
+    return "vgmstream-cli.exe" if sys.platform == "win32" else "vgmstream-cli"
+
+
+def _decoder_storage() -> Path:
+    return get_local_data_directory() / "tools" / "vgmstream"
+
+
+def _managed_decoder(root: Path) -> Path:
+    return root / f"{VERSION}-{sys.platform}" / _decoder_name()
 
 
 def _find_host_tool(name: str) -> Path | None:
@@ -257,7 +277,7 @@ def ensure_game_decoder(
     progress = progress or (lambda _message: None)
     _cancel(cancellation)
     try:
-        path = find_game_decoder()
+        path = find_game_decoder(include_managed=False)
         if path is not None:
             progress("Checking game-audio decoder...")
             probe_game_decoder(path, cancellation)
@@ -266,7 +286,7 @@ def ensure_game_decoder(
             raise DecoderSetupError(
                 "This application bundle is missing its game-audio decoder. Rebuild or reinstall the complete package."
             )
-        root = Path(storage_root or get_local_data_directory() / "tools" / "vgmstream")
+        root = Path(storage_root) if storage_root is not None else _decoder_storage()
         with exclusive_advisory_lock(root / "setup.lock"):
             if sys.platform == "darwin":
                 return _install_homebrew_decoder(allow_homebrew, progress, cancellation)
@@ -278,14 +298,12 @@ def ensure_game_decoder(
                     "Automatic game-audio decoder setup is unavailable on this platform. Install vgmstream-cli on PATH."
                 )
             name, digest = ARCHIVES[sys.platform]
-            destination = root / f"{VERSION}-{sys.platform}"
+            executable = _managed_decoder(root)
+            destination = executable.parent
             if destination.is_symlink() or destination.is_junction():
                 raise DecoderSetupError(
                     "Managed game-audio decoder directory must not be an alias"
                 )
-            executable = destination / (
-                "vgmstream-cli.exe" if sys.platform == "win32" else "vgmstream-cli"
-            )
             if _probe_cached_decoder(executable, cancellation):
                 return executable
             return _install_managed_decoder(
@@ -329,8 +347,26 @@ def _install_homebrew_decoder(
 
 
 def _probe_cached_decoder(executable: Path, cancellation: Cancellation | None) -> bool:
+    if not _managed_decoder_files_match(executable):
+        return False
+    try:
+        probe_game_decoder(executable, cancellation)
+    except OSError, ValueError, TypeError, AttributeError:
+        return False
+    return True
+
+
+def _managed_decoder_files_match(
+    executable: Path, *, reuse_digests: bool = False
+) -> bool:
     manifest = executable.parent / "verified.json"
-    if manifest.is_file() and not manifest.is_symlink() and not manifest.is_junction():
+    if (
+        not executable.parent.is_symlink()
+        and not executable.parent.is_junction()
+        and manifest.is_file()
+        and not manifest.is_symlink()
+        and not manifest.is_junction()
+    ):
         try:
             with open_regular_binary(manifest) as source:
                 payload = source.read(_VERIFICATION_RECORD_READ_LIMIT + 1)
@@ -352,13 +388,36 @@ def _probe_cached_decoder(executable: Path, cancellation: Cancellation | None) -
                 path = executable.parent / name
                 if path.is_symlink() or not path.is_file():
                     return False
-                if file_sha256(path, error_type=OSError) != checksum:
+                digest = (
+                    _installed_decoder_digest(path, _decoder_file_revision(path))
+                    if reuse_digests
+                    else file_sha256(path, error_type=OSError)
+                )
+                if digest != checksum:
                     return False
-            probe_game_decoder(executable, cancellation)
             return True
         except OSError, ValueError, TypeError, AttributeError:
             pass
     return False
+
+
+def _decoder_file_revision(path: Path) -> tuple[int, ...]:
+    status = path.stat(follow_symlinks=False)
+    return (
+        status.st_dev,
+        status.st_ino,
+        status.st_size,
+        status.st_mtime_ns,
+        status.st_ctime_ns,
+    )
+
+
+@lru_cache(maxsize=64)
+def _installed_decoder_digest(path: Path, revision: tuple[int, ...]) -> str:
+    digest = file_sha256(path, error_type=OSError)
+    if _decoder_file_revision(path) != revision:
+        raise OSError("Managed decoder file changed during verification")
+    return digest
 
 
 def _install_managed_decoder(

@@ -162,7 +162,9 @@ class MapTextIndex:
         for label, button in panel_labels(store):
             title = prepare_text(label).key
             action = prepare_text(button).key
-            if title and not button:
+            # Older packs marked all illustrated titles as silent. A catalog
+            # with the actual note supersedes that hint, even after a merge.
+            if title and not button and title not in self._title_keys:
                 self._ignored_headings.add(title)
             elif title and action and title != action:
                 self._marker_actions[title].add(action)
@@ -205,6 +207,17 @@ class MapTextIndex:
 
     def __bool__(self) -> bool:
         return self._available
+
+    def note_heading(
+        self, lines: tuple[TextLine, ...], minimum_confidence: float
+    ) -> str | None:
+        headings = [
+            key
+            for line in lines
+            if line.confidence >= minimum_confidence
+            and (key := prepare_text(line.text).key) in self._title_keys
+        ]
+        return headings[0] if len(headings) == 1 else None
 
     def _card_heading(self, key: str) -> bool:
         # A long heading can have a single OCR error, e.g. Roman II read

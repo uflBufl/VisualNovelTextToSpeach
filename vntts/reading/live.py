@@ -5,7 +5,7 @@ from contextlib import ExitStack
 from functools import partial
 from threading import TIMEOUT_MAX, Condition, Event, Lock, RLock
 from time import monotonic
-from typing import ParamSpec, Protocol, TypeVar
+from typing import NamedTuple, ParamSpec, Protocol, TypeVar
 from uuid import uuid4
 
 from vntts.audio.control import PlaybackPause
@@ -53,6 +53,13 @@ from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
+
+
+class _ActivePlayback(NamedTuple):
+    chunk: SpeechChunk
+    character: str
+    text: str
+    game_audio: bool
 
 
 class _Executor(Protocol):
@@ -251,7 +258,7 @@ class LiveDialogReader:
         self.suppressed_generation: int | None = None
         self.speech = LiveSpeechQueue(self, max_jobs=max_speech_jobs)
         self.current_chunk: SpeechChunk | None = None
-        self._audible_playback: tuple[SpeechChunk, str, str] | None = None
+        self._active_playback: _ActivePlayback | None = None
         self.last_spoken_chunk: SpeechChunk | None = None
         self.last_completed_chunk: SpeechChunk | None = None
         self._playback_audio: tuple[str, str, str] = ("", "", "")
@@ -340,13 +347,13 @@ class LiveDialogReader:
             chunk = self.current_chunk
             if chunk is not None and not self.is_playback_current(chunk):
                 chunk = None
-            audible = self._audible_playback
-            if audible is not None and audible[0] is not chunk:
-                audible = None
+            active = self._active_playback
+            if active is not None and active.chunk is not chunk:
+                active = None
             interruption = self.controls.replay_state_locked().interrupted
-            if audible is None and interruption is not None:
+            if active is None and interruption is not None:
                 chunk = interruption
-            elif audible is None and (chunk is not None or self.current_chunk is None):
+            elif active is None and (chunk is not None or self.current_chunk is None):
                 # Preparing a new line must not replace the last spoken one.
                 chunk = self.last_completed_chunk
             playback_id, source, voice = self._playback_audio
@@ -355,15 +362,17 @@ class LiveDialogReader:
             if document is not None:
                 speaker, text = document.speaker, document.text
                 has_audio = False
-            elif audible is not None:
-                _, speaker, text = audible
+            elif active is not None:
+                speaker, text = active.character, active.text
             elif chunk is not None:
                 speaker, text = chunk.character, chunk.text
             else:
                 speaker, text = "", ""
             return {
                 "paused": self.paused,
-                "speaking": audible is not None or reading_document,
+                "speaking": (active is not None and not active.game_audio)
+                or reading_document,
+                "game_audio": active is not None and active.game_audio,
                 "document_title": document.title if document else "",
                 "speaking_character": speaker,
                 "speaking_text": text,
@@ -384,24 +393,29 @@ class LiveDialogReader:
         *,
         character: str | None = None,
         text: str | None = None,
+        game_audio: bool = False,
     ) -> bool:
-        """Publish audible speech without changing the chunk that owns playback."""
+        """Publish the current line at local audio onset or game audio dispatch."""
         with self.state_lock:
             if self.current_chunk is not chunk or not self.is_playback_current(chunk):
                 return False
-            self._audible_playback = (
+            self._active_playback = _ActivePlayback(
                 chunk,
                 chunk.character if character is None else character,
                 chunk.text if text is None else text,
+                game_audio,
             )
         self.playback_state_changed()
         return True
 
-    def finish_audible_playback(self, chunk: SpeechChunk) -> None:
+    def finish_playback(self, chunk: SpeechChunk) -> None:
         with self.state_lock:
-            if self._audible_playback is None or self._audible_playback[0] is not chunk:
+            if (
+                self._active_playback is None
+                or self._active_playback.chunk is not chunk
+            ):
                 return
-            self._audible_playback = None
+            self._active_playback = None
         self.playback_state_changed()
 
     def set_playback_audio(self, chunk: SpeechChunk, source: str, voice: str) -> None:

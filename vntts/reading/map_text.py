@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from vntts.games.reverse1999.map_chapters import map_index
 from vntts.ocr.result import OCRResult
 from vntts.reading.documents import ReadingDocument
+from vntts.story_text_matching import prepare_text
 
 if TYPE_CHECKING:
     from vntts.dialog_capture import CapturedDialogFrame
@@ -31,6 +32,8 @@ class MapReader:
         detection: ScreenTextDetection,
         minimum: float,
         current: ReadingDocument | None,
+        *,
+        note_heading: str | None = None,
     ) -> CapturedDialogFrame | None:
         if detection.dialogue_text_present:
             return None
@@ -41,6 +44,12 @@ class MapReader:
             return None
         if match == "pending":
             return frame.as_pending("map")
+        if note_heading is not None and (
+            match.kind != "note"
+            or prepare_text(match.lines[0].text).key != note_heading
+        ):
+            # The detail pass only confirms text beside or below the same heading.
+            return None
         first = match.rows[0]
         if match.kind == "note":
             title = first.text if first.sequence == 0 else "Map note"

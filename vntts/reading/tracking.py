@@ -63,6 +63,7 @@ class SpeechChunk:
         default=None, compare=False, repr=False
     )
     first_observed_at: float | None = field(default=None, compare=False)
+    complete_at_start: bool = field(default=False, compare=False)
     resumed_part: tuple[int, int | None] | None = field(default=None, compare=False)
     one_shot: bool = field(default=False, compare=False)
     anecdote: bool = field(default=False, compare=False)

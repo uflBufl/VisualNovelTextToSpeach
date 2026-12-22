@@ -10,7 +10,10 @@ from vntts.asset_integrity import ModelIntegrityError
 from vntts.cleanup import cleanup_on_exit
 from vntts.model_assets import ModelDownloadCancelled
 from vntts.ocr.assets import RecognitionFilesUnavailable
-from vntts.ocr.detection import cached_text_detection_models
+from vntts.ocr.detection import (
+    SCENE_DETECTION_MAX_SIDE,
+    cached_text_detection_models,
+)
 from vntts.ocr.detection_worker import TextDetectionWorker
 from vntts.ocr.screen_text import ScreenTextDetection
 from vntts.ocr.sparse import cached_sparse_ocr_model
@@ -217,7 +220,12 @@ class ReadingOCR:
         detect_anecdotes: bool,
         preview: bool,
         require_model: bool,
+        detailed: bool = False,
     ) -> ScreenTextDetection | None:
+        image = frame.canonical_image
+        assert image is not None
+        if detailed and max(image.size) <= SCENE_DETECTION_MAX_SIDE:
+            return None
         with self._scene_lock:
             worker = (
                 self._worker(stop)
@@ -226,10 +234,9 @@ class ReadingOCR:
             )
         if worker is None:
             return None
-        assert frame.canonical_image is not None
         try:
             detection = worker.detect(
-                frame.canonical_image,
+                image,
                 allowed_region=region,
                 covered_region=None if include_dialogue else frame.capture_region,
                 dialogue_region=None
@@ -237,6 +244,7 @@ class ReadingOCR:
                 else frame.dialogue_text_region,
                 detect_anecdotes=detect_anecdotes,
                 cancel_event=stop,
+                detailed=detailed,
             )
         except Exception:
             # Shutdown may have closed this worker just before request admission.

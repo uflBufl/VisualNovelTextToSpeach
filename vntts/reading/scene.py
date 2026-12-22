@@ -225,12 +225,12 @@ class ReadingScene:
         require_model: bool = False,
     ) -> tuple[CapturedDialogFrame, ScreenTextDetection | None]:
         app = self._app
-        sources = SceneDocuments(
-            documents,
+        map_reader = (
             request.matcher.map_reader
             if read_map_content and not request.audio_active
-            else None,
+            else None
         )
+        sources = SceneDocuments(documents, map_reader)
         detection = app.ocr.detect_scene(
             frame,
             story_region,
@@ -254,6 +254,30 @@ class ReadingScene:
             app.recognition.require_current(request.lease)
             if opened is not None:
                 return opened, detection
+            if (
+                map_reader is not None
+                and not detection.anecdote
+                and not detection.dialogue_text_present
+                and (heading := map_reader.index.note_heading(detection.lines, minimum))
+            ):
+                detail = app.ocr.detect_scene(
+                    frame,
+                    story_region,
+                    request.cancellation,
+                    include_dialogue=True,
+                    detect_anecdotes=False,
+                    preview=preview,
+                    require_model=require_model,
+                    detailed=True,
+                )
+                app.recognition.require_current(request.lease)
+                if detail is not None:
+                    opened = map_reader.select(
+                        frame, detail, minimum, current, note_heading=heading
+                    )
+                    app.recognition.require_current(request.lease)
+                    if opened is not None:
+                        return opened, detail
         if detection.dialogue_text_present:
             return frame, detection
         return self.select_caption(frame, detection, minimum, request), detection

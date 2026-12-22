@@ -57,6 +57,7 @@ from vntts.reading.dialogue import ChapterDialogue, StoryMatchingCancelled
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.snapshot import SnapshotSource, read_scope_snapshot
 from vntts.reading.speech import play_typed_text, raise_playback_failure
+from vntts.reading.status import READING_PAUSED, READING_RESUMED
 from vntts.reading.tracking import IncrementalDialogTracker
 from vntts.reading_diagnostics import record_diagnostic_event
 from vntts.runtime_config import (
@@ -1443,7 +1444,7 @@ class LiveSessionComponent:
             return reader.paused
         paused = reader.toggle_pause()
         if paused:
-            controller.status_handler("Speech paused")
+            controller.status_handler(READING_PAUSED)
         return bool(paused)
 
     def _resume_speech(
@@ -1465,7 +1466,7 @@ class LiveSessionComponent:
             check_output, interrupted_only=interrupted_only
         )
         if resumed and not reader.paused and not reader.emergency_stopped:
-            controller.status_handler("Speech resumed")
+            controller.status_handler(READING_RESUMED)
             return True
         return False
 

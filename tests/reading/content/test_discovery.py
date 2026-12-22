@@ -1008,10 +1008,23 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 self.assertTrue(library.has_entry(line_id, text_hash))
                 self.assertEqual(voices.matches.call_args.kwargs["role"], expected)
 
-    def _recorded_pack(self, root, voices, provider, model, *, updated_at=None):
+    def _recorded_pack(
+        self, root, voices, provider, model, *, updated_at=None, narrator_speaker=None
+    ):
         pack, line_id, text, text_hash, generated_wav = write_synthetic_game_pack(root)
-        reference = voices.discover("Ada", root / "voices" / "ada.wav")
-        voices.select("Ada", route="voice", source_sha256s=(reference.sha256,))
+        binding = json.loads(pack.read_text())
+        if narrator_speaker is None:
+            character, speaker = "Ada", "ada-v1"
+            reference = voices.discover(character, root / "voices" / "ada.wav")
+            references = [reference.sha256]
+            voices.select(character, route="voice", source_sha256s=tuple(references))
+        else:
+            character, speaker, references = "Narrator", narrator_speaker, []
+            story = root / "story-index.jsonl"
+            rows = [json.loads(row) for row in story.read_text().splitlines()]
+            rows[1].update(speaker=character, voice_character=character)
+            story.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            binding["components"]["story_index"]["sha256"] = sha256_file(story)
         manifest = root / "generated-audio.json"
         document = json.loads(manifest.read_text())
         entry = document["entries"][0]
@@ -1021,14 +1034,14 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             provider=provider,
             model=model,
             generation_profile="default",
-            voice_character="Ada",
+            voice_character=character,
             synthesis_provenance_sha256="b" * 64,
         )
         entry["vntts.recorded_voice"] = {
             "schema_version": 1,
-            "source_character": "Ada",
-            "speaker": "ada-v1",
-            "reference_sha256s": [reference.sha256],
+            "source_character": character,
+            "speaker": speaker,
+            "reference_sha256s": references,
             **{
                 name: entry[name]
                 for name in (
@@ -1041,7 +1054,6 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             },
         }
         manifest.write_text(json.dumps(document))
-        binding = json.loads(pack.read_text())
         binding["components"]["generated_audio"]["manifest"]["sha256"] = sha256_file(
             manifest
         )
@@ -1994,6 +2006,59 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
             self.assertIsNone(
                 snapshot.library_for(lambda entry: True).reserve(line_id, text_hash)
             )
+
+    def test_current_speaker_replaces_archived_recording_for_unchanged_text(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            voices = VoiceLibrary(root / "library")
+            provider, model = "pocket-tts", "pocket-tts:english:revision"
+            pack, line_id, text, text_hash, _wav = self._recorded_pack(
+                root / "old", voices, provider, model
+            )
+            old = discover_prepared_audio(game_pack=pack).sources[0]
+            pack, _, _, _, wav = self._recorded_pack(
+                root / "corrected", voices, provider, model, narrator_speaker="alba"
+            )
+            corrected = discover_prepared_audio(game_pack=pack).sources[0]
+            catalog = open_reading_catalog(corrected.story_index, game_id=old.game_id)
+            current_voices = CurrentVoiceSnapshot.capture(
+                voices, AppSettings(speech_backend=provider, narrator_speaker="alba")
+            )
+            self.assertTrue(
+                PreparedAudioSnapshot((old,))
+                .library_for(current_voices)
+                .has_entry(line_id, text_hash)
+            )
+            snapshot = PreparedAudioSnapshot((old,), catalogs=(catalog,))
+            library = snapshot.library_for(current_voices)
+            self.assertFalse(library.has_entry(line_id, text_hash))
+            self.assertIsNone(library.reserve(line_id, text_hash))
+            self.assertEqual(snapshot.store.line_for_id(line_id).speaker, "Narrator")
+            live = Mock()
+            backend = GeneratedAudioFallbackBackend(
+                live,
+                library,
+                DialogueMatcher(snapshot.store),
+                audio_output=FakeAudioOutput(),
+            )
+            self.assertIsInstance(
+                backend.prepare_route("Narrator", text, line_id=line_id),
+                LiveTTSRoute,
+            )
+            live.prepare_playback.assert_called_once_with("Narrator", text)
+
+            for sources in ((old, corrected), (corrected, old)):
+                with self.subTest(old_first=sources[0] is old):
+                    library = replace(snapshot, sources=sources).library_for(
+                        current_voices
+                    )
+                    reference = library.reserve(line_id, text_hash)
+                    self.assertIsNotNone(reference)
+                    self.assertEqual(reference.manifest_root, pack.parent)
+                    audio = library.find(line_id, text_hash)
+                    self.assertIsNotNone(audio)
+                    self.assertEqual(audio.audio_path, wav)
+                    self.assertEqual(audio.voice_character, "Narrator")
 
     def test_malformed_schema_version_does_not_hide_other_archived_packs(self):
         with TemporaryDirectory() as temporary:

@@ -2588,6 +2588,7 @@ class LiveDialogReaderTest(unittest.TestCase):
             {
                 "paused": True,
                 "speaking": True,
+                "game_audio": False,
                 "speaking_character": "Alice",
                 "speaking_text": "Hello.",
                 "audio_source": "Live TTS (pocket-tts)",
@@ -2627,12 +2628,10 @@ class LiveDialogReaderTest(unittest.TestCase):
         transitions = []
         reader = self.create_reader(
             playback_state_changed=lambda: transitions.append(
-                reader.runtime_control_snapshot()["speaking"]
+                reader.runtime_control_snapshot()
             )
         )
         reader.active_generation = 1
-        chunk = reader.speech.admit(SpeechChunk(1, "Ada", "Hello."))
-        reader.speech.futures[Future()] = chunk
 
         def play(current, _prepared):
             self.assertIs(reader.current_chunk, current)
@@ -2648,8 +2647,10 @@ class LiveDialogReaderTest(unittest.TestCase):
             return True
 
         reader.play_prepared = play
-        reader.speech.workers.play(chunk, "prepared")
-        self.assertEqual(transitions, [True, False])
+        reader.speech.schedule([SpeechChunk(1, "Ada", "Hello.")])
+        reader.report_error.assert_not_called()
+        self.assertEqual([state["speaking"] for state in transitions], [True, False])
+        self.assertFalse(transitions[-1]["queued"])
         self.assertFalse(reader.runtime_control_snapshot()["speaking"])
 
     def test_cancelled_onset_cannot_publish_speaking(self):

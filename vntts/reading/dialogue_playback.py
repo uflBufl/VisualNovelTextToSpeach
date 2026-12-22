@@ -33,7 +33,7 @@ from vntts.reading.audio_routes import (
 from vntts.reading.audio_routing import PreparedLiveChunkRoutes
 from vntts.reading.sequence.playback import seals_occurrence
 from vntts.reading.speech import raise_playback_failure
-from vntts.reading.status import OUTPUT_CHANGED
+from vntts.reading.status import GAME_AUDIO_MANUAL, OUTPUT_CHANGED
 from vntts.voices import VoiceManifestError
 
 if TYPE_CHECKING:
@@ -209,21 +209,10 @@ class ReadingDialoguePlayback:
             not chunk.explicit_replay
             and isinstance(source_audio, PreparedSourceAudioPassThrough)
             and source_audio.completion_seconds is None
+            and reader.advance.block_generation(chunk.generation, GAME_AUDIO_MANUAL)
         ):
-            reason = (
-                f"Auto advance paused for original game audio line {source_audio.line_id}: "
-                "completion timing is unavailable. Wait for the original game voice "
-                "to finish, then advance manually in the game."
-            )
-            if reader.advance.block_generation(
-                chunk.generation,
-                reason,
-            ):
-                reader.notices.set_message(
-                    chunk.generation,
-                    "Wait for the original game voice to finish, then advance manually.",
-                )
-                self._app.status_handler(reason)
+            reader.notices.set_message(chunk.generation, GAME_AUDIO_MANUAL)
+            self._app.status_handler(GAME_AUDIO_MANUAL)
 
     def is_current(
         self, reader: LiveDialogReader, chunk: SpeechChunk, audio: object
@@ -340,6 +329,9 @@ class ReadingDialoguePlayback:
         reader.set_playback_audio(
             chunk, self._app.audio_diagnostics.describe_source(route), voice or ""
         )
+        if isinstance(route, (SourceAudioRoute, PreparedSourceAudioPassThrough)):
+            # The original has no local PCM onset. Its text is still current.
+            reader.record_playback_start(chunk, game_audio=True)
 
     def observe_backpressure(self, underflowed: bool) -> None:
         jobs, changed = self._app.live_speech_backpressure.observe_playback(

@@ -6,11 +6,18 @@ import logging
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from functools import cache
 from hashlib import sha256
 from itertools import chain
 from typing import TYPE_CHECKING, Protocol, cast
 
-from vntts.anecdote_speech import ANECDOTE_LINE_PREFIX, anecdote_voice_parts
+from vntts_artifacts.generated_audio import GeneratedAudioRecord
+
+from vntts.anecdote_speech import (
+    ANECDOTE_LINE_PREFIX,
+    anecdote_parts_for_line,
+    anecdote_voice_parts,
+)
 from vntts.audio.events import (
     fish_audio_event_text,
     spoken_text_for_tts,
@@ -26,6 +33,7 @@ from vntts.audio.playback import (
 )
 from vntts.dialog import is_symbol_only_text
 from vntts.games import GameContentImportCancelled, GameContentImportError
+from vntts.generated_audio import GeneratedAudioReference
 from vntts.reading.announcements import SpeakerAnnouncementRoute
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_diagnostics import diagnostic_route_metrics
@@ -33,7 +41,9 @@ from vntts.reading.audio_routes import (
     LiveFallbackRoute,
     LiveTTSRoute,
 )
+from vntts.reading.audio_timing import has_native_events
 from vntts.reading.content.catalog import ReadingCatalog
+from vntts.reading.content.recordings import DiscoveredAudioLibrary
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.sequence.cursor import (
@@ -52,6 +62,7 @@ from vntts.voices import (
     is_narrator,
     is_unattributed_speaker,
     normalize_character_name,
+    synthesis_character,
 )
 
 if TYPE_CHECKING:
@@ -133,19 +144,95 @@ class ReadingAudioRouting:
     def reserve_equivalent(self, chunk: SpeechChunk) -> SpeechChunk:
         app = self._app
         backend = app.speech_backend
-        if app.prepared_audio.active and isinstance(
+        if not app.prepared_audio.active or not isinstance(
             backend, GeneratedAudioFallbackBackend
         ):
-            candidates = app.dialogue_matcher.equivalent_speech_candidates(
-                chunk.character, chunk.text, line_id=chunk.line_id
+            return chunk
+        candidates = app.dialogue_matcher.equivalent_speech_candidates(
+            chunk.character, chunk.text, line_id=chunk.line_id
+        )
+        target = None
+        if chunk.line_id is not None:
+            target = next(
+                (line for line in candidates if line.line_id == chunk.line_id), None
             )
-            return replace(
-                chunk,
-                prepared_audio=backend.reserve_equivalent_audio(
-                    chunk.character, candidates
-                ),
+            if target is None:
+                return replace(chunk, prepared_audio=None)
+            candidates = (target, *(line for line in candidates if line is not target))
+        # Without a known occurrence the recording must fit every possible target.
+        targets = (target,) if target is not None else candidates
+        library = backend.library
+
+        @cache
+        def expected_fish_prompt() -> tuple[str, bool] | None:
+            instructions = (
+                self.fish_context_instruction(line.text, line.line_id)
+                for line in targets
             )
-        return chunk
+            first = next(instructions)
+            if any(instruction != first for instruction in instructions):
+                return None
+            return sha256((first or "").encode("utf-8")).hexdigest(), first is not None
+
+        def matches(line: ChapterDialogue, reference: GeneratedAudioReference) -> bool:
+            if line is target:
+                return True
+            entry = reference.entry
+            if isinstance(entry, GeneratedAudioRecord):
+                if entry.provider == "fish-s2-pro" and not fish_gguf_requested(
+                    entry.model
+                ):
+                    prompt = entry.prompt_sha256, entry.prompt_applied is True
+                    if prompt != expected_fish_prompt():
+                        return False
+                elif entry.prompt_applied is True:
+                    return False
+            for other in targets:
+                if other is line:
+                    continue
+                if not isinstance(
+                    library, DiscoveredAudioLibrary
+                ) or not self._matches_recording(
+                    chunk, other, line, reference, library
+                ):
+                    return False
+            return True
+
+        reference = backend.reserve_equivalent_audio(
+            chunk.character, candidates, matches=matches
+        )
+        return replace(chunk, prepared_audio=reference)
+
+    def _matches_recording(
+        self,
+        chunk: SpeechChunk,
+        target: ChapterDialogue,
+        donor: ChapterDialogue,
+        reference: GeneratedAudioReference,
+        library: DiscoveredAudioLibrary,
+    ) -> bool:
+        assert target.line_id is not None and donor.line_id is not None
+        if donor.text_sha256 != target.text_sha256:
+            return False
+        target_parts = (
+            anecdote_voice_parts(synthesis_character(target.speaker), target.text)
+            if chunk.anecdote
+            else anecdote_parts_for_line(target.line_id, target.speaker, target.text)
+        )
+        if target_parts != anecdote_parts_for_line(
+            donor.line_id, donor.speaker, donor.text
+        ):
+            return False
+        entry = reference.entry
+        if isinstance(entry, GeneratedAudioRecord):
+            if entry.producer_fields.get("failure_repair") is not None:
+                return False
+            if entry.provider == "fish-s2-pro" and (
+                has_native_events(donor) != has_native_events(target)
+            ):
+                return False
+        voice_role = self._app.dialogue_matcher.store.voice_role_for_id(target.line_id)
+        return library.matches_target_voice(reference, target, voice_role)
 
     def resolves_voice(self, character: str, text: str, *, live: bool) -> bool:
         backend = self._app.speech_backend
@@ -600,6 +687,8 @@ class ReadingAudioRouting:
                     first_observed_at=(
                         None if chunk.explicit_replay else chunk.first_observed_at
                     ),
+                    complete_at_start=chunk.complete_at_start
+                    and not chunk.explicit_replay,
                 )
                 if isinstance(app.speech_backend, GeneratedAudioFallbackBackend)
                 else prepare_route(chunk.character, chunk.text)

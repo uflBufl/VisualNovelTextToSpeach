@@ -1,14 +1,20 @@
 import unittest
 from concurrent.futures import Future
 from dataclasses import replace
+from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tests import test_controller_transition_observation as sequence_fixtures
+from tests.audio.output_fixtures import FakeAudioOutput
 from tests.reading.test_live import AutoAdvanceFakeFrameHarness, FakeDialogueFrame
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus
+from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
+from vntts.reading.audio_routes import SourceAudioRoute
 from vntts.reading.frames import FrameSnapshot
 from vntts.reading.live_ocr.contracts import RecognizedDialog
+from vntts.reading.matching.matcher import DialogueMatcher
+from vntts.reading.tracking import IncrementalDialogTracker
 
 
 class NavigationDispatchTest(unittest.TestCase):
@@ -18,6 +24,11 @@ class NavigationDispatchTest(unittest.TestCase):
         self.send_key.return_value = True
 
     def session(self):
+        controller, harness, lines = self.make_session()
+        self.select_visible_event(controller, harness, "event-1", lines[0])
+        return controller, harness, lines
+
+    def make_session(self):
         controller, lines = (
             sequence_fixtures.ControllerTransitionObservationTest().controller()
         )
@@ -50,7 +61,6 @@ class NavigationDispatchTest(unittest.TestCase):
                 side_effect=harness.timer_scheduler.create,
             )
         )
-        self.select_visible_event(controller, harness, "event-1", lines[0])
         return controller, harness, lines
 
     def select_visible_event(self, controller, harness, event_id, line):
@@ -115,6 +125,161 @@ class NavigationDispatchTest(unittest.TestCase):
                     )
                     self.assertIsNone(harness.reader.advance.retry)
                     self.send_key.assert_called_once_with()
+
+    def test_pause_during_original_wait_advances_once_after_resume_and_focus(self):
+        for sequence, lose_focus, stop in (
+            (False, False, False),
+            (True, True, False),
+            (True, False, True),
+        ):
+            with self.subTest(sequence=sequence, lose_focus=lose_focus, stop=stop):
+                controller, harness, lines = self.make_session()
+                reader = harness.reader
+                controller.capture_target.is_focused = lambda: harness.focused
+                if sequence:
+                    controller.navigation.cursor.anchor_event("event-1")
+                else:
+                    controller.settings = controller.settings.updated(
+                        live_sequence_mode="off"
+                    )
+                line = replace(
+                    lines[0],
+                    source_audio_status="available",
+                    source_audio_completeness="full",
+                    source_audio_duration_seconds=10.0,
+                    source_audio_authoritative=True,
+                )
+                tracker = IncrementalDialogTracker(clock=harness.clock)
+                chunks = tracker.observe_canonical(
+                    line.speaker, line.text, line.line_id
+                )
+                harness.clock.advance(2.0)
+                output = FakeAudioOutput()
+                backend = GeneratedAudioFallbackBackend(
+                    None,
+                    None,
+                    DialogueMatcher([line]),
+                    audio_output=output,
+                    clock=harness.clock,
+                )
+                route = backend.prepare_route(
+                    line.speaker,
+                    line.text,
+                    line_id=line.line_id,
+                    first_observed_at=chunks[0].first_observed_at,
+                )
+                self.assertIsInstance(route, SourceAudioRoute)
+                remaining = route.prepared.completion_deadline - harness.clock()
+                self.assertGreater(remaining, 0)
+                self.assertLess(remaining, route.prepared.completion_seconds)
+                controller.speech_backend = backend
+                reader.interrupt_speech = backend.stop
+                reader.prepare_chunk = Mock(return_value=route)
+                reader.play_prepared = Mock(wraps=controller.dialogue_playback.play)
+                callback = controller.navigation.advance.callback()
+                reader.advance.set_callback(callback)
+                reader.frames.latest = FrameSnapshot(
+                    FakeDialogueFrame(character=line.speaker, text=line.text),
+                    fingerprint=line.text,
+                    visible=True,
+                    complete=True,
+                    version=1,
+                )
+                self.assertTrue(reader.bind_current_frame_route())
+                reader.speech.schedule_tracked(tracker, chunks)
+                generation = reader.active_generation
+                self.send_key.reset_mock()
+                transitions = []
+                reader.playback_state_changed = lambda: transitions.append(
+                    reader.runtime_control_snapshot()
+                )
+
+                def pause_during_wait(seconds):
+                    self.assertTrue(transitions[-1]["game_audio"])
+                    self.assertFalse(transitions[-1]["speaking"])
+                    self.assertTrue(controller.toggle_speech_pause())
+                    controller.status_handler.assert_called_with("Reading paused")
+                    self.assertTrue(reader.runtime_control_snapshot()["game_audio"])
+                    if lose_focus:
+                        harness.focused = False
+                        reader._notify_capture_state(False, reader.interval_seconds)
+                    harness.clock.advance(seconds)
+                    self.assertFalse(harness.timer_scheduler.pending("request"))
+                    return False
+
+                real_wait = reader.wait_until_playable
+
+                def act_after_deadline(chunk):
+                    if reader.paused:
+                        self.send_key.assert_not_called()
+                        self.assertFalse(harness.timer_scheduler.pending("request"))
+                        if sequence:
+                            self.assertTrue(controller.navigation.playback_leases)
+                            self.assertFalse(controller.navigation.terminal_routes)
+                        if stop:
+                            self.assertTrue(controller.emergency_stop())
+                        else:
+                            self.assertFalse(controller.toggle_speech_pause())
+                            controller.status_handler.assert_called_with(
+                                "Reading resumed"
+                            )
+                    return real_wait(chunk)
+
+                with (
+                    patch.object(
+                        backend.playback_owner.source_audio_completion_stop,
+                        "wait",
+                        side_effect=pause_during_wait,
+                    ) as audio_wait,
+                    patch.object(
+                        reader, "wait_until_playable", side_effect=act_after_deadline
+                    ),
+                    patch(
+                        "vntts.controller_components.system_output_available",
+                        return_value=True,
+                    ),
+                ):
+                    harness.finish_playback()
+
+                audio_wait.assert_called_once_with(remaining)
+                reader.play_prepared.assert_called_once()
+                self.assertFalse(output.plays)
+                self.assertFalse(harness.errors)
+                self.assertFalse(transitions[-1]["game_audio"])
+                if stop:
+                    self.assertFalse(harness.timer_scheduler.pending("request"))
+                    self.assertIsNone(reader.last_completed_chunk)
+                    self.assertFalse(controller.navigation.playback_leases)
+                    self.assertFalse(controller.navigation.terminal_routes)
+                    self.send_key.assert_not_called()
+                    continue
+
+                self.assertEqual(reader.last_completed_chunk.generation, generation)
+                self.assertFalse(transitions[-1]["queued"])
+                self.assertEqual(transitions[-1]["speaking_text"], line.text)
+                harness.timer_scheduler.fire_next("request")
+                for focused in (False, True) if lose_focus else (True,):
+                    harness.focused = focused
+                    frame = replace(
+                        reader.frames.latest,
+                        captured_at=monotonic(),
+                        version=reader.frames.latest.version + 1,
+                    )
+                    reader.frames.latest = frame
+                    self.assertTrue(reader.bind_current_frame_route())
+                    reader.advance.observe_frame(
+                        frame,
+                        retry=None,
+                        dialog=RecognizedDialog(line.speaker, line.text, line.line_id),
+                    )
+                    if not focused:
+                        self.send_key.assert_not_called()
+                self.send_key.assert_called_once_with()
+                self.assertEqual(reader.advance.pending_generation, generation)
+                self.assertTrue(reader.advance.confirm_pending())
+                reader.advance.request(generation)
+                self.assertIsNone(reader.advance.frame_request)
+                self.send_key.assert_called_once_with()
 
     def test_diagnostic_failure_after_a_key_preserves_its_confirmation(self):
         controller, harness, lines = self.session()

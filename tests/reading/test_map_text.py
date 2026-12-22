@@ -62,6 +62,20 @@ class MapTextIndexTest(unittest.TestCase):
             (("On the pier", "Read the log"), ("Letter from home", "")),
         )
 
+    def test_old_silent_heading_does_not_hide_an_imported_note(self):
+        old = MemoryDialogueStore(
+            metadata={"map_panel_labels": [[self.title.text, ""]]}
+        )
+        current = MemoryDialogueStore((self.title, self.first))
+        index = map_index(PreparedDialogueStore((("game", old),), (current,)))
+        heading = line(self.title.text, y=0.25, height=0.05)
+        body = line(self.first.text, y=0.34)
+        self.assertIsNone(index.resolve((heading,), 60, current_id=None))
+        opened = index.resolve((heading, body), 60, current_id=None)
+        self.assertEqual(opened.rows, (self.title, self.first))
+        menu = (line("Paper Trail"), line("1 On the pier"), heading, body)
+        self.assertEqual(index.resolve(menu, 60, current_id=None), "pending")
+
     def test_map_reader_and_its_absence_are_cached_per_source(self):
         other = row("story", 1, "Our town has always relied on the harbor.")
         for rows, available in (((self.first,), True), ((other,), False)):

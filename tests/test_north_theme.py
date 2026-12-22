@@ -1,11 +1,12 @@
 import os
 import unittest
+from dataclasses import replace
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QDir, QFile, QObject, QPoint, Qt, Signal
-from PySide6.QtGui import QPalette
+from PySide6.QtGui import QFont, QPalette, QTextCursor
 from PySide6.QtWidgets import QApplication
 
 from tests.qt_task_fixtures import flush_deferred_deletes
@@ -90,6 +91,44 @@ class NorthThemeTest(unittest.TestCase):
                 self.assertEqual(self.reader.settings_button.font().pointSize(), 20)
                 self.assertEqual(self.reader.voice.font().pointSize(), 20)
                 self.assertEqual(self.reader.dialogue.font().weight(), original_weight)
+
+    def test_compact_wrapped_dialogue_scrolls_only_when_it_overflows(self):
+        compact = CompactController(platform="win32")
+        self.addCleanup(compact.deleteLater)
+        self.addCleanup(compact.hide)
+        compact.setFont(QFont("Arial", 18))
+        compact.resize(compact.minimumWidth(), compact.height())
+        state = RuntimeControlState(
+            ready=True,
+            live=True,
+            speaking=True,
+            speaking_character="Vertin",
+            speaking_text=(
+                "Well, I know very little about theatre, but the story you were "
+                "just acting out was definitely intriguing."
+            ),
+        )
+        compact.set_runtime_controls(state)
+        compact.show()
+        self.app.processEvents()
+
+        dialogue = compact.dialogue
+        self.assertEqual(dialogue.verticalScrollBar().maximum(), 0)
+        self.assertFalse(dialogue.horizontalScrollBar().isVisible())
+        height = dialogue.viewport().height()
+        long_text = f"{state.speaking_text}\n{'W' * 100}\nLast line."
+        compact.set_runtime_controls(replace(state, speaking_text=long_text))
+        self.app.processEvents()
+        self.assertGreater(dialogue.verticalScrollBar().maximum(), 0)
+        self.assertFalse(dialogue.horizontalScrollBar().isVisible())
+        self.assertEqual(dialogue.viewport().height(), height)
+        dialogue.moveCursor(QTextCursor.MoveOperation.End)
+        self.assertTrue(dialogue.viewport().rect().contains(dialogue.cursorRect()))
+        self.assertEqual(dialogue.toPlainText(), long_text)
+
+        compact.set_runtime_controls(state)
+        self.app.processEvents()
+        self.assertEqual(dialogue.verticalScrollBar().maximum(), 0)
 
     def test_open_windows_follow_the_palette_without_resetting_reading(self):
         compact = CompactController()

@@ -106,7 +106,7 @@ torchcodec = [
     { index = "pytorch-cu130", marker = "sys_platform == 'linux'" },
 ]
 vntts-artifacts = { git = "https://github.com/AlexRedby/vntts-artifacts.git", rev = "683d82212f11c47416ce027fbbcb56dde299eacf" }
-reverse1999-extractor = { git = "https://github.com/AlexRedby/r1999-extractor.git", rev = "21c01e58fb9fd7264bd120ba9bc1edc4afe2405a" }
+reverse1999-extractor = { git = "https://github.com/AlexRedby/r1999-extractor.git", rev = "a85c64d3e073dd6de1a061492c01784aa2d8ceaa" }
 
 durable-file = { git = "https://github.com/AlexRedby/durable-file.git", rev = "555b88979d3790c875871485a8f5d8fb73dd4183" }
 

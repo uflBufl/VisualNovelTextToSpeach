@@ -14905,7 +14905,7 @@ class TrayApplicationTest(unittest.TestCase):
             controller._auto_advance_state_changed(event, 3, 1)
             tray._refresh_speech_runtime()
             self.assertIn(copy, tray.compact_controller.action_reason.toPlainText())
-            tray.set_status("Speech resumed")
+            tray.set_status("Reading resumed")
             self.assertIn(copy, tray.dashboard.reading_notice.text())
         reader._set_generation(4)
         controller.live_reader_session_id = "current-session"
@@ -14937,7 +14937,7 @@ class TrayApplicationTest(unittest.TestCase):
         )
         tray._refresh_speech_runtime()
         self.assertIn(
-            "Wait for the original game voice to finish",
+            "Advance manually when the line ends",
             tray.compact_controller.action_reason.toPlainText(),
         )
         controller.live_reader = None

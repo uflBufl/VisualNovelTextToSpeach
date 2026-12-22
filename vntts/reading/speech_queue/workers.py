@@ -176,7 +176,6 @@ class SpeechWorkers:
                         if reader.reading_session is not None:
                             reader.reading_session.finish_part(chunk)
                     reader.current_chunk = None
-            reader.finish_audible_playback(chunk)
             reader.pipeline.report(
                 "playback-completion",
                 chunk.generation,

@@ -41,7 +41,7 @@ from vntts.games.reverse1999.story_parts import StoryParts, story_labels
 from vntts.games.reverse1999.urban_legends import URBAN_TABLES, urban_lines
 from vntts.path_safety import open_regular_binary
 
-MAP_CONTENT_VERSION = 5
+MAP_CONTENT_VERSION = 6
 _TABLES = {
     "json_activity",
     "json_bp_task",
@@ -69,7 +69,6 @@ _STEPS = "json_dialog_step"
 _FRAGMENT = "json_chapter_map_fragment"
 _EXPLORE = "json_explore_story"
 _COLLEGE = "json_college_story_dialog"
-_ILLUSTRATED_CARDS = (0, 1)
 # Story campaigns and the alternate campaign format used by Drama in Athens.
 _EVENT_ACTIVITIES = (113, 202)
 
@@ -287,16 +286,10 @@ def _content(
 
     def add_fragment(item: _Object, key: int) -> None:
         if fragment := fragments.get(key):
+            # The fragment format describes the layout, not voice playback.
+            # A note needs a readable body before its title can be spoken.
             heading = _clean(language.get(fragment[1], ""))
-            # Standard illustrated Paper Trail cards are handled by the game.
-            # Their heading is a screen guard only, never a selectable line.
-            if fragment[3] in _ILLUSTRATED_CARDS and item.parent.kind != "college":
-                if heading:
-                    controls.append((heading, ""))
-                return
-            if fragment[3] not in (*_ILLUSTRATED_CARDS, 3, 4, 5, 101):
-                return
-            additions.extend(
+            rows = list(
                 item.note(
                     _FRAGMENT,
                     fragment[0],
@@ -304,6 +297,10 @@ def _content(
                     heading=heading,
                 )
             )
+            if rows:
+                additions.extend(rows)
+            elif heading:
+                controls.append((heading, ""))
 
     conversations: dict[str, _Object] = {}
     college: dict[str, _Object] = {}
@@ -312,6 +309,8 @@ def _content(
         # a different player with its own voices, prompts and choices.
         if item.title and item.action and (marker[25] or marker[11] == 18):
             controls.append((item.title, item.action))
+        if marker[11] == 4:
+            continue
         add_fragment(item, marker[25])
         parameter = str(marker[12])
         if marker[11] == 18 and parameter in dialogs:

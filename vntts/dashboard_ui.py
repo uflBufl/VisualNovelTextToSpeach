@@ -10,10 +10,20 @@ from math import ceil
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QByteArray,
+    QEvent,
+    QObject,
+    QPoint,
+    QSize,
+    Qt,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
+    QCursor,
     QFont,
     QFontMetricsF,
     QPalette,
@@ -1845,7 +1855,7 @@ class ControlDashboard(QMainWindow):
             and state.live
             and not (
                 state.paused
-                or state.speaking
+                or state.playing_line
                 or state.queued
                 or state.starting
                 or state.transition
@@ -1863,7 +1873,7 @@ class ControlDashboard(QMainWindow):
         self._window_hint = state.window_hint
         self._needs_readiness_check = state.needs_readiness_check
         announcing = state.speaking and state.audio_source == "Speaker announcement"
-        self._dialogue_current = (state.speaking or state.paused) and not announcing
+        self._dialogue_current = (state.playing_line or state.paused) and not announcing
         self._update_dialogue_title()
         loading = not self.loading_panel.isHidden() or state.loading_voice
         if not state.waiting_for_game:
@@ -2082,16 +2092,16 @@ class CompactController(QWidget):
         self, parent: QWidget | None = None, *, platform: str | None = None
     ) -> None:
         super().__init__(parent)
+        platform = sys.platform if platform is None else platform
         self._configure_window(platform)
         self._build_status_labels()
-        self._build_buttons()
+        self._build_buttons(platform)
         self._build_layout()
         self._size_for_font()
         self.resize(self.minimumWidth(), self.height())
         self.set_ready(False)
 
-    def _configure_window(self, platform: str | None) -> None:
-        platform = sys.platform if platform is None else platform
+    def _configure_window(self, platform: str) -> None:
         self._state = RuntimeControlState()
         self._warning = ""
         self._sequence_notice = ""
@@ -2138,6 +2148,9 @@ class CompactController(QWidget):
         field.setAccessibleName(name)
         field.setProperty("visible_lines", lines)
         field.setFrameShape(QFrame.Shape.NoFrame)
+        # Qt can report a wider document even for wrapped text. Keep a
+        # horizontal bar from taking space from the last visible line.
+        field.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         field.viewport().setAutoFillBackground(False)
         field.setProperty("reading", True)
         field.document().setDocumentMargin(1)
@@ -2166,12 +2179,33 @@ class CompactController(QWidget):
                 self.message_focus_frame.hide()
         return super().eventFilter(watched, event)
 
-    def _build_buttons(self) -> None:
+    def nativeEvent(
+        self,
+        event_type: QByteArray | bytes | bytearray | memoryview[int],
+        message: int,
+        /,
+    ) -> object:
+        if event_type == b"windows_generic_MSG":
+            from ctypes.wintypes import MSG
+
+            wm_mouseactivate = 0x0021
+            if MSG.from_address(int(message)).message == wm_mouseactivate:
+                target = self.childAt(self.mapFromGlobal(QCursor.pos()))
+                if target in (self.live_button, self.pause_button):
+                    # Preserve the game's foreground while delivering the click.
+                    ma_noactivate = 3
+                    return True, ma_noactivate
+        return super().nativeEvent(event_type, message)
+
+    def _build_buttons(self, platform: str) -> None:
         self.live_button = QPushButton("Start")
         self.live_button.setProperty("mainAction", True)
         set_action_icon(self.live_button, "play")
         self.pause_button = QPushButton()
         set_action_icon(self.pause_button, "pause")
+        if platform == "win32":
+            self.live_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            self.pause_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.read_button = FlatButton(_READ_ONCE)
         set_action_icon(self.read_button, "volume-2")
         self.sequence_expected_button = FlatButton("Use next line")
@@ -2387,7 +2421,7 @@ class CompactController(QWidget):
             self._last_speaker = state.speaking_character or "Narrator"
             self._last_text = state.speaking_text
         has_line = bool(self._last_text)
-        current = state.speaking or state.output_interrupted
+        current = state.playing_line or state.output_interrupted
         self.speaker.setVisible(has_line)
         self.speaker_portrait.set_speaker(self._last_speaker)
         self.dialogue.setVisible(has_line)

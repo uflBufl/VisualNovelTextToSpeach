@@ -4,9 +4,83 @@ from tests.qt_task_fixtures import ManualThreadPool
 from tests.reading.ui.test_preparation_lifecycle import ReadingTrayTestCase
 from vntts.pregeneration.state import PreparationStage
 from vntts.reading.sequence.status import LiveSequenceStatus
+from vntts.reading.status import GAME_AUDIO_MANUAL
 
 
 class ReadingControlsTest(ReadingTrayTestCase):
+    def test_game_audio_keeps_the_current_line_without_claiming_local_speech(self):
+        tray, controller, _, _ = self._tray()
+        dashboard, compact = tray.dashboard, tray.compact_controller
+        dashboard.show_reading()
+        dashboard.set_dialogue("Vertin", "Well, I know very little about theatre.")
+        controller.is_live_running = True
+        snapshot = {
+            "game_audio": True,
+            "queued": True,
+            "speaking_character": "Vertin",
+            "speaking_text": "Well, I know very little about theatre.",
+            "audio_source": "Original game audio (line 1, completion 2.50s)",
+        }
+        controller.runtime_control_snapshot.return_value = snapshot
+        tray.set_ready(True)
+        self.assertEqual(dashboard.reading_state.text(), "Voiced by the game")
+        self.assertEqual(compact.mode.text(), "Game audio")
+        self.assertTrue(dashboard.speaking_icon.isHidden())
+        self.assertFalse(compact.indicator.property("speaking"))
+        self.assertEqual(compact.dialogue.toPlainText(), snapshot["speaking_text"])
+        self.assertTrue(compact.last_line.isHidden())
+        self.assertEqual(dashboard.dialogue_card.title(), "Current line")
+        self.assertEqual(tray.pause_action.text(), "Pause reading")
+
+        snapshot["paused"] = True
+        tray._refresh_speech_runtime()
+        self.assertEqual(dashboard.reading_state.text(), "Reading paused")
+        self.assertEqual(compact.mode.text(), "Paused")
+        self.assertEqual(compact.pause_button.accessibleName(), "Resume reading")
+        snapshot["paused"] = False
+        controller.game_focused = False
+        tray._refresh_speech_runtime()
+        self.assertEqual(compact.mode.text(), "Return to the game")
+        controller.game_focused = True
+        tray._refresh_speech_runtime()
+        self.assertEqual(compact.mode.text(), "Game audio")
+
+        # Source details remain available on the last line after the wait.
+        snapshot.update(game_audio=False, queued=False)
+        tray._refresh_speech_runtime()
+        self.assertEqual(compact.mode.text(), "Waiting for next line")
+        self.assertFalse(compact.last_line.isHidden())
+        self.assertEqual(dashboard.audio_source.text(), "Original game audio")
+        self.assertEqual(dashboard.dialogue_card.title(), "Last detected line")
+        snapshot.update(queued=True, audio_source="")
+        tray._refresh_speech_runtime()
+        self.assertEqual(compact.mode.text(), "Preparing line")
+        snapshot.update(speaking=True, audio_source="Live TTS (pocket-tts)")
+        tray._refresh_speech_runtime()
+        self.assertEqual(compact.mode.text(), "Speaking")
+        self.assertTrue(compact.indicator.property("speaking"))
+
+    def test_manual_game_audio_notice_takes_priority_until_the_next_line(self):
+        tray, controller, _, _ = self._tray()
+        controller.is_live_running = True
+        tray.set_ready(True)
+        tray.dashboard.show_reading()
+        controller.runtime_control_snapshot.return_value = {
+            "reading_notice": GAME_AUDIO_MANUAL,
+        }
+        tray.set_status(GAME_AUDIO_MANUAL)
+        self.assertEqual(tray.compact_controller.mode.text(), "Waiting for you")
+        self.assertEqual(tray.dashboard.reading_state.text(), "Waiting for you")
+        self.assertEqual(tray.dashboard.reading_notice.text(), GAME_AUDIO_MANUAL)
+        self.assertTrue(tray.dashboard.status.isHidden())
+        self.assertEqual(
+            tray.compact_controller.action_reason.toPlainText(), GAME_AUDIO_MANUAL
+        )
+        controller.runtime_control_snapshot.return_value = {}
+        tray._refresh_speech_runtime()
+        self.assertEqual(tray.compact_controller.mode.text(), "Waiting for next line")
+        self.assertTrue(tray.compact_controller.action_reason.isHidden())
+
     def test_presented_start_does_not_interrupt_new_playback(self):
         for source in ("live", "one-shot"):
             with self.subTest(source=source):

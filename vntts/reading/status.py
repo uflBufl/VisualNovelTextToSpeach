@@ -11,12 +11,15 @@ READING_SETUP_REQUIRED = "Finish setup before reading."
 FOCUS_LOST = "Game focus lost; live capture paused"
 FOCUS_LOST_WITH_ADVANCE = "Game focus lost; live capture and auto advance paused"
 FOCUS_RESTORED = "Game focus restored; live reading resumed"
-FOCUS_RESTORED_PAUSED = "Game focus restored; speech remains paused"
+FOCUS_RESTORED_PAUSED = "Game focus restored. Reading remains paused."
+READING_PAUSED = "Reading paused"
+READING_RESUMED = "Reading resumed"
 WAITING_FOR_WINDOW = (
     "Waiting for the selected game window: switch to the game to start reading."
 )
 FINDING_CHAPTER = "Identifying the current story chapter..."
 OUTPUT_CHANGED = "Audio output changed. Reading paused; resume to restart this line."
+GAME_AUDIO_MANUAL = "Game audio duration unknown. Advance manually when the line ends."
 
 # Match only complete events. A suffix can carry a separate recovery instruction.
 READING_STATE_MESSAGES = frozenset(
@@ -28,11 +31,12 @@ READING_STATE_MESSAGES = frozenset(
         WAITING_FOR_WINDOW,
         FINDING_CHAPTER,
         OUTPUT_CHANGED,
+        GAME_AUDIO_MANUAL,
         "Live reading started",
         "Live reading stopping",
         "Waiting for the next anecdote entry.",
-        "Speech paused",
-        "Speech resumed",
+        READING_PAUSED,
+        READING_RESUMED,
         "Reading is ready. Select Start reading.",
     }
 )
@@ -46,6 +50,7 @@ class RuntimeControlState:
     starting: bool = False
     paused: bool = False
     speaking: bool = False
+    game_audio: bool = False
     queued: bool = False
     output_interrupted: bool = False
     output_available: bool = True
@@ -87,8 +92,18 @@ class RuntimeControlState:
         )
 
     @property
+    def playing_line(self) -> bool:
+        return self.speaking or self.game_audio
+
+    @property
     def active(self) -> bool:
-        return self.starting or self.live or self.paused or self.speaking or self.queued
+        return (
+            self.starting
+            or self.live
+            or self.paused
+            or self.playing_line
+            or self.queued
+        )
 
     @property
     def can_toggle_live(self) -> bool:
@@ -128,10 +143,12 @@ class RuntimeControlState:
             return self.ready and self.output_available
         if self.paused:
             return self.output_available
-        return self.live or self.speaking or self.queued
+        return self.live or self.playing_line or self.queued
 
     @property
     def pause_label(self) -> str:
+        if self.game_audio:
+            return "Resume reading" if self.paused else "Pause reading"
         return (
             "Resume speech"
             if self.paused or self.output_interrupted
@@ -142,6 +159,12 @@ class RuntimeControlState:
     def pause_description(self) -> str:
         if self.output_interrupted:
             return "Resume the line interrupted by an audio output change."
+        if self.game_audio:
+            return (
+                "Resume reading and auto advance."
+                if self.paused
+                else "Pause reading and auto advance. Game audio can continue."
+            )
         return (
             "Resume speech and auto advance."
             if self.paused
@@ -188,6 +211,7 @@ class CompactTitle(StrEnum):
     PAUSED = "Paused"
     NO_WINDOW = "No game window"
     SPEAKING = "Speaking"
+    GAME_AUDIO = "Game audio"
     WAITING_FOR_GAME = "Return to the game"
     FINDING_LINE = "Finding current line"
     STARTING = "Starting"
@@ -243,7 +267,9 @@ def reading_status(
         )
     if state.paused:
         return ReadingStatus(
-            "Speech paused", CompactTitle.PAUSED, "Choose Resume to continue."
+            READING_PAUSED,
+            CompactTitle.PAUSED,
+            "Choose Resume to continue.",
         )
     if state.waiting_for_game:
         # Losing focus stops capture, but the current line can finish playing.
@@ -287,10 +313,12 @@ def reading_status(
         else:
             title = f"Speaking: {state.speaking_character}"
         return ReadingStatus(title, CompactTitle.SPEAKING, speaking=True)
-    if state.queued:
-        return ReadingStatus("Preparing speech", CompactTitle.PREPARING)
-    if state.live and state.anecdote_active and state.reading_notice:
+    if state.live and state.reading_notice and not state.document_title:
         return ReadingStatus("Waiting for you", CompactTitle.WAITING_FOR_PLAYER)
+    if state.game_audio:
+        return ReadingStatus("Voiced by the game", CompactTitle.GAME_AUDIO)
+    if state.queued:
+        return ReadingStatus("Preparing line", CompactTitle.PREPARING)
     if state.live:
         return ReadingStatus(
             "Waiting for text",

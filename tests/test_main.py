@@ -7827,8 +7827,8 @@ class MainTest(unittest.TestCase):
             7,
             ANY,
         )
-        self.assertIn("completion timing is unavailable", statuses[-1])
-        self.assertIn("advance manually in the game", statuses[-1])
+        self.assertIn("duration unknown", statuses[-1])
+        self.assertNotIn("reverse1999:1:2", statuses[-1])
         self.assertNotIn("Live TTS only", statuses[-1])
         self.assertIn("advance manually", statuses[-1].casefold())
 
@@ -8571,7 +8571,7 @@ class MainTest(unittest.TestCase):
                 controller._capture_state_changed(True, 0.2)
                 self.assertEqual(statuses[-2], focus_status)
                 self.assertEqual(
-                    statuses[-1], "Game focus restored; speech remains paused"
+                    statuses[-1], "Game focus restored. Reading remains paused."
                 )
                 self.assertTrue(reader.playback_pause.is_paused())
 
@@ -8602,7 +8602,7 @@ class MainTest(unittest.TestCase):
 
                 self.assertNotIn(reason, statuses[-2])
                 self.assertEqual(
-                    statuses[-1], "Game focus restored; speech remains paused"
+                    statuses[-1], "Game focus restored. Reading remains paused."
                 )
 
     def test_auto_advance_status_distinguishes_dispatch_failure_and_confirmation(self):
@@ -9148,6 +9148,7 @@ class MainTest(unittest.TestCase):
                             resolve_unidentified=True,
                             prepared_audio=None,
                             first_observed_at=None,
+                            complete_at_start=False,
                         )
                         self.assertEqual(wrapper.play_route.call_count, 2)
                     controller.error_handler.assert_not_called()

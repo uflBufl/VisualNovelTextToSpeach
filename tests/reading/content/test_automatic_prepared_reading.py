@@ -1,5 +1,6 @@
 import unittest
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
@@ -16,6 +17,7 @@ from vntts.current_voice import CurrentVoiceSnapshot
 from vntts.dialogue_search import MemoryDialogueStore
 from vntts.game_pack import apply_game_pack
 from vntts.games.reverse1999.voices import LiveGameVoiceReferences
+from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.ocr.result import OCRResult
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_routes import GeneratedAudioRoute, LiveTTSRoute
@@ -417,6 +419,123 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
                 self.assertIsNone(route.trace.line_id)
                 self.assertIsNone(self.controller.dialogue_matcher.current_match)
                 self.live.prepare_playback.assert_called_once_with(character, text)
+
+    def replace_archive_recordings(self, *recordings, store=None):
+        source = self.snapshot.sources[0]
+        library = GeneratedAudioLibrary(
+            replace(source.library.index, records=recordings), follow_updates=False
+        )
+        self.snapshot = replace(
+            self.snapshot,
+            sources=(replace(source, library=library, store=store or source.store),),
+        )
+        self.controller.prepared_audio.refresh(force=True)
+
+    def test_known_duplicate_prefers_its_own_take_when_it_becomes_available(self):
+        recorded, _successor = self.ambiguous_ready_story()
+        chunk = SpeechChunk(1, recorded.speaker, recorded.text, line_id="visible")
+        admitted = self.controller.navigation.playback.accept_chunk(chunk)
+        self.assertEqual(admitted.prepared_audio.line_id, recorded.line_id)
+
+        recording = self.snapshot.sources[0].library.index.entries[0]
+        own_take = replace(
+            recording,
+            line_id=chunk.line_id,
+            document={**recording.document, "line_id": chunk.line_id},
+        )
+        self.replace_archive_recordings(recording, own_take)
+        route = self.controller.audio_routing.prepare_chunk(admitted)
+        self.assertIsInstance(route, GeneratedAudioRoute)
+        self.assertEqual(route.trace.line_id, chunk.line_id)
+        self.assertEqual(route.trace.audio_line_id, chunk.line_id)
+        self.live.prepare_playback.assert_not_called()
+
+    def test_duplicate_requires_compatible_fish_instruction(self):
+        recorded, _successor = self.ambiguous_ready_story()
+        recording = self.snapshot.sources[0].library.index.entries[0]
+        instruction = "Read this as a reply to the previous line."
+        producer_fields = {
+            "provider": "fish-s2-pro",
+            "prompt_sha256": sha256(instruction.encode()).hexdigest(),
+            "prompt_applied": True,
+        }
+        self.replace_archive_recordings(
+            replace(
+                recording,
+                **producer_fields,
+                document={**recording.document, **producer_fields},
+            )
+        )
+        routing = self.controller.audio_routing
+        for line_id in ("visible", None):
+            chunk = SpeechChunk(1, recorded.speaker, recorded.text, line_id=line_id)
+            for context, route_type in (
+                (instruction, GeneratedAudioRoute),
+                ("Read this as a new question.", LiveTTSRoute),
+                (None, LiveTTSRoute),
+            ):
+                with self.subTest(line_id=line_id, context=context):
+                    with patch.object(
+                        routing,
+                        "fish_context_instruction",
+                        side_effect=lambda _text, line_id: (
+                            instruction if line_id == recorded.line_id else context
+                        ),
+                    ):
+                        admitted = self.controller.navigation.playback.accept_chunk(
+                            chunk
+                        )
+                        route = routing.prepare_chunk(admitted)
+                    self.assertIsInstance(route, route_type)
+                    self.assertEqual(route.trace.line_id, line_id)
+                    self.assertEqual(
+                        route.trace.audio_line_id,
+                        recorded.line_id if route_type is GeneratedAudioRoute else None,
+                    )
+                    self.assertIsNone(self.controller.dialogue_matcher.current_match)
+
+    def test_duplicate_requires_compatible_voice_assignments(self):
+        recorded, _successor = self.ambiguous_ready_story()
+        source = self.snapshot.sources[0]
+        self.voices.matches.side_effect = lambda entry, *, role, **kwargs: role == "Ada"
+        self.replace_archive_recordings(
+            source.library.index.entries[0],
+            store=MemoryDialogueStore(
+                source.store.iter_rows(), voice_roles={"visible": "Ada in disguise"}
+            ),
+        )
+        for line_id in ("visible", None):
+            with self.subTest(line_id=line_id):
+                chunk = SpeechChunk(1, recorded.speaker, recorded.text, line_id=line_id)
+                admitted = self.controller.navigation.playback.accept_chunk(chunk)
+                self.assertIsNone(admitted.prepared_audio)
+                route = self.controller.audio_routing.prepare_chunk(admitted)
+                self.assertIsInstance(route, LiveTTSRoute)
+
+    def test_known_anecdote_does_not_borrow_a_single_voice_take(self):
+        recorded, _successor = self.ambiguous_ready_story()
+        text = 'Ada turned away. "I am leaving."'
+        checksum = text_sha256(text)
+        source = self.snapshot.sources[0]
+        recording = source.library.index.entries[0]
+        recorded = replace(recorded, text=text, text_sha256=checksum)
+        target = replace(recorded, line_id="visible", chapter="other-scene")
+        self.replace_archive_recordings(
+            replace(
+                recording,
+                text_sha256=checksum,
+                document={**recording.document, "text_sha256": checksum},
+            ),
+            store=MemoryDialogueStore((recorded, target)),
+        )
+        chunk = SpeechChunk(
+            1, target.speaker, text, line_id=target.line_id, anecdote=True
+        )
+
+        admitted = self.controller.navigation.playback.accept_chunk(chunk)
+        self.assertIsNone(admitted.prepared_audio)
+        route = self.controller.audio_routing.prepare_chunk(admitted)
+        self.assertIsInstance(route, LiveTTSRoute)
 
     def test_sequence_uses_pack_originals_even_with_live_tts_only(self):
         for generated in (True, False):

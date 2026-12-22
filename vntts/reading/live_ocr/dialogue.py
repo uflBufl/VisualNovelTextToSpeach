@@ -8,6 +8,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Literal
 
 from vntts.dialog import ocr_texts_equivalent
+from vntts.reading import dialogue_keys
 from vntts.reading.live_ocr.contracts import (
     CanonicalDialogRoute,
     DialogRoute,
@@ -41,6 +42,7 @@ class LiveDialogue:
         self.reader = reader
         self.tracker = tracker
         self._previous: CanonicalHistory | None = None
+        self._opening_text: str | None = None
         reader.reading_session = None
 
     def select_layout_locked(
@@ -83,6 +85,19 @@ class LiveDialogue:
         else:
             self._previous = None
             character, text = recognition
+        # Keep the actual first OCR text through stability checks. A story match
+        # can already contain the whole line while the game is still typing.
+        if not reader.frames.processed_version or self._opening_text is not None:
+            visible = (
+                canonical.dialog.observed_text
+                if canonical is not None and canonical.dialog.observed_text is not None
+                else text
+            )
+            key = dialogue_keys.exact(visible)
+            if not reader.frames.processed_version:
+                self._opening_text = key or None
+            elif key != self._opening_text:
+                self._opening_text = None
         reader._record_route_observation(snapshot, "ocr")
         if awaiting_dialogue:
             reader.pipeline.ocr.call("tracking-transition", tracker.expect_new_dialog)
@@ -155,6 +170,7 @@ class LiveDialogue:
             )
         if isinstance(route, SilentDialogRoute):
             self._previous = None
+            self._opening_text = None
             ocr.call("tracking-silent", self.tracker.observe_silent, route.event_id)
             return DialogueResult((character, text), [])
         chunks = self._track(
@@ -163,6 +179,10 @@ class LiveDialogue:
             None if isinstance(route, CanonicalDialogRoute) else canonical,
             line_id,
         )
+        if chunks and self._opening_text is not None:
+            if dialogue_keys.exact(chunks[0].text) == self._opening_text:
+                chunks[0] = replace(chunks[0], complete_at_start=True)
+            self._opening_text = None
         if canonical is not None and canonical.matches(character, text):
             # Playback can change purpose or hand off the cursor. Only the line
             # already committed by this tracker keeps its confirmation.

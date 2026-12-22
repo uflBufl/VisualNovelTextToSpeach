@@ -131,20 +131,31 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
     def _candidates(
         self, line_id: str, text_sha256: str
     ) -> list[tuple[GeneratedAudioEntryLike, GeneratedAudioLibrary]]:
+        routes = self.routes.get((line_id, text_sha256))
+        if not routes:
+            return []
+        game_id = routes[0][0].game_id
+        current = self._current_line(game_id, line_id)
+        current_identity = canonical_identity(current) if current is not None else None
         candidates = []
         identity = None
-        for source, entry in self.routes.get((line_id, text_sha256), ()):
+        for source, entry in routes:
+            if source.game_id != game_id:
+                return []
             line = source.store.line_for_id(line_id)
             if line is None:
                 return []
-            current = source.game_id, canonical_identity(line)
+            archived = canonical_identity(line)
+            # A correction can retain both the ID and text of an old recording.
+            if current_identity is not None and archived != current_identity:
+                continue
             if identity is None:
                 # This checks all archives for the same dialogue, independent
                 # of the individual recording's voice and model.
-                if self._has_original_speech(source.game_id, line):
+                if self._has_original_speech(game_id, line, current):
                     return []
-                identity = current
-            elif current != identity:
+                identity = archived
+            elif archived != identity:
                 return []
             if self._matches_voice(entry, source, line):
                 candidates.append((entry, source.library))
@@ -179,23 +190,24 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
             str(library.manifest_path),
         )
 
-    def _has_original_speech(self, game_id: str, line: ChapterDialogue) -> bool:
-        current = next(
+    def _current_line(self, game_id: str, line_id: str) -> ChapterDialogue | None:
+        return next(
             (
                 row
                 for catalog in reversed(self.catalogs)
                 if catalog.game_id == game_id
-                and (row := catalog.store.line_for_id(line.line_id or "")) is not None
+                and (row := catalog.store.line_for_id(line_id)) is not None
             ),
             None,
         )
-        identity = canonical_identity(line)
-        if (
-            current is not None
-            and canonical_identity(current) == identity
-            and current.has_original_speech
-        ):
+
+    def _has_original_speech(
+        self, game_id: str, line: ChapterDialogue, current: ChapterDialogue | None
+    ) -> bool:
+        # Both recordings and omissions have already matched the catalog row.
+        if current is not None and current.has_original_speech:
             return True
+        identity = canonical_identity(line)
         return any(
             source.game_id == game_id
             and (row := source.store.line_for_id(line.line_id or "")) is not None
@@ -218,9 +230,7 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
         voice_role = source.voice_roles.get(entry.line_id)
         if voice_role is None:
             voice_role = source.store.voice_role_for_id(entry.line_id)
-        if voice_role and re.fullmatch(r".+__vntts_[0-9a-f]{12}", voice_role):
-            voice_role = None
-        role = synthesis_character_for_line(line.speaker, voice_role or line.speaker)
+        role = _synthesis_role(line, voice_role)
         if not self._matches_recording(entry, source, role):
             return False
         if not anecdote_parts_for_line(entry.line_id, line.speaker, line.text):
@@ -295,6 +305,21 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
         entry, library = candidates[0]
         return GeneratedAudioReference(entry, library.manifest_path.parent)
 
+    def matches_target_voice(
+        self,
+        reference: GeneratedAudioReference,
+        target: ChapterDialogue,
+        voice_role: str | None,
+    ) -> bool:
+        """Resolve the target's current assignment against the donor's reference."""
+        key = reference.line_id, reference.entry.text_sha256
+        role = _synthesis_role(target, voice_role)
+        return any(
+            self._matches_recording(entry, source, role)
+            for source, entry in self.routes.get(key, ())
+            if entry is reference.entry
+        )
+
     def find(self, line_id: str, text_sha256: str) -> PreparedGeneratedAudio | None:
         return self.find_with_preflight(line_id, text_sha256)[0]
 
@@ -357,7 +382,9 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
                 line is not None
                 and line.text_sha256 == text_sha256
                 and line.speaker == decision.speaker
-                and not self._has_original_speech(source.game_id, line)
+                and not self._has_original_speech(
+                    source.game_id, line, self._current_line(source.game_id, line_id)
+                )
             ):
                 plan = plan_inline_audio_events(line.text)
                 if plan.requires_composition and not plan.spoken_text:
@@ -366,6 +393,12 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
 
     def progress_description(self, line_id: str, text_sha256: str) -> None:
         return None
+
+
+def _synthesis_role(line: ChapterDialogue, voice_role: str | None) -> str:
+    if voice_role and re.fullmatch(r".+__vntts_[0-9a-f]{12}", voice_role):
+        voice_role = None
+    return synthesis_character_for_line(line.speaker, voice_role)
 
 
 def _recording_timestamp(entry: GeneratedAudioEntryLike) -> float:

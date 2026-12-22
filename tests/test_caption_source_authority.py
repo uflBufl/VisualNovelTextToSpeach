@@ -241,6 +241,7 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
             dialogue_region=self.frame.dialogue_text_region,
             detect_anecdotes=True,
             cancel_event=self.cancel,
+            detailed=False,
         )
         with patch.object(self.controller.prepared_audio, "refresh"):
             self.assertEqual(

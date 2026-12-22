@@ -157,6 +157,20 @@ class TextDetectionWorkerTest(unittest.TestCase):
                 self.assertIs(self.owner.detect(self.image.convert("RGB")), first)
                 send.assert_not_called()
 
+    def test_detail_and_standard_detection_reuse_their_own_results(self):
+        with patch.object(worker, "_worker_main", successful_worker):
+            standard = self.owner.detect(self.image)
+            detail = self.owner.detect(self.image, detailed=True)
+            self.assertIsNot(standard, detail)
+            request = json.loads(
+                (Path(self.owner._directory.name) / "request.json").read_text()
+            )
+            self.assertIs(request["detailed"], True)
+            with patch.object(self.owner._connection, "send_bytes") as send:
+                self.assertIs(self.owner.detect(self.image), standard)
+                self.assertIs(self.owner.detect(self.image, detailed=True), detail)
+                send.assert_not_called()
+
     def test_changing_anecdote_detection_invalidates_the_same_frame(self):
         with patch.object(worker, "_worker_main", successful_worker):
             region = DialogRegion(0, 0, 1, 1)
@@ -207,7 +221,7 @@ class TextDetectionWorkerTest(unittest.TestCase):
             with self.assertRaises(OCRPreviewCancelled):
                 self.owner.detect(self.image, cancel_event=cancelled)
             self.owner.close()
-            self.assertIsNone(self.owner._last_detection)
+            self.assertFalse(self.owner._last_detection)
             with self.assertRaisesRegex(RuntimeError, "closed"):
                 self.owner.detect(self.image)
 
@@ -224,7 +238,7 @@ class TextDetectionWorkerTest(unittest.TestCase):
             with patch.object(worker, "sha256", side_effect=cancel_after_hash):
                 with self.assertRaises(OCRPreviewCancelled):
                     self.owner.detect(self.image)
-            self.assertIsNone(self.owner._last_detection)
+            self.assertFalse(self.owner._last_detection)
             self.assertIsNone(self.owner.pid)
             self.assertEqual(self.owner.detect(self.image).lines[0].text, "Hello world")
 
@@ -245,7 +259,7 @@ class TextDetectionWorkerTest(unittest.TestCase):
                 self.assertRaises(TimeoutError),
             ):
                 self.owner.detect(self.image)
-            self.assertIsNone(self.owner._last_detection)
+            self.assertFalse(self.owner._last_detection)
             self.assertIsNone(self.owner.pid)
 
     def test_dead_worker_restarts_even_when_pixels_are_identical(self):
@@ -272,7 +286,7 @@ class TextDetectionWorkerTest(unittest.TestCase):
             directory = Path(self.owner._directory.name)
             with self.assertRaisesRegex(RuntimeError, "Invalid dialogue text"):
                 self.owner.detect(Image.new("RGB", self.image.size, "black"))
-        self.assertIsNone(self.owner._last_detection)
+        self.assertFalse(self.owner._last_detection)
         self.assertIsNone(self.owner.pid)
         self.assertIsNone(self.owner._directory)
         self.assertFalse(directory.exists())
@@ -319,6 +333,7 @@ class TextDetectionWorkerTest(unittest.TestCase):
                             "size": [1, 1],
                             "allowed_region": value,
                             "detect_anecdotes": True,
+                            "detailed": False,
                         }
                     )
                 )
@@ -355,6 +370,7 @@ class TextDetectionWorkerTest(unittest.TestCase):
                             "allowed_region": allowed_region.to_json(),
                             "covered_region": value,
                             "detect_anecdotes": False,
+                            "detailed": True,
                         }
                     )
                 )
@@ -379,6 +395,7 @@ class TextDetectionWorkerTest(unittest.TestCase):
                             else None,
                             "dialogue_region": None,
                             "detect_anecdotes": False,
+                            "detailed": True,
                         },
                     )
 
@@ -394,6 +411,7 @@ class TextDetectionWorkerTest(unittest.TestCase):
                             "allowed_region": None,
                             "dialogue_region": value,
                             "detect_anecdotes": True,
+                            "detailed": False,
                         }
                     )
                 )

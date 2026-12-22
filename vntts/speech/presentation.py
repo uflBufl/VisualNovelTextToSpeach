@@ -222,7 +222,10 @@ def playback_details(source: str, voice: str) -> PlaybackDetails:
     if source.startswith("Generated audio"):
         return _recorded_playback_details(source)
     if source.startswith("Original game audio"):
-        return PlaybackDetails("Original game voice", "Original game audio")
+        label = "Original game audio"
+        if source.endswith(", completion unavailable)"):
+            label += " (duration unknown)"
+        return PlaybackDetails("Original game voice", label)
     if source.startswith("Original game cue"):
         _, separator, following = source.partition(", then ")
         if separator:
@@ -273,7 +276,7 @@ def playback_status_label(message: str) -> str:
     match = re.fullmatch(
         r"Audio source for ([^\n]+): "
         r"(Generated audio \(line [^\n]+\)\nRecorded with: [^\n]+"
-        r"|Original game audio \(line [^\n]+, completion \d+(?:\.\d+)?s\)"
+        r"|Original game audio \(line [^\n]+, completion (?:\d+(?:\.\d+)?s|unavailable)\)"
         r"|Live TTS \([^\n]+\)"
         r"|MOSS (?:fresh generation|memory cache|persistent cache) \(voice [^\n]+\))",
         message,

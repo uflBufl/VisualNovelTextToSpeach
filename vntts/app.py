@@ -1974,7 +1974,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
     def _needs_modal_stop(self, state: RuntimeControlState | None = None) -> bool:
         state = state or self.reading_controls.state()
         return self.reading_stop.needs_stop(
-            speaking=state.speaking, queued=state.queued
+            speaking=state.playing_line, queued=state.queued
         )
 
     def _stop_live_then(

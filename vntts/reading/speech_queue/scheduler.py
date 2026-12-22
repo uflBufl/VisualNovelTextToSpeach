@@ -500,6 +500,8 @@ class LiveSpeechQueue:
             self._complete_locked(chunk)
             release = (cancelled or error is not None) and self._withdraw_locked(chunk)
         try:
+            # A playback-end notification must see only the remaining queue.
+            reader.finish_playback(chunk)
             self._report_result(chunk, release, error)
         finally:
             self.dispatch()

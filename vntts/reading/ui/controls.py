@@ -109,6 +109,7 @@ class ReadingControls(QObject):
             or bool(snapshot.get("starting", one_shot is True)),
             paused=bool(snapshot.get("paused", self.reported_paused)),
             speaking=bool(snapshot.get("speaking", False)),
+            game_audio=bool(snapshot.get("game_audio", False)),
             speaking_character=str(snapshot.get("speaking_character") or ""),
             speaking_text=str(snapshot.get("speaking_text") or ""),
             audio_source=str(snapshot.get("audio_source") or ""),

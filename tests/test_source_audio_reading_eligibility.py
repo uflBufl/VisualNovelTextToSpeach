@@ -8,6 +8,7 @@ import numpy as np
 from vntts_artifacts.generated_audio import text_sha256
 
 from tests.audio.output_fixtures import FakeAudioOutput
+from tests.reading.test_live import AutoAdvanceFakeFrameHarness
 from tests.test_plotvoc_source_audio import QUOTE, plotvoc_story
 from vntts.audio.playback import PreparedPlayback
 from vntts.controller import AppController
@@ -19,6 +20,7 @@ from vntts.reading.audio_routes import (
     LiveTTSRoute,
     SourceAudioRoute,
 )
+from vntts.reading.content.recordings import DiscoveredAudioLibrary
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
@@ -170,8 +172,9 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
         )
         library = None
         if generated:
-            library = Mock(runtime_progress=False)
+            library = Mock(spec=DiscoveredAudioLibrary, runtime_progress=False)
             library.find_audio_event_omission.return_value = None
+            library.matches_target_voice.return_value = True
 
             def ready_audio(line_id, text_hash):
                 return (
@@ -184,6 +187,7 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
             def reserve_audio(line_id, text_hash):
                 reference = Mock(spec=GeneratedAudioReference)
                 reference.line_id = line_id
+                reference.entry = Mock(line_id=line_id, text_sha256=text_hash)
                 reference.load.return_value = ready_audio(line_id, text_hash)
                 return reference
 
@@ -266,6 +270,54 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
         self.assertIsInstance(self.route(controller, admitted, line), LiveTTSRoute)
         self.assertIsNone(controller.dialogue_matcher.current_match)
         live.prepare_playback.assert_called_once_with("Ada", "Huh?")
+
+    def test_complete_opening_original_advances_without_restarting_the_voice_timer(
+        self,
+    ):
+        line = story_line("already-visible", full=True)
+        controller, live = self.controller([line])
+        chunk = SpeechChunk(
+            1, line.speaker, line.text, line_id=line.line_id, complete_at_start=True
+        )
+        route = controller.audio_routing.prepare_chunk(chunk)
+        self.assertIsInstance(route, SourceAudioRoute)
+        self.assertEqual(route.prepared.completion_seconds, 0)
+        self.assertEqual(route.prepared.completion_source, "complete-caption-at-start")
+        for later in (
+            replace(chunk, complete_at_start=False),
+            replace(chunk, explicit_replay=True),
+        ):
+            timed = controller.audio_routing.prepare_chunk(later)
+            self.assertGreater(timed.prepared.completion_seconds, 1)
+        live.prepare_playback.assert_not_called()
+
+    def test_compact_controls_show_the_current_game_line_during_the_wait(self):
+        line = story_line("voiced", full=True)
+        controller, live = self.controller([line])
+        reader = AutoAdvanceFakeFrameHarness().reader
+        controller.live_reader = reader
+        reader.active_generation = 1
+        chunk = SpeechChunk(1, line.speaker, line.text, line_id=line.line_id)
+        reader.current_chunk = chunk
+        route = controller.audio_routing.prepare_chunk(chunk)
+        snapshots = []
+
+        def wait(_seconds):
+            snapshots.append(reader.runtime_control_snapshot())
+            return False
+
+        with patch.object(
+            controller.speech_backend.playback_owner.source_audio_completion_stop,
+            "wait",
+            side_effect=wait,
+        ):
+            controller.dialogue_playback.dispatch(reader, chunk, route)
+        self.assertTrue(snapshots[0]["game_audio"])
+        self.assertFalse(snapshots[0]["speaking"])
+        self.assertEqual(snapshots[0]["speaking_character"], line.speaker)
+        self.assertEqual(snapshots[0]["speaking_text"], line.text)
+        self.assertIn("Original game audio", snapshots[0]["audio_source"])
+        live.prepare_playback.assert_not_called()
 
     def test_known_chapter_original_keeps_its_identity(self):
         original = story_line("original", full=True)

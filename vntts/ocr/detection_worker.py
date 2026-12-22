@@ -27,6 +27,7 @@ type _DetectionKey = tuple[
     DialogRegion | None,
     DialogRegion | None,
     bool,
+    bool,
     bytes,
 ]
 
@@ -81,6 +82,7 @@ def _worker_main(
                     covered_region=covered_region,
                     dialogue_region=dialogue_region,
                     detect_anecdotes=request["detect_anecdotes"],
+                    detailed=request["detailed"],
                 )
                 result: dict[str, object] = {
                     "ok": True,
@@ -177,7 +179,7 @@ class TextDetectionWorker:
         self._process: BaseProcess | None = None
         self._connection: Connection | None = None
         self._directory: TemporaryDirectory[str] | None = None
-        self._last_detection: tuple[_DetectionKey, ScreenTextDetection] | None = None
+        self._last_detection: dict[bool, tuple[_DetectionKey, ScreenTextDetection]] = {}
 
     @property
     def pid(self) -> int | None:
@@ -189,7 +191,7 @@ class TextDetectionWorker:
             self._cancel = Event()
 
     def _discard(self) -> None:
-        self._last_detection = None
+        self._last_detection.clear()
         process, connection, directory = (
             self._process,
             self._connection,
@@ -298,6 +300,7 @@ class TextDetectionWorker:
         covered_region: DialogRegion | None = None,
         dialogue_region: DialogRegion | None = None,
         detect_anecdotes: bool = True,
+        detailed: bool = False,
     ) -> ScreenTextDetection:
         _validate_image_size(*image.size)
         with self._ready_worker(cancel_event) as check:
@@ -308,12 +311,13 @@ class TextDetectionWorker:
                 covered_region,
                 dialogue_region,
                 detect_anecdotes,
+                detailed,
                 sha256(pixels).digest(),
             )
             check()
             detection = self._request_detection(pixels, key, check)
             check()
-            self._last_detection = key, detection
+            self._last_detection[detailed] = key, detection
             return detection
 
     @contextmanager
@@ -366,18 +370,20 @@ class TextDetectionWorker:
     def _request_detection(
         self, pixels: bytes, key: _DetectionKey, check: Callable[[], float]
     ) -> ScreenTextDetection:
-        # Reuse raw detection only; the caller still owns and routes the current frame.
-        if self._last_detection is not None and self._last_detection[0] == key:
-            return self._last_detection[1]
-        assert self._directory is not None and self._connection is not None
         (
             size,
             allowed_region,
             covered_region,
             dialogue_region,
             detect_anecdotes,
+            detailed,
             _digest,
         ) = key
+        # A detail request must not evict the standard evidence for the same frame.
+        cached = self._last_detection.get(detailed)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        assert self._directory is not None and self._connection is not None
         root = Path(self._directory.name)
         (root / "image.raw").write_bytes(pixels)
         (root / "request.json").write_text(
@@ -385,6 +391,7 @@ class TextDetectionWorker:
                 {
                     "size": size,
                     "detect_anecdotes": detect_anecdotes,
+                    "detailed": detailed,
                     "allowed_region": (
                         allowed_region.to_json() if allowed_region is not None else None
                     ),

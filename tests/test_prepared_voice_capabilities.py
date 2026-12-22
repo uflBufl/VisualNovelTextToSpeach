@@ -347,7 +347,7 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
             self.assertIs(audio_lifecycle_context.get(), context)
 
         self.assertIn("Display failed", logs.output[0])
-        reader.finish_audible_playback.assert_called_once_with(chunk)
+        reader.finish_playback.assert_called_once_with(chunk)
         self.assertIsNone(announcements.last_visible_speaker_key)
         self.assertEqual(self.errors, [])
 

@@ -408,7 +408,7 @@ class FishBatchPrefetch:
 @dataclass
 class _FishGenerationBatch:
     render_batch: Callable[[Sequence[SynthesisRequest]], list[SynthesisResult]] | None
-    ready: dict[str, tuple[SynthesisRequest, SynthesisResult]]
+    ready: dict[str, tuple[SynthesisRequest, SynthesisResult, str | None]]
     prefetch: FishBatchPrefetch | None
     upcoming: Sequence[VoiceGenerationQueueItem]
     incoming: _PrefetchedFishBatch | None = None
@@ -2127,6 +2127,7 @@ def _prefetch_next_generation(
     run: _GenerationExecutionContext,
     item_index: int,
     prefetched_render: PrefetchedRender | None,
+    current: SynthesisRequest,
 ) -> PrefetchedRender | None:
     if prefetched_render is not None or item_index + 1 >= len(run.candidates):
         return prefetched_render
@@ -2134,7 +2135,10 @@ def _prefetch_next_generation(
         prepared_next = _next_generation_request(run, run.candidates[item_index + 1])
     except Exception:
         return None
-    if prepared_next is None:
+    if prepared_next is None or (
+        current.cache_policy is SynthesisCachePolicy.USE and prepared_next == current
+    ):
+        # The next item can read this WAV after validation and publication.
         return None
 
     # ponytail: one speculative render may finish after the current WAV fails
@@ -2170,6 +2174,7 @@ def _prefetch_fish_batch(
     if batch.prefetch.priority_pending and batch.prefetch.priority_pending():
         return
     requests = []
+    pending_keys = {current_key, *(key for _, _, key in batch.ready.values())}
     try:
         for item in batch.upcoming:
             request = _next_generation_request(run, item)
@@ -2177,11 +2182,12 @@ def _prefetch_fish_batch(
                 return
             if run.synthesis_cache_policy is SynthesisCachePolicy.USE:
                 key = _final_audio_key(run, request)
-                # This very take may be about to populate the shared store.
-                if key is not None and (
-                    key == current_key or run.audio_store.get(key) is not None
-                ):
-                    return
+                if key is not None:
+                    # Preserve the scheduled group. Its ordinary pass will skip
+                    # duplicates once the earlier recordings have been checked.
+                    if key in pending_keys or run.audio_store.get(key) is not None:
+                        return
+                    pending_keys.add(key)
             requests.append(request)
     except Exception as error:
         record_diagnostic_event("generation", "fish-prefetch-skipped", error=str(error))
@@ -2213,23 +2219,31 @@ def _render_fish_batch(
     item_index: int,
     request: SynthesisRequest,
     batch: _FishGenerationBatch,
+    current_key: str | None,
 ) -> SynthesisResult | None:
     if batch.attempted:
         return None
     batch.attempted = True
     requests = [request]
     items = [run.candidates[item_index]]
+    keys = [current_key]
     try:
         for candidate in run.candidates[item_index + 1 :]:
             following = _next_generation_request(run, candidate)
             if following is None:
                 continue
+            key = None
             if run.synthesis_cache_policy is SynthesisCachePolicy.USE:
                 key = _final_audio_key(run, following)
-                if key is not None and run.audio_store.get(key) is not None:
+                # Leave repeated occurrences in the queue. They can reuse only a
+                # published take, and still need their own attempt if it fails.
+                if key is not None and (
+                    key in keys or run.audio_store.get(key) is not None
+                ):
                     continue
             items.append(candidate)
             requests.append(following)
+            keys.append(key)
         if request.cancellation_requested():
             raise BulkGenerationError("Generation cancelled by user")
         prefetched, batch.incoming = batch.incoming, None
@@ -2257,8 +2271,10 @@ def _render_fish_batch(
             "generation", "fish-batch-render-failed", error=str(error)
         )
         return None
-    for item, following, result in zip(items[1:], requests[1:], rest, strict=True):
-        batch.ready[item.queue_id] = (following, result)
+    for item, following, result, key in zip(
+        items[1:], requests[1:], rest, keys[1:], strict=True
+    ):
+        batch.ready[item.queue_id] = (following, result, key)
     return first
 
 
@@ -2304,12 +2320,11 @@ def _render_generation_attempt(
             else:
                 if fish_batch is not None and attempt.run_attempts == 1:
                     attempt.rendered = _render_fish_batch(
-                        run, item_index, attempt.request, fish_batch
+                        run, item_index, attempt.request, fish_batch, final_key
                     )
                 if attempt.rendered is None:
                     attempt.rendered = run.render(attempt.request).collect()
-                elif fish_batch is not None and fish_batch.render_batch is not None:
-                    # The other lanes affect the waveform, so it has no scalar key.
+                elif run.synthesis_cache_policy is not SynthesisCachePolicy.USE:
                     final_key = None
     return saved, prefetched_render, final_key
 
@@ -2433,8 +2448,10 @@ def _render_and_publish_generation_attempt(
         fish_batch.ready.pop(plan.queue_id, None) if fish_batch is not None else None
     )
     if staged is not None and staged[0] == attempt.request:
-        attempt.rendered = staged[1]
-        saved = final_key = None
+        # A validated recording is reusable even though Fish's batch RNG makes
+        # the raw samples unsuitable for the backend's scalar synthesis cache.
+        _, attempt.rendered, final_key = staged
+        saved = None
     else:
         # A retry's synthesis key uses the same worker lock as the next batch.
         # Measure that wait before the key lookup can absorb it.
@@ -2486,7 +2503,7 @@ def _render_and_publish_generation_attempt(
     _notify_progress(run)
     if pipeline_enabled:
         prefetched_render = _prefetch_next_generation(
-            run, item_index, prefetched_render
+            run, item_index, prefetched_render, attempt.request
         )
     quality, speech_quality, file_sha256 = _validate_generation_wav(
         run,
