@@ -15,18 +15,15 @@ from vntts_artifacts import (
 )
 
 from vntts import generation_database
-from vntts.audio.events import FISH_AUDIO_EVENTS_TRANSFORM
 from vntts.authoring.bulk_generation import (
     BulkGenerationResult,
     FishBatchPrefetch,
     GenerationProgressEvent,
     GenerationQueueSnapshot,
     _assert_workspace_output_identity,
-    audio_event_spoken_projection,
-    fish_generation_text,
+    generation_text_transform,
     is_spoken_queue_item,
     load_generation_state,
-    normalize_short_trailing_ellipsis,
     run_bulk_generation,
     sha256_control_path,
 )
@@ -547,19 +544,6 @@ def _ready_spoken_item(
     )
 
 
-def _generation_text_transform(
-    backend: str,
-    projection_ids: tuple[object, ...],
-) -> tuple[Callable[[str], str] | None, str | None]:
-    if projection_ids:
-        return audio_event_spoken_projection, "audio-event-spoken-projection-v1"
-    if backend == "fish-s2-pro":
-        return fish_generation_text, FISH_AUDIO_EVENTS_TRANSFORM
-    if backend in {"moss-tts", "qwen-tts", "zonos3-mini"}:
-        return normalize_short_trailing_ellipsis, "short-trailing-ellipsis-v1"
-    return None, None
-
-
 def _run_bulk_generation(
     arguments: argparse.Namespace,
     backend_factory: Callable[..., object],
@@ -654,8 +638,8 @@ def _run_bulk_generation(
                 or getattr(backend, "model_name", None)
                 or arguments.backend
             )
-            text_transform, text_transform_id = _generation_text_transform(
-                arguments.backend, projection_ids
+            text_transform, text_transform_id = generation_text_transform(
+                arguments.backend, project_events=bool(projection_ids)
             )
             return run_bulk_generation(
                 snapshot,

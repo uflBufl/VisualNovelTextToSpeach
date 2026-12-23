@@ -20,10 +20,7 @@ from vntts_artifacts.voice_generation_queue import (
 from vntts_artifacts.voice_manifest import VoiceManifestError
 
 import vntts.authoring.legacy_import as legacy_import
-from vntts.audio.events import (
-    FISH_AUDIO_EVENTS_TRANSFORM,
-    audio_event_plan_for_record,
-)
+from vntts.audio.events import audio_event_plan_for_record
 from vntts.authoring.audio_event_composition import (
     AudioEventComposition,
     AudioEventCompositionError,
@@ -44,10 +41,8 @@ from vntts.authoring.bulk_generation import (
     NO_PROMPT_SHA256,
     BulkGenerationError,
     JsonDocument,
-    fish_generation_text,
-    generation_item_instruction,
+    generation_text_transform,
     load_generation_state,
-    normalize_short_trailing_ellipsis,
     sha256_control_path,
     snapshot_generation_control_files,
     validate_generation_publication,
@@ -80,6 +75,7 @@ from vntts.authoring.generation_lease import GenerationLease
 from vntts.authoring.generation_manifest import (
     inspect_generated_wav_with_samples,
 )
+from vntts.authoring.generation_queue import generation_item_instruction
 from vntts.authoring.generation_state import (
     ValidatedGenerationSeed,
     generation_state_sha256,
@@ -562,22 +558,19 @@ def _resume_run_config(
     if backend in {"zonos3-mini", "fish-s2-pro"}:
         if backend == "fish-s2-pro":
             from vntts.speech.backends.fish.model import (
-                MODEL_4BIT_REPO,
-                MODEL_GGUF,
-                MODEL_GGUF_Q8,
-                MODEL_REPO,
+                FISH_MODEL_SOURCES,
                 fish_model_identity,
                 fish_model_source,
                 fish_runtime_source,
             )
 
             source = fish_model_source(None if model == backend else model)
-            pinned = (MODEL_REPO, MODEL_4BIT_REPO, MODEL_GGUF, MODEL_GGUF_Q8)
+            pinned = FISH_MODEL_SOURCES
             if source not in pinned and not Path(source).expanduser().is_dir():
                 raise AuthoringWorkbenchError(
-                    f"Fish S2 Pro uses {', '.join(pinned)} or a local MLX directory"
+                    f"Fish Audio uses {', '.join(pinned)} or a local MLX directory"
                 )
-            label = "Fish S2 Pro"
+            label = "Fish Audio"
             source = fish_runtime_source(source)
             pinned_model = fish_model_identity(source) if source in pinned else source
         else:
@@ -2379,7 +2372,7 @@ def _validate_full_carry_forward_item(
         "synthesis_provenance_sha256": source_provenance,
     }
     instruction = generation_item_instruction(
-        queue_item, str(run_config.get("backend") or "")
+        queue_item, str(run_config.get("backend") or ""), cast(str | None, model)
     )
     expected["prompt_sha256"] = hashlib.sha256(
         (instruction or "").encode("utf-8")
@@ -2391,22 +2384,16 @@ def _validate_full_carry_forward_item(
         if isinstance(projection_values, (list, tuple))
         else set()
     )
-    synthesis_text = queue_item.text
-    text_transform = None
-    if queue_item.queue_id in projection_ids:
-        plan = audio_event_plan_for_record(queue_item)
-        if not isinstance(plan, dict) or not plan.get("spoken_text"):
-            raise AuthoringWorkbenchError(
-                f"Carry-forward audio-event projection changed for {queue_item.queue_id!r}"
-            )
-        synthesis_text = plan["spoken_text"]
-        text_transform = "audio-event-spoken-projection-v1"
-    elif run_config.get("backend") == "fish-s2-pro":
-        synthesis_text = fish_generation_text(synthesis_text)
-        text_transform = FISH_AUDIO_EVENTS_TRANSFORM
-    elif run_config.get("backend") in {"moss-tts", "qwen-tts"}:
-        synthesis_text = normalize_short_trailing_ellipsis(synthesis_text)
-        text_transform = "short-trailing-ellipsis-v1"
+    transform, text_transform = generation_text_transform(
+        str(run_config.get("backend")),
+        project_events=queue_item.queue_id in projection_ids,
+    )
+    try:
+        synthesis_text = transform(queue_item.text) if transform else queue_item.text
+    except BulkGenerationError as error:
+        raise AuthoringWorkbenchError(
+            f"Carry-forward audio-event projection changed for {queue_item.queue_id!r}"
+        ) from error
     expected["synthesis_text_sha256"] = hashlib.sha256(
         synthesis_text.encode("utf-8")
     ).hexdigest()
@@ -2471,24 +2458,15 @@ def _workspace_generation_provenance(
         from vntts.speech.backends.fish.model import fish_model_identity
 
         model = fish_model_identity(model)
+    _, text_transform = generation_text_transform(
+        backend, project_events=bool(projection_ids)
+    )
     fingerprint: str = canonical_document_sha256(
         {
             "provider": backend,
             "model": model,
             "generation_profile": profile,
-            "text_transform": (
-                "audio-event-spoken-projection-v1"
-                if projection_ids
-                else (
-                    FISH_AUDIO_EVENTS_TRANSFORM
-                    if backend == "fish-s2-pro"
-                    else (
-                        "short-trailing-ellipsis-v1"
-                        if backend in {"moss-tts", "qwen-tts"}
-                        else None
-                    )
-                )
-            ),
+            "text_transform": text_transform,
             **synthesis_configuration,
             "controls": [
                 {"role": role, "sha256": digest}

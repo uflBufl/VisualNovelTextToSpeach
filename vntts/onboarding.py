@@ -219,6 +219,7 @@ class OnboardingDiagnostics:
         from vntts.speech.runtime.installation import ensure_speech_runtime
 
         check_runtime_cancelled(cancellation)
+        choice = settings.live_model_choice
         if settings.speech_backend == "moss-tts" and moss_cpp_requested(
             settings.tts_model
         ):
@@ -231,7 +232,7 @@ class OnboardingDiagnostics:
                 allow_download=allow_moss_download,
             )
         elif (
-            settings.live_model_choice not in FISH_GGUF_CHOICES
+            choice not in FISH_GGUF_CHOICES
             and settings.speech_backend
             in {
                 "pocket-tts",
@@ -240,6 +241,7 @@ class OnboardingDiagnostics:
                 "zonos3-mini",
                 "fish-s2-pro",
             }
+            and packaged_speech_backend_available(choice)
         ):
             ensure_speech_runtime(
                 _isolated_runtime_backend(settings.speech_backend),
@@ -476,17 +478,18 @@ class OnboardingDiagnostics:
                 check_runtime_cancelled(cancellation)
                 return DiagnosticResult(name, "error", str(error), "settings")
             return DiagnosticResult(name, "ok", "audio.cpp and model verified")
-        if not packaged_speech_backend_available(settings.speech_backend):
+        if not packaged_speech_backend_available(choice):
             check_runtime_cancelled(cancellation)
             logging.getLogger(__name__).error(
-                "Readiness speech backend unavailable in package: %s",
-                settings.speech_backend,
+                "Readiness speech model unavailable in package: %s",
+                choice,
             )
+            name = SPEECH_MODEL_LABELS.get(choice, choice)
             return DiagnosticResult(
                 "Speech runtime",
                 "error",
-                f"{settings.speech_backend} is not included in this application "
-                "package. Choose Pocket TTS or XTTS in Settings.",
+                f"{name} is unavailable on this platform or in this application "
+                "package. Choose another model in Settings.",
                 "settings",
             )
         isolated_runtime = {
@@ -495,7 +498,7 @@ class OnboardingDiagnostics:
             "moss-tts": "MOSS-TTS runtime",
             "qwen-tts": "Qwen3-TTS runtime",
             "zonos3-mini": "ZONOS3-Mini runtime",
-            "fish-s2-pro": "Fish S2 Pro runtime",
+            "fish-s2-pro": "Fish Audio runtime",
         }.get(settings.speech_backend)
         if isolated_runtime is not None:
             name = isolated_runtime

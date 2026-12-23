@@ -25,6 +25,7 @@ from vntts.generated_audio import (
     GeneratedAudioLibrary,
     GeneratedAudioReference,
     PreparedGeneratedAudio,
+    entry_has_stale_fish_text,
     recorded_voice_identity,
 )
 from vntts.json_types import has_schema_version
@@ -227,6 +228,8 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
         source: PreparedAudioSource,
         line: ChapterDialogue,
     ) -> bool:
+        if entry_has_stale_fish_text(entry, line.text):
+            return False
         voice_role = source.voice_roles.get(entry.line_id)
         if voice_role is None:
             voice_role = source.store.voice_role_for_id(entry.line_id)

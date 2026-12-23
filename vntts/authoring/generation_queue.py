@@ -16,6 +16,7 @@ from vntts.speech.backends.fish.context import (
     FISH_CONTEXT_INSTRUCTION_FIELD,
     validate_fish_instruction,
 )
+from vntts.speech.backends.fish.model import fish_supports_scene_instructions
 from vntts.voices import synthesis_character_for_line
 
 
@@ -28,6 +29,16 @@ def scene_instruction(item: VoiceGenerationQueueItem) -> str | None:
         raise BulkGenerationError(
             f"Invalid Fish context for queue item {item.queue_id!r}: {error}"
         ) from error
+
+
+def generation_item_instruction(
+    item: VoiceGenerationQueueItem, provider: str, model: str | None
+) -> str | None:
+    """Keep replay, validation and generation on the same effective prompt."""
+    instruction = scene_instruction(item)
+    if provider == "fish-s2-pro" and fish_supports_scene_instructions(model):
+        return instruction
+    return None
 
 
 class GenerationQueueIndex:

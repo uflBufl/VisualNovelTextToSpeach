@@ -1908,7 +1908,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             group = replace(
                 group,
                 sample_text="*panting*",
-                alternate_sample_text="*whimper* ... Doris ...",
+                alternate_sample_text="*whimper* ... [Doris] ...",
             )
             plan = replace(plan, groups=(group,), synthesis_backend="fish-s2-pro")
             panel = VoiceAuditionPanel(Mock(), preview_service=Mock(), player=Mock())

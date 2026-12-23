@@ -558,6 +558,52 @@ class MapContentImportTest(unittest.TestCase):
             [card.title, talk.title],
         )
 
+    def test_note_layout_survives_import_without_splitting_inline_emphasis(self):
+        self._write_index([])
+        _, rows = self._import(
+            {
+                "name": "The island",
+                "title": "The rehearsal",
+                "scene": (
+                    "<b>Thursday, May 2</b><br><b>Act one</b>\n"
+                    "<b>Jo:</b> Was <i>that</i> you?\n"
+                    "<b>Lee:</b> Of course! <i>(Exit.)</i>\n"
+                    "<i>[Another hand] Check the date.</i>\n"
+                    "<b>1936</b>\nA new start."
+                ),
+                "letter": "Dear Lee,\u200b\n<br>Thanks for the\nletter.\n\n"
+                '2. Recordings\n    No. 00-1-1 "Wait."\n    No. 00-1-2 "Why?"',
+            },
+            {
+                "json_chapter": [_chapter(1, "name", 1)],
+                "json_chapter_map": [[2, 1]],
+                "json_chapter_map_element": [_marker(3, 2, fragment=4)],
+                FRAGMENT: [[4, "title", None, 101, "scene"]],
+                "json_explore_story": [[1, 5, "", None, None, None, "letter"]],
+            },
+        )
+        self.assertEqual(
+            [row["text"] for row in rows],
+            [
+                "The rehearsal",
+                "Thursday, May 2",
+                "Act one",
+                "Jo: Was that you?",
+                "Lee: Of course!",
+                "(Exit.)",
+                "[Another hand]",
+                "Check the date.",
+                "1936 A new start.",
+                "Dear Lee, Thanks for the letter.",
+                "2. Recordings",
+                'No. 00-1-1 "Wait."',
+                'No. 00-1-2 "Why?"',
+            ],
+        )
+        self.assertTrue(all(row["speaker"] == "Narrator" for row in rows))
+        self.assertEqual(rows[4]["next_text"], "(Exit.)")
+        self.assertEqual(rows[5]["previous_text"], "Lee: Of course!")
+
     def test_event_and_exploration_notes_get_clean_ordered_text_and_collections(self):
         original = _line(MAP_DIALOGUE, 41, 1, "An unrelated conversation.")
         self._write_index([original])

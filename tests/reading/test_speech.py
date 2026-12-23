@@ -50,6 +50,11 @@ class TypedLiveSpeechTests(unittest.TestCase):
         for source, expected in (
             ("*gasp*", "[gasp]"),
             ("*whimper* ... Doris ...", "[whimper] ... Doris ..."),
+            ("[A thick notebook]", "A thick notebook"),
+            (
+                "[Track][Field] *gasp* Use [Dry Wood].",
+                "Track Field [gasp] Use Dry Wood.",
+            ),
         ):
             with self.subTest(source=source):
                 backend = Mock(

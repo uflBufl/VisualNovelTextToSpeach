@@ -30,6 +30,7 @@ from vntts.huggingface_assets import AssetProgress, SnapshotSize  # noqa: E402
 from vntts.model_activity import begin_model_activity  # noqa: E402
 from vntts.model_download_ui import ModelSetup  # noqa: E402
 from vntts.release_backends import (  # noqa: E402
+    FISH_DRAMA_CHOICE,
     POCKET_18M_MODEL,
     SPEECH_MODEL_LABELS,
     speech_model_choice,
@@ -1934,6 +1935,68 @@ class ModelDownloadUITest(unittest.TestCase):
                 setup.remove_backend(FISH_4BIT_CHOICE, MODEL_4BIT_REPO)
                 self.finish_task(setup)
                 remove.assert_called_once_with("fish-s2-pro", MODEL_4BIT_REPO)
+
+    @patch("sys.platform", "darwin")
+    @patch("platform.machine", lambda: "arm64")
+    def test_fish_drama_download_and_assignments_keep_the_concrete_model(self):
+        from vntts.settings_ui.models import SpeechModels
+        from vntts.speech.backends.fish.model import DRAMA_REPO
+
+        setup = self.make_setup()
+        owner = self.make_owner()
+        settings = AppSettings(speech_backend="fish-s2-pro")
+        installed = False
+        with (
+            patch(
+                "vntts.speech.catalog.packaged_speech_backend_available",
+                side_effect={"fish-s2-pro", FISH_DRAMA_CHOICE}.__contains__,
+            ),
+            patch(
+                "vntts.speech.catalog.configured_speech_ready",
+                side_effect=lambda backend, model: (
+                    installed and backend == "fish-s2-pro" and model == DRAMA_REPO
+                ),
+            ),
+            patch(
+                "vntts.speech.catalog.configured_speech_removable", return_value=False
+            ),
+            patch(
+                "vntts.speech.backends.fish.model.fish_assets_size",
+                return_value=SnapshotSize("pin", 4096, 0, 4096, 1, 0),
+            ) as size,
+            patch("vntts.speech.catalog.prepare_configured_speech") as prepare,
+        ):
+            panel = ModelCatalogPanel(setup, owner, settings=settings)
+            card = panel.cards[FISH_DRAMA_CHOICE]
+            self.assertEqual(card.title.text(), "Fish Drama 3")
+            self.assertEqual(card.variant.text(), "3-bit")
+            self.assertTrue(panel._role_controls[FISH_DRAMA_CHOICE].isHidden())
+            card.download.click()
+            self.assertEqual(setup.backend, FISH_DRAMA_CHOICE)
+            self.finish_task(setup)
+            self.finish_task(setup)
+            size.assert_called_once_with(DRAMA_REPO)
+            self.assertEqual(prepare.call_args.args[:2], ("fish-s2-pro", DRAMA_REPO))
+
+            installed = True
+            setup.models_changed.emit()
+            self.assertFalse(panel._role_controls[FISH_DRAMA_CHOICE].isHidden())
+            models = SpeechModels(settings, setup, owner)
+            panel.model_selected.connect(models.select_catalog_model)
+            panel._choices[panel.STORY, FISH_DRAMA_CHOICE, None].click()
+            selected = settings.updated(**models.changes("stable"))
+            self.assertEqual(selected.live_model_choice, "fish-s2-pro")
+            self.assertEqual(selected.offline_tts_model, DRAMA_REPO)
+            self.assertEqual(
+                models.offline.picker.currentText(), "Fish Drama 3 (3-bit)"
+            )
+
+            reader = ReadingModelDialog(setup, settings, owner)
+            self.addCleanup(reader.close)
+            live = Mock()
+            reader.model_selected.connect(live)
+            reader.catalog._choices[panel.LIVE, FISH_DRAMA_CHOICE, None].click()
+            live.assert_called_once_with(FISH_DRAMA_CHOICE)
 
     def test_fish_gguf_setup_uses_its_own_download_and_assignment_for_both_roles(self):
         from vntts.speech.backends.fish.model import MODEL_GGUF, MODEL_GGUF_Q8

@@ -9,7 +9,7 @@ from typing import Protocol, runtime_checkable
 import numpy as np
 from numpy.typing import NDArray
 
-from vntts.audio.events import fish_audio_event_text, spoken_text_for_tts
+from vntts.audio.events import fish_story_text, spoken_text_for_tts
 from vntts.dialog import is_symbol_only_text
 from vntts.speech.synthesis import (
     SynthesisChunk,
@@ -200,7 +200,7 @@ def spoken_text_for_backend(text: str, backend: object | None) -> str:
     """Keep inline events only for the engine that accepts their native syntax."""
     name = getattr(backend, "name", None)
     if isinstance(name, str) and name.rsplit("+", 1)[-1] == "fish-s2-pro":
-        return fish_audio_event_text(text)
+        return fish_story_text(text)
     return spoken_text_for_tts(text)
 
 

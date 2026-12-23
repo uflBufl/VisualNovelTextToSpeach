@@ -220,7 +220,7 @@ def _install_runtime_generation(
             label = {
                 "pocket-tts": "Pocket TTS",
                 "moss-tts": "MOSS-TTS",
-                "fish-s2-pro": "Fish S2 Pro",
+                "fish-s2-pro": "Fish Audio",
                 "zonos3-mini": "ZONOS3-Mini",
                 "chatterbox-nano": "Chatterbox Nano",
                 "qwen-tts": "Qwen3-TTS",

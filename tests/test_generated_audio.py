@@ -233,6 +233,61 @@ class GeneratedAudioTest(unittest.TestCase):
                         expected,
                     )
 
+    def test_reading_skips_old_fish_prompts_only_when_projection_changed(self):
+        note = "[A thick notebook in which the explorer recorded everything from her travels]"
+        log_entry = "18:05 Tuned in."
+        for text, provider, transform, reusable in (
+            (log_entry, "fish-s2-pro", "fish-audio-events-v1", False),
+            (log_entry, "fish-s2-pro", "fish-audio-events-v2", True),
+            (note, "fish-s2-pro", "fish-audio-events-v1", False),
+            (note, "fish-s2-pro", "fish-audio-events-v2", True),
+            (note, "moss-tts", "short-trailing-ellipsis-v1", True),
+            ("A notebook.", "fish-s2-pro", "fish-audio-events-v1", True),
+        ):
+            with (
+                self.subTest(text=text, provider=provider, transform=transform),
+                TemporaryDirectory() as directory,
+            ):
+                root = Path(directory)
+                self.create_library(root, text=text)
+                manifest = root / "generated-audio.json"
+                document = json.loads(manifest.read_text())
+                document["entries"][0].update(
+                    provider=provider, text_transform=transform
+                )
+                manifest.write_text(json.dumps(document))
+                library = GeneratedAudioLibrary.load_optional(manifest)
+                library.runtime_progress = True
+                live = self.create_live_backend()
+                live.name = "fish-s2-pro"
+                resolver = self.create_resolver(speaker="Narrator", text=text)
+                backend = GeneratedAudioFallbackBackend(
+                    live, library, resolver, audio_output=FakeAudioOutput()
+                )
+                line = resolver.dialogue[0]
+                self.assertEqual(backend.declares_generated_audio(line), reusable)
+                self.assertEqual(
+                    backend.reserve_equivalent_audio("Narrator", [line]) is not None,
+                    reusable,
+                )
+                self.assertEqual(
+                    backend.reserve_generated_line_for_early_playback(line), reusable
+                )
+                self.assertEqual(
+                    backend.needs_live_voice_for_observation("Narrator", text),
+                    not reusable,
+                )
+                route = backend.prepare_route("Narrator", text, line_id=line.line_id)
+                self.assertIsInstance(
+                    route, GeneratedAudioRoute if reusable else LiveTTSRoute
+                )
+                if not reusable:
+                    live.prepare_playback.assert_called_once_with(
+                        "Narrator",
+                        note[1:-1] if text == note else "Eighteen oh five. Tuned in.",
+                    )
+                    self.assertEqual(line.text, text)
+
     def test_native_partial_cue_excludes_cue_inclusive_prepared_audio(self):
         text = "*gasp* Hello."
         prepared = PreparedGeneratedAudio(

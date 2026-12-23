@@ -18,7 +18,11 @@ from vntts.reading.sequence.cursor import write_live_sequence_plan
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
 from vntts.speech.backends.fish.context import fish_context_instructions
-from vntts.speech.backends.fish.model import MODEL_GGUF_IDENTITY, MODEL_GGUF_Q8_IDENTITY
+from vntts.speech.backends.fish.model import (
+    DRAMA_REPO,
+    MODEL_GGUF_IDENTITY,
+    MODEL_GGUF_Q8_IDENTITY,
+)
 from vntts.speech.contracts import SpeechBackendCapabilities
 
 
@@ -66,12 +70,12 @@ class FishReadingContextTests(unittest.TestCase):
             )
             controller.error_handler.assert_not_called()
 
-    def test_gguf_reading_skips_scene_lookup_for_both_precisions(self):
+    def test_drama_and_gguf_reading_skip_scene_lookup(self):
         with TemporaryDirectory() as temporary:
             controller, backend, _, _, matcher = self.controller(Path(temporary))
             line = matcher.line_for_id("synthetic:chapter-1:3")
             controller.audio_routing.fish_context_instruction = Mock()
-            for model in (MODEL_GGUF_IDENTITY, MODEL_GGUF_Q8_IDENTITY):
+            for model in (DRAMA_REPO, MODEL_GGUF_IDENTITY, MODEL_GGUF_Q8_IDENTITY):
                 backend.model_name = model
                 backend.prepare_playback.reset_mock()
                 controller.audio_routing.prepare_live_dialogue(

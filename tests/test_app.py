@@ -8448,12 +8448,15 @@ class TrayApplicationTest(unittest.TestCase):
     @patch("vntts.release_backends.sys", SimpleNamespace(platform="darwin"))
     @patch("platform.machine", lambda: "arm64")
     def test_settings_mlx_variants_switch_from_catalog_and_model_menus(self):
-        from vntts.release_backends import FISH_4BIT_CHOICE
-        from vntts.speech.backends.fish.model import MODEL_4BIT_REPO
+        from vntts.release_backends import FISH_4BIT_CHOICE, FISH_DRAMA_CHOICE
+        from vntts.speech.backends.fish.model import DRAMA_REPO, MODEL_4BIT_REPO
 
-        self._check_fish_model_menus(
-            "fish-s2-pro", None, FISH_4BIT_CHOICE, MODEL_4BIT_REPO
-        )
+        variants = {FISH_4BIT_CHOICE: MODEL_4BIT_REPO, FISH_DRAMA_CHOICE: DRAMA_REPO}
+        for choice, model in variants.items():
+            with self.subTest(choice=choice):
+                self._check_fish_model_menus(
+                    "fish-s2-pro", None, choice, model, *variants
+                )
 
     @patch("vntts.speech.runtime.platform.sys", SimpleNamespace(platform="darwin"))
     @patch("vntts.release_backends.sys", SimpleNamespace(platform="darwin"))
@@ -8489,8 +8492,10 @@ class TrayApplicationTest(unittest.TestCase):
             MODEL_GGUF, MODEL_GGUF, MODEL_GGUF_Q8, MODEL_GGUF_Q8
         )
 
-    def _check_fish_model_menus(self, first, first_model, second, second_model):
-        ready = {first, second}
+    def _check_fish_model_menus(
+        self, first, first_model, second, second_model, *others
+    ):
+        ready = {first, second, *others}
         original = AppSettings(
             speech_backend="fish-s2-pro",
             offline_speech_backend="fish-s2-pro",

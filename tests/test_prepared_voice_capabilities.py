@@ -44,10 +44,13 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
                 source_audio_main_story=True,
             )
         resolver = DialogueMatcher([self.line])
+        self.recording = PreparedGeneratedAudio(
+            "line", "digest", np.zeros(1, dtype=np.float32), 24_000
+        )
         library = SimpleNamespace(
             runtime_progress=False,
             find_with_preflight=Mock(
-                return_value=(object() if prepared else None, "test")
+                return_value=(self.recording if prepared else None, "test")
             ),
             find_audio_event_omission=Mock(return_value=object() if omission else None),
             find_live_fallback=Mock(return_value=None),
@@ -121,7 +124,7 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
         self.assertIsNone(backend.line_resolver.current_match)
         backend.library.find_with_preflight.return_value = (None, "missing")
         self.assertTrue(backend.needs_live_voice_for_observation("Ada", "Hello."))
-        backend.library.find_with_preflight.return_value = (object(), "test")
+        backend.library.find_with_preflight.return_value = (self.recording, "test")
         backend.voice_override = lambda _character: True
         self.assertTrue(backend.needs_live_voice_for_observation("Ada", "Hello."))
 

@@ -72,6 +72,7 @@ FISH_PROBE_MODULES = (
     "durable_file",
     "mlx.core",
     "mlx_audio.tts.models.fish_qwen3_omni.fish_speech",
+    "mlx_audio.tts.models.fish_drama3.drama3",
     "numpy",
     "platformdirs",
     "scipy",

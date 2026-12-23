@@ -1,4 +1,4 @@
-"""Pinned Fish S2 Pro variants and local MLX weight admission."""
+"""Pinned Fish models and local MLX weight admission."""
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -13,11 +13,15 @@ from vntts.huggingface_assets import (
     with_model_download_progress,
 )
 from vntts.path_safety import copy_regular_file
-from vntts.release_backends import FISH_GGUF_CHOICE, FISH_GGUF_Q8_CHOICE
+from vntts.release_backends import (
+    FISH_DRAMA_CHOICE,
+    FISH_GGUF_CHOICE,
+    FISH_GGUF_Q8_CHOICE,
+)
 from vntts.speech.errors import TTSConfigurationError
 from vntts.speech.runtime.platform import is_windows_x64
 
-FISH_NARRATOR = "Fish S2 Pro reference voice"
+FISH_NARRATOR = "Fish Audio reference voice"
 MODEL_GGUF = FISH_GGUF_CHOICE
 MODEL_GGUF_Q8 = FISH_GGUF_Q8_CHOICE
 GGUF_REVISION = "d10b30545a7488e023baf7e34833c26a431734d7"
@@ -69,6 +73,67 @@ MODEL_4BIT_SHA256 = {
 }
 LICENSE_URL = "https://huggingface.co/fishaudio/s2-pro/blob/1de9996b6be38b745688de084d87a5633f714e4e/LICENSE.md"
 
+DRAMA_REPO = "mlx-community/fish-audio-drama-3-3bit"
+FISH_MODEL_SOURCES = (MODEL_REPO, MODEL_4BIT_REPO, DRAMA_REPO, *_GGUF_IDENTITIES)
+DRAMA_REVISION = "7120e8b11630aa6ae614224074457ef9bb4f48c0"
+DRAMA_IDENTITY = f"{DRAMA_REPO}@{DRAMA_REVISION}:mlx-audio-0.6.10:clone-v1"
+DRAMA_LICENSE_URL = f"https://huggingface.co/{DRAMA_REPO}/blob/{DRAMA_REVISION}/LICENSE"
+_DRAMA_FIRST_SHARD = "model-00001.safetensors"
+# Publisher LFS digests and checksums of the small files at the pinned revision.
+_DRAMA_MANIFEST = {
+    "LICENSE": (
+        19685,
+        "733a32442087acbda12ecafe8e71eb8ee5890c89b50ce7ac4ea3777faa3c823e",
+    ),
+    "NOTICE": (514, "09374ad46eb37ce1ec23e15e3bf628133ee98e0610c9920d61da83d2ea67a224"),
+    "chat_template.jinja": (
+        7756,
+        "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715",
+    ),
+    CODEC_FILE: (
+        1572080341,
+        "6ff9d6f07920b2155e3a48ada21956004b96df9114d255ed9f0788484ba73040",
+    ),
+    "config.json": (
+        53444,
+        "a53ca61944793f4f874ecc76666a89344485b07d2a768dec71639b757496cd60",
+    ),
+    _DRAMA_FIRST_SHARD: (
+        4315585035,
+        "d2f638bc8bad47c6b808a75a70ca67dff4e2a8d3f66d2e1317fed76dcbc302d0",
+    ),
+    "model-00002.safetensors": (
+        4386263574,
+        "cfb4a47317c757f6409c1f83d0cd91bbf45cc2be688da4a1e4b65497e8fdfa46",
+    ),
+    "model-00003.safetensors": (
+        4334840381,
+        "4d81d7a926b4af488c57ab219be2b288c0dee25cf18bc0dac6c625253cc50afc",
+    ),
+    "model-00004.safetensors": (
+        4305337082,
+        "7b950e3a7bf4959d47fce8216cfe075ea145674386c076199704c78e494d4219",
+    ),
+    "model-00005.safetensors": (
+        819396490,
+        "c2cac79fa7e3af806d5552de312490afb296495a798b6dce1564fded2c8f7f43",
+    ),
+    "special_tokens_map.json": (
+        102779,
+        "08aed9e321dc05275ac68cf883bfa96006b3fc09ff5cccadf262b6bce0873adb",
+    ),
+    "tokenizer.json": (
+        20791070,
+        "0e9b9db76b2f0389b04b6ef057a2ac3b89100b7e96f2dd7034d19580a09654d6",
+    ),
+    "tokenizer_config.json": (
+        103580,
+        "00e800279d8436c324b924e97872c7eacd2b19406aa0fe71eeb557b4cd53aa3e",
+    ),
+}
+DRAMA_FILES = {name: size for name, (size, _) in _DRAMA_MANIFEST.items()}
+DRAMA_SHA256 = {name: digest for name, (_, digest) in _DRAMA_MANIFEST.items()}
+
 
 def fish_gguf_requested(source: object) -> bool:
     return isinstance(source, str) and fish_model_source(source) in _GGUF_IDENTITIES
@@ -79,6 +144,8 @@ def fish_model_source(source: str | None) -> str:
     for model, identity in _GGUF_IDENTITIES.items():
         if source == identity:
             return model
+    if source in (FISH_DRAMA_CHOICE, DRAMA_IDENTITY):
+        return DRAMA_REPO
     if source == MODEL_4BIT_IDENTITY:
         return MODEL_4BIT_REPO
     return MODEL_REPO if not source or source == MODEL_IDENTITY else source
@@ -87,21 +154,27 @@ def fish_model_source(source: str | None) -> str:
 def fish_runtime_source(source: str | None) -> str:
     """Resolve active synthesis separately from recorded model identities."""
     model = fish_model_source(source)
-    if is_windows_x64() and model not in _GGUF_IDENTITIES:
+    if is_windows_x64() and model not in _GGUF_IDENTITIES and not is_fish_drama(model):
         return MODEL_GGUF
     return model
 
 
 def local_fish_bits(source: str | None) -> int | None:
     """Classify a local copy cheaply. Admission checks every file before loading."""
-    if not source or fish_model_source(source) in {
-        MODEL_REPO,
-        MODEL_4BIT_REPO,
-        *_GGUF_IDENTITIES,
-    }:
+    if not source or fish_model_source(source) in FISH_MODEL_SOURCES:
         return None
     try:
-        size = (Path(source).expanduser() / "model.safetensors").stat().st_size
+        directory = Path(source).expanduser()
+    except RuntimeError:
+        return None
+    try:
+        shard_size = (directory / _DRAMA_FIRST_SHARD).stat().st_size
+        if shard_size == DRAMA_FILES[_DRAMA_FIRST_SHARD]:
+            return 3
+    except OSError, ValueError:
+        pass
+    try:
+        size = (directory / "model.safetensors").stat().st_size
     except OSError, ValueError, RuntimeError:
         return None
     if size == MODEL_4BIT_FILES["model.safetensors"]:
@@ -109,8 +182,20 @@ def local_fish_bits(source: str | None) -> int | None:
     return 8 if size == MODEL_FILES["model.safetensors"] else None
 
 
+def is_fish_drama(source: str | None) -> bool:
+    return fish_model_source(source) == DRAMA_REPO or local_fish_bits(source) == 3
+
+
+def fish_supports_scene_instructions(source: str | None) -> bool:
+    """Only S2 Pro on MLX accepts directions separately from spoken text."""
+    return not fish_gguf_requested(source) and not is_fish_drama(source)
+
+
 def fish_model_bits(source: str | None) -> int:
-    if fish_model_source(source) in {MODEL_4BIT_REPO, MODEL_GGUF}:
+    model = fish_model_source(source)
+    if model == DRAMA_REPO:
+        return 3
+    if model in {MODEL_4BIT_REPO, MODEL_GGUF}:
         return 4
     return local_fish_bits(source) or 8
 
@@ -118,13 +203,17 @@ def fish_model_bits(source: str | None) -> int:
 def fish_model_identity(source: str | None) -> str:
     if identity := _GGUF_IDENTITIES.get(fish_model_source(source)):
         return identity
-    return MODEL_4BIT_IDENTITY if fish_model_bits(source) == 4 else MODEL_IDENTITY
+    return {3: DRAMA_IDENTITY, 4: MODEL_4BIT_IDENTITY, 8: MODEL_IDENTITY}[
+        fish_model_bits(source)
+    ]
 
 
 def fish_model_snapshots(source: str | None) -> set[tuple[str, str]]:
     source = fish_model_source(source)
     if source == MODEL_4BIT_REPO:
         return {(source, MODEL_4BIT_REVISION), (MODEL_REPO, CODEC_REVISION)}
+    if source == DRAMA_REPO:
+        return {(source, DRAMA_REVISION)}
     return {(source, MODEL_REVISION)} if source == MODEL_REPO else set()
 
 
@@ -140,7 +229,11 @@ def _model_files(directory: Path, files: dict[str, int]) -> Iterator[tuple[str, 
     from vntts.speech.backends.model_cache import asset_path
 
     for name in files:
-        if name == CODEC_FILE and _split_snapshot(directory):
+        if (
+            name == CODEC_FILE
+            and files is MODEL_4BIT_FILES
+            and _split_snapshot(directory)
+        ):
             yield (
                 name,
                 asset_path(
@@ -159,75 +252,119 @@ def _four_bit_directory(cache: Path) -> Path:
     ).parent
 
 
-def _cached_files(directory: Path, files: dict[str, int]) -> dict[str, int]:
+def _snapshot(bits: int) -> tuple[dict[str, int], dict[str, str], str, str]:
+    if bits == 3:
+        return DRAMA_FILES, DRAMA_SHA256, DRAMA_REPO, DRAMA_REVISION
+    if bits == 4:
+        return MODEL_4BIT_FILES, MODEL_4BIT_SHA256, MODEL_4BIT_REPO, MODEL_4BIT_REVISION
+    return MODEL_FILES, MODEL_SHA256, MODEL_REPO, MODEL_REVISION
+
+
+def _cached_files(
+    directory: Path, files: dict[str, int], checksums: dict[str, str] | None = None
+) -> dict[str, int]:
     cached = {}
     for name, path in _model_files(directory, files):
         try:
-            if path.is_file() and path.stat().st_size == files[name]:
-                cached[name] = files[name]
+            identity = model_file_identity(path)
+            if identity.size != files[name] or not path.is_file():
+                continue
+            if checksums is not None and (
+                model_file_sha256(path.resolve(), identity) != checksums[name]
+                or model_file_identity(path) != identity
+            ):
+                continue
+            cached[name] = files[name]
         except OSError:
             pass
     return cached
 
 
-def cached_four_bit_model(cache: Path) -> Path | None:
-    directory = _four_bit_directory(cache)
-    if _cached_files(directory, MODEL_4BIT_FILES) == MODEL_4BIT_FILES:
-        return directory
-    return None
+def cached_fish_model(cache: Path, source: str) -> Path | None:
+    from vntts.speech.backends.model_cache import asset_path
+
+    files, _, repo, revision = _snapshot(fish_model_bits(source))
+    directory = asset_path(cache, (repo, revision, "config.json")).parent
+    return directory if _cached_files(directory, files) == files else None
 
 
-def prepare_four_bit_model(
-    cache: Path, cancelled: Event, progress: Callable[[AssetProgress], None]
+def prepare_fish_model(
+    source: str,
+    cache: Path,
+    cancelled: Event,
+    progress: Callable[[AssetProgress], None],
 ) -> None:
+    """Reuse a verified snapshot or repair only the files in the download cache."""
     from vntts.model_download_worker import download_model_snapshot
+    from vntts.speech.backends.model_cache import asset_path
+    from vntts.speech.catalog import cached_remote_model
 
-    directory = _four_bit_directory(cache)
-    total = sum(MODEL_4BIT_FILES.values())
-    cached = _cached_files(directory, MODEL_4BIT_FILES)
+    files, checksums, repo, revision = _snapshot(fish_model_bits(source))
+    directory = asset_path(cache, (repo, revision, "config.json")).parent
+    other = cached_remote_model(source)
+    if (
+        other is not None
+        and other != directory
+        and _cached_files(other, files, checksums) == files
+    ):
+        return
+
+    cached = _cached_files(directory, files, checksums)
+    complete = sum(cached.values())
+    total = sum(files.values())
 
     def report(event: AssetProgress) -> None:
         progress(
             with_model_download_progress(
-                event, complete_bytes=sum(cached.values()), model_total_bytes=total
+                event, complete_bytes=complete, model_total_bytes=total
             )
         )
 
-    for repo, revision, names in (
-        (
-            MODEL_4BIT_REPO,
-            MODEL_4BIT_REVISION,
-            [n for n in MODEL_4BIT_FILES if n != CODEC_FILE],
-        ),
-        (MODEL_REPO, CODEC_REVISION, [CODEC_FILE]),
-    ):
-        missing = [name for name in names if name not in cached]
-        if missing:
-            download_model_snapshot(
-                repo,
-                revision=revision,
-                cache_dir=cache,
-                cancelled=cancelled,
-                progress=report,
-                allow_patterns=missing,
-                asset="Fish S2 Pro (4-bit)",
+    # Resume missing downloads normally. The Hub will reuse even a corrupt
+    # completed blob unless we explicitly request a fresh copy of that file.
+    transfers: dict[tuple[str, str, bool], list[str]] = {}
+    for name, path in _model_files(directory, files):
+        if name not in cached:
+            origin = (
+                (MODEL_REPO, CODEC_REVISION)
+                if repo == MODEL_4BIT_REPO and name == CODEC_FILE
+                else (repo, revision)
             )
-            cached = _cached_files(directory, MODEL_4BIT_FILES)
+            transfers.setdefault((*origin, path.is_file()), []).append(name)
+    for (model, commit, repair), names in transfers.items():
+        download_model_snapshot(
+            model,
+            revision=commit,
+            cache_dir=cache,
+            cancelled=cancelled,
+            progress=report,
+            allow_patterns=names,
+            asset=source,
+            force_download=repair,
+        )
+        complete += sum(files[name] for name in names)
 
 
 @contextmanager
 def fish_load_directory(directory: Path) -> Iterator[Path]:
-    """Present the two read-only snapshots to MLX as a single model directory."""
-    if not _split_snapshot(directory):
+    """Give MLX a directory containing only the admitted files when needed."""
+    if local_fish_bits(str(directory)) == 3:
+        # MLX loads every .safetensors file in the directory, including extra shards.
+        files = DRAMA_FILES
+    elif _split_snapshot(directory):
+        files = MODEL_4BIT_FILES
+    else:
         yield directory
         return
     # MLX resolves the tokenizer and codec alongside model.safetensors.
     with TemporaryDirectory(prefix="vntts-fish-") as temp:
         root = Path(temp)
-        for name, path in _model_files(directory, MODEL_4BIT_FILES):
+        for name, path in _model_files(directory, files):
             try:
                 (root / name).symlink_to(path.resolve())
             except OSError:
+                if files is DRAMA_FILES:
+                    raise
                 copy_regular_file(path.resolve(), root / name)
         yield root
 
@@ -239,29 +376,20 @@ def fish_model_directory(source: str | None = None, *, verify: bool = True) -> P
     if fish_gguf_requested(source):
         raise TTSConfigurationError("Fish S2 Pro GGUF requires the audio.cpp runtime.")
     source = fish_model_source(source)
-    four_bit = fish_model_bits(source) == 4
-    files = MODEL_4BIT_FILES if four_bit else MODEL_FILES
-    checksums = MODEL_4BIT_SHA256 if four_bit else MODEL_SHA256
-    managed = source in {MODEL_REPO, MODEL_4BIT_REPO}
-    directory = cached_remote_model(source) if managed else Path(source).expanduser()
-    try:
-        if directory is not None:
-            for name, path in _model_files(directory, files):
-                identity = model_file_identity(path)
-                if not path.is_file() or identity.size != files[name]:
-                    break
-                if verify and (
-                    model_file_sha256(path.resolve(), identity) != checksums[name]
-                    or model_file_identity(path) != identity
-                ):
-                    break
-            else:
-                return directory.resolve()
-    except OSError:
-        pass
+    bits = fish_model_bits(source)
+    label = "Fish Drama 3" if bits == 3 else "Fish S2 Pro"
+    files, checksums, repo, _ = _snapshot(bits)
+    directory = (
+        cached_remote_model(source) if source == repo else Path(source).expanduser()
+    )
+    if (
+        directory is not None
+        and _cached_files(directory, files, checksums if verify else None) == files
+    ):
+        return directory.resolve()
     raise TTSConfigurationError(
-        f"Fish S2 Pro {'4-bit' if four_bit else '8-bit'} model files are missing or damaged. "
-        "Download Fish S2 Pro in Settings > Models, or select a complete pinned MLX copy."
+        f"{label} {bits}-bit model files are missing or damaged. "
+        f"Download {label} in Settings > Models, or select a complete pinned MLX copy."
     )
 
 
@@ -275,17 +403,19 @@ def fish_assets_size(source: str | None = None) -> SnapshotSize:
     from vntts.speech.backends.model_cache import asset_path, cache_roots
     from vntts.speech.catalog import hub_cache
 
-    four_bit = fish_model_bits(source) == 4
-    files = MODEL_4BIT_FILES if four_bit else MODEL_FILES
-    repo = MODEL_4BIT_REPO if four_bit else MODEL_REPO
-    revision = MODEL_4BIT_REVISION if four_bit else MODEL_REVISION
+    source = fish_model_source(source)
+    bits = fish_model_bits(source)
+    files, _, repo, revision = _snapshot(bits)
     cached: dict[str, int] = {}
-    for cache in dict.fromkeys((hub_cache(), *cache_roots())):
-        directory = asset_path(cache, (repo, revision, "config.json")).parent
-        candidate = _cached_files(directory, files)
-        # All files for the model and its codec must come from the same cache.
-        if sum(candidate.values()) > sum(cached.values()):
-            cached = candidate
+    if bits == 3 and source != repo:
+        cached = _cached_files(Path(source).expanduser(), files)
+    else:
+        for cache in dict.fromkeys((hub_cache(), *cache_roots())):
+            directory = asset_path(cache, (repo, revision, "config.json")).parent
+            candidate = _cached_files(directory, files)
+            # All files for the model and its codec must come from the same cache.
+            if sum(candidate.values()) > sum(cached.values()):
+                cached = candidate
     total = sum(files.values())
     complete = sum(cached.values())
     return SnapshotSize(

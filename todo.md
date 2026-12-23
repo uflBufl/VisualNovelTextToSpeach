@@ -20,6 +20,7 @@
 
 ## Game and live speech setup
 
+- [ ] Evaluate replacing the 20-second audio ceiling and Fish's 512-token cap with limits based on text length and each model's speech rate. Distinguish slow generation from excessive audio output. Verify that Fish and MOSS stop promptly when a short line misses its end signal and that the first 438-character paragraph of Explorer's Notes plays through “Each-Uisge” even when it takes over 20 seconds of audio.
 - [ ] On Windows x64 with NVIDIA, test Fish S2 Pro in a relocated portable build and with managed setup. With CUDA Toolkit 13.1 installed, verify the MLX gather probe and a cloned preview using the bundled CUDA 12.9 headers. Check streaming and cancellation, and Stories with scene instructions. Measure VRAM before enabling parallel Fish synthesis on Windows.
 - [ ] On Windows, verify that Stories, Voices and generation retain the same Fish worker PID across an interrupted preview with unchanged settings and release it after cancellation or completion. Check `generation-stalls.json` for device pressure during any stall.
 - [ ] Measure loaded RAM and VRAM for the Windows MOSS Local GGUF model with CPU and Vulkan placement before adding a memory estimate to its Models row.

@@ -6,12 +6,14 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from vntts.release_backends import (
+    FISH_DRAMA_CHOICE,
     FISH_GGUF_CHOICES,
     SPEECH_BACKEND_LABELS,
     SPEECH_MODEL_LABELS,
     speech_model_choice,
 )
 from vntts.settings import AppSettings
+from vntts.speech.backends.fish.model import DRAMA_REPO
 from vntts.speech.backends.pocket import model as pocket_model
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import (
@@ -168,7 +170,11 @@ def readable_model_name(model: object | None) -> str:
         "xtts_v2": "XTTS v2",
         "fish-audio-s2-pro-8bit": "Fish S2 Pro (8-bit)",
         "fishaudio-s2-pro-MLX-4bit": "Fish S2 Pro (4-bit)",
-        **{choice: SPEECH_MODEL_LABELS[choice] for choice in FISH_GGUF_CHOICES},
+        DRAMA_REPO.rsplit("/", 1)[-1]: SPEECH_MODEL_LABELS[FISH_DRAMA_CHOICE],
+        **{
+            choice: SPEECH_MODEL_LABELS[choice]
+            for choice in (FISH_DRAMA_CHOICE, *FISH_GGUF_CHOICES)
+        },
     }
     if str(model).startswith("openmoss-cpp:"):
         return "OpenMOSS"

@@ -7,7 +7,7 @@ from PIL import Image
 
 from tests.reading.test_live import QueuedExecutor
 from tests.reading.test_map_text import line, row
-from vntts.audio.playback import PlaybackOutcome, PlaybackStatus
+from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.dialogue_search import MemoryDialogueStore
@@ -273,6 +273,31 @@ class MapPlaybackTest(unittest.TestCase):
         self.assertFalse(self.playback.jobs)
         self.assertIsNotNone(self.capture(line(self.note[1].text)).document)
         self.assertTrue(self.playback.jobs)
+
+    def test_fish_reads_the_bracketed_description_in_an_open_map_note(self):
+        description = "[A thick notebook in which the explorer recorded everything from her travels]"
+        chapter = "map:note:journal"
+        rows = (row(chapter, 0, "Explorer's Notes"), row(chapter, 1, description))
+        self.controller.dialogue_matcher = DialogueMatcher(MemoryDialogueStore(rows))
+        del self.controller._speak_with_live_backend
+        backend = self.controller.speech_backend = Mock()
+        backend.name = "fish-s2-pro"
+        backend.prepare_playback.return_value = PreparedPlayback(
+            object(), None, None, None, "test"
+        )
+        backend.play_prepared.return_value = PlaybackOutcome(
+            PlaybackStatus.COMPLETED, 0
+        )
+
+        frame = self.capture(line(description))
+        self.playback.run_next().result()
+
+        self.assertEqual(frame.document.rows, rows)
+        self.assertEqual(frame.document.text, "Explorer's Notes\n" + description)
+        self.assertEqual(
+            backend.prepare_playback.call_args_list,
+            [call("Narrator", "Explorer's Notes"), call("Narrator", description[1:-1])],
+        )
 
     def test_scrolling_and_one_uncertain_capture_do_not_restart_a_note(self):
         for lines in [

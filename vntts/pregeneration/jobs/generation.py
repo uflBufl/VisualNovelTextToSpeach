@@ -84,7 +84,7 @@ from vntts.reading.content.original_speech import (
 )
 from vntts.reading.content.story_source import load_verified_story_index_document
 from vntts.speech.backends.fish.batch import fish_batch_capacity
-from vntts.speech.backends.fish.model import fish_gguf_requested
+from vntts.speech.backends.fish.model import fish_gguf_requested, is_fish_drama
 from vntts.speech.backends.moss.cpp_installation import moss_cpp_requested
 from vntts.speech.lifecycle import shutdown_speech_backend
 from vntts.speech.runtime.platform import is_windows_x64
@@ -228,7 +228,7 @@ class _GenerationBackendSession:
                 # opt-in until measured alongside a game on smaller GPUs.
                 if os.environ.get("VNTTS_FISH_GGUF_BATCH_SIZE") == "2":
                     self.batch_size = 2
-            else:
+            elif not is_fish_drama(voice_plan.synthesis_model):
                 self.batch_size = fish_batch_capacity(model_loaded=False)
         self.fish_prefetch = FishBatchPrefetch(
             prepare_transcription=self._prepare_transcription

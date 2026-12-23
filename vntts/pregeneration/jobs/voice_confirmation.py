@@ -31,6 +31,7 @@ def voice_input_identity(
     *,
     fish_context_version: object,
     fish_context_sha256: object,
+    fish_audio_events: object = 1,
     extra_narrator_sha256: object = None,
     anecdote_speech_version: object = None,
     story_effects_sha256: object = None,
@@ -58,7 +59,7 @@ def voice_input_identity(
             ),
             **(
                 {
-                    "fish_audio_events": 1,
+                    "fish_audio_events": fish_audio_events,
                     "fish_context_version": fish_context_version,
                     "fish_context_sha256": fish_context_sha256,
                 }
@@ -145,6 +146,7 @@ def _confirmed_casts(
             groups,
             fish_context_version=document.get("fish_context_version"),
             fish_context_sha256=document.get("fish_context_sha256"),
+            fish_audio_events=document.get("fish_audio_events"),
             extra_narrator_sha256=document.get("extra_narrator_sha256"),
             anecdote_speech_version=document.get("anecdote_speech_version"),
             story_effects_sha256=document.get("story_effects_sha256"),

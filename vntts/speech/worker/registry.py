@@ -47,6 +47,7 @@ _REQUIRED_MODULES = {
     + (
         "mlx.core",
         "mlx_audio.tts.models.fish_qwen3_omni",
+        "mlx_audio.tts.models.fish_drama3",
         "transformers",
         "tokenizers",
         "safetensors",

@@ -19,7 +19,7 @@ from vntts.anecdote_speech import (
     anecdote_voice_parts,
 )
 from vntts.audio.events import (
-    fish_audio_event_text,
+    fish_story_text,
     spoken_text_for_tts,
 )
 from vntts.audio.playback import (
@@ -53,7 +53,7 @@ from vntts.reading.sequence.cursor import (
 )
 from vntts.reading.tracking import SpeechChunk
 from vntts.speech.backends.fish.context import fish_context_instructions
-from vntts.speech.backends.fish.model import fish_gguf_requested
+from vntts.speech.backends.fish.model import fish_supports_scene_instructions
 from vntts.speech.backends.pocket import model as pocket_model
 from vntts.speech.contracts import SpeechBackend
 from vntts.voices import (
@@ -179,7 +179,7 @@ class ReadingAudioRouting:
                 return True
             entry = reference.entry
             if isinstance(entry, GeneratedAudioRecord):
-                if entry.provider == "fish-s2-pro" and not fish_gguf_requested(
+                if entry.provider == "fish-s2-pro" and fish_supports_scene_instructions(
                     entry.model
                 ):
                     prompt = entry.prompt_sha256, entry.prompt_applied is True
@@ -436,7 +436,7 @@ class ReadingAudioRouting:
                             voice_label=f"{voice.source_character or voice.character}; voice ID: {voice.speaker}",
                         )
                     break
-        if backend.name == "fish-s2-pro" and not fish_gguf_requested(
+        if backend.name == "fish-s2-pro" and fish_supports_scene_instructions(
             getattr(backend, "model_name", None)
         ):
             instruction = self.fish_context_instruction(text, line_id)
@@ -456,7 +456,7 @@ class ReadingAudioRouting:
             if line is None or text not in {
                 line.text,
                 spoken_text_for_tts(line.text),
-                fish_audio_event_text(line.text),
+                fish_story_text(line.text),
             }:
                 return None
             plan = app.navigation.plan

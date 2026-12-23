@@ -42,9 +42,11 @@ from vntts.anecdote_speech import (
 )
 from vntts.audio.events import (
     FISH_AUDIO_EVENTS_TRANSFORM,
+    FISH_SPOKEN_TRANSFORM,
     audio_event_plan_for_record,
     fish_audio_event_renderable,
-    fish_audio_event_text,
+    fish_literal_text,
+    fish_story_text,
     requires_audio_event_composition,
     spoken_text_for_tts,
 )
@@ -131,7 +133,10 @@ from vntts.authoring.generation_manifest import RecordedVoice as RecordedVoice
 from vntts.authoring.generation_manifest import (
     inspect_generated_wav as inspect_generated_wav,
 )
-from vntts.authoring.generation_queue import GenerationQueueIndex, scene_instruction
+from vntts.authoring.generation_queue import (
+    GenerationQueueIndex,
+    generation_item_instruction,
+)
 from vntts.authoring.generation_review import ReviewAuthority as ReviewAuthority
 from vntts.authoring.generation_review import ReviewCommit as ReviewCommit
 from vntts.authoring.generation_review import assert_review_authorities
@@ -326,7 +331,11 @@ from vntts.speech.backends.fish.batch import (
     FISH_MAX_BATCH_SIZE,
     fish_batch_capacity,
 )
-from vntts.speech.backends.fish.model import fish_gguf_requested
+from vntts.speech.backends.fish.model import (
+    fish_gguf_requested,
+    fish_supports_scene_instructions,
+    is_fish_drama,
+)
 from vntts.speech.content_advice import (
     is_unrelated_speech_transcript,
     normalize_speech_text,
@@ -823,15 +832,27 @@ def is_spoken_queue_item(
 
 def fish_generation_text(text: str) -> str:
     """Translate inline directions before the existing Fish text normalization."""
-    return normalize_short_trailing_ellipsis(fish_audio_event_text(text))
+    return normalize_short_trailing_ellipsis(fish_story_text(text))
 
 
-def generation_item_instruction(
-    item: VoiceGenerationQueueItem, provider: str
-) -> str | None:
-    """Validate bound context, applying it only to its supported Fish renderer."""
-    instruction = scene_instruction(item)
-    return instruction if provider == "fish-s2-pro" else None
+def _fish_spoken_projection(text: str) -> str:
+    """Keep the words when native game audio already supplies the cues."""
+    return fish_literal_text(spoken_text_for_tts(text))
+
+
+def generation_text_transform(
+    backend: str, *, project_events: bool
+) -> tuple[Callable[[str], str] | None, str | None]:
+    """Use the same spoken text and identity for generation and carry-forward."""
+    if backend == "fish-s2-pro":
+        if project_events:
+            return _fish_spoken_projection, FISH_SPOKEN_TRANSFORM
+        return fish_generation_text, FISH_AUDIO_EVENTS_TRANSFORM
+    if project_events:
+        return audio_event_spoken_projection, "audio-event-spoken-projection-v1"
+    if backend in {"moss-tts", "qwen-tts", "zonos3-mini"}:
+        return normalize_short_trailing_ellipsis, "short-trailing-ellipsis-v1"
+    return None, None
 
 
 def audio_event_spoken_projection(text: str) -> str:
@@ -1551,7 +1572,7 @@ def _prepare_generation_item(
     ) = _generation_item_voice(run, item)
     synthesis_text = _generation_item_text(run, item, repair_strategy, repair_document)
     anecdote_parts = _generation_anecdote_parts(run, item, voice)
-    instruction = generation_item_instruction(item, run.provider)
+    instruction = generation_item_instruction(item, run.provider, run.model)
     relative, previous = _generation_take_paths(voice, queue_id, existing)
     if run.workspace_output_identity is not None:
         _assert_workspace_output_identity(
@@ -1630,7 +1651,7 @@ def _next_generation_request(
         generation_profile=run.generation_profile,
         cancellation=run.cancellation,
         cache_policy=run.synthesis_cache_policy,
-        instruction=generation_item_instruction(candidate, run.provider),
+        instruction=generation_item_instruction(candidate, run.provider, run.model),
         queue_id_sha256=hashlib.sha256(candidate.queue_id.encode()).hexdigest(),
     )
 
@@ -2702,11 +2723,11 @@ def _execute_generation_item(
 def _speaker_recording(
     run: _GenerationExecutionContext, label: str, narrator: RecordedVoice
 ) -> tuple[Path, JsonDocument] | None:
-    from vntts.speech.backends.fish.model import fish_gguf_requested
     from vntts.speech.backends.moss.cpp_installation import moss_cpp_requested
 
     native = (run.provider == "moss-tts" and moss_cpp_requested(run.model)) or (
-        run.provider == "fish-s2-pro" and fish_gguf_requested(run.model)
+        run.provider == "fish-s2-pro"
+        and not fish_supports_scene_instructions(run.model)
     )
     cue = announcement_cue(run.provider, label, native=native)
     request = SynthesisRequest(
@@ -2850,6 +2871,7 @@ def _prepare_fish_batch(
 ) -> _FishGenerationBatch | None:
     if (
         run.provider != "fish-s2-pro"
+        or is_fish_drama(run.model)
         or not run.repair_policy.is_empty
         or run.regenerate_existing
         or run.progress_callback is not None
@@ -3105,8 +3127,9 @@ def _prepare_generation_configuration(
     elif text_transform_id is not None:
         raise BulkGenerationError("Text transform identity requires a text transform")
     elif provider == "fish-s2-pro":
-        text_transform = fish_generation_text
-        text_transform_id = FISH_AUDIO_EVENTS_TRANSFORM
+        text_transform, text_transform_id = generation_text_transform(
+            provider, project_events=bool(projection_queue_ids)
+        )
     render = _validated_generation_backend(
         backend, provider, model, retries, repair_policy
     )
@@ -3156,8 +3179,8 @@ def _validate_audio_event_projection(
     if (
         selected_queue_ids != set(projection_queue_ids)
         or not configuration.repair_policy.is_empty
-        or configuration.text_transform_id != "audio-event-spoken-projection-v1"
-        or configuration.text_transform is not audio_event_spoken_projection
+        or (configuration.text_transform, configuration.text_transform_id)
+        != generation_text_transform(configuration.provider, project_events=True)
     ):
         raise BulkGenerationError(
             "Audio-event spoken projection requires its exact queue-ID scope "

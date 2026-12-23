@@ -40,6 +40,35 @@ def story_audio_cue(*, event="play_stream", status="configured_unavailable"):
 
 
 class AuthoringAudioEventTest(unittest.TestCase):
+    def test_fish_reads_explicit_log_prefixes_without_rewriting_ordinary_numbers(self):
+        for source, prompt in (
+            ("03:05 Attempt 39.", "Zero three oh five. Attempt 39."),
+            ("18:05 Tuned in.", "Eighteen oh five. Tuned in."),
+            ("18:00 I hope so.", "Eighteen hundred. I hope so."),
+            ("08:00 A new day.", "Zero eight hundred. A new day."),
+            ("20:30 Closed.", "Twenty thirty. Closed."),
+            ("21:00 Lights out.", "Twenty one hundred. Lights out."),
+            ('No. 00-1-2 "Wait!"', 'Number zero zero, one, two. "Wait!"'),
+            ("Thursday, May 2", "Thursday, May 2nd."),
+            ("Friday, April 11", "Friday, April 11th."),
+            ("※On Credit※", "On Credit"),
+            ("※ A note.", "A note."),
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(audio_events_module.fish_story_text(source), prompt)
+                self.assertEqual(
+                    audio_events_module.spoken_text_for_tts(source), source
+                )
+        for text in (
+            "I waited until 03:05 yesterday.",
+            "03:05 a.m. - 04:00 a.m. Break.",
+            "No. I disagree.",
+            "No. 3-5 are missing.",
+            "Thursday, May 2 was cold.",
+            "See the mark ※ in the margin.",
+        ):
+            self.assertEqual(audio_events_module.fish_story_text(text), text)
+
     def test_mixed_gurgle_keeps_canonical_text_and_separates_speech(self):
         text = "N-No! *gurgle*"
 

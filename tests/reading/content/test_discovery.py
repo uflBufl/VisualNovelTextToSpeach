@@ -1060,6 +1060,47 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
         pack.write_text(json.dumps(binding))
         return pack, line_id, text, text_hash, generated_wav
 
+    def test_fish_bracket_prompt_is_filtered_before_ranking_archives(self):
+        from vntts.speech.backends.fish.model import MODEL_IDENTITY
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            voices = VoiceLibrary(root / "library")
+            text = "[A folded letter]"
+            digest = text_sha256(text)
+            sources = []
+            for name, version in (("old", 1), ("current", 2)):
+                pack, key, *_ = self._recorded_pack(
+                    root / name, voices, "fish-s2-pro", MODEL_IDENTITY
+                )
+                source = discover_prepared_audio(game_pack=pack).sources[0]
+                manifest = pack.parent / "generated-audio.json"
+                document = json.loads(manifest.read_text())
+                document["entries"][0].update(
+                    text_sha256=digest, text_transform=f"fish-audio-events-v{version}"
+                )
+                manifest.write_text(json.dumps(document))
+                line = ChapterDialogue(key, "chapter", 1, "Ada", text, digest)
+                sources.append(
+                    replace(
+                        source,
+                        store=MemoryDialogueStore((line,)),
+                        library=GeneratedAudioLibrary(manifest),
+                    )
+                )
+            current = CurrentVoiceSnapshot.capture(
+                voices, AppSettings(offline_speech_backend="fish-s2-pro")
+            )
+            self.assertFalse(
+                PreparedAudioSnapshot((sources[0],))
+                .library_for(current)
+                .has_entry(key, digest)
+            )
+            library = PreparedAudioSnapshot(tuple(sources)).library_for(current)
+            self.assertIs(
+                library.reserve(key, digest).entry, sources[1].library.index.entries[0]
+            )
+
     def test_mixed_anecdote_requires_both_current_voices_on_the_same_recording(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)

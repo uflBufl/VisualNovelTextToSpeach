@@ -9,7 +9,7 @@ from threading import Lock
 from time import monotonic
 from typing import Protocol, TypeGuard
 
-from vntts.audio.events import spoken_text_for_tts
+from vntts.audio.events import fish_literal_text, spoken_text_for_tts, stale_fish_text
 from vntts.audio.output import PlaybackAudioOutput
 from vntts.audio.playback import (
     PlaybackOutcome,
@@ -24,6 +24,7 @@ from vntts.generated_audio import (
     GeneratedAudioReference,
     LiveFallbackDecision,
     PreparedGeneratedAudio,
+    entry_has_stale_fish_text,
     entry_renders_audio_events,
 )
 from vntts.prepared_audio.live_fallback import (
@@ -81,6 +82,8 @@ class _VoiceRequirement(Enum):
 
 
 _DUPLICATE_CUE = "generated-audio-duplicates-native-cue"
+_STALE_FISH_TEXT = "generated-audio-stale-fish-text"
+_INCOMPATIBLE_RECORDINGS = (_DUPLICATE_CUE, _STALE_FISH_TEXT)
 _NONDEFAULT_SPEED = "generated-audio-skipped-nondefault-speed"
 
 
@@ -98,9 +101,13 @@ def _recording_key(line: ChapterDialogue | None) -> tuple[str, str] | None:
 
 
 def _compatible_recording(
-    result: tuple[PreparedGeneratedAudio | None, str], *, native_events: bool
+    result: tuple[PreparedGeneratedAudio | None, str], text: str, *, native_events: bool
 ) -> tuple[PreparedGeneratedAudio | None, str]:
     prepared, _state = result
+    if prepared is not None and stale_fish_text(
+        text, prepared.provider, prepared.text_transform
+    ):
+        return None, _STALE_FISH_TEXT
     if native_events and prepared is not None and prepared.audio_events_rendered:
         return None, _DUPLICATE_CUE
     return result
@@ -217,7 +224,9 @@ class GeneratedAudioFallbackBackend:
                     if candidate.has_original_speech or candidate_key is None:
                         continue
                     prepared, _state = self._recording(
-                        candidate_key, native_events=has_native_events(candidate)
+                        candidate_key,
+                        candidate.text,
+                        native_events=has_native_events(candidate),
                     )
                     if prepared is not None:
                         return _VoiceRequirement.NO_LIVE_VOICE
@@ -229,14 +238,14 @@ class GeneratedAudioFallbackBackend:
         state = "not-applicable"
         if self._generated_enabled():
             prepared, state = self._recording(
-                key, native_events=has_native_events(line)
+                key, line.text, native_events=has_native_events(line)
             )
             if prepared is not None:
                 return _VoiceRequirement.NO_LIVE_VOICE
         fallback, _reason = self._live_fallback(*key)
         if fallback is not None:
             return _VoiceRequirement.AUTHORIZED_LIVE
-        if self._can_wait_for_recording(cue_conflict=state == _DUPLICATE_CUE):
+        if self._can_wait_for_recording((state,)):
             return _VoiceRequirement.NO_LIVE_VOICE
         return _VoiceRequirement.LIVE
 
@@ -248,16 +257,16 @@ class GeneratedAudioFallbackBackend:
             self.voice_override is not None and self.voice_override(character)
         )
 
-    def _can_wait_for_recording(self, *, cue_conflict: bool) -> bool:
+    def _can_wait_for_recording(self, reasons: tuple[str, ...]) -> bool:
         return (
             self._generated_enabled()
             and self.library is not None
             and self.library.runtime_progress
-            and not cue_conflict
+            and not any(reason in _INCOMPATIBLE_RECORDINGS for reason in reasons)
         )
 
     def _recording(
-        self, key: tuple[str, str], *, native_events: bool
+        self, key: tuple[str, str], text: str, *, native_events: bool
     ) -> tuple[PreparedGeneratedAudio | None, str]:
         # A read-only probe can run under the cursor lock. Do not wait on
         # publication, which acquires the preflight lock before the cursor lock.
@@ -269,6 +278,7 @@ class GeneratedAudioFallbackBackend:
             (cached, "generated-audio-entry-reserved")
             if cached is not None
             else library.find_with_preflight(*key),
+            text,
             native_events=native_events,
         )
 
@@ -288,8 +298,10 @@ class GeneratedAudioFallbackBackend:
         if key is None or self.library is None:
             return False
         entry = self.library.index.find(*key, verify_file=False)
-        return entry is not None and not (
-            has_native_events(line) and entry_renders_audio_events(entry)
+        return (
+            entry is not None
+            and not entry_has_stale_fish_text(entry, line.text)
+            and not (has_native_events(line) and entry_renders_audio_events(entry))
         )
 
     def _live_fallback(
@@ -312,7 +324,7 @@ class GeneratedAudioFallbackBackend:
             return False
         with self.generated_preflight_lock:
             prepared, _state = self._recording(
-                key, native_events=has_native_events(line)
+                key, line.text, native_events=has_native_events(line)
             )
             if prepared is None:
                 return False
@@ -337,6 +349,7 @@ class GeneratedAudioFallbackBackend:
                 reference = library.reserve(*key)
                 if (
                     reference is not None
+                    and not entry_has_stale_fish_text(reference.entry, line.text)
                     and not (
                         has_native_events(line)
                         and entry_renders_audio_events(reference.entry)
@@ -421,6 +434,7 @@ class GeneratedAudioFallbackBackend:
 
         check = self._check_recordings(
             line,
+            line.text if line is not None else text,
             match_result,
             timing,
             prepared_audio,
@@ -447,6 +461,7 @@ class GeneratedAudioFallbackBackend:
     def _check_recordings(
         self,
         line: ChapterDialogue | None,
+        text: str,
         match_result: str,
         cue: NativeCue,
         reference: GeneratedAudioReference | None,
@@ -475,7 +490,7 @@ class GeneratedAudioFallbackBackend:
         admitted_state = state
         if reference is not None and self._generated_enabled():
             admitted, admitted_state = _compatible_recording(
-                reference.load(), native_events=cue.has_events
+                reference.load(), text, native_events=cue.has_events
             )
             if admitted is not None:
                 if line is None or admitted.line_id == line.line_id:
@@ -487,7 +502,7 @@ class GeneratedAudioFallbackBackend:
         key = _recording_key(line)
         if key and self._generated_enabled() and self.library is not None:
             with self.generated_preflight_lock:
-                audio, state = self._recording(key, native_events=cue.has_events)
+                audio, state = self._recording(key, text, native_events=cue.has_events)
             if audio is not None:
                 return _RecordingCheck(audio, state, reasons)
         if admitted is not None:
@@ -518,11 +533,7 @@ class GeneratedAudioFallbackBackend:
         reason = ";".join(dict.fromkeys(reasons)) or None
         if cue.partial:
             text = spoken_text_for_tts(text)
-        if (
-            key
-            and self._can_wait_for_recording(cue_conflict=_DUPLICATE_CUE in reasons)
-            and fallback is None
-        ):
+        if key and self._can_wait_for_recording(reasons) and fallback is None:
             return PendingGeneratedAudioRoute(
                 *key,
                 text,
@@ -581,6 +592,8 @@ class GeneratedAudioFallbackBackend:
             spoken = evidence.get("spoken_text") if evidence is not None else None
             if not isinstance(spoken, str):
                 raise ValueError("Generated-audio event projection text is missing")
+            if backend is not None and backend.name == "fish-s2-pro":
+                spoken = fish_literal_text(spoken)
             silent = prepare_silent_playback(spoken)
         else:
             spoken, silent = prepare_spoken_text(text, backend=backend)
@@ -737,6 +750,7 @@ class GeneratedAudioFallbackBackend:
         if self._generated_enabled():
             prepared, state = _compatible_recording(
                 self.library.find_with_preflight(route.line_id, route.text_sha256),
+                route.text,
                 native_events=route.native_audio_events_available,
             )
         else:
@@ -757,7 +771,10 @@ class GeneratedAudioFallbackBackend:
         live_fallback, mismatch = self._live_fallback(route.line_id, route.text_sha256)
         trace = route.trace
         if live_fallback is None:
-            if mismatch is None and state not in (_DUPLICATE_CUE, _NONDEFAULT_SPEED):
+            if mismatch is None and state not in (
+                *_INCOMPATIBLE_RECORDINGS,
+                _NONDEFAULT_SPEED,
+            ):
                 return None
             reason = mismatch or state
             reasons = (trace.fallback_reason or "").split(";")

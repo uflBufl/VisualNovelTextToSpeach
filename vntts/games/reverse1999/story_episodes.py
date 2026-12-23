@@ -5,7 +5,7 @@ from collections import Counter
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from html import unescape
-from textwrap import wrap
+from math import ceil
 from typing import Any
 
 from vntts_artifacts.hashing import text_sha256
@@ -14,9 +14,12 @@ type Tables = Mapping[str, list[list[Any]]]
 type Row = dict[str, Any]
 
 
+def _layout_lines(text: str) -> str:
+    return re.sub(r"<br\s*/?>|\{p\}|\{img\}", "\n", text, flags=re.I)
+
+
 def _clean(text: str) -> str:
-    text = re.sub(r"█+\.?", "...", text.replace("\u200b", ""))
-    text = re.sub(r"<br\s*/?>|\{p\}|\{img\}", "\n", text, flags=re.I)
+    text = re.sub(r"█+\.?", "...", _layout_lines(text).replace("\u200b", ""))
     text = re.sub(r"<space=[^>]+>", " ", text, flags=re.I)
     return unescape(
         re.sub(
@@ -83,22 +86,96 @@ class _Episode:
             line["episode_order"] = self.order
 
 
-def _paragraphs(text: str) -> Iterator[str]:
-    # Printed articles wrap lines for layout. Keep short passages together and
-    # cut long passages at sentence boundaries for the speech backends.
-    buffer = ""
-    for paragraph in re.split(r"\n\s*\n", text):
-        for sentence in re.split(r"(?<=[.!?])\s+", " ".join(paragraph.split())):
-            for piece in wrap(
-                sentence, width=280, break_long_words=False, break_on_hyphens=False
+_NARRATION_TARGET = 280
+_MIN_CLAUSE_LENGTH = _NARRATION_TARGET // 3
+_SENTENCE_BOUNDARY = re.compile(
+    r"""(?P<mark>[.!?…]+)["'”’]*(?P<space>\s+)(?=["'“‘(\[]*(?P<next>[^\W_]))"""
+)
+_NONTERMINAL_PERIOD = re.compile(
+    r"\b(?:(?i:Capt|Col|Dr|Fr|Gen|Hon|Jr|Lt|Mr|Mrs|Ms|Prof|Rev|Sgt|Sr|St|e\.g|i\.e)\."
+    r"|(?:[A-Z]\.)+)\Z"
+)
+_NUMBER_PREFIX = re.compile(r"\bNo\.\Z", re.I)
+_CLAUSE_BOUNDARY = re.compile(r"""(?P<mark>[,;:—–])["'”’)\]}]*\s+|\n""")
+
+
+def _narration_sentences(paragraph: str) -> Iterator[str]:
+    start = 0
+    for boundary in _SENTENCE_BOUNDARY.finditer(paragraph):
+        following = boundary["next"]
+        if following.islower():
+            continue
+        if boundary["mark"] == ".":
+            period = boundary.end("mark")
+            if _NONTERMINAL_PERIOD.search(paragraph, 0, period) or (
+                following.isdecimal() and _NUMBER_PREFIX.search(paragraph, 0, period)
             ):
-                if buffer and len(buffer) + len(piece) + 1 > 280:
+                continue
+        yield paragraph[start : boundary.start("space")]
+        start = boundary.end()
+    if start < len(paragraph):
+        yield paragraph[start:]
+
+
+def _long_sentence_parts(sentence: str) -> Iterator[str]:
+    # Each newline occupies the same space as the one space used in the output.
+    pauses = [
+        (
+            boundary.end(),
+            boundary["mark"] in {";", ":"}
+            or (boundary["mark"] is not None and "\n" in boundary[0]),
+        )
+        for boundary in _CLAUSE_BOUNDARY.finditer(sentence)
+    ]
+    start = 0
+    while len(sentence) - start > _NARRATION_TARGET:
+        remaining = len(sentence) - start
+        part_count = ceil(remaining / _NARRATION_TARGET)
+        target_end = start + remaining / part_count
+        # Favor balanced parts, especially a pause marked by both punctuation
+        # and a line break. A near-end pause would strand a short fragment.
+        end, _ = min(
+            (
+                (position, strong_pause)
+                for position, strong_pause in pauses
+                if start + _MIN_CLAUSE_LENGTH
+                <= position
+                <= len(sentence) - _MIN_CLAUSE_LENGTH
+            ),
+            key=lambda pause: (
+                pause[0] - start > _NARRATION_TARGET + 1,
+                abs(pause[0] - target_end)
+                + (0 if pause[1] else _MIN_CLAUSE_LENGTH / 3),
+            ),
+            default=(start, False),
+        )
+        if end == start:
+            break
+        yield sentence[start:end].rstrip().replace("\n", " ")
+        start = end
+    yield sentence[start:].replace("\n", " ")
+
+
+def _paragraphs(text: str) -> Iterator[str]:
+    # Keep layout wraps inside prose and reserve clause breaks for longer sentences.
+    for paragraph in re.split(r"\n\s*\n", text):
+        paragraph = "\n".join(
+            " ".join(line.split()) for line in paragraph.splitlines()
+        ).strip()
+        buffer = ""
+        for sentence in _narration_sentences(paragraph):
+            parts = (
+                _long_sentence_parts(sentence)
+                if len(sentence) > _NARRATION_TARGET
+                else (sentence.replace("\n", " "),)
+            )
+            for part in parts:
+                if buffer and len(buffer) + len(part) + 1 > _NARRATION_TARGET:
                     yield buffer
                     buffer = ""
-                buffer = f"{buffer} {piece}".strip()
+                buffer = f"{buffer} {part}".strip()
         if buffer:
             yield buffer
-            buffer = ""
 
 
 def narration_lines(

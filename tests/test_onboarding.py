@@ -474,6 +474,29 @@ class OnboardingDiagnosticsTest(unittest.TestCase):
                 self.assertEqual(prepare.call_args.args, (expected,))
                 self.assertEqual(resolve.call_args.args, (expected,))
 
+    def test_windows_fish_drama_is_unavailable_without_preparing_a_runtime(self):
+        from vntts.speech.backends.fish.model import DRAMA_REPO
+
+        diagnostics = OnboardingDiagnostics()
+        with (
+            patch("sys.platform", "win32"),
+            patch("platform.machine", return_value="AMD64"),
+            patch("vntts.speech.runtime.installation.ensure_speech_runtime") as prepare,
+            patch("vntts.onboarding.resolve_speech_runtime_paths") as resolve,
+            patch(
+                "vntts.speech.backends.fish.gguf_installation.fish_gguf_paths"
+            ) as paths,
+            patch.object(diagnostics, "run", return_value=()),
+        ):
+            settings = AppSettings(speech_backend="fish-s2-pro", tts_model=DRAMA_REPO)
+            diagnostics.prepare_and_run(settings, cancellation=None, progress=Mock())
+            result = diagnostics._check_model(settings)
+            self.assertEqual((result.status, result.remediation), ("error", "settings"))
+            self.assertIn("Fish Drama 3 (3-bit) is unavailable", result.message)
+            prepare.assert_not_called()
+            resolve.assert_not_called()
+            paths.assert_not_called()
+
     def test_ready_environment_passes_with_valid_voice_pack(self):
         with TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)

@@ -24,6 +24,7 @@ from vntts.model_assets import ModelAssetManager, load_coqui_model_asset
 from vntts.path_safety import read_regular_bytes
 from vntts.release_backends import (
     FISH_4BIT_CHOICE,
+    FISH_DRAMA_CHOICE,
     FISH_GGUF_CHOICES,
     POCKET_18M_MODEL,
     SPEECH_BACKEND_LABELS,
@@ -35,20 +36,25 @@ from vntts.release_backends import (
 from vntts.speech.backends.coqui.models import COQUI_MODEL_SOURCES, XTTS_V2_SPEAKERS
 from vntts.speech.backends.coqui.models import DEFAULT_XTTS as DEFAULT_XTTS
 from vntts.speech.backends.fish.model import (
-    LICENSE_URL as FISH_LICENSE_URL,
-)
-from vntts.speech.backends.fish.model import (
+    DRAMA_FILES,
+    DRAMA_LICENSE_URL,
+    DRAMA_REPO,
+    DRAMA_REVISION,
     MODEL_4BIT_FILES,
     MODEL_4BIT_REPO,
     MODEL_GGUF,
-    cached_four_bit_model,
+    cached_fish_model,
     fish_gguf_requested,
     fish_model_bits,
     fish_model_directory,
     fish_model_snapshots,
     fish_model_source,
     fish_runtime_source,
-    prepare_four_bit_model,
+    is_fish_drama,
+    prepare_fish_model,
+)
+from vntts.speech.backends.fish.model import (
+    LICENSE_URL as FISH_LICENSE_URL,
 )
 from vntts.speech.backends.fish.model import (
     MODEL_FILES as FISH_MODEL_FILES,
@@ -80,6 +86,7 @@ CHATTERBOX_CONDITIONALS_SHA256 = (
 DEFAULT_CODEC = "OpenMOSS-Team/MOSS-Audio-Tokenizer"
 PINNED_REVISIONS = {
     DEFAULT_FISH: FISH_REVISION,
+    DRAMA_REPO: DRAMA_REVISION,
     CHATTERBOX_REPO: "71ccd1d0081b430592cea481f4307e764e07bc64",
     DEFAULT_MOSS: "d6bd9f7d63d0416fc89e3db7c05766060395e9d2",
     "shraey/MOSS-Audio-Tokenizer-v2-MLX-int8": "adcbaf63992be657d29a1a90c5900edac3519077",
@@ -102,7 +109,6 @@ MODEL_PATTERNS = [
 
 # Published file sizes admit matching snapshots installed before catalogue metadata.
 PINNED_FILES = {
-    DEFAULT_FISH: FISH_MODEL_FILES,
     "ResembleAI/chatterbox-nano": {
         "added_tokens.json": 418,
         "conds.pt": 169454,
@@ -221,7 +227,7 @@ def speech_model_throughput(
     backend: str, model_name: str | None
 ) -> SpeechModelThroughput | None:
     if backend == "fish-s2-pro":
-        if fish_gguf_requested(model_name) or fish_model_bits(model_name) == 4:
+        if fish_gguf_requested(model_name) or fish_model_bits(model_name) != 8:
             return None
         model_name = DEFAULT_FISH
     elif model_name is None:
@@ -329,6 +335,23 @@ def speech_model_details(backend: str, model_name: str | None) -> SpeechModelDet
         )
     if backend == "fish-s2-pro":
         model_name = fish_runtime_source(model_name)
+        if is_fish_drama(model_name):
+            return SpeechModelDetails(
+                "80+ languages",
+                "Apple Silicon (MLX)",
+                f"~{sum(DRAMA_FILES.values()) / 1e9:.1f} GB",
+                "None",
+                "Included",
+                voice_notes="Clones voices from recordings and their transcripts.",
+                memory=SpeechModelMemory(
+                    18.7,
+                    "unified memory",
+                    f"Measured on {_mac_comparison_hardware} after loading. "
+                    "Sample synthesis peaked at about 24.4 GB of unified memory.",
+                ),
+                attribution="Built with Fish Audio. MLX conversion by Nav8ha.",
+                license_url=DRAMA_LICENSE_URL,
+            )
         if fish_gguf_requested(model_name):
             from vntts.speech.backends.fish.gguf_installation import (
                 fish_gguf_download_bytes,
@@ -407,6 +430,7 @@ def speech_catalog_entries(
         "moss-tts": DEFAULT_MOSS,
         "fish-s2-pro": DEFAULT_FISH,
         FISH_4BIT_CHOICE: MODEL_4BIT_REPO,
+        FISH_DRAMA_CHOICE: DRAMA_REPO,
     }
     if settings is not None:
         # A default live model is a distinct choice from a custom Story model.
@@ -429,6 +453,11 @@ def speech_catalog_entries(
             if packaged_speech_backend_available(FISH_4BIT_CHOICE):
                 for choice in (backend, FISH_4BIT_CHOICE):
                     entries[choice] = (SPEECH_MODEL_LABELS[choice], models[choice])
+            if packaged_speech_backend_available(FISH_DRAMA_CHOICE):
+                entries[FISH_DRAMA_CHOICE] = (
+                    SPEECH_MODEL_LABELS[FISH_DRAMA_CHOICE],
+                    models[FISH_DRAMA_CHOICE],
+                )
             for choice in FISH_GGUF_CHOICES:
                 if packaged_speech_backend_available(choice):
                     entries[choice] = (SPEECH_MODEL_LABELS[choice], choice)
@@ -483,9 +512,9 @@ def cached_remote_model(source: str) -> Path | None:
 
     from vntts.speech.backends.model_cache import cache_roots
 
-    if source == MODEL_4BIT_REPO:
+    if source in (DEFAULT_FISH, MODEL_4BIT_REPO, DRAMA_REPO):
         for cache in dict.fromkeys((hub_cache(), *cache_roots())):
-            if (directory := cached_four_bit_model(cache)) is not None:
+            if (directory := cached_fish_model(cache, source)) is not None:
                 return directory
         return None
 
@@ -496,6 +525,7 @@ def cached_remote_model(source: str) -> Path | None:
     revision = _revision(source)
     if not revision:
         return None
+    expected = PINNED_FILES.get(source)
     for cache in dict.fromkeys((hub_cache(), *cache_roots())):
         path = cache / f"models--{source.replace('/', '--')}" / "snapshots" / revision
         try:
@@ -511,7 +541,6 @@ def cached_remote_model(source: str) -> Path | None:
                 return path
         except OSError, ValueError:
             pass
-        expected = PINNED_FILES.get(source)
         if expected:
             try:
                 if all(
@@ -719,13 +748,10 @@ def _prepare_remote(
     revision = _revision(source) or HfApi(token=token).model_info(source).sha
     if not revision:
         raise TTSConfigurationError("The model revision could not be resolved.")
-    patterns = (
-        list(_chatterbox_files())
-        if source == CHATTERBOX_REPO
-        else list(FISH_MODEL_FILES)
-        if source == DEFAULT_FISH
-        else MODEL_PATTERNS
-    )
+    if source == CHATTERBOX_REPO:
+        patterns = list(_chatterbox_files())
+    else:
+        patterns = MODEL_PATTERNS
     snapshot = inspect_snapshot(
         source,
         revision=revision,
@@ -776,6 +802,12 @@ def prepare_configured_speech(
 ) -> None:
     if backend == "fish-s2-pro":
         model_name = fish_runtime_source(model_name)
+        if is_fish_drama(model_name) and not packaged_speech_backend_available(
+            FISH_DRAMA_CHOICE
+        ):
+            raise TTSConfigurationError(
+                "Fish Drama 3 requires the Apple Silicon MLX runtime."
+            )
     if backend == "zonos3-mini":
         from vntts.speech.backends.zonos.model import MODEL_REPO, zonos_model_files
         from vntts.speech.runtime.installation import ensure_speech_runtime
@@ -844,10 +876,8 @@ def prepare_configured_speech(
                 cancellation=cancelled,
                 progress=lambda text: progress(AssetProgress("runtime", text)),
             )
-            if model_name == DEFAULT_FISH:
-                _prepare_remote(model_name, cancelled, progress, whole_model=True)
-            elif model_name == MODEL_4BIT_REPO:
-                prepare_four_bit_model(hub_cache(), cancelled, progress)
+            if model_name in (DEFAULT_FISH, MODEL_4BIT_REPO, DRAMA_REPO):
+                prepare_fish_model(model_name, hub_cache(), cancelled, progress)
             fish_model_directory(model_name)
         elif backend == "moss-tts":
             ensure_speech_runtime(

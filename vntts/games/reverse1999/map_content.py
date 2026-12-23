@@ -1,6 +1,7 @@
 """Join Reverse: 1999 event scenes and map objects to their story collections."""
 
 import json
+import re
 from collections import Counter
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -33,6 +34,7 @@ from vntts.games.reverse1999.story_episodes import (
     _chapter_parent,
     _clean,
     _Episode,
+    _layout_lines,
     _paragraphs,
     _Parent,
     main_episodes,
@@ -41,7 +43,7 @@ from vntts.games.reverse1999.story_parts import StoryParts, story_labels
 from vntts.games.reverse1999.urban_legends import URBAN_TABLES, urban_lines
 from vntts.path_safety import open_regular_binary
 
-MAP_CONTENT_VERSION = 6
+MAP_CONTENT_VERSION = 7
 _TABLES = {
     "json_activity",
     "json_bp_task",
@@ -133,6 +135,34 @@ def _event_episodes(
     return links
 
 
+_ENTRY = re.compile(r"(?:No\.\s+\d|[0-2]?\d:[0-5]\d\s|[\w .’'-]{1,40}:\s)")
+_HEADING = re.compile(r"<b>[^<>]+</b>", re.I)
+_DATE_LINE = re.compile(r"Month (?:\d+|[xX]) Day (?:\d+|[xX])\b")
+_ASIDE = re.compile(r"^\[[^]]+\](?= |$)|(?:^|(?<=[.!?…]) +)\([^()]+\)$")
+
+
+def _note_paragraphs(raw: str) -> Iterator[str]:
+    """Keep document structure while folding ordinary layout wraps."""
+    lines: list[str] = []
+    for source in _layout_lines(raw).splitlines():
+        source = source.strip()
+        line = _clean(source)
+        if _HEADING.fullmatch(source) or _DATE_LINE.match(line):
+            lines.extend(("", line, ""))
+        else:
+            if _ENTRY.match(line):
+                lines.append("")
+            if "<i>" in source.lower():
+                line = _ASIDE.sub(r"\n\n\g<0>\n\n", line)
+            lines.append(line)
+    body = "\n".join(lines).strip()
+    # A purely numeric date cannot be spoken on its own by the English filter.
+    body = re.sub(r"(?m)^(\d{4}(?:[-.]\d{1,2}[-.]\d{1,2})?)\n+", r"\1 ", body)
+    # Keep a short salutation attached to the letter, even across a blank line.
+    body = re.sub(r"\A([^\n]{1,48}[,:])\n+", r"\1 ", body)
+    yield from _paragraphs(body)
+
+
 @dataclass(frozen=True)
 class _Object:
     parent: _Parent
@@ -154,7 +184,7 @@ class _Object:
         chapter = f"{NOTE_PREFIX}{source}:{key}"
         parts = [
             text
-            for text in _paragraphs(body)
+            for text in _note_paragraphs(body)
             if classify_speakable_english(text, chapter)[0]
         ]
         if not parts:
@@ -293,7 +323,7 @@ def _content(
                 item.note(
                     _FRAGMENT,
                     fragment[0],
-                    _clean(language.get(fragment[4], "")),
+                    language.get(fragment[4], ""),
                     heading=heading,
                 )
             )
@@ -364,9 +394,7 @@ def _content(
                 f"reverse1999:exploration:{row[0]}", name, "exploration", row[0]
             )
             note = _Object(parent, row[1], _clean(language.get(row[2], "")))
-            additions.extend(
-                note.note(_EXPLORE, row[1], _clean(language.get(row[6], "")))
-            )
+            additions.extend(note.note(_EXPLORE, row[1], language.get(row[6], "")))
     # Multiple markers can reopen the same text. Preserve one stable identity.
     return (
         list({row["line_id"]: row for row in additions}.values()),

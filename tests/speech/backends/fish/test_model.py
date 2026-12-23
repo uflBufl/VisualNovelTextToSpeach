@@ -205,24 +205,21 @@ class FishModelTest(unittest.TestCase):
         cancelled, progress = Event(), Mock()
         with (
             patch("vntts.speech.runtime.installation.ensure_speech_runtime") as runtime,
-            patch("vntts.speech.catalog._prepare_remote") as download,
+            patch("vntts.speech.catalog.hub_cache", return_value=self.root),
+            patch("vntts.speech.catalog.prepare_fish_model") as download,
             patch("vntts.speech.catalog.fish_model_directory") as model,
             patch("vntts.speech.catalog.configured_speech_ready", return_value=True),
         ):
             prepare_configured_speech("fish-s2-pro", None, cancelled, progress)
             runtime.assert_called_once()
             self.assertEqual(runtime.call_args.args, ("fish-s2-pro",))
-            download.assert_called_once_with(
-                MODEL_REPO, cancelled, progress, whole_model=True
-            )
+            download.assert_called_once_with(MODEL_REPO, self.root, cancelled, progress)
             model.assert_called_once_with(MODEL_REPO)
             download.reset_mock()
             prepare_configured_speech(
                 "fish-s2-pro", MODEL_IDENTITY, cancelled, progress
             )
-            download.assert_called_once_with(
-                MODEL_REPO, cancelled, progress, whole_model=True
-            )
+            download.assert_called_once_with(MODEL_REPO, self.root, cancelled, progress)
             download.reset_mock()
             prepare_configured_speech(
                 "fish-s2-pro", "local-weights", cancelled, progress
@@ -394,6 +391,11 @@ class FourBitFishInstallTest(unittest.TestCase):
         codec.write_bytes(b"X" * len(self.files[CODEC_FILE]))
         with self.assertRaisesRegex(TTSConfigurationError, "4-bit"):
             fish_model_directory(MODEL_4BIT_IDENTITY)
+        self.download.reset_mock()
+        self.install()
+        self.download.assert_called_once()
+        self.assertEqual(self.download.call_args.kwargs["allow_patterns"], [CODEC_FILE])
+        self.assertTrue(self.download.call_args.kwargs["force_download"])
 
     def test_load_copies_files_when_symlinks_are_unavailable(self):
         model = self.install()

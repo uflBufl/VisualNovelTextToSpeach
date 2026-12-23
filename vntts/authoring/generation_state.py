@@ -21,8 +21,12 @@ from vntts_artifacts.voice_manifest import normalize_character_name
 from vntts import generation_database
 from vntts.audio.events import (
     FISH_AUDIO_EVENTS_TRANSFORM,
+    FISH_AUDIO_EVENTS_TRANSFORMS,
+    FISH_SPOKEN_TRANSFORM,
     audio_event_plan_for_record,
     fish_audio_event_text,
+    fish_literal_text,
+    fish_story_text,
 )
 from vntts.authoring.authority import AuthoritySnapshot, canonical_document_sha256
 from vntts.authoring.failure_repair import (
@@ -44,7 +48,10 @@ from vntts.authoring.generation_manifest import (
     safe_generation_relative_path,
     validate_success_file_with_speech_quality,
 )
-from vntts.authoring.generation_queue import GenerationQueueIndex
+from vntts.authoring.generation_queue import (
+    GenerationQueueIndex,
+    generation_item_instruction,
+)
 from vntts.authoring.missing_voice_policy import (
     MissingVoicePolicy,
     MissingVoicePolicyError,
@@ -96,10 +103,6 @@ from vntts.prepared_audio.live_fallback import (
     validate_known_role_evidence,
     validate_missing_voice_evidence,
     validate_reviewed_rejection_evidence,
-)
-from vntts.speech.backends.fish.context import (
-    FISH_CONTEXT_INSTRUCTION_FIELD,
-    validate_fish_instruction,
 )
 from vntts.speech.synthesis import (
     SynthesisCompletion,
@@ -1202,12 +1205,11 @@ def _validate_synthesis_identity(
     configuration = _validate_synthesis_configuration(result, queue_id)
     _validate_audio_event_spoken_projection(result, queue_id, queue_item, configuration)
     if queue_item is not None:
-        try:
-            instruction = validate_fish_instruction(
-                queue_item.document.get(FISH_CONTEXT_INSTRUCTION_FIELD)
-            )
-        except ValueError as error:
-            raise BulkGenerationError(str(error)) from error
+        instruction = generation_item_instruction(
+            queue_item,
+            str(result.get("provider")),
+            cast(str | None, result.get("model")),
+        )
         if result.get("provider") == "fish-s2-pro" and (
             instruction is not None or result.get("prompt_applied") is True
         ):
@@ -1220,14 +1222,20 @@ def _validate_synthesis_identity(
                 raise BulkGenerationError(
                     f"State item {queue_id!r} Fish context instruction changed"
                 )
-    if result.get("text_transform") == FISH_AUDIO_EVENTS_TRANSFORM:
+    transform = result.get("text_transform")
+    if transform in FISH_AUDIO_EVENTS_TRANSFORMS:
+        render = (
+            fish_story_text
+            if transform == FISH_AUDIO_EVENTS_TRANSFORM
+            else fish_audio_event_text
+        )
         if result.get("provider") != "fish-s2-pro" or (
             queue_item is not None
             and result.get("synthesis_text_sha256")
             != hashlib.sha256(
-                normalize_short_trailing_ellipsis(
-                    fish_audio_event_text(queue_item.text)
-                ).encode("utf-8")
+                normalize_short_trailing_ellipsis(render(queue_item.text)).encode(
+                    "utf-8"
+                )
             ).hexdigest()
         ):
             raise BulkGenerationError(
@@ -1520,7 +1528,7 @@ def _validate_audio_event_spoken_projection(
     )
     assert isinstance(projection_ids, (list, tuple))
     if queue_id not in projection_ids:
-        if transform == "audio-event-spoken-projection-v1":
+        if transform in ("audio-event-spoken-projection-v1", FISH_SPOKEN_TRANSFORM):
             raise BulkGenerationError(
                 f"State item {queue_id!r} has an unauthorized audio-event projection"
             )
@@ -1531,13 +1539,23 @@ def _validate_audio_event_spoken_projection(
         plan = audio_event_plan_for_record(queue_item)
     except ValueError as error:
         raise BulkGenerationError(str(error)) from error
+    fish = (
+        transform == FISH_SPOKEN_TRANSFORM and result.get("provider") == "fish-s2-pro"
+    )
     if (
-        transform != "audio-event-spoken-projection-v1"
+        (not fish and transform != "audio-event-spoken-projection-v1")
         or not isinstance(plan, dict)
         or not plan.get("requires_composition")
         or not plan.get("events")
         or not plan.get("spoken_text")
-        or result.get("synthesis_text_sha256") != plan.get("spoken_text_sha256")
+        or result.get("synthesis_text_sha256")
+        != (
+            hashlib.sha256(
+                fish_literal_text(str(plan["spoken_text"])).encode()
+            ).hexdigest()
+            if fish
+            else plan.get("spoken_text_sha256")
+        )
     ):
         raise BulkGenerationError(
             f"State item {queue_id!r} audio-event spoken projection changed"

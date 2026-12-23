@@ -52,6 +52,7 @@ from vntts.speech.backends.fish.model import (
     fish_model_bits,
     fish_model_identity,
     fish_runtime_source,
+    fish_supports_scene_instructions,
 )
 from vntts.speech.backends.pocket.voices import (
     PocketVoiceSource,
@@ -1421,7 +1422,12 @@ class IsolatedSpeechBackend:
         )
 
     def prepare_speaker_announcement(self, label: str) -> PreparedPlayback:
-        cue = announcement_cue(self.name, label)
+        cue = announcement_cue(
+            self.name,
+            label,
+            native=self.name == "fish-s2-pro"
+            and not fish_supports_scene_instructions(self.model_name),
+        )
         return self._prepare_playback(
             "Narrator",
             cue.text,

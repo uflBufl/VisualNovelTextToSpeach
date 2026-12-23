@@ -744,6 +744,10 @@ class ReleaseRuntimeTest(unittest.TestCase):
                 "mlx_audio.tts.models.fish_qwen3_omni.fish_speech",
                 probe.call_args.kwargs["probe_modules"],
             )
+            self.assertIn(
+                "mlx_audio.tts.models.fish_drama3.drama3",
+                probe.call_args.kwargs["probe_modules"],
+            )
 
     def test_fish_python_stage_rejects_non_apple_hosts_before_staging(self):
         run = Mock()

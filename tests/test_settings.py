@@ -149,6 +149,37 @@ class SettingsTest(unittest.TestCase):
             resolve_pregeneration_settings(offline).effective_tts_model, MODEL_GGUF_Q8
         )
 
+    def test_fish_drama_preferences_roundtrip_without_switching_to_windows_gguf(self):
+        from vntts.release_backends import FISH_DRAMA_CHOICE
+        from vntts.speech.backends.fish.model import DRAMA_REPO, MODEL_4BIT_REPO
+        from vntts.speech.offline_settings import resolve_pregeneration_settings
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            with patch("sys.platform", "darwin"):
+                settings = AppSettings(
+                    speech_backend="fish-s2-pro",
+                    offline_speech_backend="fish-s2-pro",
+                    offline_tts_model=MODEL_4BIT_REPO,
+                ).with_live_model(FISH_DRAMA_CHOICE)
+                self.assertEqual(settings.effective_tts_model, DRAMA_REPO)
+                self.assertEqual(settings.offline_tts_model, MODEL_4BIT_REPO)
+                settings.updated(offline_tts_model=DRAMA_REPO).save(path)
+            for platform, machine in (("darwin", "arm64"), ("win32", "AMD64")):
+                with (
+                    self.subTest(platform=platform),
+                    patch("sys.platform", platform),
+                    patch("platform.machine", return_value=machine),
+                ):
+                    restored = load_app_settings(path, environment={})
+                    self.assertEqual(restored.live_model_choice, FISH_DRAMA_CHOICE)
+                    self.assertEqual(restored.offline_model_choice, FISH_DRAMA_CHOICE)
+                    self.assertEqual(restored.effective_tts_model, DRAMA_REPO)
+                    self.assertEqual(
+                        resolve_pregeneration_settings(restored).effective_tts_model,
+                        DRAMA_REPO,
+                    )
+
     def test_retired_reference_preference_is_ignored(self):
         for former_choice in (True, False):
             with self.subTest(former_choice=former_choice):

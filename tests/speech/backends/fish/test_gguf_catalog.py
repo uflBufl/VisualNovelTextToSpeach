@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 from vntts.release_backends import (
     FISH_4BIT_CHOICE,
+    FISH_DRAMA_CHOICE,
     FISH_GGUF_CHOICE,
     FISH_GGUF_Q8_CHOICE,
     SPEECH_MODEL_LABELS,
@@ -88,7 +89,7 @@ class FishGgufCatalogTest(unittest.TestCase):
             entries = speech_catalog_entries(restored)
             self.assertEqual(
                 {key for key in entries if key.startswith("fish-")},
-                {"fish-s2-pro", FISH_4BIT_CHOICE},
+                {"fish-s2-pro", FISH_4BIT_CHOICE, FISH_DRAMA_CHOICE},
             )
             self.assertEqual(restored.live_model_choice, FISH_GGUF_CHOICE)
             self.assertEqual(restored.effective_tts_model, MODEL_GGUF)

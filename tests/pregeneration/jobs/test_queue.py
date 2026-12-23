@@ -39,7 +39,7 @@ from vntts.anecdote_speech import (
     ANECDOTE_SPEECH_FIELD,
     ANECDOTE_SPEECH_VERSION,
 )
-from vntts.audio.events import audio_event_plan_for_record
+from vntts.audio.events import audio_event_plan_for_record, fish_audio_event_text
 from vntts.authoring.bulk_generation import (
     BulkGenerationError,
     review_generation_item,
@@ -3534,8 +3534,76 @@ class PregenerationInputStoreTest(unittest.TestCase):
                 PregenerationInputStore(jobs).materialize(job, plan), prepared
             )
 
-    def test_gguf_keeps_audio_events_without_building_unsupported_scene_prompts(self):
+    def test_fish_reopens_changed_prompts_and_reuses_only_unchanged_takes(self):
+        for source, prompt in (
+            ("[A thick notebook]", "A thick notebook"),
+            ("18:00 I hope so.", "Eighteen hundred. I hope so."),
+            ("※On Credit※", "On Credit"),
+        ):
+            with self.subTest(source=source):
+                self._check_fish_prompt_reuse(source, prompt)
+
+    def _check_fish_prompt_reuse(self, source, prompt):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            job, jobs, plan, _ = self._fish_inputs(root, note=source)
+            self._cacheable_publisher()
+            with patch("vntts.pregeneration.jobs.queue.FISH_AUDIO_EVENTS_VERSION", 1):
+                old = PregenerationInputStore(jobs).materialize(job, plan)
+            renderer = SyntheticRenderer()
+            renderer.name = "fish-s2-pro"
+            renderer.model_name = plan.recording_model
+            options = dict(
+                provider=renderer.name,
+                model=renderer.model_name,
+                generation_profile=plan.synthesis_profile,
+                retries=0,
+                control_files={"voice_manifest": old.voice_manifest},
+                narrator_character="Narrator",
+                synthesis_character_overrides={
+                    role: "Narrator" for role in old.narrator_fallback_roles
+                },
+                missing_voice_policy=MissingVoicePolicy(
+                    NARRATOR_ROLES, old.narrator_fallback_roles
+                ),
+            )
+            result = run_bulk_generation(
+                old.queue,
+                old.output_directory,
+                renderer,
+                text_transform=fish_audio_event_text,
+                text_transform_id="fish-audio-events-v1",
+                **options,
+            )
+            saved = load_generation_state(result.state, old.queue)["items"]
+            self.assertIn(source, [r.text for r in renderer.requests])
+
+            store = PregenerationInputStore(jobs)
+            current = store.materialize(job, plan)
+            self.assertNotEqual(old.identity, current.identity)
+            self.assertEqual(store.load_for_review(job.job_id, old.identity), old)
+            carried = load_generation_state(
+                generation_state_path(current.output_directory), current.queue
+            )["items"]
+            self.assertEqual(
+                set(carried),
+                {key for key, row in saved.items() if row["line_id"] != "rhiannon"},
+            )
+            self.assertTrue(carried)
+            renderer.requests.clear()
+            options["control_files"] = {"voice_manifest": current.voice_manifest}
+            run_bulk_generation(
+                current.queue, current.output_directory, renderer, **options
+            )
+            self.assertEqual([r.text for r in renderer.requests], [prompt])
+            self.assertEqual(
+                PregenerationInputStore(jobs).materialize(job, plan), current
+            )
+
+    def test_drama_and_gguf_keep_events_without_building_scene_prompts(self):
         from vntts.speech.backends.fish.model import (
+            DRAMA_IDENTITY,
+            DRAMA_REPO,
             MODEL_GGUF,
             MODEL_GGUF_IDENTITY,
             MODEL_GGUF_Q8,
@@ -3543,13 +3611,14 @@ class PregenerationInputStoreTest(unittest.TestCase):
         )
 
         for source, identity in (
+            (DRAMA_REPO, DRAMA_IDENTITY),
             (MODEL_GGUF, MODEL_GGUF_IDENTITY),
             (MODEL_GGUF_Q8, MODEL_GGUF_Q8_IDENTITY),
         ):
             with self.subTest(model=source):
-                self._check_gguf_events_without_context(source, identity)
+                self._check_fish_events_without_context(source, identity)
 
-    def _check_gguf_events_without_context(self, source, identity):
+    def _check_fish_events_without_context(self, source, identity):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             story_path = write_content(root / "content")
@@ -3577,7 +3646,7 @@ class PregenerationInputStoreTest(unittest.TestCase):
             self.assertIsNone(prepared.fish_context_plan_sha256)
             self.assertFalse(prepared.audio_event_omission_queue_ids)
 
-    def _fish_inputs(self, root, *, one_word=False, evidence=False):
+    def _fish_inputs(self, root, *, one_word=False, evidence=False, note=None):
         # Scene instructions are an MLX feature. Keep the host filesystem native.
         self.enterContext(
             patch(
@@ -3590,6 +3659,8 @@ class PregenerationInputStoreTest(unittest.TestCase):
         bundle.write_text("source bundle", encoding="utf-8")
         records = [record.to_record() for record in story.records]
         records[0]["text"] = "Original line."
+        if note:
+            records[1]["text"] = note
         if one_word:
             records[3]["text"] = "Narcissus."
         write_story_index_document(

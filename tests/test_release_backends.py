@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from vntts.release_backends import (
     FISH_4BIT_CHOICE,
+    FISH_DRAMA_CHOICE,
     FISH_GGUF_CHOICES,
     packaged_speech_backend_available,
     speech_backend_options,
@@ -104,6 +105,18 @@ class ReleaseBackendsTest(unittest.TestCase):
                         packaged_speech_backend_available(FISH_4BIT_CHOICE, root),
                         supported and not native,
                     )
+                    self.assertFalse(
+                        packaged_speech_backend_available(
+                            FISH_DRAMA_CHOICE, root / "empty"
+                        )
+                    )
+                    for bundle in (None, root):
+                        self.assertEqual(
+                            packaged_speech_backend_available(
+                                FISH_DRAMA_CHOICE, bundle
+                            ),
+                            supported and not native,
+                        )
                     for choice in FISH_GGUF_CHOICES:
                         self.assertEqual(
                             packaged_speech_backend_available(choice, root / "empty"),
@@ -132,6 +145,8 @@ class ReleaseBackendsTest(unittest.TestCase):
     @patch("vntts.release_backends.is_windows_x64", lambda: False)
     def test_fish_quantization_choices_share_backend_and_preserve_identity(self):
         from vntts.speech.backends.fish.model import (
+            DRAMA_IDENTITY,
+            DRAMA_REPO,
             MODEL_4BIT_IDENTITY,
             MODEL_4BIT_REPO,
             MODEL_REPO,
@@ -144,6 +159,18 @@ class ReleaseBackendsTest(unittest.TestCase):
             self.assertEqual(
                 speech_model_choice("fish-s2-pro", model), FISH_4BIT_CHOICE
             )
+        for model in (DRAMA_REPO, DRAMA_IDENTITY):
+            self.assertEqual(
+                speech_model_selection(FISH_DRAMA_CHOICE, model),
+                ("fish-s2-pro", DRAMA_REPO),
+            )
+            self.assertEqual(
+                speech_model_choice("fish-s2-pro", model), FISH_DRAMA_CHOICE
+            )
+        self.assertEqual(
+            speech_model_selection(FISH_DRAMA_CHOICE, MODEL_REPO),
+            ("fish-s2-pro", DRAMA_REPO),
+        )
         for model in (None, MODEL_REPO, "old-model"):
             self.assertEqual(speech_model_choice("fish-s2-pro", model), "fish-s2-pro")
 

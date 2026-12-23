@@ -2,6 +2,7 @@
 
 from vntts.release_backends import (
     FISH_4BIT_CHOICE,
+    FISH_DRAMA_CHOICE,
     FISH_GGUF_CHOICES,
     POCKET_18M_MODEL,
     SPEECH_MODEL_LABELS,
@@ -25,7 +26,7 @@ POCKET_CLONING_MODELS = {
     clone: speech_model_selection(choice)[1]
     for choice, clone in POCKET_CLONING_CHOICES.items()
 }
-FISH_CHOICES = ("fish-s2-pro", FISH_4BIT_CHOICE, *FISH_GGUF_CHOICES)
+FISH_CHOICES = ("fish-s2-pro", FISH_4BIT_CHOICE, FISH_DRAMA_CHOICE, *FISH_GGUF_CHOICES)
 MANAGED_MODELS = (*POCKET_MODELS, QWEN_BACKEND)
 CONFIGURED_MODELS = frozenset(
     (MOSS_BACKEND, COQUI_BACKEND, "chatterbox-nano", "zonos3-mini", *FISH_CHOICES)
@@ -57,6 +58,8 @@ def configured_selection(
     backend: str, model_name: str | None
 ) -> tuple[str, str | None]:
     """Use the same engine and source for local probes and file operations."""
+    if backend == FISH_DRAMA_CHOICE:
+        return speech_model_selection(backend, model_name)
     engine, default_model = speech_model_selection(backend)
     if backend == COQUI_BACKEND:
         return engine, model_name or DEFAULT_XTTS

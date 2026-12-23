@@ -26,7 +26,7 @@ from vntts_artifacts.generated_audio import (
 )
 
 from vntts import generation_database
-from vntts.audio.events import FISH_AUDIO_EVENTS_TRANSFORM
+from vntts.audio.events import FISH_AUDIO_EVENTS_TRANSFORMS, stale_fish_text
 from vntts.audio.pcm import decode_pcm16
 from vntts.bounded_cache import BoundedCache
 from vntts.document_identity import canonical_document_sha256, is_lowercase_sha256
@@ -75,6 +75,7 @@ class PreparedGeneratedAudio:
     audio_path: Path | None = None
     audio_sha256: str | None = None
     audio_events_rendered: bool = False
+    text_transform: str | None = None
 
 
 @dataclass(frozen=True)
@@ -506,7 +507,13 @@ def entry_renders_audio_events(entry: GeneratedAudioEntryLike | None) -> bool:
     return (
         isinstance(document, dict)
         and document.get("provider") == "fish-s2-pro"
-        and document.get("text_transform") == FISH_AUDIO_EVENTS_TRANSFORM
+        and document.get("text_transform") in FISH_AUDIO_EVENTS_TRANSFORMS
+    )
+
+
+def entry_has_stale_fish_text(entry: GeneratedAudioEntryLike, text: str) -> bool:
+    return isinstance(entry, GeneratedAudioRecord) and stale_fish_text(
+        text, entry.provider, entry.document.get("text_transform")
     )
 
 
@@ -562,6 +569,7 @@ def _prepare_generated_audio(
         audio_path=entry.audio,
         audio_sha256=entry.audio_sha256,
         audio_events_rendered=entry_renders_audio_events(entry),
+        text_transform=getattr(entry, "document", {}).get("text_transform"),
     )
     return prepared, "generated-audio-entry-ready"
 

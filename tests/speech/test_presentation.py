@@ -74,6 +74,8 @@ class SpeechPresentationTest(unittest.TestCase):
     def test_windows_live_fish_labels_do_not_relabel_recorded_mlx_audio(self):
         from vntts.release_backends import SPEECH_MODEL_LABELS
         from vntts.speech.backends.fish.model import (
+            DRAMA_IDENTITY,
+            DRAMA_REPO,
             MODEL_4BIT_IDENTITY,
             MODEL_GGUF,
             MODEL_GGUF_Q8,
@@ -95,11 +97,19 @@ class SpeechPresentationTest(unittest.TestCase):
                 self.assertIn(
                     f"Model: {choice}", engine_model_label("fish-s2-pro", model)
                 )
-            recorded = playback_details(
-                f"Generated audio (line 1)\nRecorded with: fish-s2-pro; model: {MODEL_4BIT_IDENTITY}",
-                "Narrator",
+            self.assertEqual(
+                engine_model_label("fish-s2-pro", DRAMA_IDENTITY),
+                f"Engine: Fish Audio\nModel: {DRAMA_REPO}",
             )
-            self.assertEqual(recorded.model, "Fish S2 Pro (4-bit)")
+            for identity, label in (
+                (MODEL_4BIT_IDENTITY, "Fish S2 Pro (4-bit)"),
+                (DRAMA_IDENTITY, "Fish Drama 3 (3-bit)"),
+            ):
+                recorded = playback_details(
+                    f"Generated audio (line 1)\nRecorded with: fish-s2-pro; model: {identity}",
+                    "Narrator",
+                )
+                self.assertEqual(recorded.model, label)
 
     def test_compact_compute_retains_device_and_cpu_fallback_warning(self):
         raw = (

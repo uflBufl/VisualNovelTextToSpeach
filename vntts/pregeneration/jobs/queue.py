@@ -44,9 +44,12 @@ from vntts.anecdote_speech import (
 )
 from vntts.application_directories import resolve_data_reference
 from vntts.audio.events import (
-    FISH_AUDIO_EVENTS_TRANSFORM,
+    FISH_AUDIO_EVENTS_TRANSFORMS,
+    FISH_AUDIO_EVENTS_VERSION,
     audio_event_plan_for_record,
     fish_audio_event_renderable,
+    fish_literal_text,
+    stale_fish_text,
 )
 from vntts.audio.store import (
     SharedAudioStore,
@@ -144,7 +147,7 @@ from vntts.speech.backends.fish.context import (
     fish_context_instructions,
     validate_fish_instruction,
 )
-from vntts.speech.backends.fish.model import fish_gguf_requested
+from vntts.speech.backends.fish.model import fish_supports_scene_instructions
 from vntts.speech.voice_candidate import PregenerationVoiceError, VoiceCandidate
 from vntts.story_index_snapshot import load_story_index_snapshot
 from vntts.support import record_background_operation
@@ -320,6 +323,7 @@ class _FishGenerationContext:
     instructions: dict[str, str]
     plan_payload: bytes | None = None
     sequence: SequenceSnapshot | None = None
+    audio_events: int = 1
 
     @property
     def source_sha256(self) -> str | None:
@@ -684,8 +688,8 @@ class PregenerationInputStore:
         context = None
         projection = None
         if plan.synthesis_backend == "fish-s2-pro":
-            # GGUF retains audio event tags but has no scene instruction channel.
-            if fish_gguf_requested(plan.synthesis_model):
+            # Keep audio event tags even when the model takes only spoken text.
+            if not fish_supports_scene_instructions(plan.synthesis_model):
                 context = _FishGenerationContext({})
             else:
                 context, projection = _prepare_fish_generation_context(
@@ -698,6 +702,11 @@ class PregenerationInputStore:
                     playback=playback,
                     previous=prior.context if prior else None,
                 )
+            # Keep the existing input unless the text sent to Fish has changed.
+            if any(
+                fish_literal_text(row.text) != row.text for row in dialogue.to_voice
+            ):
+                context = replace(context, audio_events=FISH_AUDIO_EVENTS_VERSION)
             if context.sequence is not None:
                 playback.sequence = context.sequence
             if prior is not None and context != prior.context:
@@ -765,7 +774,7 @@ class PregenerationInputStore:
         identity = _generation_input_identity(
             job,
             plan,
-            fish_context_sha256=context.sha256 if context else None,
+            fish_context=context,
             extra_narrator_sha256=effective["extra_narrator_sha256"],
             anecdote_speech_version=effective["anecdote_speech_version"],
             story_effects_sha256=effects_sha256,
@@ -774,7 +783,7 @@ class PregenerationInputStore:
             _generation_input_identity(
                 job,
                 plan,
-                fish_context_sha256=context.sha256 if context else None,
+                fish_context=context,
                 extra_narrator_sha256=effective["extra_narrator_sha256"],
                 anecdote_speech_version=effective["anecdote_speech_version"],
             )
@@ -994,7 +1003,7 @@ class PregenerationInputStore:
                     "audio_event_omission_queue_ids": list(omission_ids),
                     **(
                         {
-                            "fish_audio_events": 1,
+                            "fish_audio_events": context.audio_events,
                             "fish_context_version": FISH_CONTEXT_VERSION,
                             "fish_context_sha256": context.sha256,
                             "fish_context_plan_sha256": context.plan_sha256,
@@ -2059,6 +2068,9 @@ class _RecordingSelection:
                 or result.get("status") not in {"generated", "approved"}
                 or result.get("voice_character") != scan.characters[key]
                 or not _anecdote_recording_matches(item, result)
+                or stale_fish_text(
+                    item.text, result.get("provider"), result.get("text_transform")
+                )
                 or "audio_event_composition" in result
                 or (
                     self.plan is not None
@@ -2071,7 +2083,7 @@ class _RecordingSelection:
                     and item.queue_id
                     not in self.current.audio_event_projection_queue_ids
                     and fish_audio_event_renderable(item)
-                    and result.get("text_transform") != FISH_AUDIO_EVENTS_TRANSFORM
+                    and result.get("text_transform") not in FISH_AUDIO_EVENTS_TRANSFORMS
                 )
             ):
                 del scan.characters[key]
@@ -2583,7 +2595,7 @@ def _generation_input_identity(
     job: PregenerationJob,
     plan: VoicePlan,
     *,
-    fish_context_sha256: str | None = None,
+    fish_context: _FishGenerationContext | None = None,
     extra_narrator_sha256: str | None = None,
     anecdote_speech_version: int | None = None,
     story_effects_sha256: str | None = None,
@@ -2594,7 +2606,8 @@ def _generation_input_identity(
         fish_context_version=(
             FISH_CONTEXT_VERSION if plan.synthesis_backend == "fish-s2-pro" else None
         ),
-        fish_context_sha256=fish_context_sha256,
+        fish_context_sha256=fish_context.sha256 if fish_context else None,
+        fish_audio_events=fish_context.audio_events if fish_context else None,
         extra_narrator_sha256=extra_narrator_sha256,
         anecdote_speech_version=anecdote_speech_version,
         story_effects_sha256=story_effects_sha256,
@@ -3151,7 +3164,9 @@ def _load_existing(
         if effective is None:
             # Review uses published routes independently of today's voice choices.
             projection_ids = omission_ids = expected_ready = None
-        elif (document.get("fish_audio_events") == 1) != (prepared_context is not None):
+        elif document.get("fish_audio_events") != (
+            prepared_context.audio_events if prepared_context else None
+        ):
             raise ValueError("Fish audio event policy changed")
         elif previous is not None and queue.items is previous.queue.items:
             # matches() already established equal roles and backend.

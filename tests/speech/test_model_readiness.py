@@ -5,7 +5,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from vntts.release_backends import FISH_4BIT_CHOICE, FISH_GGUF_CHOICES, POCKET_18M_MODEL
+from vntts.release_backends import (
+    FISH_4BIT_CHOICE,
+    FISH_DRAMA_CHOICE,
+    FISH_GGUF_CHOICES,
+    POCKET_18M_MODEL,
+)
 from vntts.speech.model_choices import (
     MOSS_BACKEND,
     POCKET_BACKEND,
@@ -64,7 +69,12 @@ class ModelReadinessTest(unittest.TestCase):
             "vntts.speech.model_readiness.packaged_speech_backend_available",
             side_effect=packaged.__contains__,
         ):
-            for key in ("fish-s2-pro", FISH_4BIT_CHOICE, *FISH_GGUF_CHOICES):
+            for key in (
+                "fish-s2-pro",
+                FISH_4BIT_CHOICE,
+                FISH_DRAMA_CHOICE,
+                *FISH_GGUF_CHOICES,
+            ):
                 with self.subTest(key=key):
                     self.assertEqual(
                         supports_backend(key, models=set(), configured_backend=None),

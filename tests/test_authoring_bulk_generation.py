@@ -5766,7 +5766,14 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             native["source_audio_completeness"] = "partial"
             disabled = queue_item("disabled-fish", text="*sigh*")
             disabled["speakable"] = False
-            queue = write_queue(root / "queue.jsonl", [pure, mixed, native, disabled])
+            note = queue_item(
+                "note",
+                text="[A thick notebook in which the explorer recorded everything from her travels]",
+            )
+            recording = queue_item("recording", text='No. 00-1-2 "Wait!"')
+            queue = write_queue(
+                root / "queue.jsonl", [pure, mixed, native, disabled, note, recording]
+            )
             renderer = SyntheticRenderer()
             renderer.name = "fish-s2-pro"
             result = run_bulk_generation(
@@ -5783,12 +5790,22 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             state = load_generation_state(result.state, queue)
             self.assertEqual(
                 [request.text for request in renderer.requests],
-                ["[whimper]", "[panting] Wait..."],
+                [
+                    "[whimper]",
+                    "[panting] Wait...",
+                    note["text"][1:-1],
+                    'Number zero zero, one, two. "Wait!"',
+                ],
             )
-            for item, prompt in ((pure, "[whimper]"), (mixed, "[panting] Wait...")):
+            for item, prompt in (
+                (pure, "[whimper]"),
+                (mixed, "[panting] Wait..."),
+                (note, note["text"][1:-1]),
+                (recording, 'Number zero zero, one, two. "Wait!"'),
+            ):
                 generated = state["items"][item["queue_id"]]
                 self.assertEqual(generated["text_sha256"], item["text_sha256"])
-                self.assertEqual(generated["text_transform"], "fish-audio-events-v1")
+                self.assertEqual(generated["text_transform"], "fish-audio-events-v2")
                 self.assertEqual(
                     generated["synthesis_text_sha256"],
                     hashlib.sha256(prompt.encode()).hexdigest(),
@@ -5800,10 +5817,35 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             ):
                 load_generation_state(result.state, queue)
 
+    def test_fish_reads_literal_labels_when_the_game_supplies_the_cue(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            mixed = queue_item("note", text="*gasp* [A folded note] Read this.")
+            mixed["source_audio_completeness"] = "partial"
+            queue = write_queue(root / "queue.jsonl", [mixed])
+            renderer = SyntheticRenderer()
+            renderer.name = "fish-s2-pro"
+            result = run_bulk_generation(
+                queue,
+                root / "fish",
+                renderer,
+                provider="fish-s2-pro",
+                model="synthetic-v1",
+                retries=0,
+                include_queue_ids=[mixed["queue_id"]],
+                item_filter=lambda _item: True,
+                audio_event_spoken_projection_queue_ids=[mixed["queue_id"]],
+            )
+            self.assertEqual(renderer.requests[0].text, "A folded note Read this.")
+            state = load_generation_state(result.state, queue)
+            self.assertEqual(
+                state["items"][mixed["queue_id"]]["text_sha256"], mixed["text_sha256"]
+            )
+
     def test_fish_context_is_a_separate_bound_instruction(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            item = queue_item("fish-context", text="*gasp* Here I am.")
+            item = queue_item("fish-context", text="*gasp* [Here] I am.")
             instruction = "Previous lines:\nHero: Where are you?"
             item["vntts.fish_context_instruction"] = instruction
             queue = write_queue(root / "queue.jsonl", [item])
@@ -5843,6 +5885,32 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
             self.assertEqual(
                 other_generated["prompt_sha256"], bulk_module.NO_PROMPT_SHA256
             )
+
+    def test_drama_reads_an_existing_s2_queue_without_directions(self):
+        from vntts.speech.backends.fish.model import DRAMA_IDENTITY
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            item = queue_item("note", text="[A thick notebook.]")
+            item["vntts.fish_context_instruction"] = "Previous lines:\nHero: Hello."
+            queue = write_queue(root / "queue.jsonl", [item])
+            renderer = SyntheticRenderer()
+            renderer.name = "fish-s2-pro"
+            renderer.model_name = DRAMA_IDENTITY
+            result = run_bulk_generation(
+                queue,
+                root / "drama",
+                renderer,
+                provider=renderer.name,
+                model=DRAMA_IDENTITY,
+                retries=0,
+            )
+            self.assertEqual(renderer.requests[0].text, "A thick notebook.")
+            self.assertIsNone(renderer.requests[0].instruction)
+            state = load_generation_state(result.state, queue)
+            generated = state["items"][item["queue_id"]]
+            self.assertIs(generated["prompt_applied"], False)
+            self.assertEqual(generated["prompt_sha256"], bulk_module.NO_PROMPT_SHA256)
 
     def test_fish_batch_publishes_separate_lines_and_retries_only_the_limited_lane(
         self,

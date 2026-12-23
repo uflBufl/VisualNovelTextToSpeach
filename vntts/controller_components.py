@@ -60,6 +60,7 @@ from vntts.reading.speech import play_typed_text, raise_playback_failure
 from vntts.reading.status import READING_PAUSED, READING_RESUMED
 from vntts.reading.tracking import IncrementalDialogTracker
 from vntts.reading_diagnostics import record_diagnostic_event
+from vntts.release_backends import FISH_DRAMA_CHOICE
 from vntts.runtime_config import (
     get_auto_advance_delay_seconds,
     get_tts_configuration,
@@ -310,7 +311,11 @@ class RuntimeLifecycleComponent:
                 "chatterbox-nano": "Loading Chatterbox Nano...",
                 "moss-tts": "Loading MOSS-TTS...",
                 "qwen-tts": "Loading Qwen3-TTS...",
-                "fish-s2-pro": "Loading Fish S2 Pro...",
+                "fish-s2-pro": (
+                    "Loading Fish Drama 3..."
+                    if controller.settings.live_model_choice == FISH_DRAMA_CHOICE
+                    else "Loading Fish S2 Pro..."
+                ),
                 "zonos3-mini": "Loading ZONOS3-Mini...",
                 "pocket-tts": "Loading Pocket TTS...",
             }[controller.settings.speech_backend]

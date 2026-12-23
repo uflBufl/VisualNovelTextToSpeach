@@ -14,7 +14,10 @@ from vntts.document_identity import canonical_document_sha256
 AUDIO_EVENT_PLAN_FIELD = "vntts.authoring.audio_event_plan"
 AUDIO_EVENT_PLAN_SCHEMA = "vntts.authoring-audio-event-plan"
 AUDIO_EVENT_PLAN_VERSION = 1
-FISH_AUDIO_EVENTS_TRANSFORM = "fish-audio-events-v1"
+FISH_AUDIO_EVENTS_VERSION = 2
+FISH_AUDIO_EVENTS_TRANSFORM = f"fish-audio-events-v{FISH_AUDIO_EVENTS_VERSION}"
+FISH_AUDIO_EVENTS_TRANSFORMS = ("fish-audio-events-v1", FISH_AUDIO_EVENTS_TRANSFORM)
+FISH_SPOKEN_TRANSFORM = "fish-spoken-projection-v1"
 STORY_AUDIO_CUES_FIELD = "story_audio_cues"
 
 _MISSING = object()
@@ -139,7 +142,7 @@ def spoken_text_for_tts(text: str) -> str:
 
 
 def fish_audio_event_text(text: str) -> str:
-    """Pass inline sound directions to Fish without changing the source text."""
+    """Render asterisk cues, preserving native tags in an authored Fish prompt."""
 
     def replace_event(match: re.Match[str]) -> str:
         label = match["label"]
@@ -149,6 +152,77 @@ def fish_audio_event_text(text: str) -> str:
         return f"[{label}]" if label else " "
 
     return _FISH_STAGE_EVENT_PATTERN.sub(replace_event, text)
+
+
+_CLOCK_ENTRY = re.compile(r"([01]\d|2[0-3]):([0-5]\d) (?=[A-Z][a-z]*\b)")
+_RECORDING_NUMBER = re.compile(r'No\. ([0-9]+(?:-[0-9]+){2,}) (?=["“])')
+_CALENDAR_HEADING = re.compile(
+    r"(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), "
+    r"(?:January|February|March|April|May|June|July|August|September|October|November|December) "
+    r"([1-9]|[12]\d|3[01])"
+)
+_SMALL_NUMBERS = (
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen "
+    "fourteen fifteen sixteen seventeen eighteen nineteen"
+).split()
+
+
+def _clock_part(digits: str, prefix: str) -> str:
+    tens, units = map(int, digits)
+    if not tens:
+        return f"{prefix} {_SMALL_NUMBERS[units]}"
+    if tens == 1:
+        return _SMALL_NUMBERS[int(digits)]
+    word = ("twenty", "thirty", "forty", "fifty")[tens - 2]
+    return f"{word} {_SMALL_NUMBERS[units]}" if units else word
+
+
+def _document_numbers(text: str) -> str:
+    """Disambiguate explicit English log entries, recording IDs and calendar headers."""
+    if clock := _CLOCK_ENTRY.match(text):
+        hour = _clock_part(clock[1], "zero").capitalize()
+        minutes = "hundred" if clock[2] == "00" else _clock_part(clock[2], "oh")
+        return f"{hour} {minutes}. {text[clock.end() :]}"
+    if code := _RECORDING_NUMBER.match(text):
+        groups = (
+            " ".join(_SMALL_NUMBERS[int(d)] for d in group)
+            for group in code[1].split("-")
+        )
+        return f"Number {', '.join(groups)}. {text[code.end() :]}"
+    if date := _CALENDAR_HEADING.fullmatch(text):
+        day = int(date[1])
+        suffix = (
+            "th" if 11 <= day <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(day % 10, "th")
+        )
+        return f"{text}{suffix}."
+    return text
+
+
+def fish_literal_text(text: str) -> str:
+    """Keep written numbers and literal brackets distinct from Fish controls."""
+    # A marginal mark can introduce a list item or frame a section heading.
+    if text.startswith("※"):
+        text = text.strip("※").strip()
+    text = _document_numbers(text)
+    if "[" not in text:
+        return text
+    # Keep adjacent labels and surrounding words distinct.
+    text = re.sub(r"(?<=\w)[\[\]]+(?=\w)", " ", text)
+    return text.replace("[", "").replace("]", "")
+
+
+def fish_story_text(text: str) -> str:
+    """Project source text once, before introducing Fish's own brackets."""
+    return fish_audio_event_text(fish_literal_text(text))
+
+
+def stale_fish_text(text: str, provider: object, transform: object) -> bool:
+    """Only invalidate old takes where the spoken projection has changed."""
+    return (
+        provider == "fish-s2-pro"
+        and transform not in (FISH_AUDIO_EVENTS_TRANSFORM, FISH_SPOKEN_TRANSFORM)
+        and fish_literal_text(text) != text
+    )
 
 
 def fish_audio_event_renderable(value: object) -> bool:
@@ -175,9 +249,7 @@ def fish_audio_event_renderable(value: object) -> bool:
 def voice_sample_text(text: str, backend: str) -> str:
     """Keep automatically suggested voice samples anchored in spoken dialogue."""
     speech = spoken_text_for_tts(text)
-    return (
-        fish_audio_event_text(text) if speech and backend == "fish-s2-pro" else speech
-    )
+    return fish_story_text(text) if speech and backend == "fish-s2-pro" else speech
 
 
 def audio_event_plan_document(
@@ -330,15 +402,21 @@ __all__ = [
     "AUDIO_EVENT_PLAN_SCHEMA",
     "AUDIO_EVENT_PLAN_VERSION",
     "FISH_AUDIO_EVENTS_TRANSFORM",
+    "FISH_AUDIO_EVENTS_TRANSFORMS",
+    "FISH_AUDIO_EVENTS_VERSION",
+    "FISH_SPOKEN_TRANSFORM",
     "STORY_AUDIO_CUES_FIELD",
     "AudioEventPlan",
     "audio_event_plan_document",
     "audio_event_plan_for_record",
     "fish_audio_event_renderable",
     "fish_audio_event_text",
+    "fish_literal_text",
+    "fish_story_text",
     "plan_inline_audio_events",
     "requires_audio_event_composition",
     "spoken_text_for_tts",
+    "stale_fish_text",
     "validate_story_audio_cues",
     "voice_sample_text",
 ]

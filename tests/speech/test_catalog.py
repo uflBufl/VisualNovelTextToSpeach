@@ -390,10 +390,10 @@ class SpeechCatalogTest(unittest.TestCase):
         with patch.object(sys, "platform", "win32"):
             self.assertIsNone(speech_model_throughput("chatterbox-nano", None))
 
-    def test_fish_checks_metadata_with_the_same_login_as_other_hub_models(self):
+    def test_pinned_and_unpinned_hub_checks_use_the_same_login(self):
         from vntts.speech.catalog import _prepare_remote
 
-        for source in (DEFAULT_FISH, "example/new-model"):
+        for source in (DEFAULT_MOSS, "example/new-model"):
             with (
                 self.subTest(source=source),
                 patch(
@@ -416,7 +416,7 @@ class SpeechCatalogTest(unittest.TestCase):
                 _prepare_remote(source, Event(), Mock())
                 self.assertEqual(inspect.call_args.kwargs["token"], "active-login")
                 self.assertNotIn("token", download.call_args.kwargs)
-                if source == DEFAULT_FISH:
+                if source == DEFAULT_MOSS:
                     api.assert_not_called()
                 else:
                     api.assert_called_once_with(token="active-login")

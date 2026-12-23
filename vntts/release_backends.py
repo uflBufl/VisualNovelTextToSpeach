@@ -15,12 +15,13 @@ SPEECH_BACKEND_LABELS = {
     "moss-tts": "MOSS-TTS Local v1.5",
     "qwen-tts": "Qwen3-TTS",
     "zonos3-mini": "ZONOS3-Mini",
-    "fish-s2-pro": "Fish S2 Pro",
+    "fish-s2-pro": "Fish Audio",
 }
 
 POCKET_DEFAULT_MODEL = "english_2026-10"
 POCKET_18M_MODEL = "english_18m_2026-10"
 FISH_4BIT_CHOICE = "fish-s2-pro-4bit"
+FISH_DRAMA_CHOICE = "fish-drama-3-3bit"
 FISH_GGUF_CHOICE = "fish-s2-pro-gguf-q4-k"
 FISH_GGUF_Q8_CHOICE = "fish-s2-pro-gguf-q8-0"
 FISH_GGUF_CHOICES = (FISH_GGUF_CHOICE, FISH_GGUF_Q8_CHOICE)
@@ -29,6 +30,7 @@ SPEECH_MODEL_LABELS = {
     POCKET_18M_MODEL: "Pocket TTS 18M",
     "fish-s2-pro": "Fish S2 Pro (8-bit)",
     FISH_4BIT_CHOICE: "Fish S2 Pro (4-bit)",
+    FISH_DRAMA_CHOICE: "Fish Drama 3 (3-bit)",
     FISH_GGUF_CHOICE: "Fish S2 Pro (GGUF Q4_K, 4-bit)",
     FISH_GGUF_Q8_CHOICE: "Fish S2 Pro (GGUF Q8_0, 8-bit)",
 }
@@ -43,7 +45,9 @@ def speech_model_choice(backend: str, model_name: str | None) -> str:
         source = fish_model_source(model_name)
         if source in FISH_GGUF_CHOICES:
             return source
-        return FISH_4BIT_CHOICE if fish_model_bits(model_name) == 4 else backend
+        return {3: FISH_DRAMA_CHOICE, 4: FISH_4BIT_CHOICE}.get(
+            fish_model_bits(source), backend
+        )
     return (
         POCKET_18M_MODEL
         if backend == "pocket-tts" and model_name == POCKET_18M_MODEL
@@ -58,6 +62,16 @@ def speech_model_selection(
         return "pocket-tts", POCKET_18M_MODEL
     if choice in FISH_GGUF_CHOICES:
         return "fish-s2-pro", choice
+    if choice == FISH_DRAMA_CHOICE:
+        from vntts.speech.backends.fish.model import (
+            DRAMA_REPO,
+            fish_model_source,
+            is_fish_drama,
+        )
+
+        if is_fish_drama(custom_model):
+            return "fish-s2-pro", fish_model_source(custom_model)
+        return "fish-s2-pro", DRAMA_REPO
     if choice in {"fish-s2-pro", FISH_4BIT_CHOICE}:
         if is_windows_x64():
             return "fish-s2-pro", FISH_GGUF_CHOICE
@@ -97,8 +111,10 @@ def packaged_speech_backend_available(
         return is_windows_x64()
     if backend == "fish-s2-pro" and is_windows_x64():
         return True
-    if backend in {FISH_4BIT_CHOICE, POCKET_18M_MODEL}:
-        backend = speech_model_selection(backend)[0]
+    if backend in {FISH_4BIT_CHOICE, FISH_DRAMA_CHOICE}:
+        backend = "fish-s2-pro"
+    if backend == POCKET_18M_MODEL:
+        backend = "pocket-tts"
     bundle_root = get_bundle_root() if bundle_root is None else bundle_root
     if backend in {"zonos3-mini", "fish-s2-pro"}:
         return (

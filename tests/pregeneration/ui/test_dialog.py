@@ -391,6 +391,39 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             dialog._models_changed()
             self.assertEqual(dialog.selection_panel.engine_choice.currentData(), small)
 
+    @patch("sys.platform", "darwin")
+    def test_stories_selects_fish_drama_independently_of_live_s2(self):
+        from vntts.release_backends import FISH_DRAMA_CHOICE, SPEECH_MODEL_LABELS
+        from vntts.speech.backends.fish.model import DRAMA_REPO
+
+        ready = {
+            choice: SPEECH_MODEL_LABELS[choice]
+            for choice in ("fish-s2-pro", FISH_DRAMA_CHOICE)
+        }
+        with (
+            TemporaryDirectory() as directory,
+            patch(
+                "vntts.model_download_ui.ModelSetup.ready_models", return_value=ready
+            ),
+        ):
+            root = Path(directory)
+            content = inspect_story_index(write_story_index(root / "content"))
+            dialog = OfflineAudioPreparationDialog(
+                AppSettings(speech_backend="fish-s2-pro"),
+                discovery=lambda: ContentDiscovery((content,)),
+                job_store=PregenerationJobStore(root / "jobs"),
+                thread_pool=ManualThreadPool(),
+            )
+            self.addCleanup(dialog.deleteLater)
+            picker = dialog.selection_panel.engine_choice
+            picker.setCurrentIndex(picker.findData(FISH_DRAMA_CHOICE))
+            self.assertEqual(picker.currentText(), "Fish Drama 3 (3-bit)")
+            self.assertTrue(dialog._generation_engine_available())
+            self.assertEqual(dialog.settings.live_model_choice, "fish-s2-pro")
+            offline = resolve_pregeneration_settings(dialog.settings)
+            self.assertEqual(offline.speech_backend, "fish-s2-pro")
+            self.assertEqual(offline.effective_tts_model, DRAMA_REPO)
+
     def test_configured_model_path_survives_refresh_and_shared_settings_save(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

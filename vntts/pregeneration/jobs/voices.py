@@ -39,7 +39,7 @@ from vntts_artifacts.voice_manifest import (
 
 from vntts.advisory_lock import exclusive_advisory_lock
 from vntts.application_directories import resolve_data_reference
-from vntts.audio.events import voice_sample_text
+from vntts.audio.events import fish_literal_text, spoken_text_for_tts
 from vntts.authoring.authority import AuthoringAuthorityError, capture_authority_file
 from vntts.authoring.source_reference_bindings import (
     SOURCE_REFERENCE_BINDINGS_FIELD,
@@ -3523,7 +3523,13 @@ def _sample_texts(
     records: Sequence[StoryIndexRecord],
     backend: str,
 ) -> tuple[str, str | None]:
-    phrases = (voice_sample_text(record.text, backend).strip() for record in records)
+    # Keep asterisk cues until the preview is rendered. Native Fish tags would
+    # be indistinguishable from literal brackets in the editable game phrases.
+    phrases = (
+        fish_literal_text(record.text).strip() if backend == "fish-s2-pro" else speech
+        for record in records
+        if (speech := spoken_text_for_tts(record.text).strip())
+    )
     eligible = list(dict.fromkeys(text for text in phrases if text))
     if not eligible:
         return "Voice preview.", None
@@ -3556,9 +3562,7 @@ def _synthesis_controls(settings: AppSettings) -> SynthesisControls:
     }
     if settings.speech_backend == "fish-s2-pro":
         from vntts.speech.backends.fish.model import (
-            MODEL_4BIT_REPO,
-            MODEL_REPO,
-            fish_gguf_requested,
+            FISH_MODEL_SOURCES,
             fish_model_identity,
             fish_model_source,
         )
@@ -3566,11 +3570,7 @@ def _synthesis_controls(settings: AppSettings) -> SynthesisControls:
         controls["profile"] = settings.effective_tts_profile
         model = fish_model_source(settings.effective_tts_model)
         identity = fish_model_identity(model)
-        controls["model"] = (
-            identity
-            if model in {MODEL_REPO, MODEL_4BIT_REPO} or fish_gguf_requested(model)
-            else model
-        )
+        controls["model"] = identity if model in FISH_MODEL_SOURCES else model
         controls["model_identity"] = identity
     if settings.speech_backend == "zonos3-mini":
         from vntts.speech.backends.zonos.model import ZONOS_MODEL_IDENTITY

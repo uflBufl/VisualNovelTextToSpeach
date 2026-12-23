@@ -1102,7 +1102,7 @@ class RuntimeInstallationTest(unittest.TestCase):
         self.assertEqual(command[command.index("--python") + 1], "3.14")
         self.assertEqual(command[command.index("--project") + 1], str(self.project))
         self.assertEqual(probe.call_args.args, ("fish-s2-pro", paths))
-        self.assertIn("Fish S2 Pro runtime for Apple Silicon", logged.output[0])
+        self.assertIn("Fish Audio runtime for Apple Silicon", logged.output[0])
         self.assertNotIn("Pocket TTS", logged.output[0])
 
     def test_apple_chatterbox_install_selects_python312_without_using_legacy_venv(self):
