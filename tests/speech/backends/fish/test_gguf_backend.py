@@ -418,6 +418,19 @@ class FishGgufBackendTests(unittest.TestCase):
         )
         self.assertEqual(len(self.launches), 2)
 
+    def test_long_response_passes_the_old_transport_ceiling_and_respects_text_budget(
+        self,
+    ):
+        backend = self.backend()
+        text = "The wind was still. " * 19 + "Limit"
+        result = backend.render(SynthesisRequest("Ada", text)).collect()
+        self.assertIs(result.completion, SynthesisCompletion.LIMITED)
+        self.assertGreater(result.limits.max_tokens, 512)
+        self.assertGreater(len(result.pcm), 30 * result.sample_rate)
+        self.assertEqual(
+            len(result.pcm), round(result.limits.max_audio_seconds * result.sample_rate)
+        )
+
     def test_incomplete_stream_and_limited_generation_are_never_cached(self):
         backend = self.backend()
         with self.assertRaisesRegex(TTSSynthesisError, "Incomplete"):

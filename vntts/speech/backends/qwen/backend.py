@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import sys
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
 from typing import Any, ClassVar, Protocol, cast
@@ -30,7 +30,7 @@ from vntts.speech.cache import resolved_file_identity
 from vntts.speech.contracts import SpeechBackendCapabilities
 from vntts.speech.errors import TTSConfigurationError
 from vntts.speech.profiles import validate_volume
-from vntts.speech.synthesis import SynthesisRequest, moss_generation_limits
+from vntts.speech.synthesis import SynthesisRequest, speech_audio_seconds
 from vntts.voices import (
     CharacterVoiceRegistry,
     reference_transcript_for_source,
@@ -379,7 +379,6 @@ class QwenTTSVoiceRouterBackend(StreamingVoiceRouterBackend):
         generation_options: Mapping[str, float] | None = None,
     ) -> str:
         transcript = conditioning.reference_transcript
-        max_seconds = moss_generation_limits(text)[1]
         return self.persistent_cache_keys.key(
             voice_key=conditioning.cache_identity,
             source_identity=conditioning.source_identity,
@@ -390,19 +389,16 @@ class QwenTTSVoiceRouterBackend(StreamingVoiceRouterBackend):
             language="English",
             profile=generation_profile or self.generation_profile,
             seed=seed,
-            max_tokens=max(1, math.floor(max_seconds * 12.5)),
+            max_tokens=self._generation_limits(text)[0],
             temperature=0.9,
             top_k=50,
             top_p=1.0,
             repetition_penalty=1.5,
         )
 
-    def _prepare_request(self, request: SynthesisRequest) -> PreparedStreamingSpeech:
-        prepared = super()._prepare_request(request)
-        return replace(
-            prepared,
-            max_tokens=max(1, math.floor(prepared.max_audio_seconds * 12.5)),
-        )
+    def _generation_limits(self, text: str) -> tuple[int, float]:
+        seconds = speech_audio_seconds(text)
+        return max(1, math.floor(seconds * 12.5)), seconds
 
     def _generate(
         self, prepared: PreparedStreamingSpeech, request: SynthesisRequest

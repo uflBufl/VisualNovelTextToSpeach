@@ -34,9 +34,11 @@ from vntts.reference_quality import ReferenceQualityReport, analyze_reference
 from vntts.runtime_config import initialize_voice_registry
 from vntts.settings import AppSettings, get_settings_path, load_app_settings
 from vntts.speech.backends.moss.cpp_backend import (
+    NATIVE_CONTROL_RESPONSE_BYTES,
     MossCppVoiceRouterBackend,
     NativeHeaders,
     moss_cpp_paths,
+    native_generation_limits,
 )
 from vntts.speech.backends.moss.profiles import (
     get_moss_tts_generation_profile,
@@ -47,7 +49,6 @@ from vntts.speech.synthesis import (
     SynthesisCompletion,
     SynthesisRequest,
     SynthesisResult,
-    moss_generation_limits,
 )
 from vntts.support import collect_build_identity, native_speech_context
 from vntts.voice_library import VoiceLibrary
@@ -107,6 +108,7 @@ class _ProbeBackend(Protocol):
         body: Mapping[str, object] | None = None,
         *,
         timeout: float | None = None,
+        max_success_bytes: int = NATIVE_CONTROL_RESPONSE_BYTES,
     ) -> _NativeResponse: ...
 
     def render(self, request: SynthesisRequest) -> _RenderStream: ...
@@ -388,8 +390,11 @@ def _capture_native_response(
         body: Mapping[str, object] | None = None,
         *,
         timeout: float | None = None,
+        max_success_bytes: int = NATIVE_CONTROL_RESPONSE_BYTES,
     ) -> _NativeResponse:
-        response = original(method, path, body, timeout=timeout)
+        response = original(
+            method, path, body, timeout=timeout, max_success_bytes=max_success_bytes
+        )
         if path == "/tts" and method == "POST" and isinstance(response, tuple):
             if len(response) == 3 and isinstance(response[2], bytes):
                 responses.append(response)
@@ -542,7 +547,7 @@ def _render_attempt(
     phase: str = "diagnostic-warm",
 ) -> _Attempt:
     name = _attempt_name(index, profile, label)
-    expected_tokens, expected_seconds = moss_generation_limits(text)
+    expected_tokens, expected_seconds = native_generation_limits(text)
     profile_name, sampling = get_moss_tts_generation_profile(
         profile, profiles=sampling_profiles
     )

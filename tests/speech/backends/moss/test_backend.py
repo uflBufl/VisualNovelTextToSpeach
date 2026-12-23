@@ -33,8 +33,9 @@ _default_audio_output = object()
 
 
 class FakeMossResult:
-    def __init__(self, audio):
+    def __init__(self, audio, token_count=1):
         self.audio = np.asarray(audio, dtype=np.float32)
+        self.token_count = token_count
 
 
 class FakeMossModel:
@@ -73,6 +74,23 @@ class EndlessMossModel(FakeMossModel):
         self.generate_calls.append(arguments)
         while True:
             yield FakeMossResult(np.full(10, 0.1, dtype=np.float32))
+
+
+class BudgetedMossModel(FakeMossModel):
+    def __init__(self, *, sampled_eos):
+        super().__init__()
+        self.sampled_eos = sampled_eos
+        self.closed = False
+
+    def generate(self, **arguments):
+        self.generate_calls.append(arguments)
+        try:
+            yield FakeMossResult([0.1, 0.2], token_count=4)
+            remaining_frames = arguments["max_tokens"] - 4 - int(self.sampled_eos)
+            yield FakeMossResult([0.1, 0.2], token_count=remaining_frames)
+            yield FakeMossResult(np.empty((0, 2)), token_count=0)
+        finally:
+            self.closed = True
 
 
 class ErrorAfterFirstMossModel(FakeMossModel):
@@ -646,6 +664,30 @@ class MossTTSBackendTest(unittest.TestCase):
             "fresh-generation",
         )
 
+    def test_render_distinguishes_token_exhaustion_from_eos_on_last_step(self):
+        request = SynthesisRequest("Narrator", "Wait.")
+        for sampled_eos in (False, True):
+            with self.subTest(sampled_eos=sampled_eos):
+                model = BudgetedMossModel(sampled_eos=sampled_eos)
+                backend, _, _ = self.create_backend(model=model)
+
+                result = backend.render(request).collect()
+
+                self.assertEqual(len(result.pcm), 4)
+                self.assertEqual(result.limits.max_tokens, 38)
+                self.assertEqual(model.generate_calls[0]["max_tokens"], 38)
+                self.assertTrue(model.closed)
+                self.assertIs(
+                    result.completion,
+                    SynthesisCompletion.COMPLETE
+                    if sampled_eos
+                    else SynthesisCompletion.LIMITED,
+                )
+                self.assertEqual(
+                    backend.prepare("Narrator", "Wait.").cache_source,
+                    "memory-cache" if sampled_eos else "fresh-generation",
+                )
+
     def test_interrupted_render_releases_lock_with_its_frame_retained(self):
         for outcome in ("limited", "cancelled", "closed", "failed"):
             with self.subTest(outcome=outcome):
@@ -744,7 +786,7 @@ class MossTTSBackendTest(unittest.TestCase):
             moss_generation_limits("I, erhm ..."),
         )
         self.assertEqual(prepared.max_audio_seconds, 3.0)
-        self.assertLess(prepared.max_tokens, 4096)
+        self.assertEqual(prepared.max_tokens, 38)
         self.assertEqual(prepared.persistent_cache_key, "bounded-key")
         cache_settings = backend.persistent_cache_keys.key.call_args.kwargs
         self.assertEqual(cache_settings["audio_temperature"], 1.7)
@@ -760,9 +802,10 @@ class MossTTSBackendTest(unittest.TestCase):
         )
         self.assertEqual(
             moss_generation_limits("The poachers shove her forward, and they set off."),
-            (850, 8.5),
+            (107, 8.5),
         )
-        self.assertEqual(moss_generation_limits("word " * 100), (2000, 20.0))
+        self.assertEqual(moss_generation_limits("word " * 100), (865, 2.5 + 100 / 1.5))
+        self.assertEqual(moss_generation_limits("word " * 300), (1126, 90.0))
 
     def test_missed_eos_is_cut_at_the_text_length_audio_budget(self):
         model = EndlessMossModel()

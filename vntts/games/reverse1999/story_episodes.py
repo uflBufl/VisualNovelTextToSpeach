@@ -2,7 +2,7 @@
 
 import re
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from html import unescape
 from math import ceil
@@ -156,7 +156,11 @@ def _long_sentence_parts(sentence: str) -> Iterator[str]:
     yield sentence[start:].replace("\n", " ")
 
 
-def _paragraphs(text: str) -> Iterator[str]:
+def _paragraphs(
+    text: str,
+    *,
+    too_long: Callable[[str], bool] = lambda part: len(part) > _NARRATION_TARGET,
+) -> Iterator[str]:
     # Keep layout wraps inside prose and reserve clause breaks for longer sentences.
     for paragraph in re.split(r"\n\s*\n", text):
         paragraph = "\n".join(
@@ -166,14 +170,16 @@ def _paragraphs(text: str) -> Iterator[str]:
         for sentence in _narration_sentences(paragraph):
             parts = (
                 _long_sentence_parts(sentence)
-                if len(sentence) > _NARRATION_TARGET
+                if too_long(sentence)
                 else (sentence.replace("\n", " "),)
             )
             for part in parts:
-                if buffer and len(buffer) + len(part) + 1 > _NARRATION_TARGET:
+                combined = f"{buffer} {part}".strip()
+                if buffer and too_long(combined):
                     yield buffer
-                    buffer = ""
-                buffer = f"{buffer} {part}".strip()
+                    buffer = part
+                else:
+                    buffer = combined
         if buffer:
             yield buffer
 

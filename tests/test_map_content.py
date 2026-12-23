@@ -558,6 +558,30 @@ class MapContentImportTest(unittest.TestCase):
             [card.title, talk.title],
         )
 
+    def test_note_keeps_long_paragraphs_and_splits_oversized_prose_at_sentences(self):
+        self._write_index([])
+        sentence = "The road was long and the air was still."
+        paragraph = " ".join([sentence] * 10)
+        _, rows = self._import(
+            {
+                "name": "Island",
+                "title": "The journey",
+                "scene": f"{paragraph}\n\nSubject: The road\nAnalysis:\n{paragraph} {paragraph}",
+            },
+            {
+                "json_chapter": [_chapter(1, "name", 1)],
+                "json_chapter_map": [[2, 1]],
+                "json_chapter_map_element": [_marker(3, 2, fragment=4)],
+                FRAGMENT: [[4, "title", None, 101, "scene"]],
+            },
+        )
+        title, first, subject, second, last = (row["text"] for row in rows)
+        self.assertEqual((title, first), ("The journey", paragraph))
+        self.assertEqual(subject, "Subject: The road")
+        self.assertTrue(second.startswith("Analysis: "))
+        self.assertTrue(second.endswith(sentence))
+        self.assertEqual(f"{second} {last}", f"Analysis: {paragraph} {paragraph}")
+
     def test_note_layout_survives_import_without_splitting_inline_emphasis(self):
         self._write_index([])
         _, rows = self._import(

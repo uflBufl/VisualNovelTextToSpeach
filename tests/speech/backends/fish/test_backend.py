@@ -215,7 +215,7 @@ class FishBackendTests(unittest.TestCase):
             )
             self.assertEqual(
                 model._generate_codes_for_text_batch.call_args.kwargs["max_new_tokens"],
-                450,
+                97,
             )
             for request, conversation in zip(requests, conversations, strict=True):
                 texts, codes, instruction = conversation.messages[0]
@@ -361,6 +361,41 @@ class FishBackendTests(unittest.TestCase):
                 np.testing.assert_array_equal(
                     results[index].pcm, np.full((1024, 1), index + 1)
                 )
+
+    def test_long_paragraph_uses_the_same_frame_budget_in_stream_and_batch(self):
+        with self.batch_backend() as (backend, model, _mlx):
+            request = SynthesisRequest("Ada", "The wind was still. " * 19)
+            model.tokenizer.encode = lambda text: [1] * 120
+            audio = np.full(550 * 2048, 0.1, dtype=np.float32)
+            model._generate_stream.return_value = [
+                SimpleNamespace(audio=audio, sample_rate=44100, token_count=550)
+            ]
+            model._generate_codes_for_text_batch.return_value = [np.zeros((2, 550))]
+            model._decode_codes_batch.return_value = [audio]
+            single = backend.render(request).collect()
+            (batch,) = backend.render_batch([request])
+            self.assertEqual(
+                model._generate_stream.call_args.kwargs["max_tokens"], 1145
+            )
+            self.assertEqual(
+                model._generate_codes_for_text_batch.call_args.kwargs["max_new_tokens"],
+                1145,
+            )
+            for result in (single, batch):
+                self.assertIs(result.completion, SynthesisCompletion.COMPLETE)
+                self.assertEqual(len(result.pcm), len(audio))
+
+    def test_short_stream_exhausting_its_frames_is_not_cached(self):
+        with self.batch_backend() as (backend, model, _mlx):
+            model.tokenizer.encode = lambda text: [1] * 10
+            model._generate_stream.return_value = [
+                SimpleNamespace(audio=np.ones(1024), sample_rate=44100, token_count=65)
+            ]
+            for _ in range(2):
+                result = backend.render(SynthesisRequest("Ada", "Wait.")).collect()
+                self.assertIs(result.completion, SynthesisCompletion.LIMITED)
+            self.assertEqual(model._generate_stream.call_count, 2)
+            self.assertEqual(model._generate_stream.call_args.kwargs["max_tokens"], 65)
 
     def test_batch_falls_back_to_scalar_if_a_shared_cap_or_seed_changes_a_lane(self):
         with self.batch_backend() as (backend, model, _mlx):

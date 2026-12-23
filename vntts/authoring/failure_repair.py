@@ -19,6 +19,7 @@ from vntts.speech.synthesis import (
     SynthesisRequest,
     SynthesisResult,
     SynthesisTiming,
+    speech_audio_seconds,
 )
 
 SENTENCE_BOUNDARY_PATTERN = re.compile(r"(?<=[.!?])\s+(?=[\"'“‘A-Z])")
@@ -54,7 +55,6 @@ DEFAULT_INTERNAL_SILENCE_TRIGGER_SECONDS = 0.8
 DEFAULT_INTERNAL_SILENCE_TARGET_SECONDS = 0.6
 DEFAULT_INTERNAL_SILENCE_REMOVAL_DBFS = -50.0
 DEFAULT_NOTABLE_SILENCE_SECONDS = 0.5
-DEFAULT_MAX_REPAIRED_AUDIO_SECONDS = 20.0
 FAILURE_REPAIR_POLICY_VERSION = 4
 LEGACY_FAILURE_REPAIR_POLICY_VERSION = 1
 BOUNDED_SEED_POLICY_VERSION = 2
@@ -556,7 +556,7 @@ def render_sentence_segments(
     segments: Iterable[object],
     *,
     pause_ms: object,
-    max_audio_seconds: object = DEFAULT_MAX_REPAIRED_AUDIO_SECONDS,
+    max_audio_seconds: object = None,
 ) -> SynthesisResult:
     """Render exact safe segments and combine only typed COMPLETE results."""
     segments = tuple(segments)
@@ -568,6 +568,8 @@ def render_sentence_segments(
         or not 0 <= pause_ms <= 1000
     ):
         raise ValueError("Sentence repair pause must be an integer from 0 to 1000 ms")
+    if max_audio_seconds is None:
+        max_audio_seconds = speech_audio_seconds(request.text)
     if (
         not isinstance(max_audio_seconds, (int, float))
         or isinstance(max_audio_seconds, bool)

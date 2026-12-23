@@ -18,7 +18,11 @@ import soxr
 
 from vntts.audio.pcm import decode_pcm16
 from vntts.speech.backends.common import ProgressCallback
-from vntts.speech.backends.fish.backend import FishVoiceRouterBase, _FishChunk
+from vntts.speech.backends.fish.backend import (
+    S2_FRAME_SAMPLES,
+    FishVoiceRouterBase,
+    _FishChunk,
+)
 from vntts.speech.backends.fish.gguf_installation import (
     ensure_fish_gguf,
     fish_gguf_paths,
@@ -43,11 +47,11 @@ from vntts.speech.synthesis import (
     SynthesisCachePolicy,
     SynthesisRequest,
     SynthesisResult,
+    speech_audio_seconds,
 )
 from vntts.support import record_background_operation
 from vntts.voices import CharacterVoiceRegistry
 
-_FRAME = 2048
 # audio.cpp caps inline WAVs at 5 MiB, including the PCM header.
 _MAX_REFERENCE_SAMPLES = (5 * 1024**2 - 44) // 2
 
@@ -176,11 +180,13 @@ class FishGgufVoiceRouterBackend(FishVoiceRouterBase):
             # Preview owners reuse this backend after cancellation or a cache
             # hit. Only the current preview's cancellation event is still valid.
             self.startup_cancellation = None
-        prepared = super()._prepare_request(request)
+        return super()._prepare_request(request)
+
+    def _generation_limits(self, text: str) -> tuple[int, float]:
         # One codec frame per step, plus EOS. Leave one extra frame so the
         # common duration guard sees missed EOS instead of caching a cutoff.
-        steps = int(prepared.max_audio_seconds * RATE / _FRAME) + 2
-        return replace(prepared, max_tokens=min(prepared.max_tokens, steps))
+        seconds = speech_audio_seconds(text)
+        return int(seconds * RATE / S2_FRAME_SAMPLES) + 2, seconds
 
     def _ensure_server(self, cancelled: Callable[[], bool]) -> None:
         if self._closed:
@@ -282,7 +288,7 @@ class FishGgufVoiceRouterBackend(FishVoiceRouterBase):
         generated = {
             i: (
                 decode_pcm16(pcm),
-                len(pcm) // (2 * _FRAME),
+                len(pcm) // (2 * S2_FRAME_SAMPLES),
             )
             for i, pcm in enumerate(clips)
         }
@@ -330,7 +336,7 @@ class FishGgufVoiceRouterBackend(FishVoiceRouterBase):
             for pcm in chunks:
                 if initial is not None:
                     initial.extend(pcm)
-                    if len(initial) < 3 * _FRAME * 2:
+                    if len(initial) < 3 * S2_FRAME_SAMPLES * 2:
                         continue
                     pcm = bytes(initial)
                     initial = None
@@ -338,7 +344,8 @@ class FishGgufVoiceRouterBackend(FishVoiceRouterBase):
                 samples += len(audio)
                 yield _FishChunk(
                     audio,
-                    generation_limited=samples >= (prepared.max_tokens - 1) * _FRAME,
+                    generation_limited=samples
+                    >= (prepared.max_tokens - 1) * S2_FRAME_SAMPLES,
                 )
 
             if initial:

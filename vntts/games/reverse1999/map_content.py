@@ -42,8 +42,9 @@ from vntts.games.reverse1999.story_episodes import (
 from vntts.games.reverse1999.story_parts import StoryParts, story_labels
 from vntts.games.reverse1999.urban_legends import URBAN_TABLES, urban_lines
 from vntts.path_safety import open_regular_binary
+from vntts.speech.synthesis import MAX_SPEECH_SECONDS, speech_audio_seconds
 
-MAP_CONTENT_VERSION = 7
+MAP_CONTENT_VERSION = 8
 _TABLES = {
     "json_activity",
     "json_bp_task",
@@ -135,7 +136,7 @@ def _event_episodes(
     return links
 
 
-_ENTRY = re.compile(r"(?:No\.\s+\d|[0-2]?\d:[0-5]\d\s|[\w .’'-]{1,40}:\s)")
+_ENTRY = re.compile(r"(?:No\.\s+\d|[0-2]?\d:[0-5]\d\s|[\w .’'-]{1,40}:(?:\s|$))")
 _HEADING = re.compile(r"<b>[^<>]+</b>", re.I)
 _DATE_LINE = re.compile(r"Month (?:\d+|[xX]) Day (?:\d+|[xX])\b")
 _ASIDE = re.compile(r"^\[[^]]+\](?= |$)|(?:^|(?<=[.!?…]) +)\([^()]+\)$")
@@ -160,7 +161,9 @@ def _note_paragraphs(raw: str) -> Iterator[str]:
     body = re.sub(r"(?m)^(\d{4}(?:[-.]\d{1,2}[-.]\d{1,2})?)\n+", r"\1 ", body)
     # Keep a short salutation attached to the letter, even across a blank line.
     body = re.sub(r"\A([^\n]{1,48}[,:])\n+", r"\1 ", body)
-    yield from _paragraphs(body)
+    yield from _paragraphs(
+        body, too_long=lambda text: speech_audio_seconds(text) >= MAX_SPEECH_SECONDS
+    )
 
 
 @dataclass(frozen=True)

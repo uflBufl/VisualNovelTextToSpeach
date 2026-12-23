@@ -133,6 +133,16 @@ class Drama3BackendTests(unittest.TestCase):
                 backend.render(SynthesisRequest("Other", "Hello."))
             model.generate.assert_not_called()
 
+    def test_long_paragraph_gets_the_codec_frame_budget_in_one_request(self):
+        with self.backend() as (backend, model, _mlx, _reference):
+            model.generate.side_effect = lambda **_: (_piece(530) for _ in range(1))
+            text = "The wind was still. " * 20
+            result = backend.render(SynthesisRequest("Narrator", text)).collect()
+            self.assertIs(result.completion, SynthesisCompletion.COMPLETE)
+            self.assertEqual(model.generate.call_count, 1)
+            self.assertEqual(model.generate.call_args.kwargs["text"], text.strip())
+            self.assertEqual(model.generate.call_args.kwargs["max_tokens"], 559)
+
     def test_stream_frame_limits_are_per_segment(self):
         with self.backend() as (backend, model, _mlx, _reference):
             model.generate.side_effect = lambda **_: (

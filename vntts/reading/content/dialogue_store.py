@@ -8,6 +8,7 @@ from contextvars import ContextVar
 from functools import cached_property, lru_cache
 
 from vntts.dialogue_search import DialogueStore
+from vntts.games.reverse1999.map_chapters import NOTE_PREFIX
 from vntts.reading.dialogue import (
     ChapterDialogue,
     StoryMatchingCancelled,
@@ -66,14 +67,23 @@ class PreparedDialogueStore(DialogueStore):
             for game, store in self.sources
             if (line := store.line_for_id(line_id)) is not None
         ]
-        current = next(
+        owner, current = next(
             (
-                line
+                (store, line)
                 for store in reversed(self.catalogs)
                 if (line := store.line_for_id(line_id)) is not None
             ),
-            None,
+            (None, None),
         )
+        # A newer catalog can combine a note's paragraphs and retire the
+        # trailing IDs still present in a pack, job or older catalog.
+        witness = current or (candidates[0][1] if candidates else None)
+        if witness and witness.chapter.startswith(NOTE_PREFIX):
+            for catalog in reversed(self.catalogs):
+                if catalog is owner:
+                    break
+                if catalog.chapter_rows(witness.chapter):
+                    return None
         if current is not None:
             return next(
                 (

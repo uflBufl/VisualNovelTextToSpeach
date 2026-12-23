@@ -18,15 +18,23 @@ def normalize_short_trailing_ellipsis(text: str | None) -> str:
     return str(text) if match is None else match.group("spoken") + "."
 
 
+MAX_SPEECH_SECONDS = 90
+
+
+def speech_audio_seconds(text: str | None) -> float:
+    """Budget emitted audio, independent of how fast the device renders it."""
+    words = len(re.findall(r"[\w']+", text or ""))
+    if words <= 2:
+        return 3.0
+    # Allow a slow reading (90 words/minute) plus start and end pauses.
+    # Keep a finite backstop even for unbounded input from outside the game.
+    return min(float(MAX_SPEECH_SECONDS), 2.5 + words / 1.5)
+
+
 def moss_generation_limits(text: str | None) -> tuple[int, float]:
-    """Bound missed-EOS output while leaving room for normal speech cadence."""
-    word_count = max(1, len(re.findall(r"[\w']+", str(text or ""), flags=re.UNICODE)))
-    # Short hesitations keep the strict 3s guard; longer text gets a 90wpm
-    # allowance plus lead/tail reserve, capped at the existing absolute 20s.
-    max_audio_seconds = (
-        3.0 if word_count <= 2 else min(20.0, max(4.0, 2.5 + word_count / 1.5))
-    )
-    return min(2048, max(256, round(max_audio_seconds * 100))), max_audio_seconds
+    """MLX MOSS Local generates one 12.5 Hz frame or EOS per step."""
+    seconds = speech_audio_seconds(text)
+    return int(seconds * 12.5) + 1, seconds
 
 
 class SynthesisCachePolicy(str, Enum):

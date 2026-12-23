@@ -420,13 +420,16 @@ class StreamingVoiceRouterBackend(ABC):
             generation_options=options,
         )
 
+    def _generation_limits(self, text: str) -> tuple[int, float]:
+        return moss_generation_limits(text)
+
     def _prepare_request(self, request: SynthesisRequest) -> PreparedStreamingSpeech:
         spoken_text, profile, generation_options, cache_policy = (
             self._validate_render_request(request)
         )
         conditioning = self._conditioning_for_request(request)
         voice_key = conditioning.voice_key
-        max_tokens, max_audio_seconds = moss_generation_limits(spoken_text)
+        max_tokens, max_audio_seconds = self._generation_limits(spoken_text)
         cache_key = (
             conditioning.cache_identity,
             spoken_text,
@@ -1012,7 +1015,7 @@ class StreamingVoiceRouterBackend(ABC):
         if prepared.cached_audio is None:
             self.playback_stop.clear()
             self._render_prepared(
-                replace(prepared, max_tokens=128),
+                replace(prepared, max_tokens=min(128, prepared.max_tokens)),
                 warmup_request,
             ).collect()
         return len(characters)
@@ -1133,7 +1136,7 @@ class StreamingVoiceRouterBackend(ABC):
         profile = generation_profile or self.generation_profile
         options = generation_options or self.generation_options
         seed_identity = {} if seed is None else {"seed": seed}
-        max_tokens, max_audio_seconds = moss_generation_limits(text)
+        max_tokens, max_audio_seconds = self._generation_limits(text)
         return str(
             self.persistent_cache_keys.key(
                 voice_key=voice_key,

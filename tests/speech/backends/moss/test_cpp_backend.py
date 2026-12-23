@@ -680,6 +680,29 @@ class MossCppBackendTest(unittest.TestCase):
         self.assertIn("connection close failed", " ".join(transport_error.__notes__))
         close.assert_called_once_with()
 
+    def test_http_bounds_control_and_audio_responses(self):
+        backend = self.backend()
+        for status, path, success_limit, read_size in (
+            (200, "/info", None, 64 * 1024 + 1),
+            (200, "/tts", 1024, 1025),
+            (500, "/tts", 17 * 1024 * 1024, 64 * 1024 + 1),
+        ):
+            with self.subTest(status=status, path=path):
+                response = Mock(status=status)
+                response.read.return_value = b"x" * read_size
+                with (
+                    patch.object(http.client.HTTPConnection, "request"),
+                    patch.object(
+                        http.client.HTTPConnection, "getresponse", return_value=response
+                    ),
+                    self.assertRaisesRegex(TTSSynthesisError, "response is too large"),
+                ):
+                    if success_limit is None:
+                        backend._http("GET", path)
+                    else:
+                        backend._http("POST", path, max_success_bytes=success_limit)
+                response.read.assert_called_once_with(read_size)
+
     def test_reference_validation_keeps_primary_when_real_decoder_close_fails(self):
         invalid_reference = self.root / "three-channel.wav"
         sf.write(invalid_reference, np.zeros((4_800, 3)), 48_000, subtype="PCM_16")
@@ -858,6 +881,18 @@ class MossCppBackendTest(unittest.TestCase):
         self.assertEqual(body["sampling"]["audio_temperature"], 1.7)
         backend.shutdown()
         self.assertIsNotNone(self.children[0].poll())
+
+    def test_long_request_allows_the_full_native_wav_budget(self):
+        backend = self.backend()
+        request = SynthesisRequest("Narrator", "Hold this note. " * 50)
+
+        with patch.object(backend, "_http", wraps=backend._http) as http_request:
+            result = backend.render(request).collect()
+
+        self.assertEqual(result.completion, SynthesisCompletion.COMPLETE)
+        self.assertEqual(result.limits.max_audio_seconds, 90.0)
+        self.assertEqual(result.limits.max_tokens, 1126)
+        self.assertEqual(http_request.call_args.kwargs["max_success_bytes"], 17_280_044)
 
     def test_materialized_line_is_ready_for_playback_and_reused(self):
         backend = self.backend()

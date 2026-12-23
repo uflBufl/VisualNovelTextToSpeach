@@ -76,6 +76,28 @@ class MapTextIndexTest(unittest.TestCase):
         menu = (line("Paper Trail"), line("1 On the pier"), heading, body)
         self.assertEqual(index.resolve(menu, 60, current_id=None), "pending")
 
+    def test_imported_note_supersedes_segments_from_an_older_pack(self):
+        old_rows = (self.title, self.first, self.second)
+        old = MemoryDialogueStore(old_rows)
+        combined = row(self.note_id, 1, f"{self.first.text} {self.second.text}")
+        current = MemoryDialogueStore((self.title, combined))
+        visible = (line("a waterlogged compass and a brass key."),)
+
+        for catalogs, expected in (
+            ((), old_rows),
+            ((MemoryDialogueStore((self.dialogue,)),), old_rows),
+            ((current,), (self.title, combined)),
+            ((old, current), (self.title, combined)),
+        ):
+            with self.subTest(expected=expected):
+                store = PreparedDialogueStore((("game", old),), catalogs)
+                index = map_index(store)
+                self.assertEqual(index.match(visible, 70).rows, expected)
+                self.assertEqual(
+                    store.exact_rows(self.second.text),
+                    (self.second,) if self.second in expected else (),
+                )
+
     def test_map_reader_and_its_absence_are_cached_per_source(self):
         other = row("story", 1, "Our town has always relied on the harbor.")
         for rows, available in (((self.first,), True), ((other,), False)):

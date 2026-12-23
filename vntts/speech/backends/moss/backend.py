@@ -3,8 +3,9 @@
 import os
 import sys
 from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, Protocol, cast
 
 from vntts.speech.backends.moss.profiles import (
     default_moss_tts_model,
@@ -22,6 +23,16 @@ from vntts.speech.errors import TTSConfigurationError
 from vntts.speech.runtime.activation import activate_backend_runtime
 from vntts.speech.synthesis import SynthesisRequest
 from vntts.voices import ResolvedVoiceReference, resolve_required_voice_reference
+
+
+class _MossGenerationResult(GeneratedChunk, Protocol):
+    token_count: int
+
+
+@dataclass(frozen=True)
+class _MossChunk:
+    audio: object
+    generation_limited: bool
 
 
 class MossTTSVoiceRouterBackend(StreamingVoiceRouterBackend):
@@ -164,7 +175,7 @@ class MossTTSVoiceRouterBackend(StreamingVoiceRouterBackend):
         options: dict[str, object] = dict(prepared.generation_options)
         if prepared.instruction is not None:
             options["instruction"] = prepared.instruction
-        return self.model.generate(
+        stream = self.model.generate(
             text=prepared.text,
             prompt_audio_codes=prepared.prompt_audio_codes,
             language=self.language,
@@ -176,6 +187,17 @@ class MossTTSVoiceRouterBackend(StreamingVoiceRouterBackend):
             streaming_interval=self.streaming_interval,
             **options,
         )
+        frame_count = 0
+        try:
+            for result in cast(Iterator[_MossGenerationResult], stream):
+                # Each local generation step emits one codec frame or samples
+                # EOS without a frame. The runtime reports new frames per chunk.
+                frame_count += result.token_count
+                yield _MossChunk(result.audio, frame_count >= prepared.max_tokens)
+        finally:
+            close = getattr(stream, "close", None)
+            if callable(close):
+                close()
 
 
 def activate_moss_tts_runtime(runtime_directory: str | Path | None = None) -> Path:

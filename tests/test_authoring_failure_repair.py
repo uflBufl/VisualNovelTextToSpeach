@@ -271,7 +271,17 @@ class AuthoringFailureRepairTest(unittest.TestCase):
             pause_ms=0,
         )
         self.assertIs(limited.completion, SynthesisCompletion.LIMITED)
-        self.assertEqual(limited.limits.max_audio_seconds, 20.0)
+        self.assertEqual(limited.limits.max_audio_seconds, 3.0)
+
+        sentences = ("The bell rang. " * 10, "The clock stopped. " * 10)
+        complete = render_sentence_segments(
+            lambda value: rendered(value, sample_count=11_000),
+            SynthesisRequest("Hero", "".join(sentences), seed=7),
+            sentences,
+            pause_ms=180,
+        )
+        self.assertIs(complete.completion, SynthesisCompletion.COMPLETE)
+        self.assertEqual(len(complete.pcm), 22_180)
 
     def test_sentence_split_requires_complete_substantial_boundaries(self):
         self.assertEqual(

@@ -34,6 +34,7 @@ from vntts.speech.synthesis import (
     SynthesisRequest,
     SynthesisResult,
     SynthesisTiming,
+    speech_audio_seconds,
 )
 from vntts.voices import (
     CharacterVoiceRegistry,
@@ -43,6 +44,7 @@ from vntts.voices import (
 FISH_MODEL_IDENTITY = MODEL_IDENTITY
 _FISH_MAX_DECODE_BATCH_FRAMES = 384
 _DRAMA_CACHE_BYTES = 768 * 1024**2
+S2_FRAME_SAMPLES = 2048
 
 
 class _FishGeneration(Protocol):
@@ -166,10 +168,6 @@ class FishVoiceRouterBase(StreamingVoiceRouterBackend):
         return VoiceConditioning(
             voice_key, source, source_identity, identity, transcript
         )
-
-    def _prepare_request(self, request: SynthesisRequest) -> PreparedStreamingSpeech:
-        prepared = super()._prepare_request(request)
-        return replace(prepared, max_tokens=min(prepared.max_tokens, 512))
 
     def _validate_render_request(
         self, request: SynthesisRequest
@@ -443,19 +441,14 @@ class FishTTSVoiceRouterBackend(FishVoiceRouterBase):
         tagged = f"<|speaker:0|>{text}"
         return max(32, len(self._fish_model.tokenizer.encode(tagged)) * 12)
 
-    def _prepare_request(self, request: SynthesisRequest) -> PreparedStreamingSpeech:
-        prepared = super()._prepare_request(request)
-        if not self._is_drama:
-            return prepared
-
-        model = cast(_DramaModel, self.model)
-        frame_rate = self.sample_rate / model.codec.frame_length
-        return replace(
-            prepared,
-            max_tokens=min(
-                prepared.max_tokens, ceil(prepared.max_audio_seconds * frame_rate)
-            ),
+    def _generation_limits(self, text: str) -> tuple[int, float]:
+        seconds = speech_audio_seconds(text)
+        frame_length = (
+            cast(_DramaModel, self.model).codec.frame_length
+            if self._is_drama
+            else S2_FRAME_SAMPLES
         )
+        return ceil(seconds * self.sample_rate / frame_length), seconds
 
     def _generate(
         self, prepared: PreparedStreamingSpeech, request: SynthesisRequest

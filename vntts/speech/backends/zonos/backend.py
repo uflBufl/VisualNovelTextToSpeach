@@ -23,7 +23,7 @@ from vntts.speech.backends.streaming import (
 from vntts.speech.backends.zonos.model import ZONOS_MODEL, ZONOS_MODEL_IDENTITY
 from vntts.speech.cache import resolved_file_identity
 from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
-from vntts.speech.synthesis import SynthesisRequest
+from vntts.speech.synthesis import SynthesisRequest, speech_audio_seconds
 from vntts.voices import (
     ZONOS_AUTO_SPEAKER,
     CharacterVoiceRegistry,
@@ -420,22 +420,16 @@ class ZonosTTSVoiceRouterBackend(StreamingVoiceRouterBackend):
             language="en_us",
             generation_profile=generation_profile or "stable",
             seed=seed,
-            max_tokens=self._token_limit(text),
+            max_tokens=self._generation_limits(text)[0],
             speaker_mode="embedding"
             if conditioning.source is not None
             else "auto-speaker",
             decode_mode="prefix",
         )
 
-    @staticmethod
-    def _token_limit(text: str) -> int:
-        from vntts.speech.synthesis import moss_generation_limits
-
-        return max(1, math.ceil(moss_generation_limits(text)[1] * 15) + 32)
-
-    def _prepare_request(self, request: SynthesisRequest) -> PreparedStreamingSpeech:
-        prepared = super()._prepare_request(request)
-        return replace(prepared, max_tokens=self._token_limit(prepared.text))
+    def _generation_limits(self, text: str) -> tuple[int, float]:
+        seconds = speech_audio_seconds(text)
+        return math.ceil(seconds * 15) + 32, seconds
 
     def _generate(
         self, prepared: PreparedStreamingSpeech, request: SynthesisRequest

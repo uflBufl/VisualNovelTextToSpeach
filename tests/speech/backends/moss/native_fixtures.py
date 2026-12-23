@@ -55,6 +55,7 @@ class FakeNativeBackend:
         body: Mapping[str, object] | None = None,
         *,
         timeout: float | None = None,
+        max_success_bytes: int = probe.NATIVE_CONTROL_RESPONSE_BYTES,
     ) -> tuple[int, dict[str, str], bytes]:
         assert timeout is None
         if path == "/tts":
@@ -76,7 +77,7 @@ class FakeNativeBackend:
                 pcm=pcm,
                 sample_rate=48000,
                 completion=completion,
-                limits=SynthesisLimits(*probe.moss_generation_limits(request.text)),
+                limits=SynthesisLimits(*probe.native_generation_limits(request.text)),
                 timing=SynthesisTiming(1.0, 2.0),
                 diagnostics=SynthesisDiagnostics(
                     "moss-cpp",

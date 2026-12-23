@@ -26,7 +26,7 @@ from vntts.speech.synthesis import (
     SynthesisRequest,
     SynthesisResult,
     SynthesisTiming,
-    moss_generation_limits,
+    speech_audio_seconds,
 )
 from vntts.voices import CharacterVoiceRegistry, resolve_required_voice_reference
 
@@ -315,7 +315,7 @@ class MossTTSDelayVoiceRouterBackend:
                 "MOSS Delay currently supports only checksum-bound BYPASS renders"
             )
         reference = self._resolve_voice_source(request.voice)
-        _local_tokens, max_audio_seconds = moss_generation_limits(text)
+        max_audio_seconds = speech_audio_seconds(text)
         max_new_tokens = max(
             1,
             round(max_audio_seconds * delay_audio_tokens_per_second),

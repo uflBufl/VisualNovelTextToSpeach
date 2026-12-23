@@ -32,6 +32,9 @@ class SynthesisKeyTest(unittest.TestCase):
                 root = Path(directory).resolve()
                 source = root / "reference.wav"
                 backend = object.__new__(backend_type)
+                if backend_type is FishTTSVoiceRouterBackend:
+                    backend._is_drama = False
+                    backend.sample_rate = 44_100
                 backend.narrator_reference = source
                 backend.registry = CharacterVoiceRegistry(
                     [

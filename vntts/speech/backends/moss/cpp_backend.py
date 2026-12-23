@@ -54,11 +54,16 @@ from vntts.speech.synthesis import (
     SynthesisCompletion,
     SynthesisRequest,
     SynthesisResult,
+    speech_audio_seconds,
 )
 from vntts.support import native_speech_context, record_native_speech
 from vntts.voices import CharacterVoiceRegistry
 
 _NATIVE_SAMPLE_RATE = 48000
+_NATIVE_CODEC_FRAME_RATE = 12.5
+_NATIVE_PCM_BYTES_PER_SAMPLE_FRAME = 4  # 16-bit stereo
+_NATIVE_WAV_HEADER_BYTES = 44
+NATIVE_CONTROL_RESPONSE_BYTES = 64 * 1024
 NATIVE_GENERATION_CONTRACT = "nonzero-seed-stable-1.7-v2"
 _MANAGED_STARTUP_FAILURE_PREFIX = "VNTTS_STARTUP_FAILURE_JSON="
 
@@ -592,7 +597,7 @@ def _decode_response_audio(data: bytes) -> np.ndarray:
             raise TTSSynthesisError("MOSS C++ returned an unexpected audio format")
         samples = output.getnframes()
         raw = output.readframes(samples)
-        if len(raw) != samples * 4:
+        if len(raw) != samples * _NATIVE_PCM_BYTES_PER_SAMPLE_FRAME:
             raise TTSSynthesisError("MOSS C++ returned a truncated WAV")
         pcm = decode_pcm16(raw).reshape(-1, 2)
     if not pcm.size:
@@ -600,10 +605,10 @@ def _decode_response_audio(data: bytes) -> np.ndarray:
     return pcm
 
 
-def _native_generation_limits(max_audio_seconds: float) -> tuple[int, int]:
-    frame_limit = math.ceil(max_audio_seconds * 12.5)
+def native_generation_limits(text: str) -> tuple[int, float]:
+    seconds = speech_audio_seconds(text)
     # The native loop needs one extra step to stop after the last audio frame.
-    return frame_limit, frame_limit + 1
+    return math.ceil(seconds * _NATIVE_CODEC_FRAME_RATE) + 1, seconds
 
 
 class MossCppVoiceRouterBackend(MossTTSVoiceRouterBackend):
@@ -1234,6 +1239,7 @@ class MossCppVoiceRouterBackend(MossTTSVoiceRouterBackend):
         body: Mapping[str, object] | None = None,
         *,
         timeout: float | None = None,
+        max_success_bytes: int = NATIVE_CONTROL_RESPONSE_BYTES,
     ) -> tuple[int, NativeHeaders, bytes]:
         connection = http.client.HTTPConnection(
             "127.0.0.1",
@@ -1250,11 +1256,14 @@ class MossCppVoiceRouterBackend(MossTTSVoiceRouterBackend):
                 headers={"Content-Type": "application/json"},
             )
             response = connection.getresponse()
-            # A line is capped at 20s; leave room for a malformed provider to be
-            # rejected without reading an unbounded response into memory.
-            data = response.read(16 * 1024 * 1024 + 1)
-            if len(data) > 16 * 1024 * 1024:
-                raise TTSSynthesisError("MOSS C++ response exceeds the audio limit")
+            max_bytes = (
+                max_success_bytes
+                if response.status == 200
+                else NATIVE_CONTROL_RESPONSE_BYTES
+            )
+            data = response.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                raise TTSSynthesisError("MOSS C++ HTTP response is too large")
             return response.status, dict(response.getheaders()), data
 
     def _resolve_conditioning_prompt(
@@ -1267,12 +1276,12 @@ class MossCppVoiceRouterBackend(MossTTSVoiceRouterBackend):
         self._resolve_voice_source(character)
         return False
 
+    def _generation_limits(self, text: str) -> tuple[int, float]:
+        return native_generation_limits(text)
+
     def _render_chunks(
         self, prepared: PreparedStreamingSpeech, request: SynthesisRequest
     ) -> Generator[SynthesisChunk, None, SynthesisResult]:
-        _, max_tokens = _native_generation_limits(prepared.max_audio_seconds)
-        # Correct the reported units without changing existing cache identities.
-        prepared = replace(prepared, max_tokens=max_tokens)
         if prepared.cached_audio is None:
             return (yield from super()._render_chunks(prepared, request))
         outcome = "failed"
@@ -1447,8 +1456,11 @@ class MossCppVoiceRouterBackend(MossTTSVoiceRouterBackend):
                 raise TTSConfigurationError(
                     "MOSS C++ seed must be an unsigned 64-bit integer"
                 )
-            frame_limit, max_tokens = _native_generation_limits(
-                prepared.max_audio_seconds
+            frame_limit = prepared.max_tokens - 1
+            samples_per_frame = int(_NATIVE_SAMPLE_RATE / _NATIVE_CODEC_FRAME_RATE)
+            max_wav_bytes = (
+                _NATIVE_WAV_HEADER_BYTES
+                + frame_limit * samples_per_frame * _NATIVE_PCM_BYTES_PER_SAMPLE_FRAME
             )
             # openmoss interprets zero as random; VNTTS zero means a fixed seed.
             actual_seed = (secrets.randbits(64) if seed is None else seed) or 1
@@ -1457,7 +1469,7 @@ class MossCppVoiceRouterBackend(MossTTSVoiceRouterBackend):
                 "language": self.language,
                 "response_format": "wav",
                 "stream": False,
-                "max_new_tokens": max_tokens,
+                "max_new_tokens": prepared.max_tokens,
                 "sampling": {
                     **dict(prepared.generation_options),
                     "seed": actual_seed,
@@ -1504,7 +1516,11 @@ class MossCppVoiceRouterBackend(MossTTSVoiceRouterBackend):
 
             def fetch() -> None:
                 try:
-                    result.append(self._http("POST", "/tts", body))
+                    result.append(
+                        self._http(
+                            "POST", "/tts", body, max_success_bytes=max_wav_bytes
+                        )
+                    )
                 except Exception as error:
                     result.append(error)
                 finally:

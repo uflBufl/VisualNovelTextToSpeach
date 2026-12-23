@@ -24,6 +24,7 @@ from vntts.speech.backends.native_process import (
     _WindowsKillOnCloseJob,
 )
 from vntts.speech.errors import TTSInputError, is_fatal_cuda_message
+from vntts.speech.synthesis import MAX_SPEECH_SECONDS
 from vntts.subprocess_utils import terminate_running_process
 from vntts.support import performance_operation_id, record_background_operation
 
@@ -31,7 +32,8 @@ RATE = 44100
 DEVICE = "cuda"
 SPEAKER_TAG = "<|speaker:0|>"
 _HOST = "127.0.0.1"
-_MAX_AUDIO_BYTES = RATE * 2 * 30
+# The native guard allows a final codec frame beyond the PCM duration.
+_MAX_AUDIO_BYTES = RATE * 2 * (MAX_SPEECH_SECONDS + 1)
 _MAX_ERROR_BYTES = 8192
 _MODES = ("streaming", "offline")
 
