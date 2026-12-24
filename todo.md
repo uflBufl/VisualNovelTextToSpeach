@@ -1,225 +1,224 @@
 # TODO
 
-## Map notes and conversations
+## CI failures on main
 
-- [ ] In a live event with a choice or unsigned narration, verify that the player keeps control, only the narrator reads the unsigned lines, and ordinary dialogue resumes after leaving the map.
+See [CI run 51444186707](https://github.com/uflBufl/VisualNovelTextToSpeach/actions/runs/51444186707)
+for `7b654017`. Reproduce the Windows jobs with
+`uv run --frozen python scripts/run_ci_unittests.py --windows-part early`
+or `--windows-part late`.
 
-## Anecdote playback
+- [ ] Resolve the Pillow (`GHSA-rr9w-vmjp-9cg9`) and Transformers
+  (`GHSA-p9cj-vqc4-6qf6`) findings across affected locks. Run
+  `python scripts/dependency_audit.py` and verify the affected speech runtimes.
+- [ ] Fix the Windows `early` job's `PermissionError` in
+  `test_concurrent_implicit_pack_imports_keep_separate_destinations`.
+  Check the first byte write in `vntts/advisory_lock.py` under concurrent
+  acquisition. Both imports must produce distinct, valid voice packs.
+- [ ] Fix the Windows `late` job's `ModuleNotFoundError` in
+  `test_removal_preserves_s2_pro_and_shared_drama_weights`. Identify the
+  missing import in `managed_snapshot_removal` in `vntts/model_catalog_assets.py`.
+  Keep S2 Pro and shared Drama weights usable after removal.
 
-- [ ] On the next live macOS `click-point-off-display` failure, confirm that the reader retries once on a fresh frame and resumes without manual advancement.
-- [ ] Check the conditional flowerpot achievement banner 302006092 with an eligible saved route. Confirm that it advances once and that the ending stays open.
+## Reading
 
-## Windows native crash diagnostics
+- [ ] Distinguish initial `I` and `|` in real English OCR. Render both versions
+  of “I remember this station from the summer we met.” in white 30 px
+  Helvetica and Arial on a dark background at 2x scale. Verify both characters
+  reach speech unchanged with automatic and explicit dialogue areas.
+- [ ] In a live map event with a choice or unsigned narration, verify the
+  player controls choices, only the narrator reads unsigned lines and ordinary
+  dialogue resumes on leaving the map.
+- [ ] On a saved anecdote route eligible for flowerpot achievement banner
+  `302006092`, verify a single advance and an open ending screen.
 
-- [ ] Verify the Windows portable bundle self-test imports `vntts._windows_crash`. On the next real SIGABRT, check that `fatal-crashes.json` contains the UTC time, native caller offsets and Python frames in the same entry.
+## Windows playback and portable build
 
-## Live Reading OCR
+- [ ] **P0.** Recheck the `wdmaud.drv` teardown crash with Rust audio output.
+  Lose focus as a short line ends, then stop and restart Reading. Verify
+  capture, OCR, synthesis and playback settle before restart or shutdown.
+  Check for crashes, stale speech and overlapping streams. Match worker and
+  stream ownership to lifecycle events in the support archive.
+- [ ] Run [portable bundle verification](scripts/verify-windows-bundle.ps1)
+  and confirm the frozen app imports `vntts._windows_crash`. Run the packaged
+  `--package-self-test ocr` offline with a fresh profile and no installed
+  speech models. Check both dialogue and captions.
+- [ ] Exercise [Windows Job Object ownership](vntts/speech/backends/native_process.py)
+  with real failures before assignment, before resume and after resume.
+  Prepare `_ExtendedLimits` before acquisition. Cover initialization, assignment
+  and resume with cleanup that preserves the primary error. Check `CloseHandle`
+  results and last errors for job, process, thread and snapshot handles.
+  Distinguish invalid handles from leaks before clearing ownership. Prove
+  valid handles close and no runnable child survives within the two-second
+  process wait budget.
 
-- [ ] Distinguish an initial `I` from a literal `|` during English OCR. Verify both versions of “I remember this station from the summer we met.” in white 30 px Helvetica and Arial on a dark background at 2x scale. Require both characters to reach speech intact in automatic and explicit dialogue areas. A text-only replacement would corrupt genuine pipes.
-- [ ] On Windows, run the packaged `--package-self-test ocr` with a fresh profile, no network and no installed speech models. Verify both dialogue and caption text.
+## Speech setup and model checks
 
-## Game and live speech setup
+- [ ] On Windows x64 with NVIDIA, test Fish S2 Pro GGUF (`audio.cpp`) in a
+  relocated portable build and managed setup. Check cloned preview, streaming
+  and Stories generation. With unchanged settings, verify Voices, Stories
+  and generation reuse the same server PID after stopping playback of an
+  already rendered preview.
+  Cancelling active inference must stop the server and allow a fresh retry.
+  Check release when generation ends or is cancelled. Inspect device pressure
+  in `generation-stalls.json` if progress stalls. Measure VRAM alongside a
+  running game on smaller GPUs before enabling parallel synthesis by default.
+- [ ] Measure loaded RAM and VRAM for Windows MOSS Local GGUF with CPU and
+  Vulkan placement before adding a memory estimate to Models.
+- [ ] **P1.** On clean macOS and Windows installs, check automatic speech
+  runtime selection for the detected hardware, including MOSS Local MLX on
+  Apple Silicon and OpenMOSS GGUF on Windows. Cover missing runtime,
+  interrupted download, retry and restart without manual Python or CUDA
+  wheel selection. Only promote a new stack after actual render validation.
+- [ ] On CUDA, load pinned XTTS v2 weights with Coqui 0.28 and a voice saved
+  before the upgrade. After restarting, speak a different line on the GPU
+  from that same file. The fresh voice in [the smoke test](scripts/check_windows.py)
+  does not cover migration.
+- [ ] **P1.** On Windows CUDA, validate the [MOSS Delay stack](backends/moss-tts-delay/pyproject.toml)
+  with Python 3.14, locked Torch, TorchAudio and TorchCodec, and shared FFmpeg.
+  Check CUDA import, trusted processor and model loading, revision forwarding,
+  dtype and attention options. Exercise AutoModel's injected `GenerationMixin`
+  and automatic custom-generation lookup, including repositories with
+  `custom_generate`. Verify finite audio from a checksum-bound reference and
+  clean shutdown. Refuse unsupported CUDA/BF16 configurations before loading
+  the 8B weights.
+- [ ] Verify the [ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini)
+  Windows build and local cloning before enabling it there.
 
-- [ ] On Windows x64 with NVIDIA, test Fish S2 Pro in a relocated portable build and with managed setup. With CUDA Toolkit 13.1 installed, verify the MLX gather probe and a cloned preview using the bundled CUDA 12.9 headers. Check streaming and cancellation, and Stories with scene instructions. Measure VRAM before enabling parallel Fish synthesis on Windows.
-- [ ] On Windows, verify that Stories, Voices and generation retain the same Fish worker PID across an interrupted preview with unchanged settings and release it after cancellation or completion. Check `generation-stalls.json` for device pressure during any stall.
-- [ ] Measure loaded RAM and VRAM for the Windows MOSS Local GGUF model with CPU and Vulkan placement before adding a memory estimate to its Models row.
-- [ ] Qualify the [ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini) Windows build and local cloning before enabling it there.
-- [ ] Compare [Sopro V2 Turbo](https://huggingface.co/samuel-vitorino/sopro-v2-turbo) and [MOSS-TTS-Nano ONNX](https://huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano-100M-ONNX) as CPU candidates after the ZONOS check. Verify Windows setup and use game lines with names, numbers, and abbreviations to check pronunciation. Revisit [Chatterbox Flash](https://huggingface.co/ResembleAI/chatterbox-flash) if ZONOS leaves a gap for streaming English clones.
+## Native recording and capture
 
-## Active - Support 31 Reading and recorder defects
+### Windows 10 build 19041 or newer (REC-02-01, Support 31)
 
-Evidence: `vntts-support (31).zip` and diagnostic session
-`1b42f6a6721a4848a9ee845c37837fd5.zip`, build `579f9a70`, 2026-11-17.
+- [ ] Record distinct game and unrelated audio and verify only the selected
+  process tree is captured. Verify speech workers are armed before the first
+  PCM samples. Exercise late and retired workers, source and parent exit,
+  device changes, Stop and deadline expiry. Recover partial CAF files, decode
+  the affected MP4 and check dropped-frame metadata. Keep OCR usable without
+  optional Media Foundation components.
+- [ ] Run [native clock and activation blob tests](scripts/build-windows-capture.ps1).
+  Exercise process loopback acquisition and writer failures through teardown.
+  A rejected clock must retain previous and current packet values.
+- [ ] Exercise video journal and finalization failures. Preserve the original
+  error, bound teardown and run the Windows recording regressions.
 
-- [ ] Complete Windows process-loopback adverse-path qualification: run native
-      clock and activation-blob lifetime tests, then check acquisition/writer
-      failure and teardown; a rejected clock must retain previous/current packet
-      values. Keep diagnostic source-correlation qualification separate above.
-- [ ] Complete Windows video adverse-path qualification: check journal failure
-      and failed finalization, retaining the original error and bounded teardown.
-      Run native Windows recording regressions; ordinary readiness and normal
-      stop no longer need to be repeated as unverified prerequisites.
+### macOS
 
-## Native capture - remaining macOS qualification
+- [ ] In a live diagnostic recording (D1), change the default output device
+  and exercise unexpected source exit. Keep independent game and video tracks
+  and journals intact. Record the replacement worker under a new identity
+  until the original deadline. Check only captured intervals, including
+  readiness, startup and final cutoffs. For the [process tap](scripts/mac_live_recording/process_tap.m),
+  verify PID, executable path, start time, HAL ownership, permission denial
+  and reverse teardown. Refuse parent, desktop and global audio fallbacks.
+- [ ] Exercise monitor and Retina changes, mixed DPI, multiple displays,
+  SDR/HDR, alternate fullscreen modes and independent explicit display capture.
+  Unsupported configurations must fail explicitly without desktop fallback.
 
-- [ ] On suitable macOS hardware, check monitor/Retina changes, mixed DPI,
-      multiple monitors, SDR/HDR, other fullscreen implementations, and explicit
-      display capture independently. Unsupported configurations must fail
-      explicitly without a desktop fallback.
-- [ ] If the ScreenCaptureKit application-connection interruption recurs, retain
-      its NSError domain/code and verify the one-retry recovery against the same
-      request deadline and fresh epoch. The original interruption is not yet
-      reproduced reliably; automated recovery tests do not establish its cause.
+## Windows files and storage
 
-## Active - Finish diagnostic-session native acceptance
+- [ ] Check [voice candidate cleanup](vntts/voice_candidate_cache.py) with
+  Windows directory identities, locks and `rmtree`. Refuse replaced directories
+  and aliases, preserve active claims and verify normal retry.
+- [ ] Verify SHA readers and direct, recursive and runtime copies with native
+  metadata, alternate streams, DLLs, junctions and executables. Keep
+  cold-disk and network results distinct from warm-cache measurements.
+- [ ] Test complete and streaming text reads with UTF-8, BOM, ASCII and a
+  non-UTF-8 default locale. Check file aliases, closure and both first-line
+  and iterative JSONL reading. Check that the dependency audit starts on a
+  clean Windows host before the project is installed.
+- [ ] Check bounded WAV/PCM and PNG, JPEG and TIFF decoding, including RGB
+  conversion and cropping after source closure. Exercise MOSS hashing
+  cancellation, reference duration, registered and legacy inline voices,
+  unchanged-reference cache reuse and real synthesis. Check native logs,
+  decoder cleanup, source closure and retry after cancellation.
+- [ ] Verify ZIP handling for MOSS runtime, managed game decoder and native
+  probe members. Check bytes, metadata and source closure on valid inputs,
+  rejection before publication on invalid inputs and successful retry.
+- [ ] Verify shared WAV hard links on a supported Windows filesystem.
+  Preserve existing audio and report cross-volume and link errors explicitly
+  without a silent copy fallback.
 
-- [ ] **D1 - Qualify remaining recorder adverse paths.**
-      During a relevant native game run, change the actual default output device.
-      For unexpected source exit, verify independent game/video and journals
-      survive, then record the replacement worker under a new identity until the
-      original deadline. Keep Windows native lifecycle acceptance on its own host.
-      Qualify only captured intervals, including readiness/startup and final
-      cutoffs; no physical-speaker claim.
+## Investigate on recurrence
 
-## Rust audio native acceptance gaps
+- [ ] On macOS anecdote `click-point-off-display`, confirm one retry on a
+  fresh frame resumes reading without manual advancement.
+- [ ] On a Windows SIGABRT, verify `fatal-crashes.json` stores UTC time,
+  native caller offsets and Python frames in the same entry.
+- [ ] For a Windows preview underflow in Voices or Stories, compare native
+  callback and output timings with a successful attempt on the same device
+  using a fresh support archive.
+- [ ] For a failed native audio query (AUDIO-29-01), retain query and worker
+  IDs and the last parent and native phases from `audio-lifecycle.json`
+  before changing worker ownership or retries.
+- [ ] For a ScreenCaptureKit application connection interruption, retain the
+  NSError domain and code. Verify one retry with a fresh epoch under the
+  original request deadline. Investigate `-3805` lifetime interference only
+  if it recurs with serialized ownership.
+- [ ] For an unexpected exit with status 0 after initial UI readiness, record
+  the quit reason and task drain order. Distinguish manual closure from an
+  application exit before attributing it to a worker.
 
-- [ ] Complete adverse-path qualification of `scripts/mac_live_recording/process_tap.m`:
-      native permission denial, worker exit/restart, device change and reverse
-      teardown. The positive-path native gate now has exact-source PCM correlation
-      and full 300s/180s exact-window recordings; do not repeat it as an untested
-      prerequisite. Keep explicit PID/path/start time/HAL ownership and no parent,
-      desktop or global-audio fallback. Investigate ScreenCaptureKit -3805 lifetime
-      interference only if serialized ownership reproduces it.
+## Qt lifetime and shutdown
 
-## Remaining Reading and deferred layout work
+- [ ] Trace the active worker if teardown times out after
+  `test_live_scope_failure_explains_story_match_instead_of_missing_text`.
+  Opening Stories from the prompt must leave no work running into the next test.
+- [ ] Reproduce the tray widget disposal sequence and verify destruction
+  on the GUI thread before changing ownership.
+- [ ] On a macOS SIGSEGV, keep the full test order, failure bundle,
+  faulthandler output and native report. On the failing revision run
+  `uv run python -m scripts.reduce_unittest_crash <bundle>`. Match the native
+  stack, isolate the preceding owner and add a deterministic lifetime test
+  before changing cleanup. A passing retry leaves the corresponding case open.
 
-- [ ] **Deferred document and new-game reading layouts.**
-      Architecture: [text-reading-architecture.md](docs/text-reading-architecture.md).
-      Plan these features separately when requested:
-      - validate new-game discovery without catalog/resources, different text
-        styling and short captions;
-      - plan the shared layout-format migration for dialog_region/OCRRegions,
-        story_region and future document areas before adding more readers;
-        migrate persisted calibration/profile/preview/replay consumers together,
-        retaining current ordinary calibration until that migration is complete;
-      - extend the replacement-reading owner with per-document position, then
-        implement the document reader, ordering and source-free overlap;
-      - verify optional source/prepared-audio integration and strict sequence
-        behavior across all implemented layouts;
-      - verify new-game reading after those feature changes.
-      The generic path must read valid OCR with a standard available TTS voice;
-      no resource parser, story index or game-specific reference is required.
-      Never inherit a previous game's source binding for a newly selected game.
-      Register new readers through the common observation contract; do not add
-      game/mode branches throughout controller, audio routing or navigation.
-      Use the captured Easter backward-scroll pair to verify unchanged paragraph
-      identity and clipped-prefix handling; capture new-text/page-turn sequences,
-      clipped paragraph starts and full viewport jumps before accepting the flow.
-      Verify source order, no rereading and preservation of queued speech.
-      Use `.codex/investigations/text-location-20261110/` for the actual page and
-      `.codex/investigations/text-location-20261109/` for normal/quote controls.
-      Compare configured alternative reading areas with fallback-only text
-      detection/line recognition, preserving the current normal-dialogue path.
-      Reuse the offline detector
-      evidence in `.codex/investigations/text-location-20261109/`.
-      Preserve configured reading bounds. Generic screen reading may use optional
-      source enrichment but must not require a catalog match. Explicit
-      source-bound/sequence routes retain strict source authority.
-      Book reading must preserve paragraph boundaries and already-read position;
-      define page-advance behavior separately from per-dialogue auto-advance.
-      Add explicit page presence/text-only semantics instead of the ordinary
-      bright-dialogue gate; order detected lines geometrically before grouping.
-      Preserve the location Narrator record: scrolling
-      reveals it inside the right page as well as the left metadata. Exclude
-      duplicate side-panel text by content bounds, not by deleting source rows.
-      A backward viewport update must not reanchor automatic reading to an older
-      source occurrence; keep ordinary dialogue navigation behavior unchanged.
-      Agree further feature slices separately.
+  | Failure site | Evidence to isolate |
+  | --- | --- |
+  | `test_installed_stories_survive_unavailable_preparation_after_reopening` | `SignalManager::retrieveMetaObject` during `Sbk_QTimer_Init` in `GameSourceController`. Vary deferred deletion and GC between import, index selection and reopening. |
+  | Stories menu | Record the Qt action wrapper type. Distinguish the former `Sbk_QAction_Init` stack. Bisect audition retry, failed automatic update and index choice with worker-thread GC. |
+  | `test_backend_setting_reloads_speech_without_app_restart` | Pooled thread running `player_session._replace_runtime`. |
+  | [History](tests/test_history.py) / `test_slow_replay_keeps_qt_responsive_and_reports_completion` | Slow playback and the preceding Qt and pooled-thread owners. |
+  | [Replay shutdown](tests/test_replay_shutdown.py) / `test_failed_stop_retains_real_snapshots_until_workers_finish` | Shiboken `mainThreadDeletionHandler` while waiting for workers. |
+  | Model verification after dialog close | `QObjectWrapper` disconnect during `QDialog` child destruction. Capture the current equivalent of the retired asset test. |
+  | `test_settings_and_assets_apply_without_blocking_qt_events` | `QAction` disconnect and `QMenu` destruction during player configuration. |
+  | `test_player_session` after UI tests | Shiboken `mainThreadDeletionHandler` during Python tests. Isolate the earlier Qt owner. |
 
-- [ ] **REC-02-01 - Native Windows recorder qualification.**
-      On Windows10 2004/build19041+, record distinct selected-game and unrelated
-      audio signals and prove only the selected process tree is present. Check
-      speech-worker arming before PCM, late/retired workers, Stop/deadline,
-      source/parent exit, device changes, partial CAF recovery, MP4 decode and
-      truthful dropped-video metadata. Ordinary OCR capture must remain usable
-      when optional Media Foundation components are absent. Native runtime and
-      privacy acceptance are separate from the passing portable unit tests.
+## Deferred reading layouts
 
-- [ ] **Audio query recovery (AUDIO-29-01):** if a native query fails again,
-      retain its query/worker IDs and last parent/native phase to diagnose
-      the failure before changing worker ownership or retry behavior.
+Plan these features separately when requested. Use the
+[reading architecture](docs/text-reading-architecture.md) and shared observation
+contract. Keep controller, routing and navigation independent of game and mode.
 
-## Repair current GitHub CI failures
-
-- [ ] Qualify native UI test ownership so discarded tray widgets are destroyed on the GUI thread; obtain a reproducible owner/lifetime sequence before changing it. If native app exit0 after initial UI readiness recurs unexpectedly, capture the quit reason and in-flight task/drain order; manual closure versus unexpected exit remains unconfirmed. Keep that exit investigation separate from the reproduced retired-signal completion and from Rust feeding.
-
-## Continue regular-file admission through remaining integrity owners
-
-- [ ] On Windows, qualify candidate-directory replacement/alias refusal before cleanup, active claims and normal retry with native directory identities/locking/rmtree. Mac proofs do not establish Windows behavior.
-
-- [ ] Qualify admitted SHA readers and direct/recursive/runtime copy behavior on Windows, including native metadata/alternate streams, DLL/junction handling and executable behavior. Local Mac output identities, metadata, relocated interpreter provenance and warm-cache throughput passed; cold-disk/network throughput and native model generation remain unmeasured.
-
-- [ ] On Windows, validate admitted bounded WAV/PCM decoding, PNG/JPEG/TIFF screenshot decoding and RGB/crop after source closure, cancellable MOSS model hashing, optional reference duration and native log diagnostics. Exercise registered and legacy inline MOSS references, unchanged-reference cache reuse, cancellation/retry and decoder/source cleanup using real files; Mac descriptor and loopback tests do not certify Windows virtual I/O or actual model generation.
-
-- [ ] On Windows, qualify complete and streaming admitted text reads: UTF-8/BOM/ASCII/default locale, regular aliases, source closure and JSONL first-line/iteration behavior. Verify the dependency-audit script starts before project installation. Mac FIFO/descriptor proof does not qualify Windows filesystem behavior or non-UTF-8 locale execution.
-
-- [ ] On Windows, qualify admitted ZIP intake for MOSS runtime and managed game decoder, plus native-probe archive member sources. Verify valid/invalid archives, source closure, member bytes/metadata, refusal before publication and retry. Mac FIFO/byte-parity tests do not establish Windows filesystem or DLL behavior.
-
-## Qualify remaining model dependency risks
-
-- [ ] On CUDA, load the pinned XTTS v2 weights with Coqui 0.28 and generate
-      speech with a pre-upgrade saved voice. Restart the process and verify
-      that it uses the same voice file to speak a new line on the GPU.
-- [ ] Qualify the fixed candidate against MOSS Delay's trusted remote processor
-      and model loading, including AutoModel's injected GenerationMixin and
-      automatic custom-generation lookup. The captured default model snapshot
-      has no custom_generate files; mutable/default or custom repositories are
-      not a permanent reachability exemption. Preserve revision forwarding,
-      CUDA/BF16 refusal, dtype/attention options and actual generated audio.
-
-## P0 - Stabilize Windows audio and the OpenMOSS runtime
-
-- [ ] **Validate on Windows:** the captured `wdmaud.drv`/PortAudio teardown race
-      now has owner-thread-only stream teardown, cancellable 50 ms PCM writes and a
-      bounded reader quiescence barrier covering capture, OCR, synthesis and
-      playback before restart or shutdown. Stress focus loss plus stop/restart at
-      short-stream completion. Gate: no native crash, stale audio or overlapping
-      output stream; the support archive records matching stream owner and lifecycle
-      events.
-
-- [ ] On the next Windows preview underflow in Voices or Stories, compare the failed attempt’s native callback and output timing with a successful attempt on the same device using a fresh support archive.
-
-## P1 - Qualify remaining Python and speech runtimes
-
-- [ ] **Validate on a Windows CUDA host:** qualify the Python 3.14 MOSS Delay
-      candidate with its atomic Torch/TorchAudio/TorchCodec stack and a supported
-      shared FFmpeg build. Require CUDA import, one checksum-bound reference-conditioned render,
-      finite audio and clean shutdown. CPU-only hosts
-      must return a clear unsupported-backend result instead of loading the 8B
-      model.
-- [ ] **Ready after the production MOSS qualification:** make runtime preparation
-      select only a qualified stack from detected hardware. Exercise absent runtime,
-      interrupted download, retry and restart on clean macOS and Windows. Users
-      must not choose Python or CUDA wheels manually.
+- [ ] Check new-game discovery before and after layout changes with varied
+  styling and short captions. Generic reading must speak valid OCR with a
+  standard voice without game resources or a catalog. Clear previous game
+  bindings. Verify optional source and prepared audio across layouts while
+  keeping explicit source and sequence routes strict.
+- [ ] Before adding readers, plan a shared layout format for `dialog_region`,
+  `OCRRegions`, `story_region` and document areas. Migrate saved calibration,
+  profiles, previews and replay together. Keep ordinary calibration working
+  through the migration. Compare configured alternatives with fallback-only
+  detection and recognition within the selected bounds.
+- [ ] Add per-document position, page presence, text-only detection, geometric
+  ordering and paragraph overlap without a source. Define page advance
+  separately from dialogue auto-advance. Preserve ordinary dialogue behavior.
+  Exclude duplicate side-panel metadata by bounds while retaining the
+  location Narrator row on the right page. Use the Easter backward-scroll
+  pair or recapture it with ordinary dialogue and quote controls. Test page
+  turns, new text, clipped starts and full viewport jumps. Preserve paragraph
+  identity, source order and queued speech without rereading or moving back
+  to an earlier occurrence.
 
 ## P2 - Optional model experiments
 
-- [ ] **Optional validation:** on a CUDA host, compare MOSS Delay 8B with MOSS Local
-      4B on the existing checksum-bound 46-line corpus. Preserve group identities,
-      WAV hashes, quality signals and model provenance; do not repeat the
-      completed Local-4B/XTTS comparison.
-- [ ] **Optional validation:** evaluate typed non-verbal events with official MOSS
-      SoundEffect v2 on a CUDA BF16 host using the locked runtime, the pinned
-      checkpoint, a small fixed corpus and multiple checksum-bound seeds.
-      Require technical and blinded perceptual approval before adding a provider;
-      unsupported effects remain explicit omissions.
-
-## Investigate intermittent macOS Qt test crash
-
-- [ ] Trace the active Qt worker when teardown times out after `test_live_scope_failure_explains_story_match_instead_of_missing_text`. Verify that opening Stories from the prompt leaves no background task running into the next test.
-
-For a new Darwin SIGSEGV, keep the full failure bundle and native report. On the failing revision run `uv run python -m scripts.reduce_unittest_crash <bundle>` to narrow the order. Reproduce the same native stack and establish a deterministic lifetime regression before changing runtime ownership.
-
-- [ ] Reproduce the Stories reopening SIGSEGV at `test_installed_stories_survive_unavailable_preparation_after_reopening` in the Darwin remainder shard. Match `SignalManager::retrieveMetaObject` during `Sbk_QTimer_Init` in `GameSourceController`. Vary deferred deletion and GC between import, index selection and reopening. The captured prefix and full order also pass, so isolate the preceding owner before changing timer lifetime.
-
-- [ ] If the Stories menu SIGSEGV recurs with Qt-created actions, capture the order, native stack and wrapper type at the first failure. Bisect the audition retry, failed automatic update and index choice during discovery with worker-thread GC after each test. Distinguish the failing call from the former `Sbk_QAction_Init` stack before changing lifetime handling.
-
-- [ ] Isolate the intermittent macOS qt-app SIGSEGV at `test_backend_setting_reloads_speech_without_app_restart` while `player_session._replace_runtime` runs in a pooled thread. The historical five-test prefix and full4488 run passed, but their private logs are not a reproducible input. Record the full current discovery order and native stack on the next failure, then narrow that failing prefix. Establish a repeatable owner/lifetime sequence and deterministic regression before changing runtime ownership; passing reruns do not establish a cause or repair.
-
-- [ ] Reproduce/bisect the October 8 remainder SIGSEGV at `tests.test_history.DialogueHistoryDialogTest.test_slow_replay_keeps_qt_responsive_and_reports_completion` under a freshly recorded full-discovery order. The October 9 portrait selector (196modules) and an earlier3565-selected-test run reproduced the same slow-history-replay SIGSEGV, while identical selections also passed. Historical prefixes were not checked in: record the full current order and faulthandler/native output on recurrence, then bisect that captured prefix; causality is not established. Gate: narrowed repeatable Qt/pooled-thread owner sequence and a deterministic lifetime regression; a successful retry does not resolve it. The October 9 task/command full-run remainder twice crashed at tests.test_replay_shutdown.ReplayShutdownTest.test_failed_stop_retains_real_snapshots_until_workers_finish in Shiboken mainThreadDeletionHandler after all five Qt shards passed; record a fresh failing process order/native stack before selecting a repair. Unchanged main passed full3853; isolated replay, readiness/replay and preceding Qt prefixes passed. Readiness fixture ownership is now separately qualified on successful and failing assertions, and final local/fresh-main branch full3863 pass, but SIGSEGV causality remains unestablished. Narrow the owner sequence if it recurs; passing retries do not close this gate.
-
-- [ ] Reproduce/bisect the October 7 qt-assets SIGSEGV at `test_model_verification_can_finish_after_close_without_updating_ui`: native stack enters QObjectWrapper disconnectNotify during QDialog child destruction. Compare the exact 21-test shard on main and the cancellation branch; four fresh main processes passed, so causality is not established. Record a fresh native stack and exact process test order on recurrence; gate: a narrowed repeatable teardown sequence and an explicit owner-lifetime check, without treating a successful retry as a native crash fix.
-
-- [ ] Compare the October 6 qt-app-2 native GC SIGSEGV in `test_settings_and_assets_apply_without_blocking_qt_events` with the existing owner-deletion investigation. Stack enters QAction disconnectNotify/QMenu destruction while player-session configuration runs. The exact original 43-test prefix passed in three fresh processes and under GC thresholds (50, 5, 5); the confirmed menu/action native ownership repair passes its separate lifetime regression, but is not a proven crash fix. Next gate: reproduce/bisect the preceding-owner sequence with faulthandler before further lifecycle changes.
-
-- [ ] A macOS changed-test run intermittently terminated with `shiboken6` `mainThreadDeletionHandler` SIGSEGV during pure-Python `test_player_session` after UI tests. The exact final 10-test sequence passed 10 times, the full onboarding/person/player sequence passed five times, and a later 2734-test selector passed. Reproduce and bisect an earlier Qt owner in the remainder shard with faulthandler before changing cleanup; record the full failing order and native stack if it recurs, then add the minimized reproduction to tracked tests. Gate: a narrowed failing sequence and a deterministic cleanup check.
-
-## Active - Continue cleanup ownership expansion
-
-- [ ] **Windows job acquisition next gate:** qualify actual native failures before assignment, before resume and after resume on Windows. Current `__init__` closes job through raw cleanup and allocates `_ExtendedLimits` after handle acquisition outside its guard; assign/resume finally blocks can replace primary errors. Stage the existing cleanup leaf only after native ownership checks; prepare limits before acquisition. Four CloseHandle results are ignored and close clears `_handle` on FALSE. Microsoft documents FALSE as failure, but it can mean INVALID_HANDLE rather than a leaked valid handle; preserve returned status/last error and prove valid-handle cleanup and no runnable child with real Windows failure injection. Keep the two-second process wait budget; successful host-crash test and mock cleanup order do not qualify these failures.
-
-## Remaining - Shared audio storage
-
-- [ ] Qualify shared WAV hard links on the supported Windows filesystem.
-      Keep explicit same-filesystem/link errors and existing audio intact; do
-      not add a silent copy fallback.
+- [ ] After the ZONOS check, compare
+  [Sopro V2 Turbo](https://huggingface.co/samuel-vitorino/sopro-v2-turbo) and
+  [MOSS-TTS-Nano ONNX](https://huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano-100M-ONNX)
+  for CPU use. Verify Windows setup and pronunciation of game names, numbers
+  and abbreviations. Revisit [Chatterbox Flash](https://huggingface.co/ResembleAI/chatterbox-flash)
+  only if ZONOS leaves a gap for streaming English clones.
+- [ ] On CUDA, compare MOSS Delay 8B with the existing MOSS Local 4B baseline
+  on the [46-line corpus](docs/offline-model-comparison.md). Keep group IDs,
+  WAV hashes, quality signals and model provenance.
+- [ ] Evaluate typed non-verbal events with MOSS SoundEffect v2 on CUDA BF16
+  using the locked runtime, pinned checkpoint, a small fixed corpus and
+  multiple checksum-bound seeds. Require technical approval and a blind
+  listening review before adding a provider. Keep unsupported omissions explicit.
