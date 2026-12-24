@@ -39,9 +39,6 @@ IGNORES = {
         "PYSEC-2026-41",  # custom DiffusionPipeline loading
     ),
     "backends/moss-soundeffect-v2": (
-        "GHSA-7wx4-6vff-v64p",  # custom DiffusionPipeline loading
-        "GHSA-98h9-4798-4q5v",  # custom DiffusionPipeline loading
-        "PYSEC-2026-41",  # custom DiffusionPipeline loading
         "GHSA-rrmf-rvhw-rf47",  # torch.jit.script
     ),
     # CI audit exceptions for the current pinned Qwen runtime: upstream pins

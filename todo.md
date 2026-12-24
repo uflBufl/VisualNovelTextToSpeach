@@ -1,23 +1,18 @@
 # TODO
 
-## CI failures on main
+## Dependency audit and Windows CI
 
-See [CI run 51444186707](https://github.com/uflBufl/VisualNovelTextToSpeach/actions/runs/51444186707)
-for `7b654017`. Reproduce the Windows jobs with
-`uv run --frozen python scripts/run_ci_unittests.py --windows-part early`
-or `--windows-part late`.
-
-- [ ] Resolve the Pillow (`GHSA-rr9w-vmjp-9cg9`) and Transformers
-  (`GHSA-p9cj-vqc4-6qf6`) findings across affected locks. Run
-  `python scripts/dependency_audit.py` and verify the affected speech runtimes.
-- [ ] Fix the Windows `early` job's `PermissionError` in
-  `test_concurrent_implicit_pack_imports_keep_separate_destinations`.
-  Check the first byte write in `vntts/advisory_lock.py` under concurrent
-  acquisition. Both imports must produce distinct, valid voice packs.
-- [ ] Fix the Windows `late` job's `ModuleNotFoundError` in
-  `test_removal_preserves_s2_pro_and_shared_drama_weights`. Identify the
-  missing import in `managed_snapshot_removal` in `vntts/model_catalog_assets.py`.
-  Keep S2 Pro and shared Drama weights usable after removal.
+- [ ] Upgrade Pillow when a release fixes [ImageMath](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9).
+  Update the app, both Chatterbox locks and MOSS SoundEffect. Recheck
+  `python scripts/dependency_audit.py` and the affected speech runtimes.
+- [ ] Move Qwen TTS off its upstream Transformers 4.57.3 pin once a compatible
+  release includes the [serve fix](https://github.com/advisories/GHSA-p9cj-vqc4-6qf6).
+  Verify Qwen on Windows CUDA and rerun `python scripts/dependency_audit.py`.
+- [ ] Verify the [Windows regressions](https://github.com/uflBufl/VisualNovelTextToSpeach/actions/runs/51444186707)
+  with `uv run --frozen python scripts/run_ci_unittests.py --windows-part early`
+  and `--windows-part late`. Concurrent implicit imports must create distinct
+  valid voice packs. Removing Drama 3 with a cold Hub import must preserve
+  S2 Pro and shared Drama weights.
 
 ## Reading
 
@@ -69,8 +64,8 @@ or `--windows-part late`.
   Apple Silicon and OpenMOSS GGUF on Windows. Cover missing runtime,
   interrupted download, retry and restart without manual Python or CUDA
   wheel selection. Only promote a new stack after actual render validation.
-- [ ] On CUDA, load pinned XTTS v2 weights with Coqui 0.28 and a voice saved
-  before the upgrade. After restarting, speak a different line on the GPU
+- [ ] On CUDA, load pinned XTTS v2 weights with Coqui 0.29 and a voice saved
+  under Coqui 0.28 or earlier. After restarting, speak a different line on the GPU
   from that same file. The fresh voice in [the smoke test](scripts/check_windows.py)
   does not cover migration.
 - [ ] **P1.** On Windows CUDA, validate the [MOSS Delay stack](backends/moss-tts-delay/pyproject.toml)

@@ -10,6 +10,31 @@ from vntts.speech.backends.coqui.models import COQUI_MODEL_SOURCES
 
 
 class CoquiRuntimeTest(unittest.TestCase):
+    def test_xtts_decodes_past_the_prompt_with_transformers_cache(self):
+        import torch
+        from TTS.tts.layers.xtts.gpt import GPT
+
+        # A tiny untrained XTTS decoder exercises the actual Transformers cache
+        # handoff on the second step without downloading weights or rendering audio.
+        with torch.random.fork_rng(devices=[]), torch.inference_mode():
+            decoder = GPT(
+                layers=1,
+                model_dim=32,
+                heads=2,
+                start_text_token=1,
+                stop_text_token=2,
+                max_mel_tokens=6,  # Three generated tokens plus three reserved by XTTS.
+            )
+            decoder.init_gpt_for_inference(kv_cache=True)
+            decoder.eval()
+            tokens = decoder.generate(
+                cond_latents=torch.zeros(1, 2, 32),
+                text_inputs=torch.tensor([[3, 4]]),
+                min_new_tokens=3,
+                do_sample=False,
+            )
+        self.assertEqual(tokens.shape, (1, 3))
+
     def test_gui_constructor_rejects_missing_or_damaged_model_without_downloading(self):
         from vntts.speech.backends.coqui.runtime import ManagedCoquiTTS
         from vntts.speech.errors import TTSConfigurationError
@@ -68,17 +93,18 @@ class CoquiRuntimeTest(unittest.TestCase):
                 ):
                     tts = ManagedCoquiTTS(model_name=name, allow_download=False)
                 arguments = synthesizer.call_args.kwargs
-                key = (
-                    "vc_checkpoint"
-                    if name.startswith("voice_conversion_models/")
-                    else "tts_checkpoint"
-                )
+                if name.startswith("voice_conversion_models/"):
+                    key = "vc_checkpoint"
+                    self.assertIs(tts.voice_converter, synthesizer.return_value)
+                else:
+                    key = "tts_checkpoint"
+                    self.assertIs(tts.synthesizer, synthesizer.return_value)
+                    self.assertEqual(tts.model_name, name)
                 expected = path / source.checkpoint if source.checkpoint else path
                 self.assertEqual(arguments[key], expected)
                 voices = manager.coqui_cache_root / name.replace("/", "--") / "voices"
                 self.assertEqual(arguments["voice_dir"], voices)
                 self.assertEqual(tts.voice_dir, voices)
-                self.assertEqual(tts.model_name, name)
                 manager.opener.assert_not_called()
                 self.assertEqual(
                     {p.name: p.read_bytes() for p in path.iterdir()}, originals

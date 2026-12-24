@@ -15,7 +15,7 @@ dependencies = [
 package = false
 exclude-dependencies = ["gradio"]
 # Keep the pinned model implementation on the app's fixed Transformers release.
-override-dependencies = ["transformers==5.21.1", "safetensors>=0.8,<0.9"]
+override-dependencies = ["transformers==5.25.0", "safetensors>=0.8,<0.9"]
 
 [tool.uv.sources]
 vntts-artifacts = { git = "https://github.com/AlexRedby/vntts-artifacts.git", rev = "683d82212f11c47416ce027fbbcb56dde299eacf" }

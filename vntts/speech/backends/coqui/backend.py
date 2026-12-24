@@ -59,7 +59,7 @@ class XTTSVoiceRouterBackend:
 
     name = "coqui-xtts"
     generation_profile = "configured"
-    # Coqui 0.28's synthesizer appends this many zeros after its final sentence.
+    # Coqui's synthesizer appends PAD_SILENCE_SAMPLES after its final sentence.
     trailing_padding_samples = 10_000
     capabilities = SpeechBackendCapabilities(
         voice_cloning=True,
