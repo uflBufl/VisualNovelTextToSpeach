@@ -1,6 +1,6 @@
 # TODO
 
-## Dependency audit and Windows CI
+## Dependency audit
 
 - [ ] Upgrade Pillow when a release fixes [ImageMath](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9).
   Update the app, both Chatterbox locks and MOSS SoundEffect. Remove the
@@ -10,11 +10,6 @@
   release includes the [serve fix](https://github.com/advisories/GHSA-p9cj-vqc4-6qf6).
   Remove the serve exception, verify Qwen on Windows CUDA and rerun
   `python scripts/dependency_audit.py`.
-- [ ] Verify the [Windows regressions](https://github.com/uflBufl/VisualNovelTextToSpeach/actions/runs/51444186707)
-  with `uv run --frozen python scripts/run_ci_unittests.py --windows-part early`
-  and `--windows-part late`. Concurrent implicit imports must create distinct
-  valid voice packs. Removing Drama 3 with a cold Hub import must preserve
-  S2 Pro and shared Drama weights.
 
 ## Reading
 
