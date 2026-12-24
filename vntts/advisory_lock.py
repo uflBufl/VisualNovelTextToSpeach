@@ -21,8 +21,7 @@ if sys.platform == "win32":
     import msvcrt
 
     def _acquire(descriptor: int, blocking: bool, path: Path) -> None:
-        if os.fstat(descriptor).st_size < 1:
-            os.write(descriptor, b"\0")
+        # Windows can lock a byte range beyond EOF, even in an empty guard.
         os.lseek(descriptor, 0, os.SEEK_SET)
         try:
             mode = msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK

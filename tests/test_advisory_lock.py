@@ -5,10 +5,22 @@ from unittest.mock import patch
 
 from tests.symlink_support import symlink_or_skip
 from vntts import advisory_lock
-from vntts.advisory_lock import exclusive_advisory_lock
+from vntts.advisory_lock import AdvisoryLockBusyError, exclusive_advisory_lock
 
 
 class AdvisoryLockTest(unittest.TestCase):
+    def test_empty_guard_excludes_other_acquisitions_without_writing(self) -> None:
+        with TemporaryDirectory() as directory:
+            guard = Path(directory) / "setup.lock"
+            with exclusive_advisory_lock(guard):
+                self.assertEqual(guard.stat().st_size, 0)
+                with self.assertRaises(AdvisoryLockBusyError):
+                    with exclusive_advisory_lock(guard):
+                        self.fail("The empty guard is held by another descriptor")
+
+            with exclusive_advisory_lock(guard, blocking=True):
+                self.assertEqual(guard.stat().st_size, 0)
+
     def test_operation_failure_survives_release_and_close_failures(self) -> None:
         for stage in ("acquisition", "cancellation", "body"):
             with self.subTest(stage=stage), TemporaryDirectory() as directory:

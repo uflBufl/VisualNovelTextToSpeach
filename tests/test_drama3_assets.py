@@ -35,6 +35,40 @@ from vntts.speech.catalog import (
 from vntts.speech.errors import TTSConfigurationError
 
 
+class Drama3CatalogTest(unittest.TestCase):
+    def test_selects_distinct_drama_sources_and_catalogue_metadata(self):
+        with (
+            patch("sys.platform", "darwin"),
+            patch("platform.machine", return_value="arm64"),
+        ):
+            entries = speech_catalog_entries()
+        self.assertEqual(
+            entries[FISH_DRAMA_CHOICE], ("Fish Drama 3 (3-bit)", DRAMA_REPO)
+        )
+        self.assertEqual(entries["fish-s2-pro"][1], MODEL_REPO)
+        for source in (FISH_DRAMA_CHOICE, DRAMA_REPO, DRAMA_IDENTITY):
+            with self.subTest(source=source):
+                self.assertTrue(is_fish_drama(source))
+                self.assertEqual(fish_model_bits(source), 3)
+                self.assertEqual(fish_model_identity(source), DRAMA_IDENTITY)
+                self.assertIsNone(speech_model_throughput("fish-s2-pro", source))
+        details = speech_model_details("fish-s2-pro", DRAMA_IDENTITY)
+        self.assertEqual(details.license_url, DRAMA_LICENSE_URL)
+        self.assertIn("Nav8ha", details.attribution)
+
+        with (
+            patch("sys.platform", "win32"),
+            patch("platform.machine", return_value="AMD64"),
+        ):
+            self.assertNotIn(FISH_DRAMA_CHOICE, speech_catalog_entries())
+            self.assertEqual(fish_runtime_source(DRAMA_IDENTITY), DRAMA_REPO)
+            self.assertFalse(configured_speech_ready("fish-s2-pro", DRAMA_IDENTITY))
+            with self.assertRaisesRegex(TTSConfigurationError, "Apple Silicon"):
+                prepare_configured_speech(
+                    "fish-s2-pro", DRAMA_IDENTITY, Event(), Mock()
+                )
+
+
 class Drama3AssetsTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -42,8 +76,13 @@ class Drama3AssetsTest(unittest.TestCase):
         self.shared = self.root / "shared-hub"
         self.files = {name: name.encode() for name in DRAMA_FILES}
         self.sizes = {name: len(data) for name, data in self.files.items()}
-        self.enterContext(patch("sys.platform", "darwin"))
-        self.enterContext(patch("platform.machine", return_value="arm64"))
+        # Hub cache operations must see the host platform when importing dependencies.
+        self.enterContext(
+            patch(
+                "vntts.speech.catalog.packaged_speech_backend_available",
+                return_value=True,
+            )
+        )
         self.enterContext(
             patch("vntts.speech.backends.fish.model.DRAMA_FILES", self.sizes)
         )
@@ -82,34 +121,6 @@ class Drama3AssetsTest(unittest.TestCase):
         directory.mkdir(parents=True, exist_ok=True)
         for name, data in self.files.items():
             (directory / name).write_bytes(data)
-
-    def test_selects_distinct_drama_sources_and_catalogue_metadata(self):
-        entries = speech_catalog_entries()
-        self.assertEqual(
-            entries[FISH_DRAMA_CHOICE], ("Fish Drama 3 (3-bit)", DRAMA_REPO)
-        )
-        self.assertEqual(entries["fish-s2-pro"][1], MODEL_REPO)
-        for source in (FISH_DRAMA_CHOICE, DRAMA_REPO, DRAMA_IDENTITY):
-            with self.subTest(source=source):
-                self.assertTrue(is_fish_drama(source))
-                self.assertEqual(fish_model_bits(source), 3)
-                self.assertEqual(fish_model_identity(source), DRAMA_IDENTITY)
-                self.assertIsNone(speech_model_throughput("fish-s2-pro", source))
-        details = speech_model_details("fish-s2-pro", DRAMA_IDENTITY)
-        self.assertEqual(details.license_url, DRAMA_LICENSE_URL)
-        self.assertIn("Nav8ha", details.attribution)
-
-        with (
-            patch("sys.platform", "win32"),
-            patch("platform.machine", return_value="AMD64"),
-        ):
-            self.assertNotIn(FISH_DRAMA_CHOICE, speech_catalog_entries())
-            self.assertEqual(fish_runtime_source(DRAMA_IDENTITY), DRAMA_REPO)
-            self.assertFalse(configured_speech_ready("fish-s2-pro", DRAMA_IDENTITY))
-            with self.assertRaisesRegex(TTSConfigurationError, "Apple Silicon"):
-                prepare_configured_speech(
-                    "fish-s2-pro", DRAMA_IDENTITY, Event(), Mock()
-                )
 
     def test_requires_full_pinned_files_in_one_cache_and_validates_checksums(self):
         managed, shared = self.snapshot(), self.snapshot(self.shared)
