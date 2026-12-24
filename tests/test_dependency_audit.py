@@ -20,6 +20,27 @@ class _Response(BytesIO):
 
 
 class DependencyAuditTests(unittest.TestCase):
+    def test_imagemath_and_serve_exceptions_are_scoped_to_affected_locks(self):
+        def projects_ignoring(advisory):
+            return {
+                name
+                for name, ignores in dependency_audit.IGNORES.items()
+                if advisory in ignores
+            }
+
+        self.assertEqual(
+            projects_ignoring("GHSA-rr9w-vmjp-9cg9"),
+            {
+                ".",
+                "backends/chatterbox-nano",
+                "backends/chatterbox-nano-mlx",
+                "backends/moss-soundeffect-v2",
+            },
+        )
+        self.assertEqual(
+            projects_ignoring("GHSA-p9cj-vqc4-6qf6"), {"backends/qwen-tts"}
+        )
+
     def test_fish_audits_only_the_macos_python_runtime(self):
         fish = dependency_audit.ROOT / "backends/fish-s2-pro"
         with (
@@ -95,6 +116,7 @@ class DependencyAuditTests(unittest.TestCase):
                 "audit-command",
                 "--python-platform",
                 platform,
+                *(["--ignore", "GHSA-rr9w-vmjp-9cg9"] if project == root else []),
             ]
             for project in (root, backend)
             for platform in ("macos", "linux", "windows")

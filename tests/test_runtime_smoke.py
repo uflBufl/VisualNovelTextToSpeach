@@ -37,6 +37,11 @@ class RuntimeSmokeTest(unittest.TestCase):
                 check_runtime("pocket-tts")
 
     def test_cuda_candidates_exercise_production_refusal_without_model_loading(self):
+        # Import both subjects before patch.dict restores sys.modules between
+        # cases. Otherwise it unloads NumPy's native modules after the first one.
+        from vntts.authoring import sound_effect_benchmark
+        from vntts.speech.backends.moss import delay_backend
+
         for backend in ("moss-tts-delay", "moss-soundeffect-v2"):
             torch = FakeTorch(available=False)
             tensor_operation = Mock(
@@ -81,12 +86,8 @@ class RuntimeSmokeTest(unittest.TestCase):
                         with self.assertRaises(RuntimeError):
                             check_runtime(backend)
                 with (
-                    patch(
-                        "vntts.speech.backends.moss.delay_backend.MossTTSDelayVoiceRouterBackend"
-                    ),
-                    patch(
-                        "vntts.authoring.sound_effect_benchmark.benchmark_sound_effects"
-                    ),
+                    patch.object(delay_backend, "MossTTSDelayVoiceRouterBackend"),
+                    patch.object(sound_effect_benchmark, "benchmark_sound_effects"),
                 ):
                     with self.assertRaisesRegex(RuntimeError, "failed to refuse"):
                         check_runtime(backend)

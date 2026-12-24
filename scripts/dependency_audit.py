@@ -23,22 +23,29 @@ COMMIT_PATTERN = re.compile(r"[0-9a-f]{40}")
 # uv targets Apple Silicon for macos and x86_64 for linux and windows.
 UV_PLATFORMS = {"darwin": "macos", "linux": "linux", "win32": "windows"}
 
-# Legacy exceptions concern paths absent from VNTTS runtime execution. The pinned
-# model stacks cannot yet take fixes without breaking their qualified runtimes.
+# Pillow 13.0.0 has no fix yet. VNTTS does not run ImageMath integer arithmetic.
+# Remove from the affected locks when a patched release is available.
+PILLOW_IMAGEMATH = "GHSA-rr9w-vmjp-9cg9"
+
+# Limit exceptions to unused code paths in the affected environments.
 IGNORES = {
+    ".": (PILLOW_IMAGEMATH,),
     # Perth needs pkg_resources (removed in setuptools 82); this Apple-only
     # runtime never builds sdists or uses setuptools' legacy wheel installer.
     # Remove when Perth migrates to importlib.resources.
     "backends/chatterbox-nano-mlx": (
+        PILLOW_IMAGEMATH,
         "GHSA-h35f-9h28-mq5c",  # MANIFEST.in exclusions while building sdists
         "GHSA-xmj3-9gf7-h52w",  # Windows legacy Wheel.install_as_egg
     ),
     "backends/chatterbox-nano": (
+        PILLOW_IMAGEMATH,
         "GHSA-7wx4-6vff-v64p",  # custom DiffusionPipeline loading
         "GHSA-98h9-4798-4q5v",  # custom DiffusionPipeline loading
         "PYSEC-2026-41",  # custom DiffusionPipeline loading
     ),
     "backends/moss-soundeffect-v2": (
+        PILLOW_IMAGEMATH,
         "GHSA-rrmf-rvhw-rf47",  # torch.jit.script
     ),
     # CI audit exceptions for the current pinned Qwen runtime: upstream pins
@@ -54,6 +61,7 @@ IGNORES = {
         "GHSA-fgcw-684q-jj6r",  # LightGlue model loading
         "GHSA-xrqw-3rrv-vx5w",  # save_pretrained chat templates
         "GHSA-x9r9-c232-4q39",  # custom-generation code before trust consent
+        "GHSA-p9cj-vqc4-6qf6",  # Qwen runs locally without transformers serve
         "PYSEC-2025-217",  # no fixed release in the feed
     ),
 }
