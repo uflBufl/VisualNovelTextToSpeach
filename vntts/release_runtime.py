@@ -423,8 +423,6 @@ def stage_speech_runtime(
     managed_interpreter = _find_managed_interpreter(
         managed_root, platform_name, python_version
     )
-    _prune_managed_runtime(managed_root, managed_interpreter)
-
     if platform_name == "win32":
         runtime_interpreter = _promote_windows_runtime(
             managed_root,
@@ -466,6 +464,7 @@ def stage_speech_runtime(
                 ),
             )
     else:
+        _prune_managed_runtime(managed_root, managed_interpreter)
         _run_checked(
             run,
             (
@@ -527,6 +526,9 @@ def stage_speech_runtime(
                 project_root,
             ),
         )
+    if platform_name == "win32":
+        # Building the application's _windows_crash extension needs Python.h.
+        _prune_managed_runtime(runtime_root, runtime_interpreter)
     if backend == "fish-s2-pro":
         notices = runtime_root / "third-party-licenses" / "fish-audio"
         notices.mkdir(parents=True, exist_ok=True)

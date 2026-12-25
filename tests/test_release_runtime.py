@@ -472,6 +472,8 @@ class ReleaseRuntimeTest(unittest.TestCase):
                     distribution = managed_root / "cpython-3.14-test"
                     (distribution / "Lib/site-packages").mkdir(parents=True)
                     (distribution / "python.exe").write_bytes(b"python")
+                    (distribution / "include").mkdir()
+                    (distribution / "include/Python.h").touch()
                     return SimpleNamespace(stdout="")
                 if command[1] == "export":
                     requirements = Path(command[command.index("--output-file") + 1])
@@ -483,6 +485,7 @@ class ReleaseRuntimeTest(unittest.TestCase):
                     return SimpleNamespace(stdout="")
                 if command[1:3] in (["pip", "sync"], ["pip", "install"]):
                     runtime = destination / "pocket-tts"
+                    self.assertTrue((runtime / "include/Python.h").is_file())
                     scripts = runtime / "Scripts"
                     scripts.mkdir(exist_ok=True)
                     (scripts / "generated.exe").write_bytes(b"entrypoint")
@@ -523,6 +526,7 @@ class ReleaseRuntimeTest(unittest.TestCase):
             commands = [command for command, _options in calls]
             self.assertTrue((destination / "pocket-tts/python.exe").is_file())
             self.assertFalse((destination / "pocket-tts/Scripts").exists())
+            self.assertFalse((destination / "pocket-tts/include").exists())
             self.assertFalse((destination / "_python").exists())
             self.assertEqual(
                 manifest["probe"]["base_prefix"],

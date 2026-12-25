@@ -59,7 +59,9 @@ function Invoke-BundleProbe {
     $Report = Get-Content $ReportPath -Raw -Encoding UTF8 | ConvertFrom-Json
     $Report | ConvertTo-Json -Depth 5
     if ($SelfTest.ExitCode -ne 0) {
-        throw "The standalone package self-test failed."
+        $Failures = $Report.checks | Where-Object { $_.status -ne 'ok' } |
+            ForEach-Object { "$($_.name) - $($_.message)" }
+        throw "The standalone package self-test failed. $($Failures -join ' | ')"
     }
     if ($Report.success -ne $true -or $Report.frozen -ne $true) {
         throw "The self-test did not run successfully from a frozen Python runtime."
@@ -100,6 +102,7 @@ $RequiredChecks = @(
     "Tesseract OCR",
     "Bundled native capture worker",
     "Bundled Rust audio worker",
+    "Bundled game-audio decoder",
     "Bundled Tesseract",
     "Bundled eSpeak-NG"
     "Bundled Pocket TTS runtime"
@@ -159,6 +162,12 @@ try {
     }
     Invoke-BundleProbe -ReportPath (Join-Path $env:TEMP "vntts-ocr-self-test.json") `
         -Ocr -RequiredChecks @("Dialogue OCR", "Caption OCR")
+    # The separate clean-cache Pocket render fetches public model weights.
+    if ($Rule) {
+        $Rule | Remove-NetFirewallRule
+        $Rule = $null
+    }
+    Remove-Item Env:HF_HUB_OFFLINE, Env:TRANSFORMERS_OFFLINE
     Invoke-BundleProbe -ReportPath (Join-Path $env:TEMP "vntts-package-self-test.json") `
         -RequiredChecks $RequiredChecks
 }

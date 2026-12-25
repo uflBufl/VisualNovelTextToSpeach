@@ -138,6 +138,7 @@ try {
         )
     }
     $ReportPath = Join-Path $ProjectRoot "build\windows\package-self-test.json"
+    Remove-Item -LiteralPath $ReportPath -Force -ErrorAction SilentlyContinue
     $SelfTest = Start-Process -FilePath $Executable `
         -ArgumentList @(
             "--package-self-test",
@@ -148,9 +149,12 @@ try {
         -PassThru
     if ($SelfTest.ExitCode -ne 0) {
         if (Test-Path $ReportPath) {
-            Get-Content $ReportPath
+            $Report = Get-Content $ReportPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $Failures = $Report.checks | Where-Object { $_.status -ne 'ok' } |
+                ForEach-Object { "$($_.name) - $($_.message)" }
+            throw "The packaged application self-test failed. $($Failures -join ' | ')"
         }
-        throw "The packaged application self-test failed."
+        throw "Package self-test exited with code $($SelfTest.ExitCode) without a report."
     }
     $PublishedReport = Join-Path $ProjectRoot `
         "dist\VisualNovelTextToSpeech-windows-x64-self-test.json"
@@ -158,11 +162,13 @@ try {
 
     $Archive = Join-Path $ProjectRoot `
         "dist\VisualNovelTextToSpeech-windows-x64.zip"
-    Compress-Archive `
-        -Path (Join-Path $DistPath "VisualNovelTextToSpeech") `
-        -DestinationPath $Archive `
-        -CompressionLevel Optimal `
-        -Force
+    # Stream the runtime DLLs and include hidden package metadata in the ZIP.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    if (Test-Path -LiteralPath $Archive) { Remove-Item -LiteralPath $Archive }
+    [System.IO.Compression.ZipFile]::CreateFromDirectory(
+        (Join-Path $DistPath "VisualNovelTextToSpeech"), $Archive,
+        [System.IO.Compression.CompressionLevel]::Fastest, $true
+    )
     $ChecksumPath = "$Archive.sha256"
     $Checksum = (Get-FileHash $Archive -Algorithm SHA256).Hash.ToLowerInvariant()
     Set-Content -Path $ChecksumPath `
