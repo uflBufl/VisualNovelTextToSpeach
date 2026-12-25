@@ -112,6 +112,11 @@ if sys.platform == "win32":
         kernel32.OpenThread.restype = wintypes.HANDLE
         kernel32.ResumeThread.argtypes = [wintypes.HANDLE]
         kernel32.ResumeThread.restype = wintypes.DWORD
+        kernel32.GetHandleInformation.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.GetHandleInformation.restype = wintypes.BOOL
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
         kernel32.CloseHandle.restype = wintypes.BOOL
         return kernel32
@@ -150,11 +155,19 @@ if sys.platform == "win32":
             if not self._kernel32.CloseHandle(handle):
                 raise ctypes.WinError(ctypes.get_last_error())
 
+        def _handle_is_invalid(self, handle: int) -> bool:
+            # A protected handle can also yield ERROR_INVALID_HANDLE on close.
+            flags = wintypes.DWORD()
+            return (
+                not self._kernel32.GetHandleInformation(handle, ctypes.byref(flags))
+                and ctypes.get_last_error() == _ERROR_INVALID_HANDLE
+            )
+
         def _close_temporary_handle(self, handle: int) -> None:
             try:
                 self._close_handle(handle)
             except OSError as error:
-                if error.winerror != _ERROR_INVALID_HANDLE:
+                if not self._handle_is_invalid(handle):
                     attempt_cleanup(
                         lambda: self._close_handle(handle),
                         description="Native speech handle close retry",
@@ -219,8 +232,8 @@ if sys.platform == "win32":
                 return
             try:
                 self._close_handle(self._handle)
-            except OSError as error:
-                if error.winerror == _ERROR_INVALID_HANDLE:
+            except OSError:
+                if self._handle_is_invalid(self._handle):
                     self._handle = None
                 raise
             self._handle = None

@@ -96,11 +96,12 @@ class ReleasePackagingTest(unittest.TestCase):
             ),
         ]
         datas, binaries, hidden_imports = [], [], []
+        kernel_data = [("kernels/_internals/python_depends.json", "kernels/_internals")]
         with (
             patch.object(
                 dependency_collection,
                 "collect_data_files",
-                return_value=app_data,
+                side_effect=[app_data, kernel_data],
             ) as collect_data_files,
             patch.object(
                 dependency_collection,
@@ -121,7 +122,7 @@ class ReleasePackagingTest(unittest.TestCase):
                 datas, binaries, hidden_imports
             )
 
-        collect_data_files.assert_called_once_with(
+        collect_data_files.assert_any_call(
             "vntts",
             includes=[
                 "icons/lucide/*.svg",
@@ -129,6 +130,7 @@ class ReleasePackagingTest(unittest.TestCase):
                 "speech/backends/zonos/assets/*",
             ],
         )
+        collect_data_files.assert_any_call("kernels")
         self.assertEqual(
             collect_all.call_args_list, [call(package) for package in packages]
         )
@@ -138,6 +140,7 @@ class ReleasePackagingTest(unittest.TestCase):
         self.assertEqual(
             datas,
             app_data
+            + kernel_data
             + [(f"{name}-data", "data") for name in packages]
             + [
                 (f"{name}-metadata", "metadata")

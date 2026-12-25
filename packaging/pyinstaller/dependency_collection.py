@@ -12,6 +12,8 @@ def collect_packaged_dependencies(datas, binaries, hidden_imports):
             ],
         )
     )
+    # Transformers imports kernels, which reads its dependency table at import.
+    datas.extend(collect_data_files("kernels"))
     provider_datas, provider_binaries, provider_imports = collect_all("r1999extractor")
     datas.extend(provider_datas)
     binaries.extend(provider_binaries)

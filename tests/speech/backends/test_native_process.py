@@ -29,11 +29,6 @@ class WindowsNativeProcessTests(unittest.TestCase):
         self.marker = Path(self.enterContext(TemporaryDirectory())) / "ready"
         self.process = None
         self.kernel = native_process._load_kernel32()
-        self.kernel.GetHandleInformation.argtypes = [
-            wintypes.HANDLE,
-            ctypes.POINTER(wintypes.DWORD),
-        ]
-        self.kernel.GetHandleInformation.restype = wintypes.BOOL
         self.kernel.SetHandleInformation.argtypes = [
             wintypes.HANDLE,
             wintypes.DWORD,
@@ -149,7 +144,6 @@ class WindowsNativeProcessTests(unittest.TestCase):
                 error = ctypes.get_last_error()
                 self.assertFalse(closed)
                 self.assertTrue(self._handle_is_valid(handle))
-                self.assertNotEqual(error, _ERROR_INVALID_HANDLE)
                 failures.append(error)
             finally:
                 self.assertTrue(self.kernel.SetHandleInformation(handle, protect, 0))
