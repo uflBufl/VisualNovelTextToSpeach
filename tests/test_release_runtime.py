@@ -32,6 +32,27 @@ from vntts.release_runtime import (
 
 
 class ReleaseRuntimeTest(unittest.TestCase):
+    def test_import_messages_do_not_corrupt_runtime_probe_json(self):
+        with TemporaryDirectory() as directory:
+            module = Path(directory) / "noisy_backend.py"
+            module.write_text('print("Backend startup notice")', encoding="utf-8")
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-c",
+                    "import sys; sys.path.insert(0, sys.argv[1])\n"
+                    + runtime_module.runtime_probe_script(("noisy_backend",)),
+                    directory,
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            report = json.loads(completed.stdout)
+            self.assertTrue(module.samefile(report["modules"]["noisy_backend"]))
+            self.assertIn("Backend startup notice", completed.stderr)
+
     def _promotion_fixture(self, root):
         managed = root / "_python"
         distribution = managed / "cpython"

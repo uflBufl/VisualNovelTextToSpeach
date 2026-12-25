@@ -3,6 +3,7 @@ import sys
 from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 
+from PyInstaller.building.datastruct import Tree
 from PyInstaller.utils.hooks import collect_submodules
 
 
@@ -50,7 +51,6 @@ for required_path in (
 datas = [(str(english_language_data), "tesseract/tessdata")]
 datas.extend(stage_recognition_assets(project_root / "build" / "ocr-assets"))
 datas.append((str(decoder_directory / "licenses"), "vgmstream/licenses"))
-datas.append((str(speech_runtimes_directory), "speech-runtimes"))
 datas.extend(
     (str(project_root / "backends/fish-s2-pro" / name), "third-party-licenses/fish-audio")
     for name in ("LICENSE.md", "Notice")
@@ -152,6 +152,8 @@ bundle = COLLECT(
     executable,
     analysis.binaries,
     analysis.datas,
+    # Keep the isolated interpreters and CUDA DLLs out of host DLL analysis.
+    Tree(str(speech_runtimes_directory), prefix="speech-runtimes"),
     strip=False,
     upx=False,
     upx_exclude=[],

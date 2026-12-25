@@ -252,12 +252,15 @@ def runtime_probe_script(modules: tuple[str, ...] = PROBE_MODULES) -> str:
         import importlib
         import json
         import sys
+        from contextlib import redirect_stdout
 
         origins = {{}}
         report = {{'executable': sys.executable, 'prefix': sys.prefix,
                   'base_prefix': sys.base_prefix, 'modules': origins, 'status': 'passed'}}
-        for name in {modules!r}:
-            origins[name] = getattr(importlib.import_module(name), '__file__', '')
+        # Some engines print startup notices while importing their modules.
+        with redirect_stdout(sys.stderr):
+            for name in {modules!r}:
+                origins[name] = getattr(importlib.import_module(name), '__file__', '')
         print(json.dumps(report, sort_keys=True))
         """
     )

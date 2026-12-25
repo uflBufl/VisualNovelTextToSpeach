@@ -5,6 +5,9 @@ on:
     branches: [windows-qualification]
     paths:
       - '.github/workflows/windows-build.yml'
+      - 'native/audio-worker/**'
+      - 'native/capture-worker/windows/**'
+      - 'packaging/pyinstaller/**'
       - 'packaging/windows/**'
       - 'scripts/*windows*.ps1'
       - 'vntts/**'
