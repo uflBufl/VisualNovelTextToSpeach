@@ -16,40 +16,20 @@
 - [ ] Replay unspaced `I...`, `l...` and `|...` on game frames. PP-OCR can
   return `l...` for all three in Helvetica. Test recovery using a confirmed
   story position and speaker, preserving literal readings when ambiguous.
-- [ ] On macOS, check that a live two-sided map conversation advances from
-  the clicked bubble after speech. In a map event with choices or unsigned
-  narration, verify the player controls choices, only the narrator reads
-  unsigned lines and ordinary dialogue resumes on leaving the map.
+- [ ] In a map event with choices or unsigned narration on macOS, verify
+  the player controls choices, only the narrator reads unsigned lines and
+  ordinary dialogue resumes on leaving the map.
 - [ ] On a saved anecdote route eligible for flowerpot achievement banner
   `302006092`, verify a single advance and an open ending screen.
 
 ## Windows verification
 
-### Live session with the game
+### Capture and recovery
 
-Use Windows 10 build 19041 or newer with Media Foundation and a visible game
-window. In **Support and logs**, use **Start session** and **Export selected**.
-Only enable **Record game video and audio** when sharing game content is OK.
-The technical report alone cannot verify the sound or video.
-
-- [ ] **Reading restart**. Stop reading while a short game-voiced line
-  is on screen. Let it finish, then press Play on that same full line.
-  Verify that it is displayed, advances without another full voice wait
-  and leaves no previous audio playing. A technical report is sufficient.
-- [ ] **Recording**. Play a distinct sound in an unrelated app and stop
-  the recording manually. Verify the sound is absent from both exported
-  audio tracks and that the manual stop finalizes them. Check track timing
-  across a speech worker exit and replacement.
-- [ ] In separate recordings, change the output device if another is
-  available and close a disposable captured window. Check the stop reason
-  and partial track recovery. On a system without optional Media Foundation,
-  verify OCR still works.
-- [ ] **Fish S2 Pro GGUF on NVIDIA**. Stop a cloned Voices preview during
-  playback, then run a Stories preview with the same settings. Cancel
-  uncached generation during inference and resume it. Compare server reuse
-  between previews, shutdown on cancellation and relaunch in
-  `performance.json`. Check memory under game load before enabling parallel
-  generation. Check relocated ZIP startup separately with the managed runtime.
+- [ ] Check audio track timing across speech worker exit and replacement.
+- [ ] Close a disposable captured window during recording. Check the stop
+  reason and partial track recovery. On a system without optional Media
+  Foundation, verify OCR still works.
 
 ### Separate hardware and model checks
 
@@ -78,10 +58,10 @@ The technical report alone cannot verify the sound or video.
   selection, missing runtime setup, interrupted download, retry, restart
   and a real render before promoting the stack.
 
-- [ ] In a live diagnostic recording (D1), change the default output device
-  and exercise unexpected source exit. Keep independent game and video tracks
-  and journals intact. Record the replacement worker under a new identity
-  until the original deadline. Check only captured intervals, including
+- [ ] In a live diagnostic recording (D1), exercise unexpected source exit.
+  Keep independent game and video tracks and journals intact. Record the
+  replacement worker under a new identity until the original deadline.
+  Check only captured intervals, including
   readiness, startup and final cutoffs. For the [process tap](scripts/mac_live_recording/process_tap.m),
   verify PID, executable path, start time, HAL ownership, permission denial
   and reverse teardown. Refuse parent, desktop and global audio fallbacks.
