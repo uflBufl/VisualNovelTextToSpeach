@@ -611,7 +611,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                     resolved = controller.recognition.resolve_result(raw).ocr_result
                     self.assertTrue(resolved.source_text_confirmed)
                 if state == "stopped":
-                    reader.capture_future = Future()
+                    reader.workers.capture_future = Future()
                     self.assertTrue(reader.stop())
                 elif state == "cleared":
                     reader.clear_queue()

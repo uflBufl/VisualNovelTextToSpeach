@@ -228,7 +228,7 @@ class ReadingCatalogTests(unittest.TestCase):
     def test_identifying_unvoiced_line_requests_chapter_before_live_preparation(self):
         controller, backend, live = self.controller()
         harness = AutoAdvanceFakeFrameHarness()
-        harness.reader.capture_future = Future()
+        harness.reader.workers.capture_future = Future()
         controller.live_reader = harness.reader
         with patch.object(controller.reading_content, "request_originals") as request:
             resolution = controller.recognition.resolve_result(

@@ -131,7 +131,6 @@ from vntts.reading.status import (
     FOCUS_LOST_WITH_ADVANCE,
     FOCUS_RESTORED,
     FOCUS_RESTORED_PAUSED,
-    READING_PAUSED,
 )
 from vntts.reading.voice_lookahead import DEFAULT_LOOKAHEAD_ROWS
 from vntts.reading.voice_warmup import VoiceWarmup
@@ -537,15 +536,7 @@ class AppController:
 
     def resume_paused_live(self) -> bool:
         """Reopen capture for a paused session after modal audio has finished."""
-        reader = self.live_reader
-        if reader is None or self.shutdown_requested.is_set():
-            return False
-        self.navigation.start_session(preserve_position=True)
-        running = reader.start(paused=True)
-        if running:
-            self._set_backend_live_mode(True)
-            self.status_handler(READING_PAUSED)
-        return running
+        return self.live_session.resume_paused()
 
     def stop_live(self) -> bool:
         return self.live_session.stop()

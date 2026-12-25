@@ -71,12 +71,12 @@ class LiveQueueTransitionsTest(unittest.TestCase):
 
     def test_capture_stop_drains_speech_accepted_while_paused(self):
         reader = self.create_reader(max_speech_jobs=1)
-        reader.capture_future = Future()
+        reader.workers.capture_future = Future()
         reader.toggle_pause()
         reader.enqueue("Ada", "Paused.")
         self.assertFalse(self.speech.jobs)
         self.assertTrue(reader.stop())
-        reader.capture_future.set_result(None)
+        reader.workers.capture_future.set_result(None)
         reader.enqueue("Ada", "Later.")
         self.drain()
         reader.wait(timeout_seconds=1)

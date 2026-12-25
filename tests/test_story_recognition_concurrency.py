@@ -278,7 +278,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                         with controller.navigation.lock:
                             if change == "restart":
                                 controller.live_reader.run_id = "restarted-reading"
-                                controller.live_reader.stop_event = Event()
+                                controller.live_reader.workers.stop_event = Event()
                             elif change == "matcher":
                                 controller.dialogue_matcher = DialogueMatcher(
                                     (self.foreign,)
@@ -427,7 +427,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                 before = matcher.current_match
                 matcher.last_resolution_diagnostics = {"owner": "before"}
                 if change == "stop":
-                    controller.live_reader.ocr_future = Future()
+                    controller.live_reader.workers.ocr_future = Future()
 
                 def invalidate_during_refresh(**_kwargs):
                     if change == "stop":

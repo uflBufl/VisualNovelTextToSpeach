@@ -41,7 +41,7 @@ class NavigationDispatchTest(unittest.TestCase):
         controller.pipeline_event_handler = Mock()
         harness = AutoAdvanceFakeFrameHarness()
         reader = harness.reader
-        reader.capture_future = Future()
+        reader.workers.capture_future = Future()
         reader.stable_frame_owner = controller.navigation.transitions.stable_frame_owner
         reader.accept_chunk = controller.navigation.playback.accept_chunk
         reader.reject_chunk = controller.navigation.playback.reject_chunk

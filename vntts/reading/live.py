@@ -1,11 +1,9 @@
 from collections.abc import Callable
-from concurrent.futures import Future
-from concurrent.futures import TimeoutError as FutureTimeoutError
 from contextlib import ExitStack
 from functools import partial
-from threading import TIMEOUT_MAX, Condition, Event, Lock, RLock
+from threading import Condition, Event, RLock
 from time import monotonic
-from typing import NamedTuple, ParamSpec, Protocol, TypeVar
+from typing import NamedTuple
 from uuid import uuid4
 
 from vntts.audio.control import PlaybackPause
@@ -36,6 +34,7 @@ from vntts.reading.live_ocr.contracts import (
     ScreenObservation,
     SilentDialogRoute,
 )
+from vntts.reading.live_ocr.lifecycle import CaptureWorkers, WorkerExecutor
 from vntts.reading.live_ocr.recognition import LiveOCRCheck
 from vntts.reading.live_ocr.worker import LiveOCRWorker
 from vntts.reading.notices import ReadingNotices
@@ -52,40 +51,12 @@ from vntts.reading.session import ReadingSession
 from vntts.reading.speech_queue.scheduler import LiveSpeechQueue
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 
-_P = ParamSpec("_P")
-_R = TypeVar("_R")
-
 
 class _ActivePlayback(NamedTuple):
     chunk: SpeechChunk
     character: str
     text: str
     game_audio: bool
-
-
-class _Executor(Protocol):
-    def submit(
-        self,
-        function: Callable[_P, _R],
-        /,
-        *arguments: _P.args,
-        **keywords: _P.kwargs,
-    ) -> Future[_R]: ...
-
-
-def _drain_reported_worker(
-    future: Future[object], wait_for: Callable[[Future[object]], None]
-) -> None:
-    if future.cancelled():
-        return
-    try:
-        wait_for(future)
-    except FutureTimeoutError as error:
-        if not future.done() or future.cancelled() or future.exception() is not error:
-            raise
-    except Exception:
-        # Failure was reported by the worker; still drain its paired worker.
-        pass
 
 
 class AdaptiveCapturePolicy:
@@ -153,10 +124,10 @@ class LiveDialogReader:
     def __init__(
         self,
         *,
-        capture_executor: _Executor,
-        ocr_executor: _Executor,
-        speech_executor: _Executor,
-        playback_executor: _Executor,
+        capture_executor: WorkerExecutor,
+        ocr_executor: WorkerExecutor,
+        speech_executor: WorkerExecutor,
+        playback_executor: WorkerExecutor,
         capture_frame: Callable[[], Frame],
         recognize_frame: Callable[[Frame], Observation | RecognizedDialog],
         ocr_uncertain: Callable[[OCRUncertainError, LiveOCRCheck], object]
@@ -203,9 +174,7 @@ class LiveDialogReader:
         first_pcm_on_prepare: bool = True,
         shutdown_requested: Event | None = None,
     ) -> None:
-        self.capture_executor = capture_executor
         self.speech_executor = speech_executor
-        self.ocr_executor = ocr_executor
         self.playback_executor = playback_executor
         self.capture_frame = capture_frame
         self._initialize_recognition(recognize_frame, ocr_uncertain, screen_observed)
@@ -251,7 +220,11 @@ class LiveDialogReader:
             state_changed=auto_advance_state_changed,
         )
         self.first_pcm_on_prepare = bool(first_pcm_on_prepare)
-        self._initialize_worker_state(shutdown_requested)
+        self.state_lock = RLock()
+        self.pause_condition = Condition(self.state_lock)
+        self.shutdown_requested = shutdown_requested or Event()
+        self.shutdown_started = False
+        self.workers = CaptureWorkers(self, capture_executor, ocr_executor)
         self.run_id = uuid4().hex
         self.pipeline = PipelineRecorder(self, pipeline_event_handler)
         self.active_generation = 0
@@ -310,15 +283,9 @@ class LiveDialogReader:
     def interval_seconds(self, value: float) -> None:
         self._interval_seconds = positive_wait_seconds(value, "interval_seconds")
 
-    def _initialize_worker_state(self, shutdown_requested: Event | None) -> None:
-        self.state_lock = RLock()
-        self.start_lock = Lock()
-        self.pause_condition = Condition(self.state_lock)
-        self.stop_event = Event()
-        self.shutdown_requested = shutdown_requested or Event()
-        self.shutdown_started = False
-        self.capture_future: Future[object] | None = None
-        self.ocr_future: Future[object] | None = None
+    @property
+    def stop_event(self) -> Event:
+        return self.workers.stop_event
 
     @property
     def is_shutting_down(self) -> bool:
@@ -327,7 +294,7 @@ class LiveDialogReader:
     @property
     def is_running(self) -> bool:
         with self.state_lock:
-            return self.capture_future is not None and not self.capture_future.done()
+            return self.workers.active_locked()
 
     @property
     def paused(self) -> bool:
@@ -424,84 +391,25 @@ class LiveDialogReader:
             if self.current_chunk is chunk and self.is_playback_current(chunk):
                 self._playback_audio = (chunk.playback_id, source, voice)
 
-    def start(self, *, paused: bool = False) -> bool:
-        if not self.start_lock.acquire(blocking=False):
-            return False
-        try:
-            return self._start_capture(paused=paused)
-        finally:
-            self.start_lock.release()
+    def start(
+        self, *, paused: bool = False, prepare: Callable[[Event], bool] | None = None
+    ) -> bool:
+        return self.workers.start(paused=paused, prepare=prepare)
 
-    def _start_capture(self, *, paused: bool) -> bool:
-        with self.state_lock:
-            if self.is_shutting_down or self.controls.stop_pending:
-                return False
-            stop_serial = self.controls.stop_serial
-            if self.capture_future is not None and not self.capture_future.done():
-                return False
-            restarting = self.capture_future is not None or self.ocr_future is not None
-        self.clear_queue(reason="start-capture")
-        if restarting:
-            try:
-                self.wait(timeout_seconds=5.0)
-            except FutureTimeoutError as error:
-                self.report_error(error)
-                return False
-        with self.state_lock:
-            if self.is_shutting_down or not self.controls.restart_locked(
-                stop_serial, paused=paused
-            ):
-                return False
-            self.stop_event = Event()
-            self.run_id = uuid4().hex
-            self.active_generation = 0
-            self._explicit_generation_offset = 0
-            self.suppressed_generation = None
-            self._reset_speech_history()
-            self.focus_probe_failed = False
-            self.advance.restart_locked()
-            self._reset_frame_observations()
-            self.frames = ReaderFrames(epoch=self.frames.epoch + 1)
-            self.next_capture_interval = self.interval_seconds
-            self.pipeline.restart_locked()
-            self._submit_capture_workers()
-        return True
-
-    def _reset_speech_history(self) -> None:
+    def _reset_run_locked(self, *, paused: bool) -> None:
+        self.controls.restart_locked(paused=paused)
+        self.run_id = uuid4().hex
+        self.active_generation = 0
+        self._explicit_generation_offset = 0
+        self.suppressed_generation = None
         self.last_spoken_chunk = None
         self.speech.restart_locked()
-
-    def _submit_capture_workers(self) -> None:
-        """Signal the paired workers on partial submission; retain them for wait."""
-        try:
-            self.ocr_future = self.ocr_executor.submit(
-                self._run_capture_worker,
-                self._run_ocr,
-                self.stop_event,
-            )
-            self.capture_future = self.capture_executor.submit(
-                self._run_capture_worker,
-                self._run_capture,
-                self.stop_event,
-            )
-        except BaseException:
-            self.stop_event.set()
-            self.pause_condition.notify_all()
-            raise
-
-    def _run_capture_worker(
-        self, worker: Callable[[Event], None], stop_event: Event
-    ) -> None:
-        try:
-            worker(stop_event)
-        except BaseException as error:
-            # Setup failures happen outside the workers' per-frame error handlers.
-            with self.pause_condition:
-                stop_event.set()
-                self.pause_condition.notify_all()
-            if isinstance(error, Exception):
-                self._report_worker_error(error)
-            raise
+        self.focus_probe_failed = False
+        self.advance.restart_locked()
+        self._reset_frame_observations()
+        self.frames = ReaderFrames(epoch=self.frames.epoch + 1)
+        self.next_capture_interval = self.interval_seconds
+        self.pipeline.restart_locked()
 
     def _report_worker_error(self, error: Exception) -> None:
         attempt_cleanup(
@@ -511,7 +419,7 @@ class LiveDialogReader:
         )
 
     def stop(self) -> bool:
-        return self.controls.stop_capture()
+        return self.workers.stop()
 
     def toggle(self) -> bool:
         if self.is_running:
@@ -803,23 +711,7 @@ class LiveDialogReader:
             else monotonic() + wait_timeout_seconds(timeout_seconds)
         )
 
-        def wait_for(
-            future: Future[object] | Future[object | None] | Future[None],
-        ) -> None:
-            if deadline is None:
-                future.result()
-                return
-            remaining = deadline - monotonic()
-            if remaining <= 0:
-                raise FutureTimeoutError("Live reader did not quiesce before timeout")
-            future.result(timeout=min(remaining, TIMEOUT_MAX))
-
-        with self.state_lock:
-            capture_future = self.capture_future
-            ocr_future = self.ocr_future
-        for worker_future in (capture_future, ocr_future):
-            if worker_future is not None:
-                _drain_reported_worker(worker_future, wait_for)
+        self.workers.wait_until_idle(deadline)
         if include_speech:
             self.speech.wait_until_idle(deadline)
 

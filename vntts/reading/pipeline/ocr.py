@@ -126,7 +126,7 @@ class OCRDiagnostics:
 
     def snapshot(self) -> dict[str, object]:
         with self._reader.state_lock:
-            future = self._reader.ocr_future
+            future = self._reader.workers.ocr_future
             error = None
             if future is None:
                 state = "not-started"

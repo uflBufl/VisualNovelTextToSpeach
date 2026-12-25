@@ -200,7 +200,6 @@ class AutoAdvanceFakeFrameHarness:
         self.pipeline_events = []
         self.errors = []
         self.recognized_frames = []
-        self.stop_event = Event()
         self.reader = LiveDialogReader(
             capture_executor=Mock(),
             ocr_executor=Mock(),
@@ -243,7 +242,7 @@ class AutoAdvanceFakeFrameHarness:
                 self.pipeline_events.append((stage, generation, occurred_at, details))
             ),
         )
-        self.reader.stop_event = self.stop_event
+        self.stop_event = self.reader.stop_event
         self.worker = Thread(target=self.reader._run_ocr, args=(self.stop_event,))
 
     def start(self):
@@ -600,7 +599,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
                 harness = AutoAdvanceFakeFrameHarness(ocr_purpose=lambda: purpose[0])
                 reader = harness.reader
                 reader.ocr_uncertain = admitted
-                reader.stop_event = Event()
+                reader.workers.stop_event = Event()
                 reader.frames.latest = FrameSnapshot(
                     object(), fingerprint="prefix", visible=True, version=1
                 )
@@ -652,7 +651,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
                 )
                 reader = harness.reader
                 # End this bounded worker loop without cancelling the Reading run.
-                reader.stop_event = Event()
+                reader.workers.stop_event = Event()
                 reader.frames.latest = FrameSnapshot(
                     object(), fingerprint="first-letter", visible=True, version=1
                 )
@@ -2106,7 +2105,7 @@ class LiveDialogReaderTest(unittest.TestCase):
                     future.set_exception(ValueError("PRIVATE callback input"))
                 elif expected == "cancelled":
                     future.cancel()
-                reader.ocr_future = future
+                reader.workers.ocr_future = future
                 with patch("vntts.reading.pipeline.ocr.monotonic", return_value=11.0):
                     health = reader.pipeline.ocr.snapshot()
                 self.assertEqual(health["worker_state"], expected)
@@ -2128,8 +2127,8 @@ class LiveDialogReaderTest(unittest.TestCase):
             self.assertTrue(reader.playback_pause.is_paused())
             return Future()
 
-        reader.ocr_executor.submit.side_effect = submit
-        reader.capture_executor.submit.side_effect = submit
+        reader.workers.ocr_executor.submit.side_effect = submit
+        reader.workers.capture_executor.submit.side_effect = submit
         self.assertTrue(reader.start(paused=True))
         self.assertFalse(reader.toggle_pause())
         self.assertFalse(reader.playback_pause.is_paused())
@@ -2138,10 +2137,10 @@ class LiveDialogReaderTest(unittest.TestCase):
         reader = self.create_reader(
             capture_executor=QueuedExecutor(), ocr_executor=QueuedExecutor()
         )
-        reader.capture_future = Future()
-        reader.capture_future.set_result(None)
-        reader.ocr_future = Future()
-        reader.ocr_future.set_result(None)
+        reader.workers.capture_future = Future()
+        reader.workers.capture_future.set_result(None)
+        reader.workers.ocr_future = Future()
+        reader.workers.ocr_future.set_result(None)
         reader.pipeline.ocr.progress("finished")
         reader.frames.latest = FrameSnapshot(version=42)
         reader.frames.processed_version = 42
@@ -2194,7 +2193,9 @@ class LiveDialogReaderTest(unittest.TestCase):
                 with self.assertRaises(FutureTimeoutError):
                     reader.wait(timeout_seconds=0.01)
                 with patch.object(
-                    reader, "wait", side_effect=FutureTimeoutError("still draining")
+                    reader.workers,
+                    "wait_until_idle",
+                    side_effect=FutureTimeoutError("still draining"),
                 ):
                     self.assertFalse(reader.start())
                 self.assertEqual(ocr_executor.submit.call_count, 1)
@@ -2222,9 +2223,10 @@ class LiveDialogReaderTest(unittest.TestCase):
             try:
                 reader.wait(timeout_seconds=1)
                 self.assertTrue(reader.stop_event.is_set())
-                self.assertTrue(reader.capture_future.done())
+                capture_job = reader.workers.capture_future
+                self.assertTrue(capture_job is None or capture_job.done())
                 self.assertFalse(reader.is_running)
-                self.assertIs(reader.ocr_future.exception(), failure)
+                self.assertIs(reader.workers.ocr_future.exception(), failure)
                 self.assertEqual(errors, [failure])
                 reader.tracker_factory = IncrementalDialogTracker
                 self.assertTrue(reader.start())
@@ -2244,7 +2246,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         with self.assertRaisesRegex(
             RuntimeError, "capture policy initialization failed"
         ) as raised:
-            reader._run_capture_worker(reader._run_capture, reader.stop_event)
+            reader.workers._run(reader._run_capture, reader.stop_event)
         self.assertIs(raised.exception, failure)
         self.assertTrue(reader.stop_event.is_set())
         self.assertTrue(
@@ -2253,35 +2255,39 @@ class LiveDialogReaderTest(unittest.TestCase):
 
     def test_worker_timeout_failure_is_not_a_quiescence_timeout(self):
         reader = self.create_reader()
-        reader.capture_future = Future()
-        reader.capture_future.set_exception(
+        reader.workers.capture_future = Future()
+        reader.workers.capture_future.set_exception(
             TimeoutError("OCR initialization timed out")
         )
-        reader.ocr_future = Future()
-        reader.ocr_future.set_result(None)
+        reader.workers.ocr_future = Future()
+        reader.workers.ocr_future.set_result(None)
 
         reader.wait(timeout_seconds=1)
 
-        self.assertTrue(reader.capture_future.done())
-        self.assertTrue(reader.ocr_future.done())
+        self.assertTrue(reader.workers.capture_future.done())
+        self.assertTrue(reader.workers.ocr_future.done())
 
     def test_concurrent_restart_claims_the_worker_pair_only_once(self):
         reader = self.create_reader()
-        reader.capture_future = Future()
-        reader.capture_future.set_exception(RuntimeError("previous capture failed"))
-        reader.ocr_future = Future()
-        reader.ocr_future.set_result(None)
-        reader.capture_executor.submit.side_effect = lambda *_: Future()
-        reader.ocr_executor.submit.side_effect = lambda *_: Future()
+        reader.workers.capture_future = Future()
+        reader.workers.capture_future.set_exception(
+            RuntimeError("previous capture failed")
+        )
+        reader.workers.ocr_future = Future()
+        reader.workers.ocr_future.set_result(None)
+        reader.workers.capture_executor.submit.side_effect = lambda *_: Future()
+        reader.workers.ocr_executor.submit.side_effect = lambda *_: Future()
         draining = Event()
         drained = Event()
 
-        def wait_for_previous(**_):
+        def wait_for_previous(_deadline):
             draining.set()
             self.assertTrue(drained.wait(timeout=1))
 
         with (
-            patch.object(reader, "wait", side_effect=wait_for_previous),
+            patch.object(
+                reader.speech, "wait_until_idle", side_effect=wait_for_previous
+            ),
             patch.object(reader, "clear_queue", wraps=reader.clear_queue) as clear,
             ThreadPoolExecutor(max_workers=2) as callers,
         ):
@@ -2294,8 +2300,8 @@ class LiveDialogReaderTest(unittest.TestCase):
             finally:
                 drained.set()
             self.assertTrue(first.result(timeout=2))
-        self.assertEqual(reader.capture_executor.submit.call_count, 1)
-        self.assertEqual(reader.ocr_executor.submit.call_count, 1)
+        self.assertEqual(reader.workers.capture_executor.submit.call_count, 1)
+        self.assertEqual(reader.workers.ocr_executor.submit.call_count, 1)
         reader.stop()
 
     def test_stop_in_observation_callback_rejects_tracked_speech_but_allows_read_once(
@@ -2309,7 +2315,7 @@ class LiveDialogReaderTest(unittest.TestCase):
             tracker_factory=lambda **_: tracker,
             line_id_resolver=lambda *_: "line-1",
         )
-        reader.capture_future = Future()
+        reader.workers.capture_future = Future()
         reader.frames.latest = FrameSnapshot(
             object(), fingerprint="frame", visible=True, version=1
         )
@@ -2453,7 +2459,7 @@ class LiveDialogReaderTest(unittest.TestCase):
                     reader.start()
                 self.assertTrue(reader.stop_event.is_set())
                 reader.wait(timeout_seconds=1)
-                self.assertTrue(reader.ocr_future.done())
+                self.assertTrue(reader.workers.ocr_future.done())
                 completed_capture = Future()
                 completed_capture.set_result(None)
                 capture_executor.submit.side_effect = None
@@ -2469,13 +2475,15 @@ class LiveDialogReaderTest(unittest.TestCase):
     def test_stop_quiesces_ocr_after_capture_has_finished(self):
         with ThreadPoolExecutor(max_workers=1) as ocr_executor:
             reader = self.create_reader()
-            reader.capture_future = Future()
-            reader.capture_future.set_result(None)
-            reader.ocr_future = ocr_executor.submit(reader._run_ocr, reader.stop_event)
+            reader.workers.capture_future = Future()
+            reader.workers.capture_future.set_result(None)
+            reader.workers.ocr_future = ocr_executor.submit(
+                reader._run_ocr, reader.stop_event
+            )
             try:
                 self.assertTrue(reader.stop())
                 reader.wait(timeout_seconds=1)
-                self.assertTrue(reader.ocr_future.done())
+                self.assertTrue(reader.workers.ocr_future.done())
             finally:
                 reader.stop_event.set()
                 with reader.pause_condition:
@@ -2503,11 +2511,11 @@ class LiveDialogReaderTest(unittest.TestCase):
                     reader.frames.latest = FrameSnapshot(
                         "frame", fingerprint="text", visible=True, version=1
                     )
-                    reader.capture_future = Future()
-                    reader.capture_future.set_result(None)
+                    reader.workers.capture_future = Future()
+                    reader.workers.capture_future.set_result(None)
                     with ThreadPoolExecutor(max_workers=1) as executor:
-                        reader.ocr_future = executor.submit(
-                            reader._run_capture_worker,
+                        reader.workers.ocr_future = executor.submit(
+                            reader.workers._run,
                             reader._run_ocr,
                             reader.stop_event,
                         )
@@ -2521,7 +2529,7 @@ class LiveDialogReaderTest(unittest.TestCase):
                     self.assertEqual(
                         errors, [] if error_type is OCRPreviewCancelled else [failure]
                     )
-                    self.assertIsNone(reader.ocr_future.exception())
+                    self.assertIsNone(reader.workers.ocr_future.exception())
                     self.assertEqual(
                         reader.pipeline.ocr.snapshot()["worker_stage"], "finished"
                     )
@@ -2851,7 +2859,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         ):
             with self.subTest(invalidate=invalidate):
                 reader = self.create_reader()
-                reader.capture_future = Future()
+                reader.workers.capture_future = Future()
                 reader.active_generation = 3
                 chunk = SpeechChunk(3, "Alice", "Interrupted words.")
                 self.assertTrue(reader.mark_output_interrupted(chunk))
@@ -2883,7 +2891,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         ):
             with self.subTest(action=action):
                 reader = self.create_reader()
-                reader.capture_future = Future()
+                reader.workers.capture_future = Future()
                 reader.active_generation = 3
                 chunk = SpeechChunk(3, "Alice", "Interrupted words.")
                 self.assertTrue(reader.mark_output_interrupted(chunk))
@@ -2963,7 +2971,7 @@ class LiveDialogReaderTest(unittest.TestCase):
     def test_calibration_waits_for_capture_but_not_active_speech(self):
         reader = self.create_reader()
         capture = Future()
-        reader.capture_future = capture
+        reader.workers.capture_future = capture
         pending_speech = Future()
         reader.speech.futures[pending_speech] = SpeechChunk(1, "Alice", "Hello.")
         finished = Event()
@@ -2983,8 +2991,8 @@ class LiveDialogReaderTest(unittest.TestCase):
 
     def test_restart_waits_for_previous_playback_to_quiesce(self):
         reader = self.create_reader()
-        reader.capture_future = Future()
-        reader.capture_future.set_result(None)
+        reader.workers.capture_future = Future()
+        reader.workers.capture_future.set_result(None)
         pending = Future()
         pending.set_running_or_notify_cancel()
         reader.speech.futures[pending] = SpeechChunk(1, "Alice", "Hello.")
@@ -3875,7 +3883,7 @@ class LiveDialogReaderTest(unittest.TestCase):
                 )
                 reader.active_generation = 3
                 reader.advance.ready_generation = 3
-                reader.capture_future = Future()
+                reader.workers.capture_future = Future()
                 reader.frames.latest = reader.frames.routed = FrameSnapshot(
                     object(), fingerprint="current", visible=True
                 )
@@ -4454,15 +4462,15 @@ class LiveDialogReaderTest(unittest.TestCase):
 
     def test_graceful_stop_clears_pause_before_restart(self):
         reader = self.create_reader()
-        reader.capture_future = Future()
-        reader.ocr_future = Future()
+        reader.workers.capture_future = Future()
+        reader.workers.ocr_future = Future()
 
         self.assertTrue(reader.toggle_pause())
         self.assertTrue(reader.stop())
         self.assertFalse(reader.runtime_control_snapshot()["paused"])
 
-        reader.capture_future.set_result(None)
-        reader.ocr_future.set_result(None)
+        reader.workers.capture_future.set_result(None)
+        reader.workers.ocr_future.set_result(None)
 
         self.assertTrue(reader.start())
         self.assertFalse(reader.runtime_control_snapshot()["paused"])
@@ -4471,7 +4479,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         interrupt_speech = Mock()
         reader = self.create_reader(interrupt_speech=interrupt_speech)
         reader.active_generation = 1
-        reader.capture_future = Future()
+        reader.workers.capture_future = Future()
         reader.current_chunk = SpeechChunk(1, "Alice", "Current dialogue.")
         reader.record_playback_start(reader.current_chunk)
 
@@ -4722,8 +4730,8 @@ class LiveDialogReaderTest(unittest.TestCase):
 
     def test_emergency_stop_cancels_capture_and_delayed_auto_advance(self):
         reader = self.create_reader()
-        reader.capture_future = Mock()
-        reader.capture_future.done.return_value = False
+        reader.workers.capture_future = Mock()
+        reader.workers.capture_future.done.return_value = False
         timer = Mock()
         reader.advance.timer = timer
 

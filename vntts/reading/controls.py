@@ -36,7 +36,6 @@ class PlaybackControls:
         self._reader = reader
         self.pause = PlaybackPause()
         self._replay = ReplayState()
-        self.stop_serial = 0
         self._stop: _EmergencyStop | None = None
 
     @property
@@ -47,50 +46,24 @@ class PlaybackControls:
     def stop_pending(self) -> bool:
         return self._stop in (_EmergencyStop.REQUESTED, _EmergencyStop.DRAINING)
 
-    def restart_locked(self, stop_serial: int, *, paused: bool) -> bool:
-        # Draining the previous run gives a newer stop time to take precedence.
-        if self.stop_pending or stop_serial != self.stop_serial:
-            return False
+    def restart_locked(self, *, paused: bool) -> None:
         self._stop = None
         self._replay = ReplayState()
         self.pause = PlaybackPause()
         if paused:
             self.pause.set_paused(True)
-        return True
-
-    def stop_capture(self) -> bool:
-        """End capture and OCR, letting accepted speech drain on a graceful stop."""
-        reader = self._reader
-        with reader.pause_condition:
-            if not any(
-                future is not None and not future.done()
-                for future in (reader.capture_future, reader.ocr_future)
-            ):
-                return False
-            reader.stop_event.set()
-            reader.discard_observed_dialog_locked()
-            self.release_waiters_locked()
-            reader.advance.stop_locked()
-            report = reader.pipeline.event_locked(
-                "reading-control", reader.active_generation, action="stop-capture"
-            )
-        reader.speech.dispatch()
-        report()
-        return True
 
     def request_emergency_stop(self, *, reuse: bool = False) -> bool:
         """Revoke playback immediately, leaving native audio paused until cleanup."""
         reader = self._reader
         with reader.pause_condition:
             was_running = reader.is_running
-            self.stop_serial += 1
             # Only the UI coordinator knows whether a finished drain is being reused.
             if self._stop is not _EmergencyStop.DRAINING and not (
                 reuse and self._stop is _EmergencyStop.FINISHED
             ):
                 self._stop = _EmergencyStop.REQUESTED
-            reader.stop_event.set()
-            reader.pause_condition.notify_all()
+            reader.workers.request_stop_locked()
             return was_running
 
     def emergency_stop(self) -> bool:

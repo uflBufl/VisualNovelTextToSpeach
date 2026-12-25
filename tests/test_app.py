@@ -4235,8 +4235,8 @@ class TrayApplicationTest(unittest.TestCase):
                         tray.compact_controller.action_reason.toPlainText(),
                     )
                 else:
-                    reader.capture_future = Future()
-                    self.addCleanup(reader.capture_future.cancel)
+                    reader.workers.capture_future = Future()
+                    self.addCleanup(reader.workers.capture_future.cancel)
                     frame = CapturedDialogFrame(image, 0, recognized_result=uncertain)
                     snapshot = FrameSnapshot(
                         frame, fingerprint="pixels", visible=True, version=1
@@ -14321,7 +14321,7 @@ class TrayApplicationTest(unittest.TestCase):
                 future.set_running_or_notify_cancel()
             else:
                 future.set_result(None)
-            setattr(reader, attribute, future)
+            setattr(reader.workers, attribute, future)
 
         class ReadingController(Mock):
             def wait_for_reading(self, timeout_seconds=5.0, *, include_speech=True):
@@ -14345,7 +14345,7 @@ class TrayApplicationTest(unittest.TestCase):
         def stop_capture():
             reader.stop()
             controller.is_live_running = False
-            for future in (reader.capture_future, reader.ocr_future):
+            for future in (reader.workers.capture_future, reader.workers.ocr_future):
                 if not future.done():
                     future.set_result(None)
 
@@ -14391,8 +14391,8 @@ class TrayApplicationTest(unittest.TestCase):
                 self.assertTrue(speech.done())
                 self.assertFalse(speech.cancelled())
                 self.assertTrue(queued.cancelled())
-                self.assertTrue(reader.capture_future.done())
-                self.assertTrue(reader.ocr_future.done())
+                self.assertTrue(reader.workers.capture_future.done())
+                self.assertTrue(reader.workers.ocr_future.done())
                 self.assertFalse(tray._needs_modal_stop())
                 self.assertIsNone(tray.reading_stop.pending)
                 controller.toggle_live.assert_not_called()
@@ -14451,8 +14451,8 @@ class TrayApplicationTest(unittest.TestCase):
             )
             self.assertFalse(speech.done())
             self.assertTrue(queued.cancelled())
-            self.assertTrue(reader.capture_future.done())
-            self.assertTrue(reader.ocr_future.done())
+            self.assertTrue(reader.workers.capture_future.done())
+            self.assertTrue(reader.workers.ocr_future.done())
             self.assertTrue(tray.reading_stop.needs_drain)
             self.assertIsNone(tray.reading_stop.pending)
             opened.assert_not_called()
@@ -14482,8 +14482,8 @@ class TrayApplicationTest(unittest.TestCase):
         reader.interrupt_speech.assert_not_called()
         self.assertFalse(speech.done())
         self.assertFalse(queued.done())
-        self.assertTrue(reader.capture_future.done())
-        self.assertTrue(reader.ocr_future.done())
+        self.assertTrue(reader.workers.capture_future.done())
+        self.assertTrue(reader.workers.ocr_future.done())
 
     def test_live_stop_errors_preserve_details_and_explain_empty_exceptions(self):
         for error, detail in (

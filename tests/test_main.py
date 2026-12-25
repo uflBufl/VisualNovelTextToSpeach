@@ -235,6 +235,26 @@ def stub_live_sequence_plan(*lines):
     )
 
 
+def stub_live_reader(*, is_running=False, **attributes):
+    reader = Mock(is_running=is_running, **attributes)
+
+    def start(*, prepare, paused=False):
+        stop_event = Event()
+        if reader.is_running or not prepare(stop_event) or stop_event.is_set():
+            return False
+        reader.is_running = True
+        return True
+
+    def stop():
+        was_running = reader.is_running
+        reader.is_running = False
+        return was_running
+
+    reader.start.side_effect = start
+    reader.stop.side_effect = stop
+    return reader
+
+
 class MainTest(unittest.TestCase):
     def setUp(self):
         self.fatal_capture = self.enterContext(
@@ -2628,16 +2648,16 @@ class MainTest(unittest.TestCase):
         cancellation = Event()
         waiting = Event()
         released = Event()
-        live_reader = Mock(is_running=True)
+        live_reader = stub_live_reader(is_running=True)
 
         def wait(**_kwargs):
             waiting.set()
             released.wait(2)
             live_reader.is_running = False
 
+        live_reader.stop.side_effect = lambda: True
         live_reader.wait.side_effect = wait
         live_reader.release_waiters.side_effect = released.set
-        live_reader.toggle.return_value = True
         controller.live_reader = live_reader
         result = []
         worker = Thread(
@@ -2657,7 +2677,8 @@ class MainTest(unittest.TestCase):
         self.assertIs(controller.settings, original)
         live_reader.release_waiters.assert_called_once_with()
         live_reader.stop.assert_called_once_with()
-        live_reader.toggle.assert_called_once_with()
+        live_reader.start.assert_called_once()
+        self.assertTrue(live_reader.is_running)
 
     def test_controller_end_to_end_test_recognizes_and_speaks_dialog(self):
         controller = AppController(AppSettings(), tts_factory=Mock())
@@ -4774,15 +4795,7 @@ class MainTest(unittest.TestCase):
         self,
     ):
         controller, lines, _pipeline = self._sequence_controller()
-        reader = Mock(is_running=False)
-        controller.live_reader = reader
-
-        def toggle():
-            reader.is_running = not reader.is_running
-            return reader.is_running
-
-        reader.toggle.side_effect = toggle
-        reader.stop.side_effect = lambda: setattr(reader, "is_running", False) or True
+        controller.live_reader = stub_live_reader()
         self.assertTrue(controller.resync_live_sequence("event-1"))
         self.assertTrue(controller.navigation.explicit_anchor_pending)
         anchored = controller.navigation.cursor.snapshot()
@@ -6968,15 +6981,9 @@ class MainTest(unittest.TestCase):
                 )
             ),
         )
-        controller.live_reader = Mock(is_running=False, max_speech_jobs=1)
+        controller.live_reader = stub_live_reader(max_speech_jobs=1)
         controller.voice_router = Mock()
         controller.speech_backend = Mock()
-
-        def toggle():
-            controller.live_reader.is_running = not controller.live_reader.is_running
-            return controller.live_reader.is_running
-
-        controller.live_reader.toggle.side_effect = toggle
 
         self.assertTrue(controller.can_start_live_from_ocr())
         settings = controller.settings
@@ -7027,6 +7034,7 @@ class MainTest(unittest.TestCase):
                     self.assertEqual(controller.unresolved_live_speakers(), ())
                     self.assertFalse(controller.start_live_from_ocr())
 
+                    controller.live_reader.start.assert_not_called()
                     controller.live_reader.toggle.assert_not_called()
                     self.assertIs(controller.settings, settings)
                     self.assertEqual(
@@ -7089,9 +7097,9 @@ class MainTest(unittest.TestCase):
         controller.voice_router = SimpleNamespace(registry=CharacterVoiceRegistry())
         controller.speech_backend = StubTypedPlaybackBackend()
         reader = self._sequence_reader(controller)
-        reader.capture_future = Future()
+        reader.workers.capture_future = Future()
         self.assertTrue(reader.stop())
-        reader.capture_future.set_result(None)
+        reader.workers.capture_future.set_result(None)
         self.assertTrue(reader.stop_event.is_set())
         chunk = reader.speech.admit(SpeechChunk(1, "Selone", "A one-time read."))
         self.assertIsNotNone(chunk)
@@ -7250,13 +7258,11 @@ class MainTest(unittest.TestCase):
         controller.voice_router = Mock()
         controller.voice_router.registry.resolve_closest.return_value = None
         controller.voice_router.registry.resolve.return_value = None
-        controller.live_reader = Mock()
-        controller.live_reader.is_running = False
-        controller.live_reader.toggle.return_value = True
+        controller.live_reader = stub_live_reader()
         controller.speech_backend = Mock()
 
         controller._offer_unknown_speaker_mapping("Hotelier", "A one-time read.")
-        controller.toggle_live()
+        self.assertTrue(controller.toggle_live())
         controller._offer_unknown_speaker_mapping("Hotelier", "The first live line.")
 
         self.assertEqual(offered, ["Hotelier", "Hotelier"])
@@ -7396,8 +7402,7 @@ class MainTest(unittest.TestCase):
         controller.voice_router.registry.assignments = {}
         controller.voice_router.registry.resolve.return_value = None
         controller.speech_backend = SimpleNamespace()
-        controller.live_reader = Mock(is_running=False)
-        controller.live_reader.toggle.return_value = True
+        controller.live_reader = stub_live_reader()
 
         self.assertEqual(
             controller.approve_live_narrator_fallbacks(["Selone", "???"]),
@@ -7406,17 +7411,13 @@ class MainTest(unittest.TestCase):
         self.assertTrue(controller.toggle_live())
         self.assertFalse(controller._offer_unknown_speaker_mapping("Selone", "Line"))
 
-        controller.live_reader.is_running = True
-        controller.live_reader.toggle.return_value = False
         self.assertFalse(controller.toggle_live())
         self.assertFalse(controller._offer_unknown_speaker_mapping("Selone", "Line"))
 
         controller.reported_unknown_speakers.clear()
         controller.pending_unknown_speakers.clear()
-        controller.live_reader.is_running = False
-        controller.live_reader.toggle.return_value = True
         self.assertTrue(controller.toggle_live())
-        self.assertEqual(controller.live_reader.toggle.call_count, 2)
+        self.assertEqual(controller.live_reader.start.call_count, 2)
         controller.live_reader.stop.assert_called_once_with()
         self.assertFalse(controller._offer_unknown_speaker_mapping("Selone", "Line"))
 
@@ -7443,13 +7444,7 @@ class MainTest(unittest.TestCase):
         controller.voice_router.registry.assignments = {}
         controller.voice_router.registry.resolve.return_value = None
         controller.speech_backend = SimpleNamespace()
-        controller.live_reader = Mock(is_running=False)
-
-        def toggle_live():
-            controller.live_reader.is_running = not controller.live_reader.is_running
-            return controller.live_reader.is_running
-
-        controller.live_reader.toggle.side_effect = toggle_live
+        controller.live_reader = stub_live_reader()
 
         self.assertTrue(controller.allow_narrator_fallback("Selone"))
         self.assertEqual(
@@ -7526,7 +7521,7 @@ class MainTest(unittest.TestCase):
                 tts_factory=Mock(),
                 status_handler=statuses.append,
             )
-            controller.live_reader = Mock(is_running=False)
+            controller.live_reader = stub_live_reader()
             path.write_text(
                 json.dumps({"schema_version": 1, "speakers": ["Hotelier"]}),
                 encoding="utf-8",
@@ -7534,7 +7529,8 @@ class MainTest(unittest.TestCase):
 
             self.assertFalse(controller.toggle_live())
 
-        controller.live_reader.toggle.assert_not_called()
+        controller.live_reader.start.assert_called_once()
+        self.assertFalse(controller.is_live_running)
         self.assertIn("changed after settings were applied", statuses[-1])
 
     def test_settings_restart_routes_through_fresh_speaker_preflight(self):
@@ -7550,19 +7546,16 @@ class MainTest(unittest.TestCase):
                 tts_factory=Mock(),
                 status_handler=statuses.append,
             )
-            controller.live_reader = Mock(is_running=True)
+            controller.live_reader = stub_live_reader(is_running=True)
             controller.capture_executor = Mock()
             controller.voice_router = Mock()
-            controller.live_reader.stop.side_effect = lambda: setattr(
-                controller.live_reader, "is_running", False
-            )
 
             controller.apply_settings(
                 AppSettings(live_speaker_corpus=str(path.with_name("missing.json")))
             )
 
-        controller.live_reader.start.assert_not_called()
-        controller.live_reader.toggle.assert_not_called()
+        controller.live_reader.start.assert_called_once()
+        self.assertFalse(controller.is_live_running)
         self.assertIn("configured speaker corpus is invalid", statuses[-1])
 
     def test_invalid_explicit_speaker_corpus_blocks_live_start(self):
@@ -7572,10 +7565,11 @@ class MainTest(unittest.TestCase):
             tts_factory=Mock(),
             status_handler=statuses.append,
         )
-        controller.live_reader = Mock(is_running=False)
+        controller.live_reader = stub_live_reader()
 
         self.assertFalse(controller.toggle_live())
-        controller.live_reader.toggle.assert_not_called()
+        controller.live_reader.start.assert_called_once()
+        self.assertFalse(controller.is_live_running)
         self.assertIn("configured speaker corpus is invalid", statuses[-1])
 
     def test_story_scope_takes_precedence_over_an_invalid_explicit_corpus(self):
@@ -7601,11 +7595,10 @@ class MainTest(unittest.TestCase):
         controller.voice_router.registry.assignments = {}
         controller.voice_router.registry.resolve.return_value = object()
         controller.speech_backend = SimpleNamespace()
-        controller.live_reader = Mock(is_running=False)
-        controller.live_reader.toggle.return_value = True
+        controller.live_reader = stub_live_reader()
 
         self.assertTrue(controller.toggle_live())
-        controller.live_reader.toggle.assert_called_once_with()
+        controller.live_reader.start.assert_called_once()
 
     def test_direct_live_toggle_requires_scope_but_not_voice_approval(self):
         statuses = []
@@ -7631,16 +7624,16 @@ class MainTest(unittest.TestCase):
         controller.voice_router.registry.assignments = {}
         controller.voice_router.registry.resolve.return_value = None
         controller.speech_backend = SimpleNamespace()
-        controller.live_reader = Mock(is_running=False)
-        controller.live_reader.toggle.return_value = True
+        controller.live_reader = stub_live_reader()
 
         self.assertFalse(controller.toggle_live())
         self.assertIn("read the current dialog once", statuses[-1])
-        controller.live_reader.toggle.assert_not_called()
+        controller.live_reader.start.assert_called_once()
+        self.assertFalse(controller.is_live_running)
 
         matcher.current_match = ChapterMatch("1", 1, 1.0)
         self.assertTrue(controller.toggle_live())
-        controller.live_reader.toggle.assert_called_once_with()
+        self.assertEqual(controller.live_reader.start.call_count, 2)
 
     def test_live_tts_only_starts_without_identifying_loaded_story_scope(self):
         offered = []
@@ -7666,13 +7659,12 @@ class MainTest(unittest.TestCase):
         controller.voice_router.registry.assignments = {}
         controller.voice_router.registry.resolve.return_value = None
         controller.speech_backend = SimpleNamespace()
-        controller.live_reader = Mock(is_running=False)
-        controller.live_reader.toggle.return_value = True
+        controller.live_reader = stub_live_reader()
 
         self.assertEqual(controller.unresolved_live_speakers(), ())
         self.assertTrue(controller.toggle_live())
 
-        controller.live_reader.toggle.assert_called_once_with()
+        controller.live_reader.start.assert_called_once()
         self.assertIsNone(matcher.current_match)
         self.assertTrue(controller._dialog_observed("Selone", "Line"))
         self.assertEqual(offered, [])
@@ -7690,22 +7682,18 @@ class MainTest(unittest.TestCase):
             AppSettings(),
             tts_factory=Mock(),
         )
-        controller.live_reader = Mock(is_running=False)
-        controller.live_reader.toggle.return_value = True
+        controller.live_reader = stub_live_reader()
         with patch.object(
             type(controller.voice_assignments),
             "unresolved_live_speakers",
             side_effect=[("Selone",)],
         ):
             self.assertTrue(controller.toggle_live())
-        controller.live_reader.toggle.assert_called_once_with()
+        controller.live_reader.start.assert_called_once()
 
     def test_live_mode_uses_playback_safe_backend_threads(self):
         controller = AppController(AppSettings(), tts_factory=Mock())
-        controller.live_reader = Mock(is_running=False)
-        controller.live_reader.toggle.side_effect = lambda: (
-            setattr(controller.live_reader, "is_running", True) or True
-        )
+        controller.live_reader = stub_live_reader()
         controller.speech_backend = Mock()
 
         self.assertTrue(controller.toggle_live())
@@ -7728,7 +7716,7 @@ class MainTest(unittest.TestCase):
             status_handler=statuses.append,
             error_handler=errors.append,
         )
-        controller.live_reader = Mock(is_running=False)
+        controller.live_reader = stub_live_reader()
         controller.capture_target = Mock()
         controller.capture_target.get_geometry.side_effect = RuntimeError(
             "Selected game window is not visible"
@@ -7736,7 +7724,8 @@ class MainTest(unittest.TestCase):
 
         self.assertFalse(controller.toggle_live())
 
-        controller.live_reader.toggle.assert_not_called()
+        controller.live_reader.start.assert_called_once()
+        self.assertFalse(controller.is_live_running)
         self.assertEqual(statuses, ["Live reading could not start"])
         self.assertEqual(len(errors), 1)
         self.assertIsInstance(errors[0], ScreenCaptureError)

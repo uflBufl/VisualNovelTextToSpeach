@@ -3,7 +3,7 @@
 import unittest
 from concurrent.futures import Future, ThreadPoolExecutor
 from threading import Event
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.tracking import SpeechChunk
@@ -124,12 +124,12 @@ class LiveShutdownTest(unittest.TestCase):
                     waiting.set()
                     return reader.wait_until_playable(chunk)
 
-            reader.ocr_future = executor.submit(paused_playback)
+            reader.workers.ocr_future = executor.submit(paused_playback)
             try:
                 self.assertTrue(waiting.wait(1))
                 with self.assertRaisesRegex(OSError, "timer cancellation"):
                     reader.stop()
-                self.assertTrue(reader.ocr_future.result(timeout=1))
+                self.assertTrue(reader.workers.ocr_future.result(timeout=1))
                 self.assertTrue(reader.stop_event.is_set())
             finally:
                 reader.release_waiters()
@@ -145,8 +145,8 @@ class LiveShutdownTest(unittest.TestCase):
                 pauses_at_interruption = []
                 interrupt = Mock()
                 reader = create_reader(interrupt_speech=interrupt)
-                reader.capture_executor.submit.return_value = Future()
-                reader.ocr_executor.submit.return_value = Future()
+                reader.workers.capture_executor.submit.return_value = Future()
+                reader.workers.ocr_executor.submit.return_value = Future()
                 self.assertTrue(reader.start())
                 chunk = SpeechChunk(reader.active_generation, "Ada", "line")
                 reader.current_chunk = chunk
@@ -204,7 +204,7 @@ class LiveShutdownTest(unittest.TestCase):
         self.assertFalse(reader.enqueue("Ada", "new line"))
         self.assertFalse(reader.wait_until_playable(chunk))
         reader.speech.schedule([chunk])
-        reader.capture_executor.submit.assert_not_called()
+        reader.workers.capture_executor.submit.assert_not_called()
         reader.speech_executor.submit.assert_not_called()
 
     def test_shutdown_requested_between_start_checks_cannot_submit_workers(self):
@@ -215,8 +215,173 @@ class LiveShutdownTest(unittest.TestCase):
         self.assertFalse(reader.start())
         reader.clear_queue.assert_called_once_with(reason="start-capture")
 
-        reader.capture_executor.submit.assert_not_called()
-        reader.ocr_executor.submit.assert_not_called()
+        reader.workers.capture_executor.submit.assert_not_called()
+        reader.workers.ocr_executor.submit.assert_not_called()
+
+    def test_graceful_stop_during_release_revokes_the_pending_start(self):
+        reader = create_reader()
+        old_run, old_stop = reader.run_id, reader.stop_event
+        stops = []
+
+        def release(_chunk):
+            stops.append((reader.is_running, reader.stop()))
+
+        reader.reject_chunk = release
+        reader.speech.admit(SpeechChunk(0, "Ada", "Previous line."))
+
+        self.assertFalse(reader.start())
+        self.assertEqual(stops, [(True, True)])
+        self.assertFalse(reader.is_running)
+        self.assertFalse(reader.emergency_stopped)
+        self.assertEqual(reader.run_id, old_run)
+        self.assertIs(reader.stop_event, old_stop)
+        reader.workers.capture_executor.submit.assert_not_called()
+        reader.workers.ocr_executor.submit.assert_not_called()
+
+    def test_stop_during_restart_drain_cannot_reopen_capture(self):
+        reader = create_reader()
+        pending = reader.workers.ocr_future = Future()
+        self.assertTrue(reader.stop())
+        previous = reader.stop_event
+        waiting = Event()
+        wait = reader.workers.wait_until_idle
+
+        def drain(deadline):
+            waiting.set()
+            wait(deadline)
+
+        with (
+            patch.object(reader.workers, "wait_until_idle", side_effect=drain),
+            ThreadPoolExecutor(max_workers=1) as executor,
+        ):
+            start = executor.submit(reader.start)
+            try:
+                self.assertTrue(waiting.wait(1))
+                self.assertTrue(reader.stop())
+            finally:
+                pending.set_result(None)
+            self.assertFalse(start.result(timeout=1))
+        self.assertIs(reader.stop_event, previous)
+        self.assertFalse(reader.is_running)
+        reader.workers.capture_executor.submit.assert_not_called()
+        reader.workers.ocr_executor.submit.assert_not_called()
+
+    def test_refused_restart_keeps_gracefully_stopped_speech(self):
+        for blocked in ("capture", "ocr"):
+            with self.subTest(blocked=blocked):
+                reader = create_reader()
+                pending = Future()
+                if blocked == "capture":
+                    reader.workers.capture_future = pending
+                else:
+                    reader.workers.ocr_future = pending
+                reader.current_chunk = chunk = SpeechChunk(0, "Ada", "Still playing.")
+                self.assertTrue(reader.stop())
+                with patch.object(
+                    reader.workers, "wait_until_idle", side_effect=TimeoutError
+                ) as drain:
+                    self.assertFalse(reader.start(paused=True))
+                    if blocked == "capture":
+                        drain.assert_not_called()
+                    else:
+                        drain.assert_called_once()
+                self.assertTrue(reader.is_playback_current(chunk))
+                self.assertFalse(reader.paused)
+                pending.set_result(None)
+
+    def test_stop_and_wait_while_ocr_submission_is_in_flight(self):
+        entered, release = Event(), Event()
+        pending = Future()
+        reader = create_reader()
+
+        def submit(*_args):
+            self.assertFalse(reader.state_lock._is_owned())
+            entered.set()
+            self.assertTrue(release.wait(1))
+            return pending
+
+        reader.workers.ocr_executor.submit.side_effect = submit
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            start = executor.submit(reader.start)
+            try:
+                self.assertTrue(entered.wait(1))
+                self.assertTrue(reader.stop())
+                with self.assertRaises(TimeoutError):
+                    reader.wait(timeout_seconds=0, include_speech=False)
+            finally:
+                release.set()
+            self.assertFalse(start.result(timeout=1))
+        reader.workers.capture_executor.submit.assert_not_called()
+        self.assertIs(reader.workers.ocr_future, pending)
+        self.assertTrue(reader.is_running)
+        pending.cancel()
+        reader.wait(timeout_seconds=1)
+        self.assertFalse(reader.is_running)
+
+    def test_fatal_worker_error_still_drains_the_peer_before_propagating(self):
+        reader = create_reader()
+        fatal = SystemExit("capture ended")
+        reader.workers.capture_future = Future()
+        reader.workers.capture_future.set_exception(fatal)
+        ocr = Future()
+        ocr.set_result(None)
+        reader.workers.ocr_future = Mock(wraps=ocr)
+        with self.assertRaises(SystemExit) as raised:
+            reader.wait(timeout_seconds=1)
+        self.assertIs(raised.exception, fatal)
+        reader.workers.ocr_future.exception.assert_called_once()
+
+    def test_executor_failure_before_ocr_entry_does_not_launch_capture(self):
+        reports = []
+        reader = create_reader(
+            report_error=lambda error: reports.append(
+                (error, reader.state_lock._is_owned())
+            )
+        )
+        error = RuntimeError("OCR executor could not start")
+        pending = reader.workers.ocr_executor.submit.return_value = Future()
+        pending.set_exception(error)
+
+        self.assertFalse(reader.start())
+        reader.wait(timeout_seconds=1)
+
+        self.assertTrue(reader.stop_event.is_set())
+        reader.workers.capture_executor.submit.assert_not_called()
+        self.assertEqual(reports, [(error, False)])
+        self.assertEqual(reader.pipeline.ocr.snapshot()["worker_state"], "failed")
+
+    def test_cancelling_a_queued_worker_wakes_its_live_peer(self):
+        for queued in ("capture", "ocr"):
+            with (
+                self.subTest(queued=queued),
+                ThreadPoolExecutor(max_workers=1) as executor,
+            ):
+                ready = Event()
+                pending = Future()
+                blocked = Mock()
+                blocked.submit.return_value = pending
+
+                def capture():
+                    ready.set()
+                    return object()
+
+                reader = create_reader(
+                    capture_executor=blocked if queued == "capture" else executor,
+                    ocr_executor=blocked if queued == "ocr" else executor,
+                    prepare_ocr=lambda _stop: ready.set(),
+                    capture_frame=capture,
+                    interval_seconds=60,
+                )
+                try:
+                    self.assertTrue(reader.start())
+                    self.assertTrue(ready.wait(1))
+                    self.assertTrue(pending.cancel())
+                    reader.wait(timeout_seconds=1)
+                    self.assertTrue(reader.stop_event.is_set())
+                    self.assertFalse(reader.is_running)
+                    reader.report_error.assert_not_called()
+                finally:
+                    reader.stop()
 
     def test_emergency_request_during_start_blocks_capture_until_explicit_restart(self):
         for finish_during_start in (False, True):
@@ -243,11 +408,11 @@ class LiveShutdownTest(unittest.TestCase):
                 if not finish_during_start:
                     self.assertFalse(reader.start())
                     reader.emergency_stop()
-                reader.capture_executor.submit.assert_not_called()
-                reader.ocr_executor.submit.assert_not_called()
+                reader.workers.capture_executor.submit.assert_not_called()
+                reader.workers.ocr_executor.submit.assert_not_called()
 
-                reader.capture_executor.submit.return_value = Future()
-                reader.ocr_executor.submit.return_value = Future()
+                reader.workers.capture_executor.submit.return_value = Future()
+                reader.workers.ocr_executor.submit.return_value = Future()
                 self.assertTrue(reader.start())
                 self.assertTrue(reader.is_running)
                 self.assertTrue(stop.is_set())

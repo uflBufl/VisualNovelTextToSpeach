@@ -211,7 +211,7 @@ class LiveConfigurationTest(unittest.TestCase):
         reader = make_reader()
         completed = Future()
         completed.set_result(None)
-        reader.capture_future = completed
+        reader.workers.capture_future = completed
         reader.wait()
         reader.wait(timeout_seconds="1")
         reader.wait(timeout_seconds=TIMEOUT_MAX)

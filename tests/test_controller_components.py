@@ -109,14 +109,16 @@ class ControllerComponentsTest(unittest.TestCase):
 
     def test_restoring_paused_reading_keeps_the_current_story_position(self):
         controller = AppController(AppSettings())
-        controller.live_reader = Mock()
-        controller.live_reader.start.return_value = True
+        reader = controller.live_reader = AutoAdvanceFakeFrameHarness().reader
+        reader.workers.ocr_executor.submit.return_value = Future()
+        reader.workers.capture_executor.submit.return_value = Future()
         controller.navigation.cursor = Mock()
         controller.speech_backend = Mock()
         with patch.object(controller.navigation, "publish_status"):
             self.assertTrue(controller.resume_paused_live())
 
-        controller.live_reader.start.assert_called_once_with(paused=True)
+        self.assertTrue(reader.paused)
+        self.assertTrue(reader.is_running)
         controller.navigation.cursor.reset.assert_not_called()
         controller.speech_backend.set_live_mode_active.assert_called_once_with(True)
 
@@ -125,8 +127,9 @@ class ControllerComponentsTest(unittest.TestCase):
         reader = Mock()
         controller.live_reader = reader
 
-        def start(*, paused):
+        def start(*, paused, prepare):
             self.assertTrue(paused)
+            self.assertTrue(prepare(Event()))
             self.assertTrue(controller.allow_unscoped_live_reading)
             return reader.is_running
 
@@ -670,6 +673,49 @@ class ControllerComponentsTest(unittest.TestCase):
 
         controller.live_reader.resume_after_emergency.assert_not_called()
         controller.schedule_dialog_read.assert_not_called()
+
+    def test_stop_during_window_preflight_cannot_reopen_live_reading(self):
+        for emergency in (False, True):
+            with self.subTest(emergency=emergency):
+                controller = AppController(AppSettings())
+                reader = controller.live_reader = AutoAdvanceFakeFrameHarness().reader
+                stop = controller.emergency_stop if emergency else controller.stop_live
+                stopped = []
+
+                def geometry():
+                    stopped.append((controller.is_live_running, stop()))
+
+                target = controller.capture_target = Mock()
+                target.get_geometry.side_effect = geometry
+                with patch.object(controller.navigation, "start_session") as begin:
+                    self.assertFalse(controller.toggle_live())
+                    begin.assert_not_called()
+                self.assertEqual(stopped, [(True, True)])
+                self.assertFalse(controller.is_live_running)
+                self.assertTrue(reader.stop_event.is_set())
+                reader.workers.ocr_executor.submit.assert_not_called()
+                reader.workers.capture_executor.submit.assert_not_called()
+
+    def test_ocr_alone_keeps_live_reading_busy_until_it_finishes(self):
+        controller = AppController(AppSettings())
+        reader = controller.live_reader = AutoAdvanceFakeFrameHarness().reader
+        controller.schedule_dialog_read = Mock(is_running=False, return_value=True)
+        reader.workers.capture_future = Future()
+        reader.workers.capture_future.set_result(None)
+        reader.workers.ocr_future = Future()
+        with patch.object(reader, "clear_queue") as clear:
+            self.assertTrue(controller.is_live_running)
+            self.assertFalse(controller.read_once())
+            self.assertFalse(reader.start())
+            self.assertFalse(reader.toggle())
+            clear.assert_not_called()
+        self.assertTrue(reader.stop_event.is_set())
+        self.assertFalse(controller.read_once())
+        controller.schedule_dialog_read.assert_not_called()
+        reader.workers.ocr_future.set_result(None)
+        self.assertFalse(controller.is_live_running)
+        self.assertTrue(controller.read_once())
+        controller.schedule_dialog_read.assert_called_once_with()
 
     def test_read_once_waits_for_emergency_output_cleanup(self):
         controller = AppController(AppSettings())
