@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (  # noqa: E402
 )
 from shiboken6 import isValid  # noqa: E402
 
+from tests.controller_shutdown_fixtures import start_blocked_worker
 from tests.error_logging_fixtures import isolated_application_error_log  # noqa: E402
 from tests.pocket_model_fixtures import (
     installed_speech_models,  # noqa: E402
@@ -980,7 +981,6 @@ class TrayApplicationTest(unittest.TestCase):
         session.stop.assert_called_once_with(timeout=15)
 
     def test_quit_waits_for_live_worker_before_closing_retained_runtime(self):
-        started = Event()
         release = Event()
         retained_closed = Event()
         used_closed_runtime = Event()
@@ -992,20 +992,15 @@ class TrayApplicationTest(unittest.TestCase):
         controller.tts = backend
         controller.live_reader = Mock()
         controller.live_reader.wait.side_effect = TimeoutError("reader did not stop")
-        executor = ThreadPoolExecutor(max_workers=1)
-        self.addCleanup(executor.shutdown, wait=True)
-        self.addCleanup(release.set)
-        controller.speech_executor = executor
 
-        def blocked_worker():
-            started.set()
-            release.wait()
+        def prepare_playback():
             if retained_closed.is_set():
                 used_closed_runtime.set()
             backend.prepare_playback("Ada", "Still preparing")
 
-        executor.submit(blocked_worker)
-        self.assertTrue(started.wait(1))
+        controller.speech_executor = start_blocked_worker(
+            self, release, prepare_playback
+        )
         tray = TrayApplication(
             self.application,
             AppSettings(),

@@ -4,10 +4,10 @@ import subprocess
 import sys
 import textwrap
 import unittest
-from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Thread
 from unittest.mock import Mock, patch
 
+from tests.controller_shutdown_fixtures import start_blocked_worker
 from vntts.controller import AppController, create_dialog_read_scheduler
 from vntts.settings import AppSettings
 
@@ -17,11 +17,12 @@ class ControllerShutdownTest(unittest.TestCase):
         script = textwrap.dedent("""
             import threading
             import unittest
-            from tests.test_controller_shutdown import ControllerShutdownTest
+            from tests.controller_shutdown_fixtures import start_blocked_worker
 
-            case = ControllerShutdownTest(
-                "test_background_drain_failure_still_waits_for_other_real_worker"
-            )
+            def start_worker():
+                start_blocked_worker(case, threading.Event())
+
+            case = unittest.FunctionTestCase(start_worker)
             def fail_startup(started, *args, **kwargs):
                 assert started is True, "fixture worker did not start"
                 assert any(
@@ -88,7 +89,7 @@ class ControllerShutdownTest(unittest.TestCase):
                 self.assertFalse(controller.start())
 
     def test_background_drain_failure_still_waits_for_other_real_worker(self):
-        started, release, reported, backend_closed = (Event() for _ in range(4))
+        release, reported, backend_closed = Event(), Event(), Event()
         errors = []
 
         def report(error):
@@ -105,18 +106,10 @@ class ControllerShutdownTest(unittest.TestCase):
         primary = RuntimeError("capture drain failed")
         failed.shutdown.side_effect = [None, primary]
         controller.capture_executor = failed
-        worker = ThreadPoolExecutor(max_workers=1)
-        self.addCleanup(worker.shutdown, wait=True)
-        self.addCleanup(release.set)
-        controller.speech_executor = worker
-        worker.submit(
-            lambda: (
-                started.set(),
-                release.wait(),
-                backend.prepare_playback("Ada", "line"),
-            )
+        worker = start_blocked_worker(
+            self, release, lambda: backend.prepare_playback("Ada", "line")
         )
-        self.assertTrue(started.wait(1))
+        controller.speech_executor = worker
 
         try:
             controller.shutdown()
@@ -228,7 +221,7 @@ class ControllerShutdownTest(unittest.TestCase):
                 backend.shutdown.assert_called_once_with()
 
     def test_uncertain_reader_stop_retains_backend_after_real_worker_drain(self):
-        started, release, drained, closed = (Event() for _ in range(4))
+        release, drained, closed = Event(), Event(), Event()
         controller = AppController(AppSettings(), error_handler=Mock())
         controller.tts = backend = Mock()
         backend.shutdown.side_effect = closed.set
@@ -238,15 +231,10 @@ class ControllerShutdownTest(unittest.TestCase):
         primary = OSError("reader stop before signal")
         reader.shutdown.side_effect = primary
         reader.wait.side_effect = TimeoutError("reader pending")
-        worker = ThreadPoolExecutor(max_workers=1)
-        controller.speech_executor = worker
-        worker.submit(
-            lambda: (
-                started.set(),
-                release.wait(),
-                backend.prepare_playback("Ada", "line"),
-            )
+        worker = start_blocked_worker(
+            self, release, lambda: backend.prepare_playback("Ada", "line")
         )
+        controller.speech_executor = worker
 
         def thread_factory(*, target, **options):
             def finish():
@@ -258,7 +246,6 @@ class ControllerShutdownTest(unittest.TestCase):
             return Thread(target=finish, **options)
 
         try:
-            self.assertTrue(started.wait(1))
             with patch(
                 "vntts.controller_components.Thread", side_effect=thread_factory
             ):

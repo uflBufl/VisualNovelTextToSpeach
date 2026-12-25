@@ -485,6 +485,10 @@ class LiveQueueTransitionsTest(unittest.TestCase):
         reader.enqueue("Ada", "First.", line_id="first")
         reader.enqueue("Ada", "Second.", line_id="second")
         reader.enqueue("Ada", "Third.", line_id="third")
+        timers = live_tests.ManualTimerScheduler()
+        self.enterContext(
+            patch("vntts.reading.advance.coordinator.Timer", side_effect=timers.create)
+        )
         reader.advance.callback = Mock()
         reader.advance.ready_generation = reader.active_generation
         self.drain()
@@ -493,6 +497,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
         self.assertTrue(reader.runtime_control_snapshot()["output_interrupted"])
         self.assertEqual(self.played, ["First."])
         reader.advance.callback.assert_not_called()
+        self.assertFalse(timers.pending("request"))
         # Backpressure may have dropped the limit below the buffered backlog.
         reader.speech.max_jobs = 1
         self.assertFalse(reader.toggle_pause())
@@ -501,6 +506,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
         self.assertEqual(self.played, ["First.", "First.", "Second.", "Third."])
         self.assertTrue(attempts[1].explicit_replay)
         self.assertEqual(attempts[1].line_id, "first")
+        self.assertEqual(len(timers.pending("request")), 1)
         reader.report_error.assert_not_called()
 
     def test_immediate_interrupted_resume_preserves_playback_order(self):

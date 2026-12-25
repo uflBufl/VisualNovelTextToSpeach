@@ -17,6 +17,7 @@ from PIL import Image, ImageDraw
 from vntts_artifacts.hashing import text_sha256
 
 from tests.capture.native_fixtures import native_frame
+from tests.controller_shutdown_fixtures import start_blocked_worker
 from tests.pocket_model_fixtures import pocket_model_readiness
 from vntts.audio.control import AudioDeviceChangedError
 from vntts.audio.playback import (
@@ -2088,7 +2089,6 @@ class MainTest(unittest.TestCase):
         reader.clear_queue.assert_not_called()
 
     def test_shutdown_returns_after_live_reader_timeout_with_blocked_worker(self):
-        started = Event()
         release = Event()
         worker_done = Event()
         backend_closed = Event()
@@ -2102,21 +2102,16 @@ class MainTest(unittest.TestCase):
         reader = Mock()
         reader.wait.side_effect = TimeoutError("reader did not stop")
         controller.live_reader = reader
-        executor = ThreadPoolExecutor(max_workers=1)
-        self.addCleanup(executor.shutdown, wait=True)
-        self.addCleanup(release.set)
-        controller.speech_executor = executor
 
-        def blocked_worker():
-            started.set()
-            release.wait()
+        def prepare_playback():
             if backend_closed.is_set():
                 used_closed_backend.set()
             backend.prepare_playback("Ada", "Still preparing")
             worker_done.set()
 
-        executor.submit(blocked_worker)
-        self.assertTrue(started.wait(1))
+        controller.speech_executor = start_blocked_worker(
+            self, release, prepare_playback
+        )
         finished = Event()
         shutdown_thread = Thread(
             target=lambda: (controller.shutdown(), finished.set()),
@@ -2159,17 +2154,11 @@ class MainTest(unittest.TestCase):
         replacement_backend.shutdown.assert_called_once_with()
 
     def test_shutdown_waits_for_worker_when_live_reader_stops(self):
-        started = Event()
         release = Event()
         finished = Event()
         controller = AppController(AppSettings())
         controller.live_reader = Mock()
-        executor = ThreadPoolExecutor(max_workers=1)
-        self.addCleanup(executor.shutdown, wait=True)
-        self.addCleanup(release.set)
-        controller.speech_executor = executor
-        executor.submit(lambda: (started.set(), release.wait()))
-        self.assertTrue(started.wait(1))
+        controller.speech_executor = start_blocked_worker(self, release)
         shutdown_thread = Thread(
             target=lambda: (controller.shutdown(), finished.set()),
         )
