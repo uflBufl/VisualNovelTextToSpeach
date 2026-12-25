@@ -42,7 +42,7 @@ from vntts.inline_notice import NoticeFrame
 from vntts.model_download_ui import ModelSetup
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.ui.language import OcrLanguagePicker
-from vntts.reading.areas import CaptureAreaEdits, ReadingAreas
+from vntts.reading.areas import CaptureAreaEdits, ReadingAreas, scene_area_issue
 from vntts.reading.auto_advance_policy import (
     AUTO_ADVANCE_LABEL,
     auto_advance_control_state,
@@ -224,7 +224,7 @@ class SettingsDialog(QDialog):
         self.read_screen_pages.setChecked(settings.read_screen_pages)
         self.read_screen_pages.setToolTip(
             "Read visible text in the scene area with the Narrator voice. "
-            "Enable scene text in Edit reading areas. Scroll manually, keeping a few "
+            "Select the page in Reading areas. Scroll manually, keeping a few "
             "lines in view. For a new page without shared lines, press Stop then Play."
         )
         self.read_screen_pages.setAccessibleDescription(
@@ -1009,15 +1009,14 @@ class SettingsDialog(QDialog):
                 else getattr(self, name)
             )
             errors.append((widget, message))
-        if draft.read_screen_pages and (
-            not draft.discover_text_layouts or self.capture_areas()[1] is None
-        ):
-            errors.append(
-                (
-                    self.area_summary.edit_button,
-                    "Set a scene area and enable scene text to read scrolling pages.",
-                )
+        if draft.read_screen_pages:
+            issue = scene_area_issue(
+                *self.capture_areas(),
+                enabled=draft.discover_text_layouts,
+                read_screen_pages=True,
             )
+            if issue:
+                errors.append((self.area_summary.edit_button, issue))
         return tuple(errors)
 
     def update_validation_summary(self, *_args: object) -> tuple[ValidationError, ...]:

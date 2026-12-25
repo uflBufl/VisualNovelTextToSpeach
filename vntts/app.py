@@ -127,6 +127,7 @@ from vntts.player_session import PlayerSessionOwner
 from vntts.profiles import GameProfileStore, resolve_capture_calibration
 from vntts.profiles_ui import GameProfilesDialog
 from vntts.readiness_ui import ReadinessDialog
+from vntts.reading.areas import PAGE_AREA_REQUIRED
 from vntts.reading.audio_routes import AudioRouteTrace
 from vntts.reading.auto_advance_policy import (
     auto_advance_control_state,
@@ -1216,7 +1217,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
                     pass
             if story_area is None:
                 if settings.read_screen_pages:
-                    message += " Set a scene area and enable scene text in Settings to read scrolling pages."
+                    message += f" {PAGE_AREA_REQUIRED}"
                 else:
                     message += (
                         " Reading uses the dialogue box. To include scene text, "

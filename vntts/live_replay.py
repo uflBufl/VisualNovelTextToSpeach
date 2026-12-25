@@ -12,7 +12,7 @@ from collections import Counter
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from functools import partial
 from pathlib import Path, PurePosixPath
 from tempfile import mkdtemp
@@ -50,8 +50,9 @@ from vntts.dialog_capture import (
 from vntts.document_identity import is_lowercase_sha256
 from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.json_types import decode_json
+from vntts.live_replay_capture import REPLAY_FRAME_OCR_REGIONS_KEY
 from vntts.numeric_values import optional_finite_number
-from vntts.ocr.regions import DialogRegion
+from vntts.ocr.regions import DialogRegion, OCRRegions
 from vntts.ocr.result import OCRResult
 from vntts.path_safety import ensure_separate_output, open_regular_candidate
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
@@ -399,7 +400,10 @@ class ReplayFrameSource:
     def capture(self) -> CapturedDialogFrame:
         with self.condition:
             current = self.dialogue[self.dialogue_index]
-            return self.layout_session.apply(current.frames[self.frame_index])
+            frame = current.frames[self.frame_index]
+            return self.layout_session.apply(
+                frame, context=REPLAY_FRAME_OCR_REGIONS_KEY in frame.image.info
+            )
 
     def get_geometry(self) -> WindowGeometry:
         image = self.capture().image
@@ -1787,6 +1791,15 @@ def _load_frame(
         image = source.convert("RGB")
     if region is not None:
         image = region.crop(image)
+    ocr_regions = None
+    if region is not None or layout_kind != "dialogue":
+        image.info.pop(REPLAY_FRAME_OCR_REGIONS_KEY, None)
+    elif REPLAY_FRAME_OCR_REGIONS_KEY in image.info:
+        try:
+            value = decode_json(image.info[REPLAY_FRAME_OCR_REGIONS_KEY])
+            ocr_regions = replace(OCRRegions.from_mapping(value), _resolved=True)
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"Replay frame has invalid OCR regions: {path}") from error
     if observation is not None:
         image.info["vntts_replay_observation"] = observation
     recognition_source = "declared-observation" if observation is not None else "ocr"
@@ -1795,6 +1808,7 @@ def _load_frame(
         CapturedDialogFrame(
             image,
             0.0,
+            ocr_regions=ocr_regions,
             layout_id=layout_kind,
             layout_kind=layout_kind,
             navigation_allowed=layout_kind == "dialogue",

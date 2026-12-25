@@ -13,11 +13,17 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from vntts.calibration import DialogRegionOverlay  # noqa: E402
-from vntts.durable_settings import DurableSettingsMixin  # noqa: E402
+from vntts.durable_settings import (  # noqa: E402
+    DurableSettingsMixin,
+    remembered_capture_areas,
+)
 from vntts.games import reading_layout  # noqa: E402
 from vntts.ocr.regions import (
     DialogRegion,
+    OCRRegions,
     get_story_region,
+    load_dialog_region,
+    load_ocr_regions,
     save_dialog_region,
     save_story_region,
 )
@@ -548,6 +554,87 @@ class StoryAreaSetupTest(unittest.TestCase):
             DialogRegion.from_mapping(json.loads(self.region_file.read_text())),
             screen_dialogue,
         )
+
+    def test_scene_edits_preserve_each_targets_manual_ocr_split(self):
+        first_split = OCRRegions(
+            DialogRegion(0, 0, 0.3, 0.2), DialogRegion(0, 0.3, 0.8, 0.7)
+        )
+        second_split = OCRRegions(
+            DialogRegion(0, 0, 0.4, 0.3), DialogRegion(0, 0.5, 0.9, 0.5)
+        )
+        save_dialog_region(self.dialogue, self.region_file, ocr_regions=first_split)
+        area_history_path().write_text(
+            json.dumps(
+                {
+                    "window:other": {
+                        **self.dialogue.to_json(),
+                        "ocr_regions": second_split.to_json(),
+                    }
+                }
+            )
+        )
+        edited = ReadingAreas(self.dialogue, self.story, True)
+        other = self.settings.updated(game_window_title="Other")
+
+        self.host._save_settings_candidate(
+            self.settings, area_edits={("window", "other"): edited}
+        )
+        self.assertEqual(load_ocr_regions(self.region_file), first_split)
+        self.host._save_settings_candidate(
+            other, area_edits={("window", "game"): edited, ("window", "other"): edited}
+        )
+        self.host.settings = other
+        self.assertEqual(load_ocr_regions(self.region_file), second_split)
+        self.assertEqual(
+            resolve_story_region(other, self.host.profile_store), self.story
+        )
+        self.host._save_settings_candidate(self.settings)
+        self.host.settings = self.settings
+        self.assertEqual(load_ocr_regions(self.region_file), first_split)
+
+        moved = DialogRegion(0.1, 0.65, 0.8, 0.2)
+        self.host._save_settings_candidate(
+            self.settings,
+            area_edits={("window", "other"): ReadingAreas(moved, self.story, True)},
+        )
+        self.host._save_settings_candidate(other)
+        self.assertEqual(load_dialog_region(self.region_file), moved)
+        self.assertIsNone(load_ocr_regions(self.region_file))
+
+    def test_obsolete_history_is_not_offered_or_restored(self):
+        split = OCRRegions(DialogRegion(0, 0, 0.3, 0.2), DialogRegion(0, 0.3, 0.8, 0.7))
+        area_history_path().write_text(
+            json.dumps(
+                {
+                    "window:other": {
+                        **self.dialogue.to_json(),
+                        "coordinate_space": "obsolete",
+                        "story_region": self.story.to_json(),
+                        "ocr_regions": split.to_json(),
+                        "completed": True,
+                    }
+                }
+            )
+        )
+        lookup = remembered_capture_areas(self.settings, None, None)
+        self.assertEqual(lookup("window", "Other"), (None, None))
+
+        other = self.settings.updated(game_window_title="Other")
+        self.host._save_settings_candidate(other)
+        self.host.settings = other
+        self.assertFalse(
+            load_app_settings(self.host._settings_path).onboarding_completed
+        )
+        self.host._save_settings_candidate(
+            self.settings,
+            area_edits={
+                ("window", "other"): ReadingAreas(self.dialogue, self.story, True)
+            },
+        )
+        self.host.settings = self.settings
+        self.host._save_settings_candidate(other)
+        self.assertEqual(load_dialog_region(self.region_file), self.dialogue)
+        self.assertIsNone(load_ocr_regions(self.region_file))
 
     def test_stale_settings_are_rejected_before_any_story_grant(self):
         self.host._save_settings_candidate(self.settings)

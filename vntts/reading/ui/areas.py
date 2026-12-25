@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 from vntts.action_icons import set_action_icon
 from vntts.games import DEFAULT_READING_LAYOUT, ReadingLayout
 from vntts.ocr.regions import DialogRegion
-from vntts.reading.areas import ReadingAreas
+from vntts.reading.areas import PAGE_AREA_HINT, ReadingAreas, scene_area_issue
 
 
 class _AreaMap(QWidget):
@@ -103,15 +103,19 @@ class ReadingAreasSummary(QWidget):
         self.edit_button.setText(
             "Edit reading areas…" if dialogue else "Set reading areas…"
         )
-        if dialogue is None:
+        if read_screen_pages:
+            issue = scene_area_issue(
+                dialogue, scene, enabled=enabled, read_screen_pages=True
+            )
+            self.status.setText("Page area needed" if issue else "Scrolling page")
+            self.hint.setText(issue or PAGE_AREA_HINT)
+        elif dialogue is None:
             self.status.setText("No reading areas selected")
             self.hint.setText("Show a line in the game to select the dialogue box.")
         elif both:
             self.status.setText("Dialogue and scene text")
             self.hint.setText(
-                "Reads visible page text in the scene area. Scroll and turn pages yourself."
-                if read_screen_pages
-                else "Reading detects anecdote pages automatically."
+                "Reading detects anecdote pages automatically."
                 if anecdotes
                 else "Reading checks scene text before reading the dialogue box."
                 if game_layout.prefer_scene_text

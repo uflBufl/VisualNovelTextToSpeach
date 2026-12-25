@@ -266,25 +266,28 @@ class DialogRegionOverlay(QDialog):
         self.runner.finished.connect(self._recognition_finished)
         self._debounce = QTimer(self)
         self._debounce.setSingleShot(True)
-        self._debounce.timeout.connect(self._preview_dialogue)
+        self._debounce.timeout.connect(self._preview_selection)
         self.capture_preview: QDialog | None = None
 
         anecdotes = game_layout.anecdote_region is not None and not read_screen_pages
         areas = ReadingAreas(
             capture_region or default_dialog_region,
             story_region,
-            discover_text_layouts and (story_region is not None or anecdotes),
+            read_screen_pages
+            or (discover_text_layouts and (story_region is not None or anecdotes)),
         )
         self.canvas = ReadingAreaCanvas(
             background,
             areas,
-            suggested_scene=game_layout.anecdote_region,
+            suggested_scene=game_layout.anecdote_region if anecdotes else None,
         )
         self.canvas.setMinimumSize(250, 154)
         self.scene_toggle = QCheckBox(
             "Read scene text and anecdotes" if anecdotes else "Also read scene text"
         )
         self.scene_toggle.setChecked(areas.enabled)
+        if read_screen_pages:
+            self.scene_toggle.hide()
         self.scene_toggle.toggled.connect(self.canvas.set_scene_enabled)
         self.coordinates_button = QPushButton("Coordinates…")
         self.coordinates_button.setToolTip(self.canvas.accessibleDescription())
@@ -336,7 +339,9 @@ class DialogRegionOverlay(QDialog):
         self.progress.setRange(0, 0)
         self.progress.setAccessibleName("Checking text")
         self.progress.setFixedHeight(3)
-        self.check_scene_button = QPushButton("Check scene text")
+        self.check_scene_button = QPushButton(
+            "Check page text" if read_screen_pages else "Check scene text"
+        )
         self.scene_controls.addWidget(self.check_scene_button)
         self.scene_controls.addStretch()
         self.check_scene_button.clicked.connect(self._check_scene)
@@ -409,7 +414,7 @@ class DialogRegionOverlay(QDialog):
         self._update_controls()
         self._size_result()
         self.canvas.setFocus()
-        self._preview_dialogue()
+        self._preview_selection()
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
@@ -449,28 +454,36 @@ class DialogRegionOverlay(QDialog):
             self.canvas.areas.enabled and self._story_recognizer is not None
         )
         self.check_scene_button.setEnabled(
-            self._dialogue_result is not None and not self.runner.active
+            self._preview_region is not None and not self.runner.active
         )
+
+    def _selection(self) -> DialogRegion:
+        areas = self.canvas.areas
+        if self._read_screen_pages:
+            assert areas.scene is not None
+            return areas.scene
+        return areas.dialogue
 
     def _changed(self) -> None:
         self.warning.hide()
         self.save_error = None
         self._debounce.stop()
-        self.story_text_preview.hide()
         if (
             self._preview_region is not None
-            and self.canvas.areas.dialogue != self._preview_region
+            and self._preview_region != self._selection()
         ):
             self._cancel_recognition()
+            self.story_text_preview.hide()
             self._checking_scene = False
             self._dialogue_result = None
             self._preview_region = None
             self.save_button.setEnabled(False)
             self.save_button.setDefault(False)
             self.progress.hide()
-            self.result_text.setPlainText("Adjusting dialogue box…")
-        elif self._checking_scene:
+            self.result_text.setPlainText("Adjusting reading area…")
+        elif self._checking_scene and not self._read_screen_pages:
             self._cancel_recognition()
+            self.story_text_preview.hide()
             self._checking_scene = False
             if self._dialogue_result:
                 self._show_dialogue(*self._dialogue_result)
@@ -481,10 +494,17 @@ class DialogRegionOverlay(QDialog):
         if self._preview_region is None:
             self._debounce.start(220)
 
-    def _preview_dialogue(self) -> None:
+    def _preview_selection(self) -> None:
+        self._preview_region = self._selection()
+        if self._read_screen_pages:
+            if self._story_recognizer is None:
+                self.result_text.setPlainText("Page preview unavailable.")
+                self.save_button.setEnabled(True)
+                return
+            self._check_scene()
+            return
         self._checking_scene = False
         self._ocr_cancelled = Event()
-        self._preview_region = self.canvas.areas.dialogue
         self.result_text.setAccessibleName("Recognized dialogue")
         self.result_text.setPlainText("Recognizing dialogue…")
         self.progress.show()
@@ -509,8 +529,12 @@ class DialogRegionOverlay(QDialog):
         self._ocr_cancelled = Event()
         self.story_text_preview.hide()
         self.progress.show()
-        self.result_text.setAccessibleName("Scene text preview")
-        self.result_text.setPlainText("Checking scene text…")
+        self.result_text.setAccessibleName(
+            "Page text preview" if self._read_screen_pages else "Scene text preview"
+        )
+        self.result_text.setPlainText(
+            "Checking page text…" if self._read_screen_pages else "Checking scene text…"
+        )
         self.check_scene_button.setEnabled(False)
         self.runner.start(
             self._story_recognizer,
@@ -527,6 +551,11 @@ class DialogRegionOverlay(QDialog):
         else:
             self._dialogue_result = result, error
             self._show_dialogue(result, error)
+        if self._read_screen_pages or not self._checking_scene:
+            self.save_button.setEnabled(True)
+            self.save_button.setDefault(
+                isinstance(result, OCRResult) and bool(result.text.strip())
+            )
         self._update_controls()
 
     @staticmethod
@@ -573,10 +602,6 @@ class DialogRegionOverlay(QDialog):
                 result.text.strip(),
                 detail,
             )
-        self.save_button.setEnabled(True)
-        self.save_button.setDefault(
-            isinstance(result, OCRResult) and bool(result.text.strip())
-        )
 
     def _show_result(self, heading: str, line: str, detail: str) -> None:
         # Insert OCR output literally, keeping the whole result selectable as one text.

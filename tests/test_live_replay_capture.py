@@ -709,6 +709,32 @@ class LiveReplayCaptureTest(unittest.TestCase):
                         hashlib.sha256(payload).hexdigest(), specification["sha256"]
                     )
 
+    def test_capture_round_trips_effective_ocr_regions(self):
+        image = Image.new("RGB", (96, 64), "black")
+        ImageDraw.Draw(image).line((0, 25, 95, 25), fill="white")
+        regions = OCRRegions(
+            DialogRegion(0, 0.125, 0.25, 0.125),
+            DialogRegion(0, 0.5, 1, 0.5),
+            _resolved=True,
+        )
+        captured = CapturedDialogFrame(image, 0, regions)
+        self.assertNotEqual(CapturedDialogFrame(image, 0).ocr_regions, regions)
+        with TemporaryDirectory() as directory:
+            session = LiveReplayCaptureSession(Path(directory) / "capture")
+            session.observe(captured, "Ada", "Hello.")
+            result = session.finish()
+            loaded = load_live_replay_corpus(result.corpus).dialogue[0].frames[0]
+
+        self.assertEqual(loaded.image.size, captured.image.size)
+        self.assertEqual(loaded.image.tobytes(), captured.image.tobytes())
+        self.assertEqual(loaded.ocr_regions, regions)
+        with patch(
+            "vntts.dialog_capture.recognize_screenshot_result",
+            return_value=OCRResult("Ada", "Hello.", 100, "balanced", 1),
+        ) as recognize:
+            self.assertEqual(recognize_live_frame(loaded), ("Ada", "Hello."))
+        self.assertEqual(recognize.call_args.kwargs["ocr_regions"], regions)
+
     def test_symbols_group_by_speaker_and_normalized_identity(self):
         for resolver in (None, FakeStoryResolver()):
             with (

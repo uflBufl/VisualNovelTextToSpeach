@@ -59,6 +59,7 @@ from vntts.ocr.corrections import OCRCorrectionStore
 from vntts.ocr.regions import (
     CaptureRegionNeedsCalibration,
     DialogRegion,
+    OCRRegions,
 )
 from vntts.ocr.result import (
     OCRResult,
@@ -909,26 +910,28 @@ class AppController:
         )
         if minimum is None or not 0 <= minimum <= 100:
             raise ValueError("OCR minimum confidence must be between 0 and 100")
-        calibration = None
-        if target is None or self._preview_matches_capture_target(settings, target):
-            # A draft can replace a calibration in an obsolete coordinate space.
-            try:
-                calibration = self._capture_calibration(
-                    settings=settings, target=target, include_scene=False
-                )
-            except CaptureRegionNeedsCalibration:
-                pass
-        frame = CapturedDialogFrame(
-            dialogue_region.crop(image),
-            0,
-            ocr_regions=(
-                calibration.ocr_regions
-                if calibration is not None and calibration.dialogue == dialogue_region
-                else None
-            ),
-            canonical_image=image,
-            capture_region=dialogue_region,
+        pages = (
+            settings.read_screen_pages
+            if read_screen_pages is None
+            else read_screen_pages
         )
+        if pages:
+            # The whole scene is eligible, including text over the dialogue box.
+            frame = CapturedDialogFrame(
+                image,
+                0,
+                canonical_image=image,
+                layout_kind="page",
+                navigation_allowed=False,
+            )
+        else:
+            frame = CapturedDialogFrame(
+                dialogue_region.crop(image),
+                0,
+                ocr_regions=self._preview_split(settings, target, dialogue_region),
+                canonical_image=image,
+                capture_region=dialogue_region,
+            )
         return self.scene.preview(
             frame,
             story_region,
@@ -940,9 +943,7 @@ class AppController:
             read_map_content=settings.read_map_content
             if read_map_content is None
             else read_map_content,
-            read_screen_pages=settings.read_screen_pages
-            if read_screen_pages is None
-            else read_screen_pages,
+            read_screen_pages=pages,
         )
 
     def _capture_live_frame(self) -> object:
@@ -1010,6 +1011,22 @@ class AppController:
             include_scene=include_scene,
             target_binding=binding,
         )
+
+    def _preview_split(
+        self, settings: AppSettings, target: object | None, region: DialogRegion
+    ) -> OCRRegions | None:
+        if target is not None and not self._preview_matches_capture_target(
+            settings, target
+        ):
+            return None
+        try:
+            calibration = self._capture_calibration(
+                settings=settings, target=target, include_scene=False
+            )
+        except CaptureRegionNeedsCalibration:
+            # A draft can replace obsolete coordinates.
+            return None
+        return calibration.ocr_regions if calibration.dialogue == region else None
 
     def _preview_matches_capture_target(
         self, settings: AppSettings, target: object

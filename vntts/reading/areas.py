@@ -4,6 +4,29 @@ from dataclasses import dataclass, replace
 
 from vntts.ocr.regions import DialogRegion, OCRRegions
 
+PAGE_AREA_REQUIRED = "Select the scene area in Reading areas to read scrolling pages."
+PAGE_AREA_HINT = (
+    "Reads visible page text in the scene area. Scroll and turn pages yourself."
+)
+
+
+def scene_area_issue(
+    dialogue: DialogRegion | None,
+    scene: DialogRegion | None,
+    *,
+    enabled: bool,
+    read_screen_pages: bool,
+) -> str:
+    """Explain what the selected reading mode still needs from the editor."""
+    if read_screen_pages and (not enabled or scene is None or dialogue is None):
+        return PAGE_AREA_REQUIRED
+    if dialogue is not None and (
+        (scene is None and enabled)
+        or (scene is not None and not scene.contains(dialogue))
+    ):
+        return "Adjust the scene area to include the dialogue box."
+    return ""
+
 
 @dataclass(frozen=True)
 class CaptureCalibration:

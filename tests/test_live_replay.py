@@ -37,6 +37,8 @@ from vntts.live_replay import (
     load_live_replay_corpus,
     main,
 )
+from vntts.live_replay_capture import LiveReplayCaptureSession
+from vntts.ocr.regions import DialogRegion, OCRRegions
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.matching.matcher import DialogueMatcher
 
@@ -107,6 +109,33 @@ class LiveReplayTest(unittest.TestCase):
         independent = ReplayFrameSource((item,))
         independent.frame_index = 1
         self.assertIsNone(independent.capture().ocr_regions)
+
+    def test_recorded_ocr_regions_are_local_to_the_saved_crop_and_frame(self):
+        regions = OCRRegions(
+            DialogRegion(0, 0, 0.5, 0.25),
+            DialogRegion(0, 0.5, 1, 0.5),
+        )
+        image = Image.new("RGB", (96, 64), "black")
+        with TemporaryDirectory() as directory:
+            session = LiveReplayCaptureSession(Path(directory) / "capture")
+            session.observe(CapturedDialogFrame(image, 0, regions), "Ada", "Hi")
+            session.observe(image, "Ada", "Hi there.")
+            result = session.finish()
+            corpus = load_live_replay_corpus(result.corpus)
+
+            document = json.loads(result.corpus.read_bytes())
+            crop = DialogRegion(0.5, 0, 0.5, 1)
+            document["dialog_region"] = crop.to_json()
+            result.corpus.write_text(json.dumps(document), encoding="utf-8")
+            recropped = load_live_replay_corpus(result.corpus).dialogue[0].frames[0]
+
+        self.assertEqual(recropped.image.size, (48, 64))
+        self.assertIsNone(recropped.ocr_regions)
+        source = ReplayFrameSource(corpus.dialogue)
+        first = source.capture()
+        self.assertEqual(first.ocr_regions, regions)
+        source.acknowledge(first)
+        self.assertIsNone(source.capture().ocr_regions)
 
     def test_sequence_metrics_preserve_one_shot_input_counters(self):
         events = [

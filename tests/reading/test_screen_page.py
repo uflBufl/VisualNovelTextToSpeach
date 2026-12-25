@@ -233,10 +233,19 @@ class ScreenPageTests(unittest.TestCase):
         app = self.app
         reader = app.live_reader
         app.settings = app.settings.updated(read_screen_pages=False)
-        preview = app.preview_story_area(
-            self.window, self.region, self.dialogue, Event(), read_screen_pages=True
-        )
+        with (
+            patch.object(app, "_capture_calibration", side_effect=AssertionError),
+            patch(
+                "vntts.dialog_capture.resolve_ocr_regions", side_effect=AssertionError
+            ),
+        ):
+            preview = app.preview_story_area(
+                self.window, self.region, self.dialogue, Event(), read_screen_pages=True
+            )
         self.assertEqual(preview.text, "A sentence in the dialogue area.")
+        self.assertEqual(
+            self.detector.detect.call_args.kwargs["allowed_region"], self.region
+        )
         self.assertFalse(reader.speech.accepted)
         app.settings = app.settings.updated(read_screen_pages=True)
         executor = Mock()

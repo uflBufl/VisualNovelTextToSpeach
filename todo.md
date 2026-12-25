@@ -102,27 +102,6 @@
   | `test_settings_and_assets_apply_without_blocking_qt_events` | `QAction` disconnect and `QMenu` destruction during player configuration. |
   | `test_player_session` after UI tests | Shiboken `mainThreadDeletionHandler` during Python tests. Isolate the earlier Qt owner. |
 
-## Deferred reading layouts
-
-Plan these features separately when requested. Use the
-[reading architecture](docs/text-reading-architecture.md) and shared observation
-contract. Keep controller, routing and navigation independent of game and mode.
-
-- [ ] Check new-game discovery before and after layout changes with varied
-  styling and short captions. Generic reading must speak valid OCR with a
-  standard voice without game resources or a catalog. Clear previous game
-  bindings. Verify optional source and prepared audio across layouts while
-  keeping explicit source and sequence routes strict.
-- [ ] Before adding readers, plan a shared layout format for `dialog_region`,
-  `OCRRegions`, `story_region` and document areas. Migrate saved calibration,
-  profiles, previews and replay together. Keep ordinary calibration working
-  through the migration. Compare configured alternatives with fallback-only
-  detection and recognition within the selected bounds.
-- [ ] Recognize document changes and page turns without overlapping text
-  when a reliable visual anchor is available. Preserve the last reading
-  position per document across close and reopen. Keep automatic page
-  navigation separate from dialogue auto-advance.
-
 ## P2 - Optional model experiments
 
 - [ ] After the ZONOS check, compare

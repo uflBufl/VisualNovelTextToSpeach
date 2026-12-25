@@ -88,15 +88,23 @@ class SettingsCaptureAreasTest(unittest.TestCase):
         self.assertFalse(dialog.read_screen_pages.isChecked())
         dialog.read_screen_pages.setChecked(True)
 
-        message = "Set a scene area and enable scene text"
+        message = "Select the scene area"
         self.assertIn(message, dialog.validation_summary.toPlainText())
+        self.assertIn(message, dialog.area_summary.hint.text())
         dialog.validate_and_accept()
         self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
         self.assertIs(dialog.focusWidget(), dialog.area_summary.edit_button)
         dialog.select_draft_areas(ReadingAreas(dialogue, scene, False))
         self.assertIn(message, dialog.validation_summary.toPlainText())
+        dialog.select_draft_areas(
+            ReadingAreas(dialogue, DialogRegion(0, 0, 1, 0.5), True)
+        )
+        self.assertIn(
+            "include the dialogue box", dialog.validation_summary.toPlainText()
+        )
         dialog.select_draft_areas(ReadingAreas(dialogue, scene, True))
         self.assertNotIn(message, dialog.validation_summary.toPlainText())
+        self.assertEqual(dialog.area_summary.status.text(), "Scrolling page")
         dialog.live_sequence_mode.setCurrentIndex(
             dialog.live_sequence_mode.findData("audio-manual")
         )

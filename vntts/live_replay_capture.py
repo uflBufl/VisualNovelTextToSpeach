@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 from typing import NotRequired, Protocol, TypedDict, runtime_checkable
 
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 
 from vntts.capture.screenshot import get_screenshot_directory
 from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
@@ -45,6 +46,7 @@ from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.settings import load_app_settings
 
 LIVE_REPLAY_CAPTURE_VERSION = 1
+REPLAY_FRAME_OCR_REGIONS_KEY = "vntts_replay_ocr_regions"
 
 PathInput = str | os.PathLike[str]
 
@@ -526,7 +528,12 @@ class LiveReplayCaptureSession:
         if not isinstance(image, Image.Image):
             raise LiveReplayCaptureError("Replay capture frame must be a PIL image")
         payload = io.BytesIO()
-        image.convert("RGB").save(payload, format="PNG")
+        png_metadata = PngInfo()
+        if isinstance(frame, CapturedDialogFrame) and frame.ocr_regions is not None:
+            png_metadata.add_text(
+                REPLAY_FRAME_OCR_REGIONS_KEY, json.dumps(frame.ocr_regions.to_json())
+            )
+        image.convert("RGB").save(payload, format="PNG", pnginfo=png_metadata)
         content = payload.getvalue()
         digest = hashlib.sha256(content).hexdigest()
         relative = PurePosixPath("frames") / f"frame-{self.frame_count + 1:06d}.png"

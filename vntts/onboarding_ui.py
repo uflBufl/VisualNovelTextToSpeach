@@ -89,7 +89,7 @@ from vntts.onboarding import (
     capture_timed_out,
     is_diagnostic_results,
 )
-from vntts.reading.areas import ReadingAreas
+from vntts.reading.areas import ReadingAreas, scene_area_issue
 from vntts.reading.auto_advance_policy import (
     AUTO_ADVANCE_LABEL,
     auto_advance_control_state,
@@ -1620,18 +1620,16 @@ class CalibrationPage(QWizardPage):
             game_layout=reading_layout(settings),
             read_screen_pages=settings.read_screen_pages,
         )
-        message = ""
-        if not self.isComplete():
-            if settings.read_screen_pages and (
-                scene is None or not settings.discover_text_layouts
-            ):
-                message = (
-                    "Set a scene area and enable scene text to read scrolling pages."
-                )
-            elif self.calibrated:
-                message = "Adjust the scene area to include the dialogue box."
         self.status_notice.show_message(
-            message, QStyle.StandardPixmap.SP_MessageBoxInformation
+            self._area_issue(), QStyle.StandardPixmap.SP_MessageBoxInformation
+        )
+
+    def _area_issue(self) -> str:
+        settings = self.flow.draft_settings
+        return scene_area_issue(
+            *self.flow.capture_regions(),
+            enabled=settings.discover_text_layouts,
+            read_screen_pages=settings.read_screen_pages,
         )
 
     def calibrate(self) -> None:
@@ -1851,16 +1849,11 @@ class CalibrationPage(QWizardPage):
             visibility.restore()
 
     def isComplete(self) -> bool:
-        if not self.calibrated or self.capture_region is None:
-            return False
-        settings = self.flow.draft_settings
-        if settings.read_screen_pages and (
-            self.story_region is None or not settings.discover_text_layouts
-        ):
-            return False
-        if self.story_region is None:
-            return not settings.discover_text_layouts
-        return self.story_region.contains(self.capture_region)
+        return (
+            self.calibrated
+            and self.capture_region is not None
+            and not self._area_issue()
+        )
 
     def validatePage(self) -> bool:
         return self.isComplete()

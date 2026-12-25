@@ -54,6 +54,34 @@ def _target_key(mode: str, title: str | None) -> str:
 _empty_game_content = AppSettings().game_content()
 
 
+def _compatible_capture_coordinates(document: dict[str, object]) -> bool:
+    return document.get("coordinate_space") in (None, CAPTURE_COORDINATE_SPACE)
+
+
+def _same_dialogue(document: dict[str, object], dialogue: DialogRegion) -> bool:
+    return _compatible_capture_coordinates(document) and all(
+        document.get(key) == value for key, value in dialogue.to_json().items()
+    )
+
+
+def _history_entry(value: object) -> dict[str, object]:
+    if isinstance(value, dict) and _compatible_capture_coordinates(value):
+        return value
+    return {}
+
+
+def _edited_history_entry(
+    prior: dict[str, object], areas: ReadingAreas, *, completed: bool
+) -> dict[str, object]:
+    entry = dialogue_document({}, areas.dialogue)
+    entry["completed"] = completed
+    if _same_dialogue(prior, areas.dialogue) and "ocr_regions" in prior:
+        entry["ocr_regions"] = prior["ocr_regions"]
+    if areas.scene is not None:
+        entry["story_region"] = areas.scene.to_json()
+    return entry
+
+
 def remembered_game_content(
     settings_path: Path, current: AppSettings
 ) -> Callable[[str, str | None], dict[str, str | None]]:
@@ -96,8 +124,8 @@ def remembered_capture_areas(
         key = _target_key(mode, title)
         if key == current_key:
             return dialogue, story
-        entry = history.get(key)
-        if not isinstance(entry, dict):
+        entry = _history_entry(history.get(key))
+        if not entry:
             return None, None
         try:
             area = DialogRegion.from_mapping(entry)
@@ -219,8 +247,6 @@ class DurableSettingsMixin:
                             history.pop(key, None)
                         _replace_capture_document(path, snapshot, history, commit)
                     if previous.active_profile_id and old_target in edits:
-                        # The switch archives this profile's updated areas below.
-                        # A second history write would discard its manual OCR split.
                         self._save_setup_capture_regions(
                             previous,
                             edits.pop(old_target),
@@ -231,8 +257,8 @@ class DurableSettingsMixin:
                         previous,
                         saved_settings,
                         commit,
-                        restore=active_areas is None
-                        and saved_settings.active_profile_id is None,
+                        previous_areas=edits.pop(old_target, None),
+                        selected_areas=active_areas,
                     )
                     if completed:
                         saved_settings = saved_settings.updated(
@@ -245,17 +271,13 @@ class DurableSettingsMixin:
                     history = dict(snapshot[0])
                     for (mode, title), areas in edits.items():
                         key = _target_key(mode, title)
-                        prior = history.get(key)
-                        entry = {
-                            **areas.dialogue.to_json(),
-                            "coordinate_space": CAPTURE_COORDINATE_SPACE,
-                            "completed": mode == "screen"
-                            or isinstance(prior, dict)
-                            and prior.get("completed") is True,
-                        }
-                        if areas.scene is not None:
-                            entry["story_region"] = areas.scene.to_json()
-                        history[key] = entry
+                        prior = _history_entry(history.get(key))
+                        history[key] = _edited_history_entry(
+                            prior,
+                            areas,
+                            completed=mode == "screen"
+                            or prior.get("completed") is True,
+                        )
                     _replace_capture_document(history_path, snapshot, history, commit)
                 if active_areas is not None:
                     self._save_setup_capture_regions(
@@ -307,7 +329,8 @@ class DurableSettingsMixin:
         selected: AppSettings,
         commit: SetupCommit,
         *,
-        restore: bool,
+        previous_areas: ReadingAreas | None,
+        selected_areas: ReadingAreas | None,
     ) -> bool:
         # OCR reads only the active area file. Load saved targets when switching sources.
         path = get_dialog_region_file()
@@ -318,9 +341,13 @@ class DurableSettingsMixin:
         history, _ = history_snapshot
         key = _target_key(previous.capture_mode, previous.game_window_title)
         incoming = (
-            history.get(_target_key(selected.capture_mode, selected.game_window_title))
-            if restore
-            else None
+            _history_entry(
+                history.get(
+                    _target_key(selected.capture_mode, selected.game_window_title)
+                )
+            )
+            if selected.active_profile_id is None
+            else {}
         )
         fields = (
             *default_dialog_region.to_json(),
@@ -349,6 +376,13 @@ class DurableSettingsMixin:
                     outgoing["story_region"] = profile.story_region.to_json()
                 if profile.ocr_regions is not None:
                     outgoing["ocr_regions"] = profile.ocr_regions.to_json()
+        if previous_areas is not None:
+            outgoing = _edited_history_entry(
+                outgoing,
+                previous_areas,
+                completed=previous.capture_mode == "screen"
+                or previous.onboarding_completed,
+            )
         if (
             key
             and "left" in outgoing
@@ -356,28 +390,36 @@ class DurableSettingsMixin:
                 previous.onboarding_completed
                 or outgoing != default_dialog_region.to_json()
             )
-            and outgoing.get("coordinate_space") in (None, CAPTURE_COORDINATE_SPACE)
+            and _compatible_capture_coordinates(outgoing)
         ):
-            outgoing["completed"] = previous.onboarding_completed
+            outgoing.setdefault("completed", previous.onboarding_completed)
             _replace_capture_document(
                 history_path, history_snapshot, {**history, key: outgoing}, commit
             )
 
         restored: dict[str, object] = dict(default_dialog_region.to_json())
-        if isinstance(incoming, dict):
+        restore = selected_areas is None and bool(incoming)
+        if restore:
             restored.update({k: incoming[k] for k in fields if k in incoming})
             if "story_region" in restored:
                 restored["story_binding"] = {
                     "capture_mode": selected.capture_mode,
                     "game_window_title": selected.game_window_title,
                 }
-        if active or isinstance(incoming, dict):
+        elif (
+            selected_areas is not None
+            and _same_dialogue(incoming, selected_areas.dialogue)
+            and "ocr_regions" in incoming
+        ):
+            restored = dialogue_document({}, selected_areas.dialogue)
+            restored["ocr_regions"] = incoming["ocr_regions"]
+        if active or restore or "ocr_regions" in restored:
             updated = {
                 k: v for k, v in active.items() if k not in (*fields, "story_binding")
             }
             updated.update(restored)
             _replace_capture_document(path, active_snapshot, updated, commit)
-        return isinstance(incoming, dict) and incoming.get("completed") is True
+        return restore and incoming.get("completed") is True
 
     def _rollback_setup_writes(
         self, commit: SetupCommit, settings_before: dict[str, object]
@@ -445,15 +487,11 @@ class DurableSettingsMixin:
             path = get_dialog_region_file()
             snapshot = capture_snapshot(path)
             current, _ = snapshot
-            updated = current.copy()
-            if current.get("coordinate_space") not in (
-                None,
-                CAPTURE_COORDINATE_SPACE,
-            ) or any(
-                current.get(key) != value
-                for key, value in dialog_region.to_json().items()
-            ):
-                updated = dialogue_document(current, dialog_region)
+            updated = (
+                current.copy()
+                if _same_dialogue(current, dialog_region)
+                else dialogue_document(current, dialog_region)
+            )
             if story_region is not None or replace_story:
                 set_story_area(
                     updated,

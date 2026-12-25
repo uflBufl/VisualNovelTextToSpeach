@@ -24,6 +24,7 @@ from vntts.macos import get_macos_permission_status
 from vntts.model_assets import ModelAssetManager
 from vntts.ocr.regions import CaptureRegionNeedsCalibration
 from vntts.profiles import GameProfileStore, resolve_story_region
+from vntts.reading.areas import PAGE_AREA_HINT, PAGE_AREA_REQUIRED
 from vntts.reading.auto_advance_policy import auto_advance_allowed
 from vntts.release_backends import (
     FISH_GGUF_CHOICES,
@@ -166,14 +167,10 @@ class OnboardingDiagnostics:
                 return DiagnosticResult(
                     "Scene area",
                     "error",
-                    "Set a scene area and enable scene text to read scrolling pages.",
+                    PAGE_AREA_REQUIRED,
                     "story-area",
                 )
-            return DiagnosticResult(
-                "Scene area",
-                "ok",
-                "Reads visible page text in the scene area. Scroll and turn pages yourself.",
-            )
+            return DiagnosticResult("Scene area", "ok", PAGE_AREA_HINT)
         if region is None:
             return DiagnosticResult(
                 "Scene area",

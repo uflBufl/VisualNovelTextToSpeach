@@ -891,7 +891,7 @@ def _calibration_overlay_story(
     if state == "overlay-keyboard-selection":
         QTest.keyClick(editor.canvas, Qt.Key.Key_Left)
         editor._debounce.stop()
-        editor._preview_dialogue()
+        editor._preview_selection()
     if state == "overlay-compact-save-error":
         editor.resize(620, 440)
         font = editor.font()

@@ -25,6 +25,58 @@ class CalibrationPreviewTest(CalibrationEditorCase):
         self.wait_for(dialog.save_button.isEnabled)
         return dialog
 
+    def test_scrolling_page_previews_its_scene_directly_and_on_resize(self):
+        dialogue = Mock(side_effect=AssertionError("Unexpected dialogue OCR"))
+        recognize = Mock(
+            side_effect=[
+                OCRResult("Narrator", "First view.", 97, "screen-page", 1),
+                OCRResult("Narrator", "Edited view.", 96, "screen-page", 1),
+            ]
+        )
+        save = Mock()
+        dialog = self.preview(
+            read_screen_pages=True,
+            discover_text_layouts=False,
+            story_region=None,
+            recognizer=dialogue,
+            story_recognizer=recognize,
+            save_areas=save,
+        )
+        original = dialog.canvas.areas
+        self.assertTrue(original.enabled and dialog.canvas.active_scene)
+        self.assertTrue(original.scene.contains(original.dialogue))
+        self.assertFalse(dialog.scene_toggle.isVisible())
+        self.assertIn("First view.", dialog.result_text.toPlainText())
+        self.assertEqual(recognize.call_args.args[1], original.scene)
+        QTest.keyClick(
+            dialog.canvas, Qt.Key.Key_Left, Qt.KeyboardModifier.ShiftModifier
+        )
+        self.assertFalse(dialog.save_button.isEnabled())
+        self.wait_for(dialog.save_button.isEnabled)
+        edited = dialog.canvas.areas
+        self.assertNotEqual(edited.scene, original.scene)
+        self.assertEqual(edited.dialogue, original.dialogue)
+        self.assertEqual(recognize.call_args.args[1:3], (edited.scene, edited.dialogue))
+        self.assertIn("Edited view.", dialog.result_text.toPlainText())
+        dialogue.assert_not_called()
+        save.assert_not_called()
+        dialog.save_button.click()
+        save.assert_called_once_with(edited)
+
+    def test_empty_page_preserves_the_saved_scene_and_allows_explicit_save(self):
+        scene = DialogRegion(0.05, 0.1, 0.9, 0.9)
+        dialog = self.preview(
+            read_screen_pages=True,
+            story_region=scene,
+            story_recognizer=Mock(
+                return_value=OCRResult("Narrator", "", 0, "screen-page", 1)
+            ),
+        )
+        self.assertIn("No readable page text", dialog.result_text.toPlainText())
+        self.assertFalse(dialog.save_button.isDefault())
+        dialog.save_button.click()
+        self.assertEqual(dialog.saved_areas.scene, scene)
+
     def test_dialogue_preview_is_literal_selectable_and_shows_both_confidences(self):
         result = OCRResult(
             "<b>Marcus</b>",
