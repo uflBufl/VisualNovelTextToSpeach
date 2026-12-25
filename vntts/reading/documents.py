@@ -22,5 +22,5 @@ class ReadingDocument:
     @property
     def notice(self) -> str:
         if self.kind == "dialogue":
-            return f"{self.speaker} is speaking. Continue the conversation in the game."
+            return f"Map conversation with {self.speaker}."
         return f"{self.title} is open. Close it in the game to continue."

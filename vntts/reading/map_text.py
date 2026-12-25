@@ -64,6 +64,7 @@ class MapReader:
         )
         return replace(
             frame.as_pending("map", document=document),
+            continue_point=match.continue_point,
             recognized_result=OCRResult(
                 first.speaker,
                 document.text,

@@ -49,7 +49,7 @@ from vntts.dialog_capture import (
     capture_live_frame,
     report_runtime_error,
 )
-from vntts.games.reverse1999.anecdote_actions import advance_anecdote
+from vntts.games.reverse1999.advance import advance_by_click
 from vntts.games.reverse1999.anecdote_reading import AnecdoteReading
 from vntts.history import DialogueHistory
 from vntts.history_playback import HistoryAudioPlayer
@@ -1413,7 +1413,9 @@ class AppController:
         except Exception as error:
             return {f"{prefix}_focus_error_type": type(error).__name__}
 
-    def _send_advance_input(self, reports: ExitStack) -> AutoAdvanceAttempt:
+    def _send_advance_input(
+        self, reports: ExitStack, *, map_frame: CapturedDialogFrame | None = None
+    ) -> AutoAdvanceAttempt:
         reader = self.live_reader
         generation = reader.active_generation if reader is not None else 0
         dispatch_id = uuid4().hex
@@ -1427,7 +1429,9 @@ class AppController:
             "input_origin": origin,
         }
         cursor = self.navigation.cursor
-        if cursor is not None:
+        if map_frame is not None and map_frame.document is not None:
+            context["line_id"] = map_frame.document.id
+        elif cursor is not None:
             context.update(
                 event_id=cursor.current_event_id, occurrence_id=cursor.occurrence_id
             )
@@ -1463,16 +1467,26 @@ class AppController:
                     **details,
                 )
 
-        if isinstance(reader, LiveDialogReader):
-            attempt = advance_anecdote(
-                reader.frames.latest.frame,
-                self.capture_target,
-                enabled=self.settings.detect_anecdotes,
-                dispatch_id=dispatch_id,
-                report=report,
+        if map_frame is not None:
+            return advance_by_click(
+                map_frame, self.capture_target, dispatch_id=dispatch_id, report=report
             )
-            if attempt is not None:
-                return attempt
+        if isinstance(reader, LiveDialogReader):
+            frame = reader.frames.latest.frame
+            if isinstance(frame, CapturedDialogFrame):
+                # Only a fresh confirmation after document playback can
+                # advance a map conversation. Never send it a story key.
+                if frame.layout_id == "map":
+                    return AutoAdvanceAttempt(False, "layout-navigation-disabled")
+                if frame.layout_kind == "anecdote":
+                    if not self.settings.detect_anecdotes:
+                        return AutoAdvanceAttempt(False, "layout-navigation-disabled")
+                    return advance_by_click(
+                        frame,
+                        self.capture_target,
+                        dispatch_id=dispatch_id,
+                        report=report,
+                    )
         advanced = DialogueAdvancer(
             self.settings.auto_advance_key,
             diagnostic_handler=report,

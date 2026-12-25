@@ -1,21 +1,16 @@
-"""Manual steps, linked documents and click navigation for Reverse: 1999 anecdotes."""
+"""Manual steps and linked documents for Reverse: 1999 anecdotes."""
 
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from html import unescape
 from pathlib import Path
 
 from vntts.anecdote_speech import ANECDOTE_LINE_PREFIX
 from vntts.application_directories import get_config_directory
-from vntts.capture.targets import WindowCaptureTarget
 from vntts.dialog import is_symbol_only_text, symbol_text_key
-from vntts.dialog_capture import CapturedDialogFrame
-from vntts.games.reverse1999.layout import anecdote_click_window_matches
 from vntts.json_types import decode_json
 from vntts.path_safety import read_regular_text
-from vntts.reading.advance.request import AutoAdvanceAttempt
-from vntts.reading.advance_click import ClickContinueResult, click_continue
 from vntts.reading.documents import ReadingDocument
 
 
@@ -202,47 +197,3 @@ def load_anecdote_script() -> AnecdoteScript:
         # A stale or incomplete game installation cannot authorize any input.
         pass
     return AnecdoteScript()
-
-
-def advance_anecdote(
-    frame: object,
-    target: object,
-    *,
-    enabled: bool,
-    dispatch_id: str,
-    report: Callable[[dict[str, object]], None],
-) -> AutoAdvanceAttempt | None:
-    """Only non-anecdote frames may fall through to ordinary keyboard input."""
-    if not isinstance(frame, CapturedDialogFrame) or frame.layout_kind != "anecdote":
-        return None
-    if not enabled or not isinstance(target, WindowCaptureTarget):
-        return AutoAdvanceAttempt(False, "layout-navigation-disabled")
-    if not anecdote_click_window_matches(target):
-        click = ClickContinueResult(False, "click-game-window-mismatch")
-    elif (
-        frame.provenance is None
-        or frame.canonical_image is None
-        or frame.continue_point is None
-    ):
-        click = ClickContinueResult(False, "click-incomplete-frame")
-    else:
-        click = click_continue(
-            target,
-            frame.provenance,
-            frame.continue_point,
-            content_size=frame.canonical_image.size,
-        )
-    report(
-        {
-            "input_method": "anecdote-click",
-            "dispatched": click.dispatched,
-            "reason": click.reason,
-            "retryable_before_dispatch": click.retryable,
-        }
-    )
-    return AutoAdvanceAttempt(
-        click.dispatched,
-        click.reason,
-        dispatch_id,
-        retryable_before_dispatch=click.retryable,
-    )

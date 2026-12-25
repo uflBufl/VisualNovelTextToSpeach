@@ -12,6 +12,7 @@ if TYPE_CHECKING:
 
 NOTE_PREFIX = "map:note:"
 DIALOGUE_PREFIX = "map:dialogue:"
+DIALOGUE_STEPS = "json_dialog_step"
 PANEL_LABELS = "map_panel_labels"
 
 

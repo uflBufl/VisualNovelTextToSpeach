@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from functools import partial
 from typing import TYPE_CHECKING
 
+from vntts.ocr.timeout import check_cancelled
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.speech import raise_playback_failure
@@ -36,6 +38,27 @@ def update_document_playback(
         notices.show_document(
             document, partial(_read_document, app, document), cancelled=cancelled
         )
+        if (
+            document.kind == "dialogue"
+            and frame.continue_point is not None
+            and frame.provenance is not None
+            and app.settings.read_map_content
+            and app.navigation.advance.callback() is not None
+        ):
+            # A new capture request can return a cached native frame.
+            source = frame.provenance
+            captured_at = (
+                source.source_monotonic
+                if source.source_monotonic is not None
+                else source.acquired_monotonic
+            )
+            if captured_at is None:
+                captured_at = source.started_monotonic
+            captured_at -= (source.clock_uncertainty_ms or 0) / 1000
+            with ExitStack() as reports, reader.state_lock:
+                check_cancelled(cancelled)
+                if notices.claim_document_advance_locked(document, captured_at):
+                    app._send_advance_input(reports, map_frame=frame)
         return frame
     if previous is None:
         return None
@@ -53,25 +76,26 @@ def update_document_playback(
 
 def _read_document(
     app: AppController, document: ReadingDocument, current: Callable[[], bool]
-) -> None:
+) -> bool:
     if not document.rows:
         for paragraph in document.text.splitlines():
             if not current():
-                return
+                return False
             text = paragraph.strip()
             if text and not app._speak_with_live_backend("Narrator", text, current):
-                return
-        return
+                return False
+        return True
 
     for row in document.rows:
         if not current():
-            return
+            return False
         backend = app.speech_backend
         if isinstance(backend, GeneratedAudioFallbackBackend):
             route = backend.prepare_route(row.speaker, row.text, line_id=row.line_id)
             outcome = backend.play_route(route, playback_guard=current)
             raise_playback_failure(outcome)
             if not outcome.successful:
-                return
+                return False
         elif not app._speak_with_live_backend(row.speaker, row.text, current):
-            return
+            return False
+    return True

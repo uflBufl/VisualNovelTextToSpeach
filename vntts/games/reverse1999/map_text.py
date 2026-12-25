@@ -15,6 +15,7 @@ from rapidfuzz.distance import Levenshtein
 from vntts.dialog import symbol_text_key
 from vntts.games.reverse1999.map_chapters import (
     DIALOGUE_PREFIX,
+    DIALOGUE_STEPS,
     NOTE_PREFIX,
     is_map_chapter,
     panel_labels,
@@ -40,6 +41,19 @@ class MapMatch:
     lines: tuple[TextLine, ...]
     kind: Literal["note", "dialogue"]
     id: str
+
+    @property
+    def continue_point(self) -> tuple[float, float] | None:
+        # Only the two-sided map conversation (action 18) advances by
+        # clicking its text. Other event players can offer choices.
+        row = self.rows[0]
+        if not row.chapter.startswith(f"{DIALOGUE_PREFIX}{DIALOGUE_STEPS}:"):
+            return None
+        label, *body = self.lines
+        if not body or _speaker_key(label.text) != _speaker_key(row.speaker):
+            return None
+        box = max(body, key=lambda line: line.box.width).box
+        return box.left + box.width / 2, box.top + box.height / 2
 
 
 @dataclass(frozen=True)
@@ -98,6 +112,20 @@ def _near_label(label: TextLine, body: TextLine) -> bool:
         -0.25 * height <= beside <= 2 * height
         and abs(a.top + a.height / 2 - b.top - b.height / 2) <= 0.5 * height
     )
+
+
+def _bubble_lines(lines: list[TextLine]) -> tuple[TextLine, ...]:
+    # Once the speaker has delimited a turn, wrapped OCR boxes can overlap.
+    # A blank line or separate column ends the bubble before map controls.
+    for i, (first, second) in enumerate(pairwise(lines), 1):
+        a, b = first.box, second.box
+        if (
+            b.top - a.top - a.height > min(a.height, b.height)
+            or a.left + a.width <= b.left
+            or b.left + b.width <= a.left
+        ):
+            return tuple(lines[:i])
+    return tuple(lines)
 
 
 def _note_distance(key: str, body: str, edits: int) -> int | None:
@@ -376,12 +404,14 @@ class MapTextIndex:
             )
             if turn:
                 return turn
-        if len(actors) >= 2:
+        if len(actors) >= 2 or (actors and current_id in self._dialogue):
             ordered = sorted(
                 (line for group in groups for line in group.lines),
                 key=lambda line: line.box.top,
             )
-            return self._transcript(ordered, actors, minimum_confidence, current_id)
+            turn = self._transcript(ordered, actors, minimum_confidence, current_id)
+            if turn or len(actors) >= 2:
+                return turn
 
         found: dict[tuple[str, str], MapMatch] = {}
         for group in groups:
@@ -498,23 +528,33 @@ class MapTextIndex:
         for start, end in zip(starts, [*starts[1:], len(lines)], strict=True):
             latest = None
             label = lines[start]
-            body = tuple(lines[start + 1 : end])
+            body = _bubble_lines(lines[start + 1 : end])
             if not body or any(line.confidence < minimum for line in body):
                 continue
-            # A right-aligned name can sit past the end of the first
-            # wrapped line. Test alignment against the whole bubble.
-            if not any(_near_label(label, line) for line in body):
-                continue
+            anchor = previous.id if previous else current_id
             raw = " ".join(line.text for line in body)
             latest = self._match_dialogue(
                 prepare_text(raw),
                 body,
                 {actors[label]: (label,)},
-                previous.id if previous else current_id,
+                anchor,
                 raw,
             )
             if latest is None:
                 continue
+            if not any(_near_label(label, line) for line in body):
+                # A short reply can end before its right-aligned name.
+                # Require the known speaker and current or next scripted turn.
+                a, b = label.box, body[0].box
+                if not (
+                    anchor
+                    and a.left >= b.left + b.width
+                    and 0 < b.top - a.top <= 2 * max(a.height, b.height)
+                    and self._dialogue[latest.id]
+                    in (self._dialogue.get(anchor), self._following.get(anchor))
+                ):
+                    latest = None
+                    continue
             if previous:
                 before, after = previous.rows[0], latest.rows[0]
                 if before.chapter != after.chapter or before.sequence >= after.sequence:

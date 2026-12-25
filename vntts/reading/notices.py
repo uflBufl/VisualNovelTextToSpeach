@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from contextlib import ExitStack
 from dataclasses import dataclass
+from time import monotonic
 from typing import TYPE_CHECKING, NamedTuple
 
 from vntts.audio.control import (
@@ -41,6 +42,7 @@ class _Notice:
     interrupted: bool = False
     missing_frame: bool = False
     playback_attempted: bool = False
+    completed_at: float | None = None
 
 
 class ReadingNotices:
@@ -165,6 +167,25 @@ class ReadingNotices:
             self.occupies_output = True
         self._submit(notice, read)
 
+    def claim_document_advance_locked(
+        self, document: ReadingDocument, captured_at: float
+    ) -> bool:
+        """Allow one advance on a frame captured after successful playback."""
+        notice = self._current_locked()
+        if (
+            notice is None
+            or notice.document != document
+            or notice.interrupted
+            or notice.completed_at is None
+            or captured_at < notice.completed_at + self._reader.advance.delay_seconds
+            or self._reader.paused
+            or self.occupies_output
+            or self._reader.speech.busy_locked()
+        ):
+            return False
+        notice.completed_at = None
+        return True
+
     def hold_document(self, *, cancelled: Callable[[], bool]) -> bool:
         """Tolerate one inconclusive frame without treating it as dismissal."""
         with self._reader.state_lock:
@@ -223,7 +244,9 @@ class ReadingNotices:
             reader.playback_pause if is_document else None
         )
         try:
-            announce(current)
+            if announce(current) is True and is_document:
+                with reader.state_lock:
+                    notice.completed_at = monotonic()
         except PcmAdmissionRejected:
             pass
         except Exception:

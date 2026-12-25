@@ -47,8 +47,11 @@ def auto_advance_control_state(
             auto_advance_key_labels.get(key, key) if key else "the configured key"
         )
         action = f"After speech, auto advance presses {key_label} for regular dialogue"
-        if detect_anecdotes:
-            action += " or clicks the current text once in Reverse: 1999 anecdotes"
+        layouts = "anecdotes and " if detect_anecdotes else ""
+        action += (
+            " or clicks the current text once in Reverse: 1999 "
+            f"{layouts}supported map conversations"
+        )
         tooltip = (
             f"{action}. "
             "A key press can retry once if the same full line stays visible and "

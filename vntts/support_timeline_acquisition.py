@@ -117,7 +117,7 @@ INPUT_DIAGNOSTIC_BOOLS = frozenset(
 )
 INPUT_DIAGNOSTIC_ENUMS = {
     "input_origin": {"automatic", "user-diagnostic"},
-    "input_method": {"anecdote-click"},
+    "input_method": {"anecdote-click", "map-click"},
     "mechanism": {"quartz", "sendinput", "pynput", "custom"},
     "input_key": {"space", "enter", "right", "down"},
     "reason": ANECDOTE_CLICK_REASONS,

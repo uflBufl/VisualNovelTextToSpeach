@@ -39,6 +39,6 @@ class Reverse1999Layout(ReadingLayout):
         )
 
 
-def anecdote_click_window_matches(target: WindowCaptureTarget) -> bool:
+def click_window_matches(target: WindowCaptureTarget) -> bool:
     window = target.selected_window or target.last_window
     return window is not None and matches_window("window", window.title)

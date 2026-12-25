@@ -233,20 +233,21 @@ class TimelineAcquisitionTest(unittest.TestCase):
         self.assertEqual(events[1]["dispatch_id"], dispatch_id)
         self.assertEqual(set(events[2]), {"kind", "acquisition_id", "stage"})
 
-    def test_anecdote_click_outcomes_are_allowlisted_and_typed(self):
+    def test_game_click_outcomes_are_allowlisted_and_typed(self):
         outcomes = (
-            ("click-button-held-after-hover", False, True),
-            ("click-mouse-up-uncertain", False, False),
-            ("click-mouse-up-recovered", True, False),
+            ("anecdote-click", "click-button-held-after-hover", False, True),
+            ("anecdote-click", "click-mouse-up-uncertain", False, False),
+            ("anecdote-click", "click-mouse-up-recovered", True, False),
+            ("map-click", "click-mouse-up-recovered", True, False),
         )
         with TemporaryDirectory() as directory:
             path = Path(directory) / "click.jsonl"
             log = GenerationTimelineLog()
             log.start_acquisition(path)
             expected = []
-            for reason, dispatched, retryable in outcomes:
+            for method, reason, dispatched, retryable in outcomes:
                 details = {
-                    "input_method": "anecdote-click",
+                    "input_method": method,
                     "reason": reason,
                     "dispatched": dispatched,
                     "retryable_before_dispatch": retryable,

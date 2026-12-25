@@ -240,6 +240,40 @@ class MapTextIndexTest(unittest.TestCase):
         ):
             self.assertIsNone(index.match(top + unfinished, 70))
 
+    def test_middle_bubble_excludes_footer_and_keeps_wrapped_lines(self):
+        reply = row(
+            self.dialogue.chapter, 2, "All aboard! We are leaving now.", speaker="Ada"
+        )
+        index = map_index(MemoryDialogueStore((self.dialogue, reply)))
+        history = (line("Ferry Pilot", y=0.12), line(self.dialogue.text, y=0.16))
+        bubble = (
+            line(reply.speaker, x=0.67, y=0.40, width=0.08),
+            line("All aboard!", y=0.44, width=0.28, height=0.05),
+            line("We are leaving now.", y=0.475, height=0.05),
+        )
+        footer = (line("Continue", y=0.91),)
+        match = index.match(history + bubble + footer, 70)
+        self.assertEqual(match.rows, (reply,))
+        self.assertEqual(match.lines, bubble)
+        self.assertIsNone(index.match(history + bubble[:-1] + footer, 70))
+
+    def test_detached_right_label_requires_a_known_adjacent_reply(self):
+        reply = row(self.dialogue.chapter, 2, "All aboard!", speaker="Ada")
+        later = row(self.dialogue.chapter, 3, "Too late!", speaker="Ada")
+        index = map_index(MemoryDialogueStore((self.dialogue, reply, later)))
+        history = (line("Ferry Pilot", y=0.12), line(self.dialogue.text, y=0.16))
+        label = line(reply.speaker, x=0.68, y=0.40, width=0.08)
+        bubble = (label, line(reply.text, y=0.44, width=0.21))
+        self.assertIsNone(index.match(bubble, 70))
+        self.assertEqual(index.match(history + bubble, 70).rows, (reply,))
+        self.assertIsNone(
+            index.match(history + (label, line(later.text, y=0.44, width=0.21)), 70)
+        )
+        for current in (self.dialogue, reply):
+            self.assertEqual(
+                index.match(bubble, 70, current_id=current.line_id).rows, (reply,)
+            )
+
     def test_unsigned_narration_in_an_event_chat_uses_the_conversation_order(self):
         chapter = self.dialogue.chapter
         scene = row(chapter, 2, "The pilot lowers the anchor.")

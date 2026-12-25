@@ -16,9 +16,10 @@
 - [ ] Replay unspaced `I...`, `l...` and `|...` on game frames. PP-OCR can
   return `l...` for all three in Helvetica. Test recovery using a confirmed
   story position and speaker, preserving literal readings when ambiguous.
-- [ ] In a live map event with a choice or unsigned narration, verify the
-  player controls choices, only the narrator reads unsigned lines and ordinary
-  dialogue resumes on leaving the map.
+- [ ] On macOS, check that a live two-sided map conversation advances from
+  the clicked bubble after speech. In a map event with choices or unsigned
+  narration, verify the player controls choices, only the narrator reads
+  unsigned lines and ordinary dialogue resumes on leaving the map.
 - [ ] On a saved anecdote route eligible for flowerpot achievement banner
   `302006092`, verify a single advance and an open ending screen.
 
@@ -31,24 +32,24 @@ window. In **Support and logs**, use **Start session** and **Export selected**.
 Only enable **Record game video and audio** when sharing game content is OK.
 The technical report alone cannot verify the sound or video.
 
-- [ ] **Reading**. Check readiness and start a spoken scene. Switch away
-  at the end of a short line, return, stop and restart. Check for stale or
-  overlapping speech. Pause during an in-game voice, resume and restart
-  on a completed line. Check that the text and wait state advance correctly.
-- [ ] **Recording**. Play a distinct sound in an unrelated app. Stop the
-  session manually. Check the exported MP4 and CAF tracks for isolation,
-  first and last samples, newly started and retired speech workers, clock
-  alignment and reported frame drops.
-- [ ] In separate short recordings, let the timer expire, change the output
-  device if another is available, and close a disposable captured window.
-  Check each stop reason and partial track recovery. On a test system
-  without optional Media Foundation, verify OCR still works.
-- [ ] **Fish S2 Pro GGUF on NVIDIA**. From a relocated ZIP with the managed
-  runtime, stop a cloned Voices preview during playback. Use the same
-  settings for a Stories preview and uncached generation. Cancel during
-  inference, resume and let it finish. Compare server launches, requests
-  and confirmed exits in `performance.json`. Check memory under game load
-  before enabling parallel generation.
+- [ ] **Reading restart**. Stop reading while a short game-voiced line
+  is on screen. Let it finish, then press Play on that same full line.
+  Verify that it is displayed, advances without another full voice wait
+  and leaves no previous audio playing. A technical report is sufficient.
+- [ ] **Recording**. Play a distinct sound in an unrelated app and stop
+  the recording manually. Verify the sound is absent from both exported
+  audio tracks and that the manual stop finalizes them. Check track timing
+  across a speech worker exit and replacement.
+- [ ] In separate recordings, change the output device if another is
+  available and close a disposable captured window. Check the stop reason
+  and partial track recovery. On a system without optional Media Foundation,
+  verify OCR still works.
+- [ ] **Fish S2 Pro GGUF on NVIDIA**. Stop a cloned Voices preview during
+  playback, then run a Stories preview with the same settings. Cancel
+  uncached generation during inference and resume it. Compare server reuse
+  between previews, shutdown on cancellation and relaunch in
+  `performance.json`. Check memory under game load before enabling parallel
+  generation. Check relocated ZIP startup separately with the managed runtime.
 
 ### Separate hardware and model checks
 

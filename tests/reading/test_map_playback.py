@@ -1,6 +1,7 @@
 import unittest
 from dataclasses import replace
 from threading import Event
+from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 from PIL import Image
@@ -8,6 +9,7 @@ from PIL import Image
 from tests.reading.test_live import QueuedExecutor
 from tests.reading.test_map_text import line, row
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
+from vntts.capture.targets import WindowCaptureTarget
 from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.dialogue_search import MemoryDialogueStore
@@ -15,6 +17,7 @@ from vntts.games.reverse1999.anecdote_actions import AnecdoteScript
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.screen_text import ScreenTextDetection
 from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.reading.advance_click import ClickContinueResult
 from vntts.reading.areas import CaptureCalibration
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.documents import ReadingDocument
@@ -57,13 +60,13 @@ class MapPlaybackTest(unittest.TestCase):
             row("map:note:journal", 2, "The compass was lying on the windowsill."),
         )
         self.pilot = row(
-            "map:dialogue:ferry",
+            "map:dialogue:json_dialog_step:1",
             1,
             "We should reach the harbor well before sunrise.",
             speaker="Ferry Pilot",
         )
         self.next = row(
-            "map:dialogue:ferry",
+            self.pilot.chapter,
             2,
             "Only if we leave the dock immediately.",
             speaker="Ada",
@@ -103,7 +106,7 @@ class MapPlaybackTest(unittest.TestCase):
                 ),
             )
         )
-        self.enterContext(
+        self.capture_frame = self.enterContext(
             patch("vntts.controller.capture_live_frame", return_value=self.frame)
         )
 
@@ -486,7 +489,138 @@ class MapPlaybackTest(unittest.TestCase):
         ordinary = self.capture(line("Our train leaves in an hour.", y=0.85))
         self.assertEqual(ordinary.layout_kind, "dialogue")
 
-    def test_each_visible_turn_uses_its_own_speaker_and_requires_manual_progress(self):
+    def enable_map_advance(self):
+        self.controller.settings = self.controller.settings.updated(
+            capture_mode="window", auto_advance_enabled=True
+        )
+        target = self.controller.capture_target = Mock(spec=WindowCaptureTarget)
+        target.window_title = "Reverse: 1999"
+        target.selected_window = SimpleNamespace(title=target.window_title)
+        self.source = SimpleNamespace(
+            started_monotonic=20.0,
+            source_monotonic=20.0,
+            acquired_monotonic=None,
+            clock_uncertainty_ms=0,
+        )
+        self.capture_frame.return_value = replace(self.frame, provenance=self.source)
+        self.enterContext(patch("vntts.reading.notices.monotonic", return_value=10.0))
+        self.key = self.enterContext(patch("vntts.controller.DialogueAdvancer"))
+        self.click = self.enterContext(
+            patch(
+                "vntts.games.reverse1999.advance.click_continue",
+                return_value=ClickContinueResult(True),
+            )
+        )
+
+    def test_map_advance_clicks_current_body_once_after_playback_and_delay(self):
+        self.enable_map_advance()
+        self.reader.advance.delay_seconds = 0.5
+        history = (line(self.pilot.speaker, y=0.15), line(self.pilot.text, y=0.19))
+        bubble = (line(self.next.speaker, y=0.41), line(self.next.text))
+        self.capture(*history, *bubble)
+        self.capture(*history, *bubble)
+        self.click.assert_not_called()
+        self.playback.run_next().result()
+        self.source.source_monotonic = 10.4
+        self.capture(*history, *bubble)
+        self.click.assert_not_called()
+        self.source.source_monotonic = 10.6
+        moved = (
+            line(self.next.speaker, y=0.46),
+            line(self.next.text, y=0.50, width=0.6),
+        )
+        for _ in range(2):
+            self.capture(*history, *moved, line("Continue", y=0.89))
+        self.click.assert_called_once_with(
+            self.controller.capture_target,
+            self.source,
+            (0.5, 0.515),
+            content_size=self.frame.canonical_image.size,
+        )
+        self.key.assert_not_called()
+        self.live.assert_called_once()
+        self.assertFalse(self.playback.jobs)
+
+    def test_map_advance_never_clicks_notes_unsigned_text_or_other_event_players(self):
+        self.enable_map_advance()
+        event = row(
+            "map:dialogue:json_college_story_dialog:2",
+            1,
+            "Choose the best course for tomorrow.",
+            speaker="Ada",
+        )
+        self.controller.dialogue_matcher = DialogueMatcher(
+            (*self.note, self.pilot, event)
+        )
+        for lines in (
+            (line(self.note[1].text),),
+            (line(self.pilot.text),),
+            (line(event.speaker, y=0.4), line(event.text)),
+        ):
+            self.capture(*lines)
+            self.playback.run_next().result()
+            self.capture(*lines)
+            self.click.assert_not_called()
+        self.key.assert_not_called()
+
+    def test_failed_or_replaced_turn_cannot_advance(self):
+        self.enable_map_advance()
+        self.live.return_value = False
+        first = (line(self.pilot.speaker, y=0.4), line(self.pilot.text))
+        self.capture(*first)
+        self.playback.run_next().result()
+        self.capture(*first)
+        self.live.return_value = True
+        second = (line(self.next.speaker, y=0.4), line(self.next.text))
+        self.capture(*second)
+        self.playback.run_next().result()
+        self.capture(*second, line("End of dialogue", y=0.88))
+        self.capture(*first)
+        self.click.assert_not_called()
+        self.key.assert_not_called()
+
+    def test_map_advance_respects_settings_and_selected_game(self):
+        self.enable_map_advance()
+        bubble = (line(self.pilot.speaker, y=0.4), line(self.pilot.text))
+        self.capture(*bubble)
+        self.playback.run_next().result()
+        self.controller.settings = self.controller.settings.updated(
+            auto_advance_enabled=False
+        )
+        self.capture(*bubble)
+        self.controller.settings = self.controller.settings.updated(
+            auto_advance_enabled=True
+        )
+        self.controller.capture_target.selected_window.title = "Another window"
+        self.capture(*bubble)
+        self.click.assert_not_called()
+        self.key.assert_not_called()
+
+    def test_prepared_map_turn_waits_for_resume_and_drops_input_on_focus_loss(self):
+        self.enable_map_advance()
+        backend = self.controller.speech_backend = Mock(
+            spec=GeneratedAudioFallbackBackend
+        )
+        backend.play_route.return_value = PlaybackOutcome(PlaybackStatus.COMPLETED, 0)
+        first = (line(self.pilot.speaker, y=0.4), line(self.pilot.text))
+        self.capture(*first)
+        self.playback.run_next().result()
+        self.reader.toggle_pause()
+        self.capture(*first)
+        self.click.assert_not_called()
+        self.reader.toggle_pause()
+        self.capture(*first)
+        self.click.assert_called_once()
+        self.click.reset_mock()
+        second = (line(self.next.speaker, y=0.4), line(self.next.text))
+        self.capture(*second)
+        self.playback.run_next().result()
+        self.reader._notify_capture_state(False, 0.1)
+        self.capture(*second)
+        self.click.assert_not_called()
+        self.key.assert_not_called()
+
+    def test_each_visible_turn_uses_its_own_speaker_without_story_navigation(self):
         self.controller.settings = self.controller.settings.updated(
             detect_anecdotes=True
         )

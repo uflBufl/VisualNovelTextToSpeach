@@ -14,6 +14,7 @@ from vntts_artifacts.hashing import text_sha256
 from vntts.games.reverse1999.branch_stories import BRANCH_TABLES, branch_episodes
 from vntts.games.reverse1999.map_chapters import (
     DIALOGUE_PREFIX,
+    DIALOGUE_STEPS,
     NOTE_PREFIX,
     PANEL_LABELS,
 )
@@ -62,13 +63,12 @@ _TABLES = {
     "json_episode",
     "json_dialog",
     "json_dialog_group",
-    "json_dialog_step",
+    DIALOGUE_STEPS,
     "json_explore_story",
     "json_college_story_theme",
     "json_college_story_node",
     "json_college_story_dialog",
 }
-_STEPS = "json_dialog_step"
 _FRAGMENT = "json_chapter_map_fragment"
 _EXPLORE = "json_explore_story"
 _COLLEGE = "json_college_story_dialog"
@@ -483,7 +483,7 @@ def include_map_content(
                 groups[group] = groups.get(group, 0) + scripts[key]
         spoken = {
             (str(row[0]), row[1])
-            for row in tables.get(_STEPS, [])
+            for row in tables.get(DIALOGUE_STEPS, [])
             if len(row) > 2 and row[2] in (1, 2)
         }
         replacements: dict[str, bytes] = {}
@@ -495,7 +495,7 @@ def include_map_content(
                 or not line.get("speakable", True)
                 or line["audio_status"] != "no_audio"
                 or line.get("source_audio_status") != "absent"
-                or source != _STEPS
+                or source != DIALOGUE_STEPS
                 or (group, line["sequence"]) not in spoken
             ):
                 continue

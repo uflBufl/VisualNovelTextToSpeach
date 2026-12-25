@@ -901,7 +901,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         )
         with (
             patch(
-                "vntts.games.reverse1999.anecdote_actions.click_continue",
+                "vntts.games.reverse1999.advance.click_continue",
                 return_value=ClickContinueResult(
                     False, "click-window-list-unavailable", retryable=True
                 ),
