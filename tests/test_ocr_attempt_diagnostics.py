@@ -13,7 +13,7 @@ from vntts.reading.live import LiveDialogReader
 from vntts.reading.live_ocr.contracts import RecognizedDialog
 from vntts.reading.live_ocr.dialogue import LiveDialogue
 from vntts.reading.live_ocr.recognition import recognize_current_frame
-from vntts.reading.live_ocr.worker import LiveOCRWorker
+from vntts.reading.live_ocr.worker import OCRFrameConsumer
 from vntts.reading.observation import PLAIN_DIALOGUE
 from vntts.reading.pipeline.ocr import TrackerAdmissionDiagnostics
 from vntts.reading.tracking import IncrementalDialogTracker
@@ -224,8 +224,8 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
                 self.reader.frame_observed = Mock()
                 self.reader.recognize_frame = Mock(return_value=("Ada", "obsolete"))
                 self.reader.report_error.side_effect = lambda _: end.set()
-                worker = LiveOCRWorker(self.reader, IncrementalDialogTracker())
-                worker.consume_frames(end)
+                worker = OCRFrameConsumer(self.reader, IncrementalDialogTracker())
+                worker.consume_next(end)
 
                 self.assertFalse(self.reader.frames.pending)
                 self.assertFalse(self.reader.paused)
@@ -256,8 +256,8 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
 
                 self.reader.recognize_frame = recognize
                 self.reader.pipeline.handler = interrupt
-                worker = LiveOCRWorker(self.reader, IncrementalDialogTracker())
-                worker.consume_frames(end)
+                worker = OCRFrameConsumer(self.reader, IncrementalDialogTracker())
+                worker.consume_next(end)
 
                 self.assertEqual(self.event()[1]["outcome"], "accepted")
                 self.assertFalse(self.reader.paused)
@@ -515,7 +515,7 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
 
     def test_loop_stop_flushes_repeated_wait_without_scheduling_new_speech(self):
         tracker = IncrementalDialogTracker(clock=lambda: self.now)
-        self.reader.tracker_factory = lambda **_: tracker
+        self.reader.ocr.tracker_factory = lambda **_: tracker
 
         def update_policy(*_args, **_kwargs):
             if self.reader.frames.latest.version == self.snapshot.version:
@@ -536,7 +536,7 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
         self.reader.dialog_observed = Mock(return_value=False)
         self.reader.report_error.side_effect = lambda _: self.reader.stop_event.set()
         self.reader.speech.schedule_tracked = Mock()
-        self.reader._run_ocr(self.reader.stop_event)
+        self.reader.ocr.run(self.reader.stop_event)
         self.reader.report_error.assert_not_called()
         self.assertFalse(self.reader.frames.pending)
         self.reader.speech.schedule_tracked.assert_not_called()

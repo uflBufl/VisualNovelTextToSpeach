@@ -48,16 +48,12 @@ class LiveLayoutsTest(unittest.TestCase):
                 "min_chunk_characters": 1,
             },
         )
-        self.worker = Thread(
-            target=self.reader._run_ocr, args=(self.reader.stop_event,)
-        )
+        self.worker = Thread(target=self.reader.ocr.run, args=(self.reader.stop_event,))
         self.worker.start()
         self.addCleanup(self.stop)
 
     def stop(self):
         self.reader.stop_event.set()
-        with self.reader.pause_condition:
-            self.reader.pause_condition.notify_all()
         self.worker.join(timeout=2)
         self.assertFalse(self.worker.is_alive())
 

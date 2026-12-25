@@ -10,7 +10,7 @@ from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.documents import PageLine
 from vntts.reading.frames import FrameContext
 from vntts.reading.live import LiveDialogReader
-from vntts.reading.live_ocr.worker import LiveOCRWorker
+from vntts.reading.live_ocr.worker import OCRFrameConsumer
 from vntts.reading.observation import ReadingObservation
 from vntts.reading.tracking import IncrementalDialogTracker
 from vntts.settings import AppSettings
@@ -54,11 +54,11 @@ class PageQueueTests(unittest.TestCase):
             line_id_resolver=Mock(),
             auto_advance=Mock(),
         )
-        self.worker = LiveOCRWorker(self.reader, IncrementalDialogTracker())
+        self.worker = OCRFrameConsumer(self.reader, IncrementalDialogTracker())
 
     def _consume(self, screen: ReadingObservation) -> None:
         self.reader.capture.publish(screen, None, stop_event=self.reader.stop_event)
-        self.worker._consume_next(self.reader.stop_event)
+        self.worker.consume_next(self.reader.stop_event)
         self.reader.report_error.assert_not_called()
 
     def _play_all(self) -> None:

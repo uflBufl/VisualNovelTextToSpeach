@@ -62,7 +62,7 @@ class LiveUnheardFreshnessTest(unittest.TestCase):
         if qualify_before:
             self.assertTrue(reader.speech.corrections.allow_replacement(candidate))
         loop_stop = Event()
-        worker = Thread(target=reader._run_ocr, args=(loop_stop,), daemon=True)
+        worker = Thread(target=reader.ocr.run, args=(loop_stop,), daemon=True)
         worker.start()
         try:
             self.wait_for_frame(reader, 1)

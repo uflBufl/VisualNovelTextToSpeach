@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from concurrent.futures import CancelledError, Future
 from functools import partial
-from threading import TIMEOUT_MAX, Event
+from threading import TIMEOUT_MAX, Condition, Event
 from time import monotonic
 from typing import TYPE_CHECKING, ParamSpec, Protocol, TypeVar
 
@@ -27,6 +27,19 @@ class WorkerExecutor(Protocol):
     ) -> Future[_R]: ...
 
 
+class _RunStop(Event):
+    """Callbacks can set the run event directly while a peer waits for a frame."""
+
+    def __init__(self, condition: Condition) -> None:
+        super().__init__()
+        self._condition = condition
+
+    def set(self) -> None:
+        with self._condition:
+            super().set()
+            self._condition.notify_all()
+
+
 class CaptureWorkers:
     """Share the reader lock. Executors belong to the controller or replay."""
 
@@ -41,8 +54,8 @@ class CaptureWorkers:
         self.ocr_executor = ocr_executor
         self.capture_future: Future[None] | None = None
         self.ocr_future: Future[None] | None = None
-        self.stop_event = Event()
-        self._starting: Event | None = None
+        self.stop_event = _RunStop(reader.pause_condition)
+        self._starting: _RunStop | None = None
 
     def _capturing_locked(self) -> bool:
         return self.capture_future is not None and not self.capture_future.done()
@@ -71,7 +84,7 @@ class CaptureWorkers:
             restarting = self.capture_future is not None or self.ocr_future is not None
             # Reserve before preflight or releasing old speech leases. Stop
             # can revoke this request without publishing a new reader event.
-            requested = self._starting = Event()
+            requested = self._starting = _RunStop(reader.pause_condition)
         try:
             # Only a signalled OCR tail can still be active here. A refused
             # restart must not discard the speech left by a graceful stop.
@@ -118,7 +131,7 @@ class CaptureWorkers:
         # Keep each submitted future joinable even if its peer cannot start.
         reader = self._reader
         try:
-            ocr = self.ocr_executor.submit(self._run, reader._run_ocr, stop_event)
+            ocr = self.ocr_executor.submit(self._run, reader.ocr.run, stop_event)
             with reader.state_lock:
                 self.ocr_future = ocr
             ocr.add_done_callback(partial(self._on_done, stop_event))
@@ -132,8 +145,7 @@ class CaptureWorkers:
             capture.add_done_callback(partial(self._on_done, stop_event))
             return not stop_event.is_set()
         except BaseException:
-            with reader.pause_condition:
-                self._signal_locked(stop_event)
+            stop_event.set()
             raise
 
     def _run(self, worker: Callable[[Event], None], stop_event: Event) -> None:
@@ -144,34 +156,27 @@ class CaptureWorkers:
         except BaseException as error:
             # Wake the peer before reporting. A failing error handler must not
             # replace the original exception stored in the future.
-            with self._reader.pause_condition:
-                self._signal_locked(stop_event)
+            stop_event.set()
             if isinstance(error, Exception):
                 self._reader._report_worker_error(error)
             raise
 
     def _on_done(self, stop_event: Event, future: Future[None]) -> None:
-        # Cancellation and executor startup failures can bypass _run. A late
-        # completion must only signal its own run, even after a restart.
+        # No more frames or acknowledgements can arrive from a finished job.
+        # This also handles cancellation or executor failure before _run.
         if stop_event.is_set():
             return
-        cancelled = future.cancelled()
-        error = None if cancelled else future.exception()
-        if not cancelled and error is None:
-            return
-        with self._reader.pause_condition:
-            self._signal_locked(stop_event)
+        stop_event.set()
+        error = None if future.cancelled() else future.exception()
         if isinstance(error, Exception):
             self._reader._report_worker_error(error)
 
-    def _signal_locked(self, stop_event: Event) -> None:
-        stop_event.set()
-        self._reader.pause_condition.notify_all()
-
-    def request_stop_locked(self) -> None:
-        if self._starting is not None:
-            self._starting.set()
-        self._signal_locked(self.stop_event)
+    def request_stop(self) -> None:
+        """Wake both workers without waiting for cleanup or changing playback."""
+        with self._reader.state_lock:
+            if self._starting is not None and self._starting is not self.stop_event:
+                self._starting.set()
+            self.stop_event.set()
 
     def stop(self) -> bool:
         """End live input, allowing accepted speech to finish."""
@@ -179,7 +184,7 @@ class CaptureWorkers:
         with reader.pause_condition:
             if not self.active_locked():
                 return False
-            self.request_stop_locked()
+            self.request_stop()
             reader.discard_observed_dialog_locked()
             reader.controls.release_waiters_locked()
             reader.advance.stop_locked()

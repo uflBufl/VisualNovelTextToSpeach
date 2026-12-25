@@ -146,7 +146,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         before, after = self.ellipsis_frame(), self.ellipsis_frame(offset=1)
         result = OCRResult("Cornerstone", "", 0, "balanced", 1, speaker_confidence=95)
         tracker = IncrementalDialogTracker()
-        reader.tracker_factory = lambda **_options: tracker
+        reader.ocr.tracker_factory = lambda **_options: tracker
         reader.capture.policy_factory = lambda **_options: Mock(
             observe=Mock(return_value=reader.capture.interval_seconds)
         )
@@ -169,7 +169,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
                 "vntts.dialog_capture.recognize_dialog_image_result",
                 side_effect=recognize,
             ) as ocr:
-                reader._run_ocr(stop)
+                reader.ocr.run(stop)
                 ocr.assert_called_once()
 
         with (
@@ -392,7 +392,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         with patch(
             "vntts.dialog_capture.recognize_dialog_image_result", side_effect=recognize
         ):
-            reader._run_ocr(stop)
+            reader.ocr.run(stop)
         self.assertEqual(
             controller.navigation.transitions.stable_frame_owner(), "event-1"
         )

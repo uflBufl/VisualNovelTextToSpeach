@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import ExitStack
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from vntts.reading.frames import FrameContext
@@ -24,6 +25,7 @@ from vntts.reading.pipeline.ocr import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from threading import Event
 
     from vntts.reading.advance.request import AdvanceRetry
@@ -32,7 +34,44 @@ if TYPE_CHECKING:
     from vntts.reading.tracking import IncrementalDialogTracker
 
 
+@dataclass(slots=True)
 class LiveOCRWorker:
+    """Keep configuration across starts and create fresh recognition state per run."""
+
+    reader: LiveDialogReader
+    prepare: Callable[[Event], None] | None
+    tracker_factory: Callable[..., IncrementalDialogTracker]
+    tracker_options: dict[str, object]
+
+    def run(self, stop_event: Event) -> None:
+        reader = self.reader
+        ocr = reader.pipeline.ocr
+        if self.prepare is not None:
+            ocr.call("preparing-ocr", self.prepare, stop_event)
+        tracker = ocr.call(
+            "initializing-tracker", self.tracker_factory, **self.tracker_options
+        )
+        frames = OCRFrameConsumer(reader, tracker)
+        try:
+            while not stop_event.is_set():
+                frames.consume_next(stop_event)
+        finally:
+            frames.admission.finish()
+
+        ocr.progress("flushing")
+        if not reader.stop_event.is_set() and not reader.is_shutting_down:
+            # A layout switch may have replaced the initial tracker.
+            current = frames.dialogue.tracker
+            chunks = ocr.call("flushing-tracker", current.flush)
+            ocr.call(
+                "scheduling-flush", reader.speech.schedule_tracked, current, chunks
+            )
+        ocr.progress("finished")
+
+
+class OCRFrameConsumer:
+    """One run's dialogue, page progress and admission diagnostics."""
+
     def __init__(
         self,
         reader: LiveDialogReader,
@@ -44,16 +83,7 @@ class LiveOCRWorker:
         self.page_layout: ReadingLayout | None = None
         self.page_progress: PageProgress | None = None
 
-    def consume_frames(self, stop_event: Event) -> IncrementalDialogTracker:
-        """Return the last active tracker for the reader's final flush."""
-        try:
-            while not stop_event.is_set():
-                self._consume_next(stop_event)
-        finally:
-            self.admission.finish()
-        return self.dialogue.tracker
-
-    def _consume_next(self, stop_event: Event) -> None:
+    def consume_next(self, stop_event: Event) -> None:
         reader = self.reader
         reader.pipeline.ocr.progress("waiting-for-frame")
         snapshot = None
@@ -61,8 +91,9 @@ class LiveOCRWorker:
         retry_observed = False
         try:
             with ExitStack() as reports, reader.pause_condition:
-                while not reader.frames.pending and not stop_event.is_set():
-                    reader.pause_condition.wait(timeout=reader.capture.interval_seconds)
+                reader.pause_condition.wait_for(
+                    lambda: reader.frames.pending or stop_event.is_set()
+                )
                 if stop_event.is_set():
                     return
                 snapshot = reader.frames.latest

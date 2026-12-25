@@ -63,7 +63,7 @@ class PlaybackControls:
                 reuse and self._stop is _EmergencyStop.FINISHED
             ):
                 self._stop = _EmergencyStop.REQUESTED
-            reader.workers.request_stop_locked()
+            reader.workers.request_stop()
             return was_running
 
     def emergency_stop(self) -> bool:

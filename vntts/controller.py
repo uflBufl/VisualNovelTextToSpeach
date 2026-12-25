@@ -496,6 +496,9 @@ class AppController:
 
     def request_shutdown(self) -> None:
         self.shutdown_requested.set()
+        reader = self.live_reader
+        if reader is not None:
+            reader.workers.request_stop()
         self._close_capture_source()
 
     def apply_settings(

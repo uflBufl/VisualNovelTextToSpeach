@@ -44,7 +44,8 @@ class AdaptiveCapturePolicyTest(unittest.TestCase):
 
 class LiveCaptureTest(unittest.TestCase):
     def run_until_stopped(self, reader, stop):
-        def acknowledge_frame(*, timeout):
+        def acknowledge_frame(timeout=None):
+            self.assertIsNone(timeout)
             if not reader.frames.pending:
                 self.fail("Expected the capture callback to stop the loop")
             reader.frames.processed_version = reader.frames.latest.version
@@ -175,7 +176,7 @@ class LiveCaptureTest(unittest.TestCase):
         reader = create_reader(capture_frame=capture, interval_seconds=0.2)
         reader.capture.next_interval = 0.6
 
-        def wait(timeout):
+        def wait(timeout=None):
             waits.append(timeout)
             if reader.frames.processed_version < reader.frames.latest.version:
                 clock.advance(0.15)
@@ -221,7 +222,7 @@ class LiveCaptureTest(unittest.TestCase):
                 reader.frames.latest = FrameSnapshot(fingerprint=previous)
                 reader.capture.next_interval = 0.6
 
-                def wait(timeout):
+                def wait(timeout=None):
                     waits.append(timeout)
                     if reader.frames.processed_version < reader.frames.latest.version:
                         clock.advance(0.15)
@@ -235,7 +236,7 @@ class LiveCaptureTest(unittest.TestCase):
                 ):
                     reader.capture.run(stop_event)
                 self.assertEqual(len(waits), 2)
-                self.assertAlmostEqual(waits[0], 0.2)
+                self.assertIsNone(waits[0])
                 self.assertAlmostEqual(waits[1], 0.4)
 
     def test_focus_return_accelerates_unchanged_ocr_and_restart_resets_the_policy(self):
@@ -295,7 +296,7 @@ class LiveCaptureTest(unittest.TestCase):
         reader.active_generation = reader.advance.ready_generation = 1
         waits = []
 
-        def wait(timeout):
+        def wait(timeout=None):
             waits.append(timeout)
             clock.advance(0.1)
             if len(waits) == 1:

@@ -244,8 +244,9 @@ class LiveCapture:
                 return None
             with reader.pause_condition:
                 # Hold the source until OCR, admission and any key finish.
-                while reader.frames.pending and not stop_event.is_set():
-                    reader.pause_condition.wait(timeout=self.interval_seconds)
+                reader.pause_condition.wait_for(
+                    lambda: not reader.frames.pending or stop_event.is_set()
+                )
                 return self.next_interval
         except Exception as error:
             if stop_event.is_set() or reader.is_shutting_down:

@@ -350,6 +350,54 @@ class LiveShutdownTest(unittest.TestCase):
         self.assertEqual(reports, [(error, False)])
         self.assertEqual(reader.pipeline.ocr.snapshot()["worker_state"], "failed")
 
+    def test_preparation_can_cancel_either_side_of_the_handoff_without_polling(self):
+        for preparing in ("layout", "ocr"):
+            with (
+                self.subTest(preparing=preparing),
+                ThreadPoolExecutor(max_workers=2) as pool,
+            ):
+                release, waiting = Event(), Event()
+                waits = []
+
+                def cancel(stop):
+                    if not release.wait(2):
+                        raise AssertionError("Preparation was not released")
+                    stop.set()
+
+                reader = create_reader(
+                    pool,
+                    focus_probe=lambda: preparing == "ocr",
+                    prepare_layout=cancel if preparing == "layout" else None,
+                    prepare_ocr=cancel if preparing == "ocr" else None,
+                    interval_seconds=60,
+                )
+                wait = reader.pause_condition.wait
+
+                def observe_wait(timeout=None):
+                    waits.append(timeout)
+                    waiting.set()
+                    return wait(timeout)
+
+                with patch.object(reader.pause_condition, "wait", observe_wait):
+                    try:
+                        self.assertTrue(reader.start())
+                        self.assertTrue(waiting.wait(1))
+                        self.assertEqual(reader.frames.pending, preparing == "ocr")
+                        release.set()
+                        reader.wait(timeout_seconds=1)
+                        self.assertFalse(reader.is_running)
+                        self.assertTrue(reader.stop_event.is_set())
+                        self.assertTrue(
+                            all(timeout is None for timeout in waits), waits
+                        )
+                        reader.report_error.assert_not_called()
+                    finally:
+                        release.set()
+                        # A missing notification must fail the test, not strand the pool.
+                        with reader.pause_condition:
+                            reader.stop_event.set()
+                            reader.pause_condition.notify_all()
+
     def test_cancelling_a_queued_worker_wakes_its_live_peer(self):
         for queued in ("capture", "ocr"):
             with (

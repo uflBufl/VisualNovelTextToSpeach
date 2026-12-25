@@ -796,7 +796,7 @@ class RuntimeLifecycleComponent:
         interval_seconds = live_configuration["interval_seconds"]
         tracker_options = live_configuration["tracker_options"]
         reader.capture.interval_seconds = interval_seconds
-        reader.tracker_options = dict(tracker_options)
+        reader.ocr.tracker_options = dict(tracker_options)
         reader.frame_equivalent = DialogFrameEquivalence(
             controller._live_frame_evidence_context,
         )

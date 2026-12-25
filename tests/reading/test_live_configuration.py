@@ -288,5 +288,5 @@ class LiveConfigurationTest(unittest.TestCase):
         )
         tracker.assert_not_called()
         policy.assert_not_called()
-        self.assertIs(reader.tracker_options, tracker_options)
+        self.assertIs(reader.ocr.tracker_options, tracker_options)
         self.assertIs(reader.capture.policy_options, policy_options)

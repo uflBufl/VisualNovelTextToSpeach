@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 from tests.audio.output_fixtures import FakeAudioOutput
 from tests.reading.test_live import AutoAdvanceFakeFrameHarness
+from tests.reading.test_shutdown import create_reader
 from vntts.audio.observer import observe_playback_start, playback_started_context
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.capture.targets import WindowCaptureTarget
@@ -695,6 +696,40 @@ class ControllerComponentsTest(unittest.TestCase):
                 self.assertTrue(reader.stop_event.is_set())
                 reader.workers.ocr_executor.submit.assert_not_called()
                 reader.workers.capture_executor.submit.assert_not_called()
+
+    def test_shutdown_request_wakes_unfocused_capture_and_ocr_before_source_close(self):
+        controller = AppController(AppSettings())
+        unfocused, preparing = Event(), Event()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            reader = controller.live_reader = create_reader(
+                pool,
+                shutdown_requested=controller.shutdown_requested,
+                prepare_ocr=lambda _: preparing.set(),
+                focus_probe=lambda: False,
+                capture_state_changed=lambda *_: unfocused.set(),
+                adaptive_options={"unfocused_interval": 60},
+            )
+            stopped_at_close = []
+            try:
+                self.assertTrue(reader.start())
+                self.assertTrue(preparing.wait(1))
+                self.assertTrue(unfocused.wait(1))
+                with patch.object(
+                    controller,
+                    "_close_capture_source",
+                    side_effect=lambda: stopped_at_close.append(
+                        reader.stop_event.is_set()
+                    ),
+                ):
+                    controller.request_shutdown()
+                self.assertEqual(stopped_at_close, [True])
+                reader.wait(timeout_seconds=1)
+                self.assertFalse(reader.is_running)
+                self.assertFalse(reader.shutdown_started)
+                self.assertFalse(reader.emergency_stopped)
+                reader.report_error.assert_not_called()
+            finally:
+                reader.stop()
 
     def test_ocr_alone_keeps_live_reading_busy_until_it_finishes(self):
         controller = AppController(AppSettings())

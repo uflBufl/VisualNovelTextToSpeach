@@ -27,7 +27,7 @@ from vntts.reading.live_ocr.contracts import (
     RecognizedDialog,
     SilentDialogRoute,
 )
-from vntts.reading.live_ocr.worker import LiveOCRWorker
+from vntts.reading.live_ocr.worker import OCRFrameConsumer
 from vntts.reading.speech_queue.capacity import AdaptiveSpeechBackpressure
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 
@@ -151,15 +151,10 @@ class RecordingCapturePolicy:
 
 def process_advance_ocr(reader, *, text="Hello."):
     """Finish one captured OCR cycle after a timer requested continuation."""
-    loop_stop = Event()
     tracker = IncrementalDialogTracker(complete_dialogue_only=True)
     tracker.observe_canonical("Alice", "Hello.", "current-line")
     tracker.generation = reader.active_generation
     reader.recognize_frame = Mock(return_value=("Alice", text))
-
-    def observe(*_args, **_options):
-        loop_stop.set()
-        return reader.capture.interval_seconds
 
     with reader.pause_condition:
         latest = reader.frames.latest
@@ -170,8 +165,7 @@ def process_advance_ocr(reader, *, text="Hello."):
             visible=latest.visible,
             complete=latest.complete,
         )
-    with patch.object(reader.capture.policy, "observe", side_effect=observe):
-        LiveOCRWorker(reader, tracker).consume_frames(loop_stop)
+    OCRFrameConsumer(reader, tracker).consume_next(reader.stop_event)
 
 
 class FakeDialogueFrame(dict):
@@ -243,15 +237,13 @@ class AutoAdvanceFakeFrameHarness:
             ),
         )
         self.stop_event = self.reader.stop_event
-        self.worker = Thread(target=self.reader._run_ocr, args=(self.stop_event,))
+        self.worker = Thread(target=self.reader.ocr.run, args=(self.stop_event,))
 
     def start(self):
         self.worker.start()
 
     def stop(self):
         self.stop_event.set()
-        with self.reader.pause_condition:
-            self.reader.pause_condition.notify_all()
         self.worker.join(timeout=1)
         if self.worker.is_alive():
             raise AssertionError("OCR worker did not stop")
@@ -614,7 +606,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
 
                 reader.recognize_frame = recognize
                 with patch.object(reader.speech, "schedule_tracked"):
-                    reader._run_ocr(harness.stop_event)
+                    reader.ocr.run(harness.stop_event)
                 if barrier in {"current", "growth"}:
                     admitted.assert_called_once()
                     self.assertIs(admitted.call_args.args[0], uncertainty)
@@ -680,7 +672,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
                     return "Ada", "N"
 
                 reader.recognize_frame = recognize
-                reader._run_ocr(harness.stop_event)
+                reader.ocr.run(harness.stop_event)
 
                 if change in {"growth", "legacy"}:
                     observed.assert_called_once_with("Ada", "N")
@@ -2199,7 +2191,7 @@ class LiveDialogReaderTest(unittest.TestCase):
                 self.assertFalse(reader.is_running)
                 self.assertIs(reader.workers.ocr_future.exception(), failure)
                 self.assertEqual(errors, [failure])
-                reader.tracker_factory = IncrementalDialogTracker
+                reader.ocr.tracker_factory = IncrementalDialogTracker
                 self.assertTrue(reader.start())
                 self.assertTrue(reader.stop())
                 reader.wait(timeout_seconds=1)
@@ -2296,7 +2288,7 @@ class LiveDialogReaderTest(unittest.TestCase):
             return CanonicalDialogRoute("Alice", "Hello.")
 
         reader.dialog_observed = stop_after_observation
-        reader._run_ocr(reader.stop_event)
+        reader.ocr.run(reader.stop_event)
 
         tracker.observe_canonical.assert_called_once()
         self.assertEqual(speech.jobs, [])
@@ -2431,17 +2423,15 @@ class LiveDialogReaderTest(unittest.TestCase):
                 self.assertTrue(reader.stop_event.is_set())
                 reader.wait(timeout_seconds=1)
                 self.assertTrue(reader.workers.ocr_future.done())
-                completed_capture = Future()
-                completed_capture.set_result(None)
+                capture = Future()
                 capture_executor.submit.side_effect = None
-                capture_executor.submit.return_value = completed_capture
+                capture_executor.submit.return_value = capture
                 self.assertTrue(reader.start())
-                self.assertTrue(reader.stop())
+                capture.set_result(None)
+                self.assertTrue(reader.stop_event.is_set())
                 reader.wait(timeout_seconds=1)
             finally:
                 reader.stop_event.set()
-                with reader.pause_condition:
-                    reader.pause_condition.notify_all()
 
     def test_stop_quiesces_ocr_after_capture_has_finished(self):
         with ThreadPoolExecutor(max_workers=1) as ocr_executor:
@@ -2449,7 +2439,7 @@ class LiveDialogReaderTest(unittest.TestCase):
             reader.workers.capture_future = Future()
             reader.workers.capture_future.set_result(None)
             reader.workers.ocr_future = ocr_executor.submit(
-                reader._run_ocr, reader.stop_event
+                reader.ocr.run, reader.stop_event
             )
             try:
                 self.assertTrue(reader.stop())
@@ -2457,8 +2447,6 @@ class LiveDialogReaderTest(unittest.TestCase):
                 self.assertTrue(reader.workers.ocr_future.done())
             finally:
                 reader.stop_event.set()
-                with reader.pause_condition:
-                    reader.pause_condition.notify_all()
 
     def test_stop_discards_ocr_cancellation_but_retains_recognition_failures(self):
         for stop_method in ("stop", "emergency_stop"):
@@ -2487,7 +2475,7 @@ class LiveDialogReaderTest(unittest.TestCase):
                     with ThreadPoolExecutor(max_workers=1) as executor:
                         reader.workers.ocr_future = executor.submit(
                             reader.workers._run,
-                            reader._run_ocr,
+                            reader.ocr.run,
                             reader.stop_event,
                         )
                         try:
@@ -2538,7 +2526,7 @@ class LiveDialogReaderTest(unittest.TestCase):
             "cancelled frame", fingerprint="cancelled text", visible=True, version=1
         )
 
-        reader._run_ocr(reader.stop_event)
+        reader.ocr.run(reader.stop_event)
 
         self.assertEqual(
             reader.recognize_frame.call_args_list,
@@ -4917,7 +4905,7 @@ class LiveDialogReaderTest(unittest.TestCase):
 
         reader.dialog_observed = hold_frame
         reader.speech.schedule_tracked = Mock()
-        reader._run_ocr(end)
+        reader.ocr.run(end)
 
         reader.report_error.assert_not_called()
         first.flush.assert_not_called()
@@ -4934,7 +4922,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         factory = Mock(side_effect=create_tracker)
         reader = self.create_reader(prepare_ocr=prepare, tracker_factory=factory)
         reader.stop_event.set()
-        reader._run_ocr(reader.stop_event)
+        reader.ocr.run(reader.stop_event)
         factory.assert_called_once()
 
     def test_capture_skips_cancelled_caption_and_reports_capture_failure(self):
@@ -5095,7 +5083,7 @@ class LiveDialogReaderTest(unittest.TestCase):
                 "old", fingerprint="old", visible=True, version=1
             )
 
-        reader._run_ocr(stop_event)
+        reader.ocr.run(stop_event)
 
         self.assertEqual(tracker.observe.call_args_list, [call("Alice", "new")])
 
@@ -5140,7 +5128,7 @@ class LiveDialogReaderTest(unittest.TestCase):
                 "old", fingerprint="old", visible=True, version=1
             )
 
-        reader._run_ocr(stop_event)
+        reader.ocr.run(stop_event)
 
         self.assertEqual(reader.active_generation, 3)
         self.assertEqual(
@@ -5196,7 +5184,7 @@ class LiveDialogReaderTest(unittest.TestCase):
             frame_fingerprint=Mock(),
             tracker_factory=Tracker,
         )
-        worker = Thread(target=reader._run_ocr, args=(stop_event,))
+        worker = Thread(target=reader.ocr.run, args=(stop_event,))
         worker.start()
         with reader.pause_condition:
             reader.frames.publish_locked(

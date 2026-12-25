@@ -3842,7 +3842,7 @@ class MainTest(unittest.TestCase):
                 controller.navigation.transitions.ocr_purpose(),
                 "current-canonical-recheck",
             )
-            reader._run_ocr(stopped_worker)
+            reader.ocr.run(stopped_worker)
             self.assertFalse(reader.frames.uncertain)
             self.assertEqual(reader.active_generation, chunk.generation)
             self.assertIsNone(reader.advance.timer)
@@ -3854,7 +3854,7 @@ class MainTest(unittest.TestCase):
                 version=reader.frames.latest.version + 1,
             )
             stopped_worker.clear()
-            reader._run_ocr(stopped_worker)
+            reader.ocr.run(stopped_worker)
 
         reader.speech_executor.submit.assert_not_called()
         controller._auto_advance_dialog.assert_called_once_with(
@@ -4067,7 +4067,7 @@ class MainTest(unittest.TestCase):
 
         reader.recognize_frame = recognize
         with patch("vntts.reading.advance.coordinator.Timer"):
-            reader._run_ocr(stopped_worker)
+            reader.ocr.run(stopped_worker)
         self.assertFalse(reader.frames.uncertain)
         self.assertEqual(reader.active_generation, generation)
         self.assertFalse(speech.jobs)

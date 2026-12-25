@@ -144,9 +144,12 @@ class LiveDialogReader:
         self.report_error = report_error
         self.interrupt_speech = interrupt_speech or (lambda: None)
         self.dialog_observed = dialog_observed or (lambda _character, _text: None)
-        self.tracker_factory = tracker_factory
-        self.tracker_options = tracker_options or {}
-        self.prepare_ocr = prepare_ocr
+        self.ocr = LiveOCRWorker(
+            self,
+            prepare=prepare_ocr,
+            tracker_factory=tracker_factory,
+            tracker_options=tracker_options or {},
+        )
         self.playback_state_changed = playback_state_changed or (lambda: None)
         self.advance = LiveAdvance(
             self,
@@ -548,23 +551,13 @@ class LiveDialogReader:
             self._clear_observation_route()
             # Retain navigation intent; dispatch still needs fresh accepted OCR.
 
-    def wait_until_playable(
-        self,
-        chunk: SpeechChunk,
-        *,
-        cancellation: Callable[[], bool] | None = None,
-    ) -> bool:
-        while True:
-            if cancellation is not None and cancellation():
-                return False
-            with self.pause_condition:
-                if self.paused and self.is_playback_current(chunk):
-                    if cancellation is None:
-                        self.pause_condition.wait()
-                    else:
-                        self.pause_condition.wait(0.1)
-                    continue
-                return self.is_playback_current(chunk)
+    def wait_until_playable(self, chunk: SpeechChunk) -> bool:
+        with self.pause_condition:
+            while self.is_playback_current(chunk):
+                if not self.paused:
+                    return True
+                self.pause_condition.wait()
+            return False
 
     def is_playback_current(self, chunk: SpeechChunk) -> bool:
         """Check cancellation without blocking the audio event consumer on Pause."""
@@ -648,23 +641,6 @@ class LiveDialogReader:
         with self.state_lock:
             self.frames.observed = snapshot
             self.pipeline.routed_locked(snapshot, route_kind)
-
-    def _run_ocr(self, stop_event: Event) -> None:
-        if self.prepare_ocr is not None:
-            self.pipeline.ocr.call("preparing-ocr", self.prepare_ocr, stop_event)
-        tracker = self.pipeline.ocr.call(
-            "initializing-tracker", self.tracker_factory, **self.tracker_options
-        )
-        tracker = LiveOCRWorker(self, tracker).consume_frames(stop_event)
-        self.pipeline.ocr.progress("flushing")
-        if not self.stop_event.is_set() and not self.is_shutting_down:
-            self.pipeline.ocr.call(
-                "scheduling-flush",
-                self.speech.schedule_tracked,
-                tracker,
-                self.pipeline.ocr.call("flushing-tracker", tracker.flush),
-            )
-        self.pipeline.ocr.progress("finished")
 
     def _set_generation(self, generation: int) -> None:
         with ExitStack() as reports, self.pause_condition:

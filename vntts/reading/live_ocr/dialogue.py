@@ -53,7 +53,7 @@ class LiveDialogue:
         reader = self.reader
         if reader.reading_session is None:
             reader.reading_session = ReadingSession(
-                self.tracker, reader.tracker_factory, reader.tracker_options
+                self.tracker, reader.ocr.tracker_factory, reader.ocr.tracker_options
             )
         tracker = reader.reading_session.select(layout)
         if tracker is not self.tracker:
