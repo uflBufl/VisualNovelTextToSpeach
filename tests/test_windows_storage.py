@@ -248,6 +248,37 @@ class WindowsStorageTest(unittest.TestCase):
         source.unlink()
         self.assertEqual(target.read_bytes(), payload)
 
+    def test_cross_volume_wav_link_preserves_existing_output_without_copying(self):
+        from tests.pregeneration.job_fixtures import clean_wav_bytes
+
+        other = next(
+            (
+                path
+                for path in (Path(os.environ["LOCALAPPDATA"]), Path.cwd())
+                if path.stat().st_dev != self.root.stat().st_dev
+            ),
+            None,
+        )
+        if other is None:
+            self.skipTest("No second Windows volume for native hard-link failure")
+        source = self.root / "saved.wav"
+        payload = clean_wav_bytes()
+        source.write_bytes(payload)
+        with TemporaryDirectory(dir=other) as directory:
+            target = Path(directory) / "existing.wav"
+            target.write_bytes(payload)
+            identity = target.stat().st_ino
+            with self.assertRaisesRegex(
+                SharedAudioStoreError, "same filesystem"
+            ) as failure:
+                link_shared_audio(source, target)
+            self.assertEqual(
+                failure.exception.__cause__.winerror, 17
+            )  # ERROR_NOT_SAME_DEVICE
+            self.assertEqual(target.stat().st_ino, identity)
+            self.assertEqual(target.read_bytes(), payload)
+            self.assertEqual(list(target.parent.iterdir()), [target])
+
     def test_default_text_encoding_with_utf8_mode_disabled(self):
         encoding = locale.getencoding()
         if encoding.lower().replace("-", "") in {"utf8", "cp65001"}:

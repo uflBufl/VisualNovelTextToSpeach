@@ -18,6 +18,7 @@ from threading import Event, Lock, Thread
 from time import monotonic
 from uuid import uuid4
 
+from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.native_resources import NativeResourceSampler
 from vntts.speech.backends.fish.gguf_installation import FishGgufPaths
 from vntts.speech.backends.native_process import (
@@ -183,14 +184,13 @@ class FishServer:
             worker_id, self._worker_id = self._worker_id, None
             self._mode = None
             self._sampled_batch = False
-            try:
-                if self._job is not None:
-                    self._job.close()
-                    self._job = None
-                if process is not None:
+
+            def drain_process() -> None:
+                if process is None:
+                    return
+                try:
                     terminate_running_process(process)
-            finally:
-                if process is not None:
+                finally:
                     record_background_operation(
                         "fish-gguf-server-stop",
                         (monotonic() - started) * 1000,
@@ -199,6 +199,11 @@ class FishServer:
                         worker_id=worker_id,
                         exit_code=process.returncode,
                     )
+
+            with cleanup_on_exit(drain_process, description="Fish GGUF server cleanup"):
+                if self._job is not None:
+                    self._job.close()
+                    self._job = None
 
     def start(self, paths: FishGgufPaths, cancelled: Callable[[], bool]) -> None:
         self.stop()
@@ -289,8 +294,10 @@ class FishServer:
                     except OSError:
                         pause.wait(0.1)
                 raise TimeoutError("Fish GGUF CUDA server startup timed out")
-        except BaseException:
-            self.stop()
+        except BaseException as error:
+            attempt_cleanup(
+                self.stop, description="Fish GGUF startup rollback", primary_error=error
+            )
             raise
 
     @contextmanager

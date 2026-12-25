@@ -14,18 +14,25 @@ _CUDA_INDEX = "https://download.pytorch.org/whl/cu130"
 _XTTS_LICENSE = "https://tts-hub.github.io/cpml/"
 _MANUAL_CHECKS = """Windows checks that need a live session
 
-1. Reading: leave the game window as a short line ends, then stop and restart
-   reading. Check for a crash, stale speech or overlapping playback.
-2. Reading > History: play A With current settings, select or filter to B,
-   then stop A. Check that the status names A until it stops and that B plays
-   correctly afterward. If the engine reports an error, restore it and retry.
-3. Support > Support and logs: record the selected game while a separate app
-   plays a distinguishable sound. Export a session stopped manually and one
-   that reached its duration limit. Check that the video plays and the other
-   app's sound is absent. If available, switch the default output in a separate
-   session and check that any recording gap is reported.
+Select a visible game window in Reading and run Check readiness.
+In Support and logs use Start session. Only enable Record game video and audio
+when you are willing to share game video, audio, source WAVs and dialogue.
 
-For a failure, save Export report and, for recording, Export selected.
+1. Switch away as a short line ends, return, stop and restart Reading.
+   Check for stale or overlapping playback. Pause and resume during a line
+   voiced by the game. Restart on a completed line and check the wait state.
+2. In Reading > History play A with current settings, select or filter to B,
+   then stop A. Check that the status names A until it stops and B plays next.
+3. With Fish GGUF on NVIDIA, stop a cloned Voices preview during playback.
+   Keep the same settings for a Stories preview and uncached generation.
+   Cancel while synthesizing, resume and wait for completion.
+4. For a media session, play a distinct sound in a separate app. Check that
+   only game and speech audio are captured. In separate short runs let the
+   timer expire or change the output device if another one is available.
+
+Use Stop in Support and logs, wait for the session to finish, then use
+Export selected. This includes the support report. To share technical logs
+without recorded content use Export report instead. Review before sharing.
 For CUDA, listen to the WAV files in this folder. The second XTTS phrase should
 use the same voice after a fresh process starts without the reference WAV.
 """
@@ -316,6 +323,9 @@ def main() -> int:
                         "tests.test_recording_index",
                         "tests.test_path_safety",
                         "tests.test_document_identity",
+                        "tests.test_windows_storage",
+                        "tests.speech.backends.test_native_process",
+                        "tests.test_support_fish_lifecycle",
                     ),
                 ),
             )

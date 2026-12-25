@@ -48,6 +48,20 @@ class FishServerTest(unittest.TestCase):
             patch("vntts.speech.backends.fish.gguf_server.http.client.HTTPConnection")
         ).return_value
 
+    def test_failed_job_close_still_drains_process_and_preserves_job_for_retry(self):
+        job = self.server._job = Mock()
+        job.close.side_effect = [OSError("job close failed"), None]
+        self.process.returncode = None
+        with self.assertRaisesRegex(OSError, "job close failed"):
+            self.server.stop()
+        self.stop_process.assert_called_once_with(self.process)
+        self.assertEqual(self.record.call_args.args[2], "unconfirmed")
+        self.assertIsNone(self.server.process)
+        self.server.stop()
+        self.assertEqual(job.close.call_count, 2)
+        self.assertIsNone(self.server._job)
+        self.stop_process.assert_called_once()
+
     def render(self, body=None, *, streaming=False):
         return list(
             self.server.render(
