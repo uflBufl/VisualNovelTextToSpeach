@@ -473,8 +473,7 @@ class RuntimeLifecycleComponent:
         controller = self.controller
         if (
             getattr(backend_factory, "supports_deferred_startup", False) is True
-            and controller.settings.audio_source_policy != "live-tts-only"
-            and controller.settings.story_index
+            and not controller.settings.needs_live_speech
         ):
             backend_options["defer_startup"] = True
 
@@ -747,7 +746,7 @@ class RuntimeLifecycleComponent:
             controller.ocr.configure_native(controller.settings)
         controller.speaker_announcements.reset_speaker()
         controller.dialogue_matcher = DialogueMatcher.load_optional(
-            None if settings.read_screen_pages else settings.story_index
+            settings.reading_story_index
         )
         controller.navigation.load_plan()
         controller._load_live_speaker_corpus()

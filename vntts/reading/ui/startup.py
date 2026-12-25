@@ -15,7 +15,7 @@ from vntts.capture.window import (
     WindowMinimizedError,
     WindowNotFoundError,
 )
-from vntts.reading.ui.preparation import needs_live_speech, reading_pack_identity
+from vntts.reading.ui.preparation import reading_pack_identity
 from vntts.settings import (
     AppSettings,
     capture_target_identity,
@@ -176,7 +176,7 @@ class ReadingStartupController(QObject):
         )
 
     def _model_ready(self, settings: AppSettings) -> bool:
-        if not needs_live_speech(settings):
+        if not settings.needs_live_speech:
             return True
         return settings.live_model_selected and self.tray.model_setup.is_ready_for_use(
             settings.speech_backend, model_name=settings.tts_model

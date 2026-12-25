@@ -2,23 +2,13 @@
 
 import re
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass
 from unicodedata import normalize
 
-from rapidfuzz.distance import Levenshtein
+from rapidfuzz.distance import Levenshtein, Opcodes
 
-
-@dataclass(frozen=True, slots=True)
-class PageLine:
-    """One OCR line with vertical coordinates normalized to the capture frame."""
-
-    text: str
-    top: float
-    height: float
-    starts_paragraph: bool = False
-    clipped: bool = False
-    ends_paragraph: bool = False
-    speaker_label: bool = False
+from vntts.reading.documents import PageLine
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,24 +100,28 @@ def _overlap(reference: _View, words: tuple[_Word, ...]) -> _View | None:
     return _align(reference, words, old_keys, new_keys)
 
 
-def _align(
-    reference: _View,
-    words: tuple[_Word, ...],
-    old_keys: tuple[str, ...],
-    new_keys: tuple[str, ...],
-) -> _View | None:
+def _candidate_windows(
+    old_keys: tuple[str, ...], new_keys: tuple[str, ...], frequency: Counter[str]
+) -> Iterator[tuple[int, int, int, int]]:
+    """Vote on the scroll offset before comparing short OCR insertions and deletions."""
     occurrences: dict[str, list[int]] = defaultdict(list)
     for index, key in enumerate(old_keys):
         if key:
             occurrences[key].append(index)
+    # A word repeated down a ledger gives a vote to every possible row
+    # pairing. Rank offsets by unambiguous anchors first, then total text.
+    anchors: Counter[int] = Counter()
     offsets: Counter[int] = Counter()
     for index, key in enumerate(new_keys):
         for old_index in occurrences.get(key, ()):
-            offsets[old_index - index] += min(len(key), 12)
+            offset = old_index - index
+            offsets[offset] += min(len(key), 12)
+            if frequency[key] == 1:
+                anchors[offset] += 1
 
-    best: tuple[float, int, float] | None = None
-    aligned: _View | None = None
-    for offset, _ in offsets.most_common(8):
+    for offset in sorted(
+        offsets, key=lambda offset: (anchors[offset], offsets[offset]), reverse=True
+    )[:8]:
         old_start = max(0, offset)
         new_start = max(0, -offset)
         size = min(len(old_keys) - old_start, len(new_keys) - new_start)
@@ -144,87 +138,115 @@ def _align(
                 new_start < new_end <= len(new_keys)
             ):
                 continue
-            old = old_keys[old_start:old_end]
-            new = new_keys[new_start:new_end]
-            distance = Levenshtein.distance(old, new)
-            if distance > max(1, max(len(old), len(new)) // 4):
-                continue
-            edits = Levenshtein.opcodes(old, new)
-            last_edit = edits[-1]
-            if (
-                old_end == len(old_keys)
-                and new_end < len(new_keys)
-                and last_edit.tag == "delete"
-                and any(
-                    not word.line.clipped
-                    for word in reference.words[
-                        old_start + last_edit.src_start : old_end
-                    ]
-                )
-            ):
-                continue
-            evidence = 0
-            shifts = []
-            for edit in edits:
-                if edit.tag != "equal":
-                    continue
-                for step in range(edit.src_end - edit.src_start):
-                    prior = reference.words[old_start + edit.src_start + step]
-                    current = words[new_start + edit.dest_start + step]
-                    if prior.key:
-                        evidence += min(len(prior.key), 12)
-                        shifts.append(current.line.top - prior.line.top)
-            if not shifts:
-                continue
-            if evidence < 8:
-                # Short replies can anchor a scroll when the entire reply is
-                # visible and has a single possible occurrence in each view.
-                short_paragraph = (
-                    distance == 0
-                    and evidence >= 3
-                    and reference.words[old_start].starts_paragraph
-                    and words[new_start].starts_paragraph
-                    and _ends_text(reference.words[old_end - 1])
-                    and _ends_text(words[new_end - 1])
-                    and sum(old_keys[i : i + size] == old for i in range(len(old_keys)))
-                    == 1
-                    and sum(new_keys[i : i + size] == new for i in range(len(new_keys)))
-                    == 1
-                )
-                if not short_paragraph:
-                    continue
-            line_height = max(
-                words[new_start].line.height, reference.words[old_start].line.height
+            yield old_start, old_end, new_start, new_end
+
+
+def _map_positions(
+    reference: _View,
+    words: tuple[_Word, ...],
+    old_start: int,
+    new_start: int,
+    edits: Opcodes,
+) -> _View:
+    """Reuse positions inside the match and extend them in both directions."""
+    old_end = old_start + edits.src_len
+    new_end = new_start + edits.dest_len
+    start = reference.positions[old_start]
+    positions = list(range(start - new_start, start))
+    for edit in edits:
+        src_size = edit.src_end - edit.src_start
+        dest_size = edit.dest_end - edit.dest_start
+        for step in range(dest_size):
+            src_index = old_start + edit.src_start + step * src_size // dest_size
+            if edit.tag == "insert":
+                position = positions[-1] if positions else start - 1
+            else:
+                position = reference.positions[src_index]
+            positions.append(position)
+    end = reference.positions[old_end - 1] + 1
+    positions.extend(range(end, end + len(words) - new_end))
+    return _View(words, tuple(positions))
+
+
+def _align(
+    reference: _View,
+    words: tuple[_Word, ...],
+    old_keys: tuple[str, ...],
+    new_keys: tuple[str, ...],
+) -> _View | None:
+    frequency = Counter(old_keys) | Counter(new_keys)
+    best: tuple[float, int, float] | None = None
+    match: tuple[int, int, Opcodes] | None = None
+    for old_start, old_end, new_start, new_end in _candidate_windows(
+        old_keys, new_keys, frequency
+    ):
+        old = old_keys[old_start:old_end]
+        new = new_keys[new_start:new_end]
+        limit = max(1, max(len(old), len(new)) // 4)
+        distance = Levenshtein.distance(old, new, score_cutoff=limit)
+        if distance > limit:
+            continue
+        edits = Levenshtein.opcodes(old, new)
+        last_edit = edits[-1]
+        if (
+            old_end == len(old_keys)
+            and new_end < len(new_keys)
+            and last_edit.tag == "delete"
+            and any(
+                not word.line.clipped
+                for word in reference.words[old_start + last_edit.src_start : old_end]
             )
-            shift_spread = max(shifts) - min(shifts)
-            if shift_spread > 2.5 * line_height:
+        ):
+            continue
+        evidence = 0
+        weight = 0.0
+        shifts = []
+        for edit in edits:
+            if edit.tag != "equal":
                 continue
-            score = (
-                evidence - 8 * distance - 4 * shift_spread / line_height,
-                len(shifts),
-                -abs(sum(shifts) / len(shifts)),
+            for step in range(edit.src_end - edit.src_start):
+                prior = reference.words[old_start + edit.src_start + step]
+                current = words[new_start + edit.dest_start + step]
+                if prior.key:
+                    size = min(len(prior.key), 12)
+                    evidence += size
+                    weight += size / frequency[prior.key]
+                    shifts.append(current.line.top - prior.line.top)
+        if not shifts:
+            continue
+        if evidence < 8:
+            # Short replies can anchor a scroll when the entire reply is
+            # visible and has a single possible occurrence in each view.
+            short_paragraph = (
+                distance == 0
+                and evidence >= 3
+                and reference.words[old_start].starts_paragraph
+                and words[new_start].starts_paragraph
+                and _ends_text(reference.words[old_end - 1])
+                and _ends_text(words[new_end - 1])
+                and sum(old_keys[i : i + len(old)] == old for i in range(len(old_keys)))
+                == 1
+                and sum(new_keys[i : i + len(new)] == new for i in range(len(new_keys)))
+                == 1
             )
-            if best is not None and score <= best:
+            if not short_paragraph:
                 continue
-            best = score
-            start = reference.positions[old_start]
-            positions = list(range(start - new_start, start))
-            for edit in edits:
-                src_size = edit.src_end - edit.src_start
-                dest_size = edit.dest_end - edit.dest_start
-                for step in range(dest_size):
-                    src_index = (
-                        old_start + edit.src_start + step * src_size // dest_size
-                    )
-                    if edit.tag == "insert":
-                        position = positions[-1] if positions else start - 1
-                    else:
-                        position = reference.positions[src_index]
-                    positions.append(position)
-            end = reference.positions[old_end - 1] + 1
-            positions.extend(range(end, end + len(words) - new_end))
-            aligned = _View(words, tuple(positions))
-    return aligned
+        line_height = max(
+            words[new_start].line.height, reference.words[old_start].line.height
+        )
+        shift_spread = max(shifts) - min(shifts)
+        if shift_spread > 2.5 * line_height:
+            continue
+        score = (
+            weight - 8 * distance - 4 * shift_spread / line_height,
+            len(shifts),
+            -abs(sum(shifts) / len(shifts)),
+        )
+        if best is not None and score <= best:
+            continue
+        best = score
+        match = old_start, new_start, edits
+    return _map_positions(reference, words, *match) if match is not None else None
 
 
 def _ends_text(word: _Word) -> bool:

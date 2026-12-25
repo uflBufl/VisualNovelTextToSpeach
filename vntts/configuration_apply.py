@@ -16,7 +16,6 @@ from vntts.capture.window import WindowInfo
 from vntts.player_session import PlayerSessionOwner
 from vntts.settings import (
     AppSettings,
-    is_live_sequence_audio_mode,
     reconcile_capture_target,
     restart_required_setting_changes,
     user_preferences,
@@ -429,11 +428,10 @@ class ConfigurationApplyMixin:
         self.settings = updated_settings
         runtime_settings = self._runtime_settings()
         self.dashboard.set_configuration(runtime_settings)
-        sequence_controls_visible = not runtime_settings.read_screen_pages and (
-            is_live_sequence_audio_mode(runtime_settings.live_sequence_mode)
+        self.sequence_resync_action.setVisible(runtime_settings.show_sequence_controls)
+        self.sequence_expected_action.setVisible(
+            runtime_settings.show_sequence_controls
         )
-        self.sequence_resync_action.setVisible(sequence_controls_visible)
-        self.sequence_expected_action.setVisible(sequence_controls_visible)
         self._update_auto_advance_action()
         self._start_configuration_apply(
             self.settings,

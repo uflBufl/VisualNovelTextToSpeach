@@ -82,8 +82,7 @@ class LiveSpeechQueue:
             for chunk in self.accepted.values()
             if chunk.generation == generation
             and chunk.run_id == self._reader.run_id
-            and not chunk.explicit_replay
-            and not chunk.screen_page
+            and chunk.tracks_dialogue
             and chunk.playback_id not in self.cancelled
         )
 
@@ -189,8 +188,7 @@ class LiveSpeechQueue:
                     reader.advance.confirmed_origin_generation = None
                 if (
                     accepted.generation not in self.sealed
-                    or accepted.explicit_replay
-                    or accepted.screen_page
+                    or not accepted.tracks_dialogue
                 ):
                     self._insert_locked(
                         accepted,
@@ -325,8 +323,7 @@ class LiveSpeechQueue:
                 if (
                     chunk.generation == generation
                     and chunk is not reader.current_chunk
-                    and not chunk.explicit_replay
-                    and not chunk.screen_page
+                    and chunk.tracks_dialogue
                 ):
                     self.cancel_locked(chunk, cleanup)
                     self.completed.add(chunk.playback_id)
@@ -368,8 +365,7 @@ class LiveSpeechQueue:
         return any(
             chunk.generation == generation
             and chunk.line_id is None
-            and not chunk.explicit_replay
-            and not chunk.screen_page
+            and chunk.tracks_dialogue
             and chunk.character == character
             and chunk.text == text
             for chunk in self._pending.values()
@@ -436,6 +432,8 @@ class LiveSpeechQueue:
             return
         self.completed.add(chunk.playback_id)
         self._pending.pop(chunk.playback_id, None)
+        if chunk.screen_page:
+            self._withdraw_locked(chunk)
         self._reader.pipeline.discard_locked(chunk)
 
     def _submit(self, chunk: SpeechChunk, prepared: object | None) -> None:

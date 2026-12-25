@@ -105,7 +105,6 @@ from vntts.reading.one_shot import DialogReadScheduler
 from vntts.reading.one_shot import (
     create_dialog_read_scheduler as create_dialog_read_scheduler,
 )
-from vntts.reading.page_progress import visible_page_text
 from vntts.reading.pipeline.recorder import deliver_event
 from vntts.reading.prepared_audio import PreparedAudioSession
 from vntts.reading.recognition import StoryRecognition
@@ -332,7 +331,7 @@ class AppController:
         self.history = history or DialogueHistory()
         self.history_player = HistoryAudioPlayer()
         self.dialogue_matcher = dialogue_matcher or DialogueMatcher.load_optional(
-            None if self.settings.read_screen_pages else self.settings.story_index
+            self.settings.reading_story_index
         )
         self.live_speaker_corpus = None
         self.live_speaker_corpus_error = None
@@ -1258,10 +1257,8 @@ class AppController:
         reader = self.live_reader
         if isinstance(reader, LiveDialogReader):
             reader.observe_one_shot(frame)
-        if frame is not None and frame.layout_id == "screen-page":
-            return isinstance(reader, LiveDialogReader) and reader.enqueue_page(
-                visible_page_text(frame.page_lines), one_shot=True
-            )
+        if frame is not None and frame.layout.page:
+            return isinstance(reader, LiveDialogReader) and reader.enqueue_page(frame)
         if frame is not None and frame.document is not None and frame.document.rows:
             return isinstance(reader, LiveDialogReader) and reader.enqueue_document(
                 frame.document

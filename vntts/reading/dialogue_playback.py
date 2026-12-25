@@ -172,7 +172,7 @@ class ReadingDialoguePlayback:
         )
         if output_interrupted:
             app.status_handler(OUTPUT_CHANGED)
-        if not chunk.explicit_replay and not chunk.screen_page:
+        if chunk.tracks_dialogue:
             if not outcome.successful and not (chunk.anecdote and output_interrupted):
                 reader.advance.block_generation(
                     chunk.generation,

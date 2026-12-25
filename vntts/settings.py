@@ -654,6 +654,25 @@ class AppSettings:
         return speech_model_language(self.speech_backend, self.tts_language)
 
     @property
+    def reading_story_index(self) -> str | None:
+        """Keep the saved story selection while reading only the screen."""
+        return None if self.read_screen_pages else self.story_index
+
+    @property
+    def needs_live_speech(self) -> bool:
+        return (
+            not self.reading_story_index or self.audio_source_policy == "live-tts-only"
+        )
+
+    @property
+    def show_sequence_controls(self) -> bool:
+        return bool(
+            self.reading_story_index
+            and self.live_sequence_plan
+            and is_live_sequence_audio_mode(self.live_sequence_mode)
+        )
+
+    @property
     def effective_speaker_announcement_mode(self) -> str:
         if self.speaker_announcement_mode != "off":
             return self.speaker_announcement_mode

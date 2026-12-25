@@ -1,6 +1,7 @@
 import unittest
 
-from vntts.reading.page_progress import PageLine, PageProgress, visible_page_text
+from vntts.reading.documents import PageLine
+from vntts.reading.page_progress import PageProgress, visible_page_text
 
 
 def _line(text, row, *, start=False, clipped=False, end=False):
@@ -32,6 +33,28 @@ class PageProgressTest(unittest.TestCase):
             self.progress.observe(forward), tuple(line.text for line in forward[2:])
         )
         self.assertEqual(self.progress.observe(forward), ())
+
+    def test_shared_label_cannot_outvote_the_distinct_entries_on_scroll(self):
+        def ledger(start):
+            return tuple(
+                _line(
+                    f"Cargo transferred to warehouse number {start + offset}.", offset
+                )
+                for offset in range(8)
+            )
+
+        start = ledger(0)
+        midway = ledger(4)
+        later = ledger(11)
+        self.assertEqual(self.begin(start), tuple(row.text for row in start))
+        self.assertEqual(
+            self.progress.observe(midway), tuple(row.text for row in midway[4:])
+        )
+        self.assertFalse(self.progress.observe(start))
+        self.assertFalse(self.progress.observe(midway))
+        self.assertEqual(
+            self.progress.observe(later), tuple(row.text for row in later[1:])
+        )
 
     def test_scroll_back_preserves_forward_position_and_skips_unseen_text_behind(self):
         first = (

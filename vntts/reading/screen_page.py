@@ -8,7 +8,8 @@ from vntts.dialog_capture import CapturedDialogFrame
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
 from vntts.ocr.screen_text import ScreenTextDetection, TextLine
-from vntts.reading.page_progress import PageLine, visible_page_text
+from vntts.reading.documents import PageLine
+from vntts.reading.page_progress import visible_page_text
 
 
 def _column(rows: tuple[TextLine, ...]) -> list[TextLine]:
@@ -64,20 +65,40 @@ def _paragraph_break(
     )
 
 
+def _page_frame(
+    frame: CapturedDialogFrame, lines: tuple[PageLine, ...] = (), confidence: float = 0
+) -> CapturedDialogFrame:
+    # A blank viewport still belongs to the same page. It must neither
+    # reset its progress nor allow OCR of a dialogue box underneath.
+    result = OCRResult(
+        "Narrator", "\n".join(visible_page_text(lines)), confidence, "screen-page", 1
+    )
+    return replace(
+        frame,
+        layout_id="screen-page",
+        layout_kind="page",
+        navigation_allowed=False,
+        continue_point=None,
+        silent_event_id=None,
+        document=None,
+        page_lines=lines,
+        recognized_result=result,
+    )
+
+
 def select_page(
     frame: CapturedDialogFrame,
     detection: ScreenTextDetection | None,
-    region: DialogRegion,
+    region: DialogRegion | None,
     minimum: float,
 ) -> CapturedDialogFrame:
-    page = frame.as_pending("screen-page")
-    if detection is None:
-        return page
+    if detection is None or region is None:
+        return _page_frame(frame)
     rows = tuple(
         row for row in detection.lines if row.text.strip() and row.confidence >= minimum
     )
     if not rows:
-        return page
+        return _page_frame(frame)
     column = _column(rows)
     height = median(row.box.height for row in column)
     labels = [_speaker_label(before, after) for before, after in pairwise(column)]
@@ -109,8 +130,4 @@ def select_page(
         )
         for i, row in enumerate(column)
     )
-    text = "\n".join(visible_page_text(lines))
-    result = OCRResult(
-        "Narrator", text, min(row.confidence for row in column), "screen-page", 1
-    )
-    return replace(page, page_lines=lines, recognized_result=result)
+    return _page_frame(frame, lines, min(row.confidence for row in column))

@@ -203,7 +203,7 @@ class PlaybackControls:
                     chunk.generation != reader.active_generation
                     and reader.current_chunk is not chunk
                 )
-                or reader.stop_event.is_set()
+                or (reader.stop_event.is_set() and not chunk.one_shot)
                 or not reader.is_playback_current(chunk)
             ):
                 return False
@@ -223,7 +223,7 @@ class PlaybackControls:
             or chunk.playback_id in reader.speech.cancelled
             or self.emergency_stopped
             or reader.is_shutting_down
-            or reader.stop_event.is_set()
+            or (reader.stop_event.is_set() and not chunk.one_shot)
         ):
             self.discard_interruption_locked()
         return self._replay
@@ -266,6 +266,7 @@ class PlaybackControls:
             chunk.text,
             run_id=self._reader.run_id,
             line_id=chunk.line_id,
+            capture_id=chunk.capture_id,
             explicit_replay=True,
             resumed_part=chunk.dialogue_part if resume else None,
             prepared_audio=chunk.prepared_audio,

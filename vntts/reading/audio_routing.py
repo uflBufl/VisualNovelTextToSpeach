@@ -765,20 +765,18 @@ class ReadingAudioRouting:
         cancellation_token = _chunk_cancellation.set(cancellation)
         anecdote_token = _anecdote_speech.set(chunk.anecdote)
         try:
-            prepared = (
-                self._prepare_screen_page_route(chunk)
-                if chunk.screen_page
-                else self._prepare_dialogue_route(chunk)
-            )
+            if chunk.screen_page:
+                prepared = self._prepare_screen_page_route(chunk)
+                if not cancelled():
+                    source = app.audio_diagnostics.publish(
+                        chunk, prepared, cancelled=cancelled
+                    )
+                return prepared
+            prepared = self._prepare_dialogue_route(chunk)
             if cancelled():
                 return prepared
             prepared = self.materialize_route(prepared, cancelled)
             if cancelled():
-                return prepared
-            if chunk.screen_page:
-                source = app.audio_diagnostics.publish(
-                    chunk, prepared, cancelled=cancelled
-                )
                 return prepared
             if not self.has_resolved_voice(prepared):
                 app._offer_unknown_speaker_mapping(chunk.character, chunk.text)

@@ -70,6 +70,11 @@ class SpeechChunk:
     screen_page: bool = field(default=False, compare=False)
 
     @property
+    def tracks_dialogue(self) -> bool:
+        """Only an original dialogue occurrence can replace or seal a line."""
+        return not self.explicit_replay and not self.screen_page
+
+    @property
     def dialogue_part(self) -> tuple[int, int | None] | None:
         if self.explicit_replay:
             return self.resumed_part

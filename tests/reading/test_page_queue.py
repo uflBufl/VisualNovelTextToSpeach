@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from threading import Thread
 from unittest.mock import Mock, call, patch
 
@@ -6,11 +7,11 @@ from tests.reading.test_live import QueuedExecutor
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.controller import AppController
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
+from vntts.reading.documents import PageLine
 from vntts.reading.frames import FrameContext
 from vntts.reading.live import AdaptiveCapturePolicy, LiveDialogReader
 from vntts.reading.live_ocr.worker import LiveOCRWorker
 from vntts.reading.observation import ReadingObservation
-from vntts.reading.page_progress import PageLine
 from vntts.reading.tracking import IncrementalDialogTracker
 from vntts.settings import AppSettings
 from vntts.speech.contracts import SpeechBackendCapabilities
@@ -18,8 +19,8 @@ from vntts.speech.contracts import SpeechBackendCapabilities
 
 def page(*lines: str) -> ReadingObservation:
     return ReadingObservation(
-        layout_id="screen-page",
-        layout_kind="pending",
+        layout_id="example-page",
+        layout_kind="page",
         navigation_allowed=False,
         page_lines=tuple(
             PageLine(line, 0.1 * (index + 1), 0.05) for index, line in enumerate(lines)
@@ -124,6 +125,16 @@ class PageQueueTests(unittest.TestCase):
             [chunk.text for chunk in self.played], [screen.page_lines[0].text]
         )
 
+    def test_changing_page_layout_starts_a_different_document(self):
+        page_a = page("A complete sentence.")
+        page_b = replace(page_a, layout_id="another-document")
+        for frame in (page_a, page_a, page_b, page_b):
+            self._consume(frame)
+        self._play_all()
+        self.assertEqual(
+            [chunk.text for chunk in self.played], ["A complete sentence."] * 2
+        )
+
     def test_leaving_page_layout_resets_progress(self) -> None:
         screen = page("The same screen can open again.")
         self._consume(screen)
@@ -187,16 +198,50 @@ class PageQueueTests(unittest.TestCase):
     def test_one_shot_uses_fifo_and_repeat_preserves_page_routing(self) -> None:
         texts = ("First page paragraph.", "Second page paragraph.")
         self.reader.stop_event.set()
-        self.assertTrue(self.reader.enqueue_page(texts, one_shot=True))
+        with patch(
+            "vntts.reading.live.frame_capture_evidence", return_value=("snapshot", 0.0)
+        ):
+            self.assertTrue(self.reader.enqueue_page(page(*texts)))
         self._play_all()
+        self.assertFalse(self.reader.speech.accepted)
+        self.assertIsNone(self.reader.speech.admit(self.played[-1]))
         self.assertTrue(self.reader.repeat_last())
         self._play_all()
 
         self.assertEqual([chunk.text for chunk in self.played], [*texts, texts[-1]])
+        self.assertTrue(all(chunk.capture_id == "snapshot" for chunk in self.played))
         self.assertTrue(
             all(chunk.screen_page and chunk.one_shot for chunk in self.played)
         )
+        self.assertFalse(self.reader.speech.accepted)
         self.reader.accept_chunk.assert_not_called()
+
+    def test_one_shot_recovers_interrupted_output_before_the_next_paragraph(self):
+        reader = self.reader
+        texts = ("First page paragraph.", "Second page paragraph.")
+        reader.stop_event.set()
+
+        def play(chunk, _prepared):
+            self.played.append(chunk)
+            if len(self.played) == 1:
+                reader.mark_output_interrupted(chunk)
+                return False
+            return True
+
+        reader.play_prepared = play
+        self.assertTrue(reader.enqueue_page(page(*texts)))
+        while self.speech.jobs:
+            self.speech.run_next().result()
+        self.playback.run_next().result()
+
+        self.assertTrue(reader.runtime_control_snapshot()["output_interrupted"])
+        self.assertEqual([chunk.text for chunk in self.played], [texts[0]])
+        self.assertTrue(reader.controls.resume(lambda: True, interrupted_only=True))
+        self._play_all()
+        self.assertEqual([chunk.text for chunk in self.played], [texts[0], *texts])
+        self.assertTrue(self.played[1].explicit_replay)
+        self.assertTrue(self.played[1].screen_page)
+        reader.report_error.assert_not_called()
 
     def test_page_audio_bypasses_story_and_announcements_during_live_sequence(
         self,
@@ -226,15 +271,17 @@ class PageQueueTests(unittest.TestCase):
                 with (
                     patch.object(app.navigation, "audio_active", return_value=True),
                     patch.object(wrapped, "prepare_route") as story_route,
+                    patch.object(app.audio_routing, "materialize_route") as materialize,
                     patch.object(app.navigation.playback, "begin") as story_playback,
                     patch.object(
                         app.audio_diagnostics, "_resolve_trace_line"
                     ) as trace_lookup,
                     patch.object(app.speaker_announcements, "prepare") as announce,
                 ):
-                    self.assertTrue(self.reader.enqueue_page((text,), one_shot=True))
+                    self.assertTrue(self.reader.enqueue_page(page(text)))
                     self._play_all()
                     story_route.assert_not_called()
+                    materialize.assert_not_called()
                     story_playback.assert_not_called()
                     trace_lookup.assert_not_called()
                     announce.assert_not_called()

@@ -13,7 +13,6 @@ from vntts.capture.targets import WindowCaptureTarget
 from vntts.capture.window import WindowInfo
 from vntts.ocr.regions import DialogRegion
 from vntts.reading.areas import ReadingAreas
-from vntts.reading.ui.preparation import needs_live_speech
 from vntts.settings import AppSettings, preserve_loaded_runtime_settings
 
 
@@ -134,8 +133,8 @@ class ReadingSetupTest(ReadingTrayTestCase):
             story_index="prepared-story.jsonl",
             audio_source_policy="prefer-game-audio",
         )
-        self.assertFalse(needs_live_speech(settings))
-        self.assertTrue(needs_live_speech(settings.updated(read_screen_pages=True)))
+        self.assertFalse(settings.needs_live_speech)
+        self.assertTrue(settings.updated(read_screen_pages=True).needs_live_speech)
 
     def test_refused_preview_settings_require_a_new_test(self):
         tray, wizard, controller, pool = self._open_setup()

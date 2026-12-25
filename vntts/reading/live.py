@@ -43,6 +43,7 @@ from vntts.reading.observation import (
     ReadingObservation,
     observation_for,
 )
+from vntts.reading.page_progress import visible_page_text
 from vntts.reading.pipeline.ocr import (
     frame_capture_evidence,
 )
@@ -567,17 +568,21 @@ class LiveDialogReader:
         self.advance.explicit_line_locked(generation, auto_advance_block_reason)
         return generation
 
-    def enqueue_page(self, texts: tuple[str, ...], *, one_shot: bool = False) -> bool:
-        """Queue OCR page text in reading order on the ordinary speech workers."""
+    def enqueue_page(self, frame: Frame) -> bool:
+        """Read one snapshot without advancing the live document position."""
+        texts = visible_page_text(observation_for(frame).page_lines)
+        capture_id, _ = frame_capture_evidence(frame)
         with ExitStack() as reports, self.state_lock:
             if (
                 not texts
                 or self.emergency_stopped
                 or self.is_shutting_down
-                or (self.is_running if one_shot else self.stop_event.is_set())
+                or self.is_running
             ):
                 return False
-            self._enqueue_page_locked(texts, reports, one_shot=one_shot)
+            self._enqueue_page_locked(
+                texts, reports, one_shot=True, capture_id=capture_id
+            )
         self.speech.dispatch()
         return True
 
@@ -736,8 +741,7 @@ class LiveDialogReader:
                 and (
                     chunk.generation not in self.speech.sealed
                     or self.current_chunk is chunk
-                    or chunk.explicit_replay
-                    or chunk.screen_page
+                    or not chunk.tracks_dialogue
                 )
                 and self.suppressed_generation != chunk.generation
             )

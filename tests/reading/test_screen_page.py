@@ -177,6 +177,8 @@ class ScreenPageTests(unittest.TestCase):
         self.assertTrue(app.live_session._voice_preflight_allows_start())
         selected = app.scene.live(self.frame, self.calibration, app.scene.begin())
         self.assertEqual(selected.layout_id, "screen-page")
+        self.assertTrue(selected.layout.page)
+        self.assertIsNone(selected.ocr_purpose(Mock()))
         self.assertIsNone(selected.document)
         self.assertFalse(selected.navigation_allowed)
         self.assertFalse(selected.recognized_result.source_text_confirmed)
@@ -187,6 +189,25 @@ class ScreenPageTests(unittest.TestCase):
         self.assertIsNone(options["covered_region"])
         self.assertFalse(options["detect_anecdotes"])
         self.assertTrue(options["detailed"])
+
+    def test_page_startup_preserves_story_preferences_but_loads_the_live_model(self):
+        saved = AppSettings(
+            story_index="saved.jsonl",
+            live_sequence_plan="saved.json",
+            live_sequence_mode="audio-auto",
+            audio_source_policy="prefer-game-audio",
+        )
+        settings = saved.updated(read_screen_pages=True)
+        app = AppController(settings)
+        options = {}
+        app.runtime_lifecycle._configure_deferred_startup(
+            Mock(supports_deferred_startup=True), options
+        )
+        self.assertFalse(options.get("defer_startup"))
+        self.assertFalse(settings.show_sequence_controls)
+        self.assertIsNone(settings.reading_story_index)
+        self.assertTrue(saved.show_sequence_controls)
+        self.assertEqual(settings.updated(read_screen_pages=False), saved)
 
     def test_stale_capture_cannot_publish_page_after_stop(self):
         self.setup_controller()
@@ -231,7 +252,8 @@ class ScreenPageTests(unittest.TestCase):
         self.assertTrue(schedule())
         read, *args = executor.submit.call_args.args
 
-        def capture(_directory, *, canonical_handler, **_kwargs):
+        def capture(_directory, *, canonical_handler, provenance_handler, **_kwargs):
+            provenance_handler(Mock(capture_id="snapshot-1", completed_monotonic=2.0))
             canonical_handler(self.window)
             return self.frame.image, None
 
@@ -246,6 +268,7 @@ class ScreenPageTests(unittest.TestCase):
         (chunk,) = reader.speech.accepted.values()
         self.assertTrue(chunk.one_shot and chunk.screen_page)
         self.assertEqual(chunk.text, preview.text)
+        self.assertEqual(chunk.capture_id, "snapshot-1")
         self.assertEqual(chunk.character, "Narrator")
         self.assertIsNone(chunk.line_id)
         self.assertEqual(reader.active_generation, reader.advance.blocked_generation)

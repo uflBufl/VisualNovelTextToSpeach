@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
     from vntts.reading.advance.request import AdvanceRetry
     from vntts.reading.live import LiveDialogReader
-    from vntts.reading.observation import ReadingObservation
+    from vntts.reading.observation import ReadingLayout, ReadingObservation
     from vntts.reading.tracking import IncrementalDialogTracker
 
 
@@ -44,6 +44,7 @@ class LiveOCRWorker:
         self.policy = policy
         self.dialogue = LiveDialogue(reader, tracker)
         self.admission = TrackerAdmissionDiagnostics(reader.pipeline.report)
+        self.page_layout: ReadingLayout | None = None
         self.page_progress: PageProgress | None = None
 
     def consume_frames(self, stop_event: Event) -> IncrementalDialogTracker:
@@ -100,7 +101,7 @@ class LiveOCRWorker:
         reader = self.reader
         ocr = reader.pipeline.ocr
         snapshot = context.latest
-        if screen.layout_id == "screen-page":
+        if screen.layout.page:
             self._process_page(context, screen)
             return False
         purpose = ocr.call("reading-purpose", screen.ocr_purpose, reader.ocr_purpose)
@@ -108,6 +109,7 @@ class LiveOCRWorker:
             if not context.is_current_locked(reader):
                 return False
             self.page_progress = None
+            self.page_layout = None
             awaiting_dialogue = reader.advance.awaiting_dialogue_locked()
         if purpose is None:
             self.admission.observe(
@@ -161,7 +163,8 @@ class LiveOCRWorker:
                 or ocr_inactive_reason_locked(reader) is not None
             ):
                 return
-            if self.page_progress is None:
+            if self.page_progress is None or self.page_layout != screen.layout:
+                self.page_layout = screen.layout
                 self.page_progress = PageProgress()
             texts = self.page_progress.observe(screen.page_lines)
             reader._record_route_observation(snapshot, "ocr")

@@ -19,7 +19,6 @@ from vntts.ocr.assets import RecognitionFilesUnavailable
 from vntts.ocr.regions import DialogRegion
 from vntts.onboarding import capture_timed_out
 from vntts.onboarding_ui import ReadingTestPhase
-from vntts.reading.ui.preparation import needs_live_speech
 from vntts.settings import AppSettings
 from vntts.speech.errors import SpeechRuntimeError
 from vntts.speech.model_choices import POCKET_BACKEND
@@ -114,7 +113,7 @@ class ReadingPreview:
                 self.progress(generation, ReadingTestPhase.VOICE)
                 started = self._start_live(cancel_event)
 
-            prepared_route_test = not needs_live_speech(settings)
+            prepared_route_test = not settings.needs_live_speech
             if not prepared_route_test:
                 prepare_live()
             if cancel_event.is_set():

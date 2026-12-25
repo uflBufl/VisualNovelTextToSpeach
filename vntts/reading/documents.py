@@ -7,6 +7,19 @@ if TYPE_CHECKING:
     from vntts.reading.dialogue import ChapterDialogue
 
 
+@dataclass(frozen=True, slots=True)
+class PageLine:
+    """One OCR line with vertical coordinates normalized to the capture frame."""
+
+    text: str
+    top: float
+    height: float
+    starts_paragraph: bool = False
+    clipped: bool = False
+    ends_paragraph: bool = False
+    speaker_label: bool = False
+
+
 @dataclass(frozen=True)
 class ReadingDocument:
     id: str

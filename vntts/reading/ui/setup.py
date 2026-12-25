@@ -23,7 +23,7 @@ from vntts.dialog_capture import format_runtime_error
 from vntts.durable_settings import remembered_capture_areas, remembered_game_content
 from vntts.ocr.regions import CaptureRegionNeedsCalibration
 from vntts.onboarding_ui import OnboardingWizard, ReadingTestPhase
-from vntts.reading.ui.preparation import needs_live_speech, preparation_audio_identity
+from vntts.reading.ui.preparation import preparation_audio_identity
 from vntts.reading.ui.preview import (
     CANCELLED,
     ModelSetupRequired,
@@ -145,7 +145,7 @@ class ReadingSetupController(QObject):
         wizard = OnboardingWizard(
             self.tray.settings,
             model_setup=self.tray.model_setup,
-            needs_live_speech=needs_live_speech(reading),
+            needs_live_speech=reading.needs_live_speech,
             remembered_game_content=remembered_game_content(
                 self.tray._settings_path, self.tray.settings
             ),
@@ -230,7 +230,7 @@ class ReadingSetupController(QObject):
             )
             return
         settings = self._runtime_settings(settings)
-        needs_live = needs_live_speech(settings)
+        needs_live = settings.needs_live_speech
         if needs_live and self._needs_model_setup(
             settings, require_choice=self.wizard is not None
         ):

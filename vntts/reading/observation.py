@@ -4,8 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from vntts.reading.documents import ReadingDocument
-from vntts.reading.page_progress import PageLine
+from vntts.reading.documents import PageLine, ReadingDocument
 
 
 class ReadingLayout(NamedTuple):
@@ -17,6 +16,10 @@ class ReadingLayout(NamedTuple):
     @property
     def resumable(self) -> bool:
         return self.kind in ("dialogue", "anecdote")
+
+    @property
+    def page(self) -> bool:
+        return self.kind == "page"
 
     @property
     def anecdote(self) -> bool:
@@ -66,7 +69,7 @@ class ReadingObservation:
         return self.layout.anecdote
 
     def ocr_purpose(self, dialogue_purpose: Callable[[], str | None]) -> str | None:
-        if self.layout_kind == "pending":
+        if self.layout_kind == "pending" or self.layout.page:
             return None
         if self.layout_kind in ("caption", "anecdote"):
             return "layout-caption"

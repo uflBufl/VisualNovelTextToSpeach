@@ -159,7 +159,6 @@ from vntts.settings import (
     capture_target_identity,
     get_local_data_directory,
     get_settings_path,
-    is_live_sequence_audio_mode,
     load_app_settings,
     pending_setup_path,
     user_preferences,
@@ -607,14 +606,10 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.sequence_resync_action.setEnabled(False)
         self.sequence_expected_action.setEnabled(False)
         runtime_settings = self._runtime_settings()
-        sequence_controls_visible = bool(
-            not runtime_settings.read_screen_pages
-            and is_live_sequence_audio_mode(runtime_settings.live_sequence_mode)
-            and runtime_settings.live_sequence_plan
-            and runtime_settings.story_index
+        self.sequence_resync_action.setVisible(runtime_settings.show_sequence_controls)
+        self.sequence_expected_action.setVisible(
+            runtime_settings.show_sequence_controls
         )
-        self.sequence_resync_action.setVisible(sequence_controls_visible)
-        self.sequence_expected_action.setVisible(sequence_controls_visible)
         self.voice_preview_action.setEnabled(False)
         self.menu.addAction(self.show_dashboard_action)
         self.menu.addAction(self.show_compact_action)
@@ -1951,14 +1946,10 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.dashboard.set_configuration(runtime_settings)
         self._refresh_preparation_settings()
         self._update_auto_advance_action()
-        sequence_controls_visible = bool(
-            not runtime_settings.read_screen_pages
-            and is_live_sequence_audio_mode(runtime_settings.live_sequence_mode)
-            and runtime_settings.live_sequence_plan
-            and runtime_settings.story_index
+        self.sequence_resync_action.setVisible(runtime_settings.show_sequence_controls)
+        self.sequence_expected_action.setVisible(
+            runtime_settings.show_sequence_controls
         )
-        self.sequence_resync_action.setVisible(sequence_controls_visible)
-        self.sequence_expected_action.setVisible(sequence_controls_visible)
         generation = self._begin_controller_lifecycle()
         self._profile_restart_generation = generation
         self.profile_restart_runner.start(
