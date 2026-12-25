@@ -20,6 +20,17 @@ permissions:
   contents: read
 
 jobs:
+  clean-audit:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v9.0.0
+        with:
+          python-version: "3.14"
+      - name: Audit locked dependencies before installing the application
+        run: uv run --no-project --python 3.14 python scripts/dependency_audit.py
+
   build:
     runs-on: windows-latest
     timeout-minutes: 120
@@ -62,7 +73,7 @@ jobs:
               -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Build and self-test portable application
-        shell: powershell
+        shell: pwsh
         env:
           VNTTS_SIGNING_CERTIFICATE_PASSWORD: ${{ inputs.signed && secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD || '' }}
           VNTTS_SIGNING_TIMESTAMP_URL: ${{ vars.WINDOWS_SIGNING_TIMESTAMP_URL }}
@@ -70,14 +81,24 @@ jobs:
           try {
             # Pushes run the Windows suite in the parallel CI workflow.
             if ($env:GITHUB_EVENT_NAME -eq 'push') {
-                scripts\build-windows.ps1 -SkipTests
+                $log = Join-Path $env:RUNNER_TEMP 'portable-build.log'
+                scripts\build-windows.ps1 -SkipTests 2>&1 | Tee-Object -FilePath $log
             } elseif ("${{ inputs.signed }}" -eq "true") {
                 scripts\build-windows.ps1 -RequireSignature
             } else {
                 scripts\build-windows.ps1
             }
           } catch {
-            Write-Output "::error title=Windows portable build::$($_.Exception.Message)"
+            $message = $_.Exception.Message
+            if ($env:GITHUB_EVENT_NAME -eq 'push' -and (Test-Path -LiteralPath $log)) {
+              $details = Get-Content -LiteralPath $log -Tail 100 |
+                Where-Object { $_ -match '(?i)error|failed|exception|caused by|reason|no such file|not found|cannot|missing|no solution|unsatisfiable|unable to|because |\.py", line' } |
+                Select-Object -Last 12
+              $message += ' ' + ($details -join ' ')
+              $message = $message -replace 'https?://\S+', '[url]'
+            }
+            $message = $message.Substring(0, [Math]::Min(2500, $message.Length)) -replace '%','%25' -replace '[\r\n]+',' '
+            Write-Output "::error title=Windows portable build::$message"
             throw
           }
 

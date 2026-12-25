@@ -91,6 +91,21 @@ def _optional_text(value: object) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def probe_bundled_audio_worker() -> str:
+    """Exercise the actual playback handshake without requiring an output device."""
+    from vntts.audio.runtime import portaudio_library, worker_executable
+    from vntts.audio.rust.worker import RustAudioWorker
+
+    root = get_bundle_root()
+    executable = worker_executable().resolve()
+    library = Path(portaudio_library()).resolve()
+    if root is None or not all(p.is_relative_to(root) for p in (executable, library)):
+        raise RuntimeError("Audio worker or PortAudio is outside the frozen bundle")
+    worker = RustAudioWorker([str(executable), "--portaudio", str(library)])
+    worker.close()
+    return f"{executable.name} with {library.name}"
+
+
 def probe_bundled_capture_worker(
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> str:
@@ -426,6 +441,7 @@ def run_package_self_test(
     speech_render_probe: Callable[[], ReportDocument] | None = None,
     game_decoder_probe: Callable[[], object] | None = None,
     capture_worker_probe: Callable[[], object] | None = None,
+    audio_worker_probe: Callable[[], object] | None = None,
 ) -> CLIReportResult:
     import_module = import_module or importlib.import_module
     tesseract_probe = tesseract_probe or probe_tesseract
@@ -441,6 +457,12 @@ def run_package_self_test(
     _append_probe_check(checks, "Tesseract OCR", tesseract_probe)
     frozen = bool(getattr(sys, "frozen", False))
     if frozen:
+        if sys.platform == "win32":
+            _append_probe_check(
+                checks,
+                "Bundled Rust audio worker",
+                audio_worker_probe or probe_bundled_audio_worker,
+            )
         _append_probe_check(
             checks, "Bundled native capture worker", capture_worker_probe
         )

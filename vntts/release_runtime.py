@@ -432,7 +432,9 @@ def stage_speech_runtime(
             runtime_root,
         )
         with temporary_directory(prefix=f"vntts-{backend}-lock-") as directory:
-            requirements = Path(directory) / "requirements.txt"
+            # Preserve the locked wheel URLs. A requirements export loses
+            # per-package indexes such as the PyTorch CPU and CUDA sources.
+            requirements = Path(directory) / "pylock.toml"
             _run_checked(
                 run,
                 (
@@ -444,6 +446,8 @@ def stage_speech_runtime(
                     "--frozen",
                     "--no-dev",
                     "--no-emit-project",
+                    "--format",
+                    "pylock.toml",
                     "--output-file",
                     requirements,
                 ),
@@ -458,11 +462,6 @@ def stage_speech_runtime(
                     runtime_interpreter,
                     "--break-system-packages",
                     "--compile-bytecode",
-                    *(
-                        ("--index", "https://download.pytorch.org/whl/cu126")
-                        if backend == "qwen-tts"
-                        else ()
-                    ),
                     requirements,
                 ),
             )

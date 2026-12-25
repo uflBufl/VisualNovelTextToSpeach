@@ -18,6 +18,9 @@ decoder_directory = Path(os.environ["VNTTS_VGMSTREAM_DIR"]).resolve()
 capture_worker = (
     project_root / "native/capture-worker/windows/target/release/vntts-capture-worker.exe"
 )
+audio_worker = (
+    project_root / "native/audio-worker/target/x86_64-pc-windows-msvc/release/vntts-audio-worker.exe"
+)
 tesseract_executable = tesseract_directory / "tesseract.exe"
 english_language_data = tesseract_directory / "tessdata" / "eng.traineddata"
 
@@ -39,6 +42,7 @@ for required_path in (
     decoder_directory / "vgmstream-cli.exe",
     decoder_directory / "licenses" / "COPYING",
     capture_worker,
+    audio_worker,
 ):
     if not required_path.is_file():
         raise SystemExit(f"Required speech runtime file is missing: {required_path}")
@@ -58,6 +62,7 @@ datas.extend(
 )
 binaries = [
     (str(capture_worker), "native-capture"),
+    (str(audio_worker), "native-audio"),
     (str(tesseract_executable), "tesseract"),
 ]
 binaries.extend(
@@ -70,6 +75,7 @@ binaries.extend(
 hidden_imports = collect_submodules("transformers.models.gpt2")
 hidden_imports += collect_submodules("transformers.models.whisper")
 hidden_imports.append("vntts._windows_crash")
+hidden_imports.append("sounddevice")
 
 collect_packaged_dependencies(datas, binaries, hidden_imports)
 

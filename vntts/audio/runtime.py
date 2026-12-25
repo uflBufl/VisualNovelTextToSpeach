@@ -9,6 +9,8 @@ import struct
 import sys
 from pathlib import Path
 
+from vntts.application_bundle import get_bundle_root
+
 AUDIO_WORKER_BUILD_COMMAND = "uv run --no-project python scripts/build.py"
 
 
@@ -39,6 +41,12 @@ def portaudio_library() -> str:
                 summary="The configured PortAudio library was not found.",
             )
         return explicit
+    bundle = get_bundle_root()
+    if sys.platform == "win32" and bundle is not None:
+        library = bundle / "_sounddevice_data/portaudio-binaries/libportaudio64bit.dll"
+        if not library.is_file():
+            raise AudioRuntimeUnavailable("The Windows bundle is missing PortAudio.")
+        return str(library)
     found = ctypes.util.find_library("portaudio")
     if found:
         return found
@@ -63,17 +71,27 @@ def portaudio_library() -> str:
 
 def worker_executable() -> Path:
     explicit = os.environ.get("VNTTS_AUDIO_WORKER")
-    path = (
-        Path(explicit).expanduser()
-        if explicit
-        else Path(__file__).resolve().parents[2]
-        / "native/audio-worker/target/release"
-        / (
+    bundle = get_bundle_root()
+    if explicit:
+        path = Path(explicit).expanduser()
+    elif sys.platform == "win32" and bundle is not None:
+        path = bundle / "native-audio/vntts-audio-worker.exe"
+        if not path.is_file():
+            raise AudioRuntimeUnavailable(
+                "The Windows bundle is missing the Rust audio worker."
+            )
+        return path
+    else:
+        name = (
             "vntts-audio-worker.exe"
             if sys.platform == "win32"
             else "vntts-audio-worker"
         )
-    )
+        path = (
+            Path(__file__).resolve().parents[2]
+            / "native/audio-worker/target/release"
+            / name
+        )
     if not path.is_file():
         raise AudioRuntimeUnavailable(
             (

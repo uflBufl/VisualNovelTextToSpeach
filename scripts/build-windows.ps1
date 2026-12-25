@@ -87,6 +87,14 @@ try {
     }
 
     & (Join-Path $PSScriptRoot "build-windows-capture.ps1")
+    $AudioRoot = Join-Path $ProjectRoot "native\audio-worker"
+    $AudioManifest = Join-Path $AudioRoot "Cargo.toml"
+    $AudioTarget = Join-Path $AudioRoot "target"
+    cargo test --locked --manifest-path $AudioManifest --target-dir $AudioTarget
+    if ($LASTEXITCODE -ne 0) { throw "Windows audio worker tests failed." }
+    cargo build --locked --release --target x86_64-pc-windows-msvc `
+        --manifest-path $AudioManifest --target-dir $AudioTarget
+    if ($LASTEXITCODE -ne 0) { throw "Windows audio worker build failed." }
 
     $env:VNTTS_TESSERACT_DIR = $TesseractDirectory
     $env:VNTTS_ESPEAK_DIR = $EspeakDirectory
@@ -125,6 +133,7 @@ try {
     if ($Sign -or $RequireSignature) {
         & (Join-Path $PSScriptRoot "sign-windows.ps1") -Files @(
             (Join-Path $DistPath "VisualNovelTextToSpeech\_internal\native-capture\vntts-capture-worker.exe"),
+            (Join-Path $DistPath "VisualNovelTextToSpeech\_internal\native-audio\vntts-audio-worker.exe"),
             $Executable
         )
     }

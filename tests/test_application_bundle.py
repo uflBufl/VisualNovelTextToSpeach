@@ -17,6 +17,7 @@ from vntts.application_bundle import (
     get_bundle_root,
 )
 from vntts.package_self_test import (
+    probe_bundled_audio_worker,
     probe_bundled_capture_worker,
     probe_bundled_pocket_render,
     probe_bundled_pocket_runtime,
@@ -244,6 +245,7 @@ class ApplicationBundleTest(unittest.TestCase):
                 successful, _ = run_package_self_test(
                     report_path,
                     capture_worker_probe=Mock(return_value="bundled capture worker"),
+                    audio_worker_probe=Mock(return_value="bundled audio worker"),
                     import_module=Mock(),
                     tesseract_probe=Mock(return_value="5.5.0"),
                     speech_runtime_probe=Mock(
@@ -305,6 +307,7 @@ class ApplicationBundleTest(unittest.TestCase):
                 successful, _ = run_package_self_test(
                     report_path,
                     capture_worker_probe=Mock(return_value="bundled capture worker"),
+                    audio_worker_probe=Mock(return_value="bundled audio worker"),
                     import_module=Mock(),
                     tesseract_probe=Mock(return_value="5.5.0"),
                     espeak_probe=espeak_probe,
@@ -488,6 +491,7 @@ class ApplicationBundleTest(unittest.TestCase):
                         capture_worker_probe=Mock(
                             return_value="bundled capture worker"
                         ),
+                        audio_worker_probe=Mock(return_value="bundled audio worker"),
                         import_module=Mock(),
                         tesseract_probe=Mock(return_value="5.5.0"),
                         espeak_probe=Mock(return_value="1.52.0"),
@@ -541,6 +545,7 @@ class ApplicationBundleTest(unittest.TestCase):
                 result = run_package_self_test(
                     report_path,
                     capture_worker_probe=failed_probe,
+                    audio_worker_probe=failed_probe,
                     import_module=failed_probe,
                     tesseract_probe=failed_probe,
                     espeak_probe=failed_probe,
@@ -554,6 +559,7 @@ class ApplicationBundleTest(unittest.TestCase):
         self.assertEqual(
             {check["name"] for check in errors},
             {f"Import {module}" for module in required_modules}
+            | ({"Bundled Rust audio worker"} if sys.platform == "win32" else set())
             | {
                 "Tesseract OCR",
                 "Bundled native capture worker",
@@ -573,6 +579,41 @@ class ApplicationBundleTest(unittest.TestCase):
         self.assertEqual(
             report["checks"][-1]["name"], "Bundled Pocket TTS clean-cache render"
         )
+
+    def test_windows_audio_probe_uses_bundled_files_and_closes_without_playback(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            worker = root / "native-audio/vntts-audio-worker.exe"
+            library = (
+                root / "_sounddevice_data/portaudio-binaries/libportaudio64bit.dll"
+            )
+            for path in (worker, library):
+                path.parent.mkdir(parents=True)
+                path.touch()
+            with (
+                patch("vntts.audio.rust.worker.RustAudioWorker") as launch,
+                patch.object(sys, "frozen", True, create=True),
+                patch.object(sys, "_MEIPASS", str(root), create=True),
+                patch.object(sys, "platform", "win32"),
+                patch.dict(
+                    os.environ,
+                    {"VNTTS_AUDIO_WORKER": "", "VNTTS_PORTAUDIO_LIBRARY": ""},
+                ),
+            ):
+                probe_bundled_audio_worker()
+                launch.assert_called_once_with(
+                    [str(worker), "--portaudio", str(library)]
+                )
+                launch.return_value.close.assert_called_once_with()
+                library.unlink()
+                with self.assertRaisesRegex(RuntimeError, "PortAudio"):
+                    probe_bundled_audio_worker()
+                with self.assertRaisesRegex(RuntimeError, "outside"):
+                    os.environ["VNTTS_PORTAUDIO_LIBRARY"] = str(
+                        Path(__file__).resolve()
+                    )
+                    probe_bundled_audio_worker()
+                self.assertEqual(launch.call_count, 1)
 
     def test_bundled_capture_probe_rejects_external_worker_before_launch(self):
         with TemporaryDirectory() as directory:

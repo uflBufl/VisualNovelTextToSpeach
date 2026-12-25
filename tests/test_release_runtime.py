@@ -475,7 +475,11 @@ class ReleaseRuntimeTest(unittest.TestCase):
                     return SimpleNamespace(stdout="")
                 if command[1] == "export":
                     requirements = Path(command[command.index("--output-file") + 1])
-                    requirements.write_text("locked==1\n", encoding="utf-8")
+                    self.assertEqual(requirements.name, "pylock.toml")
+                    self.assertEqual(
+                        command[command.index("--format") + 1], "pylock.toml"
+                    )
+                    requirements.write_text('lock-version = "1.0"\n', encoding="utf-8")
                     return SimpleNamespace(stdout="")
                 if command[1:3] in (["pip", "sync"], ["pip", "install"]):
                     runtime = destination / "pocket-tts"
@@ -526,7 +530,11 @@ class ReleaseRuntimeTest(unittest.TestCase):
             )
             self.assertTrue(any(command[1] == "export" for command in commands))
             self.assertTrue(
-                any(command[1:3] == ["pip", "sync"] for command in commands)
+                any(
+                    command[1:3] == ["pip", "sync"]
+                    and Path(command[-1]).name == "pylock.toml"
+                    for command in commands
+                )
             )
             windows_installs = [
                 command
@@ -541,7 +549,7 @@ class ReleaseRuntimeTest(unittest.TestCase):
             )
             self.assertFalse(any(command[1] == "venv" for command in commands))
 
-    def test_qwen_windows_stage_keeps_pocket_and_uses_cuda_index(self):
+    def test_qwen_windows_stage_keeps_pocket_and_uses_locked_wheels(self):
         with TemporaryDirectory() as directory:
             project = Path(directory) / "project"
             backend = project / "backends/qwen-tts"
@@ -563,7 +571,7 @@ class ReleaseRuntimeTest(unittest.TestCase):
                     (distribution / "python.exe").write_bytes(b"python")
                 elif command[1] == "export":
                     Path(command[command.index("--output-file") + 1]).write_text(
-                        "torch==2.11.0+cu126", encoding="utf-8"
+                        'lock-version = "1.0"\n', encoding="utf-8"
                     )
                 return SimpleNamespace(stdout="")
 
@@ -586,7 +594,8 @@ class ReleaseRuntimeTest(unittest.TestCase):
             self.assertTrue(
                 any(
                     command[1:3] == ["pip", "sync"]
-                    and "https://download.pytorch.org/whl/cu126" in command
+                    and Path(command[-1]).name == "pylock.toml"
+                    and "--index" not in command
                     for command in calls
                 )
             )

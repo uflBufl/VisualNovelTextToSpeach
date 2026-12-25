@@ -99,6 +99,7 @@ $RequiredChecks = @(
     "Import vntts._windows_crash",
     "Tesseract OCR",
     "Bundled native capture worker",
+    "Bundled Rust audio worker",
     "Bundled Tesseract",
     "Bundled eSpeak-NG"
     "Bundled Pocket TTS runtime"
@@ -115,6 +116,8 @@ $EnvironmentNames = @(
     "TESSDATA_PREFIX",
     "ESPEAK_DATA_PATH"
     "VNTTS_CAPTURE_WORKER"
+    "VNTTS_AUDIO_WORKER"
+    "VNTTS_PORTAUDIO_LIBRARY"
     "VNTTS_POCKET_TTS_RUNTIME"
     "VNTTS_CHATTERBOX_RUNTIME"
     "VNTTS_MOSS_RUNTIME"
