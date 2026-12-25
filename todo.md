@@ -55,13 +55,10 @@
   selection, missing runtime setup, interrupted download, retry, restart
   and a real render before promoting the stack.
 
-- [ ] In a live diagnostic recording (D1), exercise unexpected source exit.
-  Keep independent game and video tracks and journals intact. Record the
-  replacement worker under a new identity until the original deadline.
-  Check only captured intervals, including
-  readiness, startup and final cutoffs. For the [process tap](scripts/mac_live_recording/process_tap.m),
-  verify PID, executable path, start time, HAL ownership, permission denial
-  and reverse teardown. Refuse parent, desktop and global audio fallbacks.
+- [ ] On a macOS profile with Audio Capture denied, run the
+  [process tap](scripts/mac_live_recording/process_tap.m) against a generated
+  signal. Verify that the system denial leaves the track unqualified and
+  never switches to another audio source.
 - [ ] Exercise monitor and Retina changes, mixed DPI, multiple displays,
   SDR/HDR, alternate fullscreen modes and independent explicit display capture.
   Unsupported configurations must fail explicitly without desktop fallback.

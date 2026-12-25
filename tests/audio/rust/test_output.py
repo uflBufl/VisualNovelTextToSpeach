@@ -452,6 +452,35 @@ class RustOutputProtocolTest(unittest.TestCase):
             ],
         )
 
+    def test_exit_between_requests_replaces_query_and_idle_workers(self):
+        module = self.module()
+        module.query_devices(kind="output")
+        query = module.query_worker
+        idle = module.acquire()
+        module.release(idle)
+        for worker in (query, idle):
+            worker.process.kill()
+            worker.process.wait(timeout=3)
+
+        module.query_devices(kind="output")
+        replacement = module.acquire()
+        self.assertIsNot(module.query_worker, query)
+        self.assertIsNot(replacement, idle)
+        self.assertTrue(query.closed.is_set())
+        self.assertTrue(idle.closed.is_set())
+        module.release(replacement)
+
+    def test_exit_before_first_write_replaces_unopened_worker(self):
+        pcm = np.ones((10, 2), dtype=np.float32)
+        module = self.module(pcm)
+        with self.stream(module) as stream:
+            old = stream._worker()
+            old.process.kill()
+            old.process.wait(timeout=3)
+            stream.write(pcm)
+            self.assertIsNot(stream.worker, old)
+            self.assertTrue(old.closed.is_set())
+
     def test_discovery_change_replaces_query_and_idle_workers(self):
         module = self.module()
         module.query_devices(kind="output")
@@ -481,6 +510,23 @@ class RustOutputProtocolTest(unittest.TestCase):
             stream.write(pcm)
             self.assertIsNot(stream.worker, old)
             self.assertTrue(old.closed.is_set())
+
+    def test_discovery_change_during_startup_replaces_worker_before_open(self):
+        pcm = np.ones((10, 2), dtype=np.float32)
+        module = self.module(pcm)
+        create = module.worker_factory
+
+        def create_during_change():
+            worker = create()
+            if len(self.workers) == 1:
+                notify_audio_discovery_changed()
+            return worker
+
+        module.worker_factory = create_during_change
+        with self.stream(module) as stream:
+            stream.write(pcm)
+            self.assertTrue(self.workers[0].closed.is_set())
+            self.assertIs(stream.worker, self.workers[1])
 
     def test_discovery_change_keeps_open_stream_until_release(self):
         pcm = np.ones((10, 2), dtype=np.float32)

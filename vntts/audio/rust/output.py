@@ -119,6 +119,16 @@ class RustAudioFormatError(RuntimeError):
     pass
 
 
+def _can_reuse(worker: RustAudioWorker) -> bool:
+    # A process can exit between requests without its owner calling close().
+    return not (
+        worker.closed.is_set()
+        or worker.device_changed.is_set()
+        or worker.discovery_stale.is_set()
+        or worker.process.poll() is not None
+    )
+
+
 class RustAudioModule:
     """Share device discovery and reuse idle workers, never Python device callbacks."""
 
@@ -139,11 +149,7 @@ class RustAudioModule:
 
     def _query(self, message: dict[str, Any], event: str) -> dict[str, Any]:
         with self.lock:
-            if self.query_worker is not None and (
-                self.query_worker.closed.is_set()
-                or self.query_worker.device_changed.is_set()
-                or self.query_worker.discovery_stale.is_set()
-            ):
+            if self.query_worker is not None and not _can_reuse(self.query_worker):
                 worker = self.query_worker
                 self.query_worker = None
                 worker.close()
@@ -225,23 +231,14 @@ class RustAudioModule:
         with self.lock:
             while self.idle:
                 worker = self.idle.pop()
-                if not (
-                    worker.closed.is_set()
-                    or worker.device_changed.is_set()
-                    or worker.discovery_stale.is_set()
-                ):
+                if _can_reuse(worker):
                     return worker
                 worker.close()
         return self.worker_factory()
 
     def release(self, worker: RustAudioWorker) -> None:
         with self.lock:
-            if (
-                worker.closed.is_set()
-                or worker.device_changed.is_set()
-                or worker.discovery_stale.is_set()
-                or self.idle
-            ):
+            if self.idle or not _can_reuse(worker):
                 worker.close()
             else:
                 self.idle.append(worker)
@@ -370,8 +367,8 @@ class RustOutputStream:
 
     def _worker_for_open(self) -> RustAudioWorker:
         worker = self._worker()
-        if worker.discovery_stale.is_set():
-            self.module.release(worker)
+        if not _can_reuse(worker):
+            worker.close()
             self.worker = None
         return self._worker()
 

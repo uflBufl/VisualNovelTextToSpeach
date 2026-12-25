@@ -619,6 +619,9 @@ class NativeDiagnosticRecording:
             workers = ()
             current.update(previous)
         for worker in workers:
+            # Discovery or launching a prior tap can consume the remaining time.
+            if self.cancelled.is_set() or monotonic() >= deadline:
+                return previous | current
             self._start_worker_capture(worker, audio, deadline, seen, current)
         return current
 

@@ -93,26 +93,26 @@ class ProcessTapRecorderTest(unittest.TestCase):
                 str(output),
                 "--allow-audio-capture",
             ),
-            (
-                "--capture",
-                "1",
-                "/bin/launchd",
-                "nan",
-                str(output),
-                "--allow-audio-capture",
-            ),
-            (
-                "--capture",
-                "1",
-                "/bin/launchd",
-                "601",
-                str(output),
-                "--allow-audio-capture",
-            ),
             ("--inspect", "-1", "/bin/launchd"),
             ("--inspect", "1", "relative/path"),
         ):
             with self.subTest(arguments=arguments):
                 result = self.run_helper(*arguments)
                 self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertFalse(output.exists())
+
+    def test_invalid_duration_is_rejected_before_target_lookup(self):
+        output = Path(self.directory.name) / "must-not-exist"
+        for duration in ("nan", "0", "3601"):
+            with self.subTest(duration=duration):
+                result = self.run_helper(
+                    "--capture",
+                    "1",
+                    "/missing/target",
+                    duration,
+                    str(output),
+                    "--allow-audio-capture",
+                )
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("Duration must be 1..3600 seconds", result.stderr)
                 self.assertFalse(output.exists())

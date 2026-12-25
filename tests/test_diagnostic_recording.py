@@ -162,7 +162,8 @@ class NativeDiagnosticRecordingTest(unittest.TestCase):
             if calls == 1:
                 clock[0] = 1300.0
                 return ()
-            recording.cancelled.set()
+            if calls == 3:
+                clock[0] = 3700.0
             return (
                 {
                     "worker_pid": 123,
@@ -179,6 +180,30 @@ class NativeDiagnosticRecordingTest(unittest.TestCase):
         self.assertEqual(int(commands[2][4]), 2400)
         self.assertEqual(recording.deadline, 3700)
         self.assertEqual(recording.report()["captures"][2]["directory"], "rust-123")
+
+    def test_discovery_reaching_cutoff_never_starts_a_worker_capture(self):
+        clock = [100.0]
+
+        def workers():
+            clock[0] = 101.0
+            return ({"worker_pid": 123, "worker_path": self.worker_path},)
+
+        recording = self.recording(workers)
+        commands = self.run_fake(recording, clock=clock)
+        self.assertEqual(len(commands), 2)
+        self.assertEqual(recording.report()["worker_lifetimes"], [])
+        self.assertEqual(recording.stop_reason, "deadline")
+
+    def test_stop_during_discovery_does_not_report_a_late_worker_failure(self):
+        def workers():
+            recording.cancelled.set()
+            return ({"worker_pid": 123, "worker_path": self.worker_path},)
+
+        recording = self.recording(workers)
+        commands = self.run_fake(recording)
+        self.assertEqual(len(commands), 2)
+        self.assertEqual(recording.report()["worker_lifetimes"], [])
+        self.assertEqual(recording.stop_reason, "requested_stop")
 
     def test_duration_scales_media_budget_without_deleting_evidence(self):
         path = self.root / "large.caf"
