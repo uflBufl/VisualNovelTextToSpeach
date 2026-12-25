@@ -6,6 +6,7 @@ param(
     [string]$ExpectedSpeaker,
     [string]$SmokeEvidenceReport,
     [switch]$VerifyAutoAdvance,
+    [switch]$BlockOcrNetwork,
     [switch]$ElevatedSmokeTest
 )
 
@@ -45,8 +46,67 @@ foreach ($Name in "LICENSE.md", "Notice") {
     }
 }
 
-$ReportPath = Join-Path $env:TEMP "vntts-package-self-test.json"
+function Invoke-BundleProbe {
+    param([string]$ReportPath, [string[]]$RequiredChecks, [switch]$Ocr)
+    $Arguments = @("--package-self-test")
+    if ($Ocr) { $Arguments += "ocr" }
+    $Arguments += @("--package-self-test-report", ('"{0}"' -f $ReportPath))
+    Remove-Item -LiteralPath $ReportPath -Force -ErrorAction SilentlyContinue
+    $SelfTest = Start-Process -FilePath $Executable -ArgumentList $Arguments -Wait -PassThru
+    if (-not (Test-Path $ReportPath -PathType Leaf)) {
+        throw "The standalone package did not create a self-test report."
+    }
+    $Report = Get-Content $ReportPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $Report | ConvertTo-Json -Depth 5
+    if ($SelfTest.ExitCode -ne 0) {
+        throw "The standalone package self-test failed."
+    }
+    if ($Report.success -ne $true -or $Report.frozen -ne $true) {
+        throw "The self-test did not run successfully from a frozen Python runtime."
+    }
+    $PythonExecutable = [System.IO.Path]::GetFullPath(
+        [string]$Report.python_executable
+    )
+    if ($PythonExecutable -ne [System.IO.Path]::GetFullPath($Executable)) {
+        throw "The self-test used an unexpected Python executable: $PythonExecutable"
+    }
+    $BundleRoot = [System.IO.Path]::GetFullPath([string]$Report.bundle_root)
+    $BundlePrefix = $BundleDirectory.TrimEnd("\") + "\"
+    if (-not $BundleRoot.StartsWith(
+        $BundlePrefix,
+        [System.StringComparison]::OrdinalIgnoreCase
+    )) {
+        throw "The embedded Python bundle root is outside the portable directory."
+    }
+    foreach ($Name in $RequiredChecks) {
+        $Check = @($Report.checks | Where-Object { $_.name -eq $Name })
+        if ($Check.Count -ne 1 -or $Check[0].status -ne "ok") {
+            throw "Required standalone check did not pass: $Name"
+        }
+    }
+}
+
+$RequiredChecks = @(
+    "Import PySide6",
+    "Import PIL",
+    "Import TTS.api",
+    "Import TTS.tts.configs.xtts_config",
+    "Import pynput",
+    "Import pytesseract",
+    "Import sounddevice",
+    "Import torch",
+    "Import torchaudio",
+    "Import vntts._windows_crash",
+    "Tesseract OCR",
+    "Bundled native capture worker",
+    "Bundled Tesseract",
+    "Bundled eSpeak-NG"
+    "Bundled Pocket TTS runtime"
+    "Bundled Pocket TTS clean-cache render"
+)
 $EnvironmentNames = @(
+    "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOME",
+    "TRANSFORMERS_OFFLINE", "HF_HUB_OFFLINE",
     "PATH",
     "PYTHONHOME",
     "PYTHONPATH",
@@ -74,93 +134,38 @@ foreach ($Name in $EnvironmentNames) {
         "Process"
     )
 }
+$ProfileRoot = Join-Path $env:TEMP "vntts-ocr-$([guid]::NewGuid().ToString('N'))"
+$Rule = $null
 try {
+    foreach ($Name in $EnvironmentNames) {
+        [Environment]::SetEnvironmentVariable($Name, $null, "Process")
+    }
     $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-    $env:PYTHONHOME = $null
-    $env:PYTHONPATH = $null
-    $env:VIRTUAL_ENV = $null
-    $env:UV_PROJECT_ENVIRONMENT = $null
-    $env:TESSDATA_PREFIX = $null
-    $env:ESPEAK_DATA_PATH = $null
-    $env:VNTTS_CAPTURE_WORKER = $null
-    $env:VNTTS_POCKET_TTS_RUNTIME = $null
-    $env:VNTTS_CHATTERBOX_RUNTIME = $null
-    $env:VNTTS_MOSS_RUNTIME = $null
-    $env:VNTTS_QWEN_RUNTIME = $null
-    $env:VNTTS_MOSS_DELAY_RUNTIME = $null
-    $env:HF_HOME = $null
-    $env:HF_HUB_CACHE = $null
-    $env:HUGGINGFACE_HUB_CACHE = $null
-    $env:TRANSFORMERS_CACHE = $null
-    $env:HF_TOKEN = $null
-    $env:HUGGING_FACE_HUB_TOKEN = $null
-    Remove-Item $ReportPath -Force -ErrorAction SilentlyContinue
-    $SelfTest = Start-Process -FilePath $Executable `
-        -ArgumentList @(
-            "--package-self-test",
-            "--package-self-test-report",
-            ('"{0}"' -f $ReportPath)
-        ) `
-        -Wait `
-        -PassThru
+    $env:USERPROFILE = $ProfileRoot
+    $env:HOME = $ProfileRoot
+    $env:LOCALAPPDATA = Join-Path $ProfileRoot "Local"
+    $env:APPDATA = Join-Path $ProfileRoot "Roaming"
+    $env:HF_HOME = Join-Path $ProfileRoot "hf"
+    $env:HF_HUB_OFFLINE = "1"
+    $env:TRANSFORMERS_OFFLINE = "1"
+    New-Item -ItemType Directory -Path $env:LOCALAPPDATA, $env:APPDATA | Out-Null
+    if ($BlockOcrNetwork) {
+        # Only the disposable build runner requests the outbound block.
+        $Rule = New-NetFirewallRule -DisplayName "VNTTS offline OCR $([guid]::NewGuid())" `
+            -Program $Executable -Direction Outbound -Action Block -Profile Any
+    }
+    Invoke-BundleProbe -ReportPath (Join-Path $env:TEMP "vntts-ocr-self-test.json") `
+        -Ocr -RequiredChecks @("Dialogue OCR", "Caption OCR")
+    Invoke-BundleProbe -ReportPath (Join-Path $env:TEMP "vntts-package-self-test.json") `
+        -RequiredChecks $RequiredChecks
 }
 finally {
     foreach ($Name in $EnvironmentNames) {
-        [Environment]::SetEnvironmentVariable(
-            $Name,
-            $OriginalEnvironment[$Name],
-            "Process"
-        )
+        [Environment]::SetEnvironmentVariable($Name, $OriginalEnvironment[$Name], "Process")
     }
-}
-
-if (-not (Test-Path $ReportPath -PathType Leaf)) {
-    throw "The standalone package did not create a self-test report."
-}
-$Report = Get-Content $ReportPath -Raw -Encoding UTF8 | ConvertFrom-Json
-$Report | ConvertTo-Json -Depth 5
-if ($SelfTest.ExitCode -ne 0) {
-    throw "The standalone package self-test failed."
-}
-if ($Report.success -ne $true -or $Report.frozen -ne $true) {
-    throw "The self-test did not run successfully from a frozen Python runtime."
-}
-$PythonExecutable = [System.IO.Path]::GetFullPath(
-    [string]$Report.python_executable
-)
-if ($PythonExecutable -ne [System.IO.Path]::GetFullPath($Executable)) {
-    throw "The self-test used an unexpected Python executable: $PythonExecutable"
-}
-$BundleRoot = [System.IO.Path]::GetFullPath([string]$Report.bundle_root)
-$BundlePrefix = $BundleDirectory.TrimEnd("\") + "\"
-if (-not $BundleRoot.StartsWith(
-    $BundlePrefix,
-    [System.StringComparison]::OrdinalIgnoreCase
-)) {
-    throw "The embedded Python bundle root is outside the portable directory."
-}
-$RequiredChecks = @(
-    "Import PySide6",
-    "Import PIL",
-    "Import TTS.api",
-    "Import TTS.tts.configs.xtts_config",
-    "Import pynput",
-    "Import pytesseract",
-    "Import sounddevice",
-    "Import torch",
-    "Import torchaudio",
-    "Import vntts._windows_crash",
-    "Tesseract OCR",
-    "Bundled native capture worker",
-    "Bundled Tesseract",
-    "Bundled eSpeak-NG"
-    "Bundled Pocket TTS runtime"
-    "Bundled Pocket TTS clean-cache render"
-)
-foreach ($Name in $RequiredChecks) {
-    $Check = @($Report.checks | Where-Object { $_.name -eq $Name })
-    if ($Check.Count -ne 1 -or $Check[0].status -ne "ok") {
-        throw "Required standalone check did not pass: $Name"
+    if ($Rule) { $Rule | Remove-NetFirewallRule }
+    if (Test-Path -LiteralPath $ProfileRoot) {
+        Remove-Item -LiteralPath $ProfileRoot -Recurse -Force
     }
 }
 if ($SmokeTestWindowTitle) {

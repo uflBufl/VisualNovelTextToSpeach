@@ -1,6 +1,13 @@
 name: Windows portable build
 
 on:
+  push:
+    branches: [windows-qualification]
+    paths:
+      - '.github/workflows/windows-build.yml'
+      - 'packaging/windows/**'
+      - 'scripts/*windows*.ps1'
+      - 'vntts/**'
   workflow_dispatch:
     inputs:
       signed:
@@ -8,6 +15,9 @@ on:
         required: true
         type: boolean
         default: false
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -26,11 +36,13 @@ jobs:
         shell: powershell
         run: rustup target add x86_64-pc-windows-msvc
 
-      - name: Install Tesseract
+      - name: Install Tesseract and eSpeak NG
         shell: powershell
         run: |
           choco install tesseract --version=5.5.3.20260724 --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "Tesseract installation failed" }
           choco install espeak-ng --version=1.52.0 --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "eSpeak NG installation failed" }
 
       - name: Load signing certificate
         if: inputs.signed
@@ -52,14 +64,21 @@ jobs:
       - name: Build and self-test portable application
         shell: powershell
         env:
-          VNTTS_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD }}
+          VNTTS_SIGNING_CERTIFICATE_PASSWORD: ${{ inputs.signed && secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD || '' }}
           VNTTS_SIGNING_TIMESTAMP_URL: ${{ vars.WINDOWS_SIGNING_TIMESTAMP_URL }}
         run: |
-          if ("${{ inputs.signed }}" -eq "true") {
-              scripts\build-windows.ps1 -RequireSignature
-          }
-          else {
-              scripts\build-windows.ps1
+          try {
+            # Pushes run the Windows suite in the parallel CI workflow.
+            if ($env:GITHUB_EVENT_NAME -eq 'push') {
+                scripts\build-windows.ps1 -SkipTests
+            } elseif ("${{ inputs.signed }}" -eq "true") {
+                scripts\build-windows.ps1 -RequireSignature
+            } else {
+                scripts\build-windows.ps1
+            }
+          } catch {
+            Write-Output "::error title=Windows portable build::$($_.Exception.Message)"
+            throw
           }
 
       - name: Upload portable application
@@ -99,6 +118,21 @@ jobs:
           }
           $Extracted = Join-Path $env:RUNNER_TEMP "vntts-portable"
           Expand-Archive -Path $Archive -DestinationPath $Extracted
-          scripts\verify-windows-bundle.ps1 `
-              -BundleDirectory `
-                  (Join-Path $Extracted "VisualNovelTextToSpeech")
+          try {
+            scripts\verify-windows-bundle.ps1 `
+                -BundleDirectory (Join-Path $Extracted "VisualNovelTextToSpeech") `
+                -BlockOcrNetwork
+          } catch {
+            Write-Output "::error title=Clean Windows verification::$($_.Exception.Message)"
+            throw
+          }
+
+      - name: Preserve clean-machine reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: windows-portable-checks
+          path: |
+            ${{ runner.temp }}/vntts-ocr-self-test.json
+            ${{ runner.temp }}/vntts-package-self-test.json
+          if-no-files-found: warn
