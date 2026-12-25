@@ -1,8 +1,9 @@
 """Interpret recognized words, dialogue lines and speaker names."""
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import Protocol
 
+import numpy as np
 from PIL import Image
 
 from vntts.dialog import (
@@ -138,15 +139,17 @@ def has_ocr_geometry(data: OcrData) -> bool:
     }.issubset(data)
 
 
-def normalize_dialogue_ocr_text(text: str, data: OcrData) -> str:
+def normalize_dialogue_ocr_text(
+    text: str, data: OcrData, image: Image.Image, language: str
+) -> str:
     # The explicit dialogue rectangle supplies layout authority. Keep
     # one-letter words and punctuation instead of nameplate/UI heuristics.
     text = " ".join(line.strip() for line in text.splitlines()).strip()
     words = recognized_words(data)
     cleaned = _trim_trailing_ocr_noise(words)
     if len(cleaned) < len(words):
-        return " ".join(word for word, _confidence in cleaned)
-    return text
+        text = " ".join(word for word, _confidence in cleaned)
+    return recover_initial_pronoun(text, data, image, language)
 
 
 def calculate_ocr_confidence(data: OcrData) -> float:
@@ -159,10 +162,11 @@ def calculate_ocr_confidence(data: OcrData) -> float:
     return weighted_confidence / total_weight if total_weight else 0.0
 
 
-def extract_ocr_lines(data: OcrData) -> list[OCRLine]:
-    grouped_words: dict[
-        tuple[object, object, object], list[tuple[str, int, int, int, int]]
-    ] = {}
+_WordBox = tuple[str, int, int, int, int]
+
+
+def _words_by_line(data: OcrData) -> Iterator[list[_WordBox]]:
+    grouped_words: dict[tuple[object, object, object], list[_WordBox]] = {}
     for position, raw_text in enumerate(data.get("text", [])):
         if not isinstance(raw_text, str):
             continue
@@ -195,18 +199,13 @@ def extract_ocr_lines(data: OcrData) -> list[OCRLine]:
             words = grouped_words.setdefault(key, [])
         except TypeError:
             continue
-        words.append(
-            (
-                text,
-                left,
-                top,
-                width,
-                height,
-            )
-        )
+        words.append((text, left, top, width, height))
+    yield from grouped_words.values()
 
+
+def extract_ocr_lines(data: OcrData) -> list[OCRLine]:
     lines = []
-    for words in grouped_words.values():
+    for words in _words_by_line(data):
         left = min(word[1] for word in words)
         top = min(word[2] for word in words)
         right = max(word[1] + word[3] for word in words)
@@ -221,6 +220,54 @@ def extract_ocr_lines(data: OcrData) -> list[OCRLine]:
             )
         )
     return sorted(lines, key=lambda line: (line.top, line.left))
+
+
+def recover_initial_pronoun(
+    text: str, data: OcrData, image: Image.Image, language: str
+) -> str:
+    """Disambiguate a standalone English I using the same line's printed strokes."""
+    if (
+        not text.startswith("| ")
+        or not ("a" <= text[2:3] <= "z")
+        or "|" in text[1:]
+        or language.casefold() not in {"eng", "en"}
+        or not has_ocr_geometry(data)
+    ):
+        return text
+    words = next(_words_by_line(data), [])
+    if len(words) < 2 or words[0][0] != "|" or not text[2:].startswith(words[1][0]):
+        return text
+    _, x, y, width, height = words[0]
+    # A pipe often descends below the baseline. In some sans-serif fonts
+    # it ends at the baseline but is thinner than a normal letter stem.
+    baseline = np.median([top + h for _, _, top, _, h in words[1:]])
+    # At small sizes a single edge pixel can erase the difference in weight.
+    if height < 40 or width > height * 0.3 or y + height > baseline + height * 0.05:
+        return text
+    left = words[1][1]
+    right = min(left + 15 * height, words[-1][1] + words[-1][3])
+    if not (
+        0 <= x < x + width < left < right <= image.width
+        and 0 <= y <= image.height - height
+    ):
+        return text
+    glyph = np.asarray(image.crop((x, y, x + width, y + height)))
+    if np.mean(glyph < 128) < 0.85 or not (glyph < 128).any(axis=1).all():
+        return text
+
+    # Sample the lower middle of nearby letters, away from caps and serifs.
+    # Curves and joins widen runs, so compare with the thinner part of the
+    # distribution. Count partial edge pixels in the initial stroke.
+    start, stop = height // 2, height * 4 // 5
+    sample = image.crop((left, y + start, right, y + stop))
+    ink = np.asarray(sample) < 128
+    edges = np.diff(np.pad(ink.astype(np.int8), ((0, 0), (1, 1))), axis=1)
+    runs = np.nonzero(edges == -1)[1] - np.nonzero(edges == 1)[1]
+    stems = runs[(runs > height * 0.04) & (runs < height * 0.35)]
+    stroke = (255 - glyph[start:stop]).mean() * width / 255
+    if stems.size and stroke >= np.quantile(stems, 1 / 3):
+        return "I" + text[1:]
+    return text
 
 
 def crop_dialog_text(image: Image.Image, speaker_line: OCRLine) -> Image.Image:

@@ -27,6 +27,7 @@ from vntts.ocr.parsing import (
     parse_recognized_dialog,
     recognize_speaker_from_data,
     recognized_words,
+    recover_initial_pronoun,
 )
 from vntts.ocr.regions import OCRRegions
 from vntts.ocr.result import OcrData, OCRResult, default_minimum_ocr_confidence
@@ -245,7 +246,7 @@ def _recognize_isolated_region(
                 output_type=pytesseract.Output.DICT,
                 lang=language,
             )
-        text = normalize_dialogue_ocr_text(text, data)
+        text = normalize_dialogue_ocr_text(text, data, processed, language)
     result = OCRResult(
         "Narrator",
         text,
@@ -407,7 +408,9 @@ def _recognize_preprocessed_dialog(
             confidence = calculate_ocr_confidence(dialog_data)
             result = OCRResult(
                 character,
-                " ".join(dialog_lines),
+                recover_initial_pronoun(
+                    " ".join(dialog_lines), dialog_data, dialog_image, language
+                ),
                 confidence,
                 "sauvola",
                 1,
@@ -435,6 +438,7 @@ def _recognize_preprocessed_dialog(
             lang=language,
         )
     character, text = parse_recognized_dialog(recognized_text, voice_registry)
+    text = recover_initial_pronoun(text, data, image, language)
     result = OCRResult(
         character,
         text,

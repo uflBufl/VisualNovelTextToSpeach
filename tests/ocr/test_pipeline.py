@@ -18,6 +18,7 @@ from vntts.ocr.parsing import (
     crop_dialog_text,
     parse_recognized_dialog,
     recognize_speaker_from_data,
+    recover_initial_pronoun,
 )
 from vntts.ocr.pipeline import (
     preprocess_dialog_image,
@@ -111,6 +112,53 @@ class OCRPreprocessingTest(unittest.TestCase):
                         ocr_regions=layout,
                     )
                     self.assertEqual(result.text, text)
+
+    @requires_native_tesseract
+    def test_native_ocr_distinguishes_initial_i_and_both_pipe_shapes(self):
+        worker = PersistentOCR()
+        self.addCleanup(worker.close)
+        regions = OCRRegions(
+            DialogRegion(0, 0, 1, 0.25), DialogRegion(0, 0.25, 1, 0.75)
+        )
+        line = "remember this station from the summer we met."
+        # Use the same surrounding letters for a cap-height I, a thinner
+        # bar at cap height and a bar extending below the baseline.
+        for width, descent, expected in ((6, 0, "I"), (3, 0, "|"), (6, 9, "|")):
+            image = Image.new("L", (1200, 144), 24)
+            draw = ImageDraw.Draw(image)
+            top = draw.textbbox((0, 96), "H", font_size=48, anchor="ls")[1]
+            draw.rectangle((48, top, 48 + width - 1, 95 + descent), fill=245)
+            draw.text((72, 96), line, font_size=48, fill=245, anchor="ls")
+            for layout in (None, regions):
+                with self.subTest(width=width, descent=descent, layout=layout):
+                    result = worker.recognize(image, ocr_regions=layout)
+                    self.assertEqual(result.text, f"{expected} {line}")
+                    self.assertEqual(result.attempts, 1)
+
+    def test_initial_stroke_needs_matching_english_prose_and_an_unbroken_stem(self):
+        image = Image.new("L", (320, 100), 255)
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((8, 10, 15, 69), fill=0)
+        draw.text((40, 70), "know.", font_size=70, fill=0, anchor="ls")
+        data = {
+            "text": ["|", "know."],
+            "left": [8, 40],
+            "top": [10, 20],
+            "width": [8, 200],
+            "height": [60, 50],
+            "block_num": [1, 1],
+            "par_num": [1, 1],
+            "line_num": [1, 1],
+        }
+        text = "| know."
+        self.assertEqual(recover_initial_pronoun(text, data, image, "eng"), "I know.")
+        self.assertEqual(recover_initial_pronoun(text, data, image, "deu"), text)
+        for literal in ("| know. |", "| know. | more", "l know.", "1 know.", "! know."):
+            self.assertEqual(
+                recover_initial_pronoun(literal, data, image, "eng"), literal
+            )
+        draw.rectangle((8, 55, 15, 59), fill=255)
+        self.assertEqual(recover_initial_pronoun(text, data, image, "eng"), text)
 
     @requires_native_tesseract
     def test_real_ocr_reads_sparse_interjection_over_bright_scenery(self):

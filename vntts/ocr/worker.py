@@ -536,7 +536,9 @@ def recognize_native_dialogue(
     with service._request_scope(image, None, cancelled) as (check, _):
         grayscale = preprocess_dialog_image(image, enhance=False)
         text, data = service._recognize_combined(grayscale, language, check)
-        return normalize_dialogue_ocr_text(text, data), calculate_ocr_confidence(data)
+        return normalize_dialogue_ocr_text(
+            text, data, grayscale, language
+        ), calculate_ocr_confidence(data)
 
 
 def recognize_dialogue_band(
