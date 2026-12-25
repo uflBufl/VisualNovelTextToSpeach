@@ -50,6 +50,10 @@ impl<W: Write + Seek> Caf<W> {
         self.output.seek(SeekFrom::End(0))?;
         Ok(())
     }
+    #[cfg(any(windows, test))]
+    pub fn finalize_recording(&mut self, journal: &mut impl Write) -> io::Result<()> {
+        self.finalize().and(journal.flush())
+    }
     pub fn flush(&mut self) -> io::Result<()> {
         self.output.flush()
     }
@@ -287,5 +291,47 @@ mod tests {
                 &(4_i64 + frames as i64 * 8).to_be_bytes()
             );
         }
+    }
+
+    #[test]
+    fn audio_finalization_attempts_both_outputs_and_returns_first_error() {
+        struct BrokenCaf;
+        impl Write for BrokenCaf {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        impl Seek for BrokenCaf {
+            fn seek(&mut self, _: SeekFrom) -> io::Result<u64> {
+                Err(io::Error::other("CAF seek failed"))
+            }
+        }
+        #[derive(Default)]
+        struct BrokenJournal {
+            flushed: bool,
+        }
+        impl Write for BrokenJournal {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                self.flushed = true;
+                Err(io::Error::other("journal flush failed"))
+            }
+        }
+
+        let mut caf = Caf::new(BrokenCaf, 48000).unwrap();
+        let mut journal = BrokenJournal::default();
+        let error = caf.finalize_recording(&mut journal).unwrap_err();
+        assert_eq!(error.to_string(), "CAF seek failed");
+        assert!(journal.flushed);
+
+        let mut caf = Caf::new(Cursor::new(Vec::new()), 48000).unwrap();
+        let error = caf.finalize_recording(&mut journal).unwrap_err();
+        assert_eq!(error.to_string(), "journal flush failed");
+        assert_eq!(&caf.output.get_ref()[56..64], &4_i64.to_be_bytes());
     }
 }

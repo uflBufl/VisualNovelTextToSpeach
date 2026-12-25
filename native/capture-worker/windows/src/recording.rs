@@ -398,8 +398,8 @@ mod native {
             self.metadata["capture_started_monotonic_s"] = json!(clock()?);
             self.save()
         }
-        pub fn stopped(&mut self) -> Result<(), String> {
-            self.metadata["capture_stopped_monotonic_s"] = json!(clock()?);
+        pub fn stopped(&mut self, time: f64) -> Result<(), String> {
+            self.metadata["capture_stopped_monotonic_s"] = json!(time);
             self.save()
         }
         pub fn poll(&self) -> Result<Option<&'static str>, String> {
@@ -429,14 +429,15 @@ mod native {
             success_status: &str,
         ) -> Result<(), String> {
             let reason = self.poll();
-            let result = match (&reason, result) {
-                (_, Err(e)) => Err(e),
-                (Err(e), _) => Err(e.clone()),
-                (_, Ok(summary)) => Ok(summary),
+            let stopped = if self.metadata.get("capture_stopped_monotonic_s").is_none() {
+                clock().map(|time| self.metadata["capture_stopped_monotonic_s"] = json!(time))
+            } else {
+                Ok(())
             };
-            if self.metadata.get("capture_stopped_monotonic_s").is_none() {
-                self.metadata["capture_stopped_monotonic_s"] = json!(clock()?);
-            }
+            let result = result.and_then(|summary| {
+                reason.as_ref().map_err(String::clone)?;
+                stopped.map(|()| summary)
+            });
             self.metadata["stop_reason"] = json!(capture_stop_reason(
                 reason
                     .as_ref()
@@ -462,9 +463,9 @@ mod native {
                     self.metadata["errors"] = json!([error]);
                 }
             }
-            self.save()?;
+            let saved = self.save();
             self.done.store(true, Ordering::Release);
-            result.map(|_| ())
+            result.map(|_| ()).and(saved)
         }
     }
     impl Drop for Session {
@@ -472,6 +473,61 @@ mod native {
             self.done.store(true, Ordering::Release);
         }
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn session_finish_preserves_capture_error_when_metadata_save_fails() {
+            let mut session = Session {
+                metadata: json!({"capture_stopped_monotonic_s": 1.0}),
+                output_dir: std::env::current_exe().unwrap(),
+                target: Arc::new(Process::open(std::process::id()).unwrap()),
+                stop: Arc::new(AtomicBool::new(false)),
+                safety: Arc::new(AtomicU8::new(2)),
+                done: Arc::new(AtomicBool::new(false)),
+                begin: Instant::now(),
+                seconds: 1.0,
+            };
+            assert!(session.save().is_err());
+            assert_eq!(
+                session.finish(Err("capture failed".into()), "succeeded"),
+                Err("capture failed".into())
+            );
+            assert_eq!(session.metadata["status"], "failed");
+            assert_eq!(session.metadata["errors"], json!(["capture failed"]));
+            assert!(session.done.load(Ordering::Acquire));
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn write_video_event(
+    journal: &mut impl std::io::Write,
+    event: serde_json::Value,
+) -> Result<(), String> {
+    writeln!(journal, "{event}").map_err(|error| error.to_string())
+}
+
+#[cfg(any(windows, test))]
+fn finish_video(
+    captured: Result<(), String>,
+    close_source: impl FnOnce() -> bool,
+    mark_stopped: impl FnOnce() -> Result<(), String>,
+    finish_encoder: impl FnOnce() -> Result<(), String>,
+    journal: &mut impl std::io::Write,
+) -> Result<(), String> {
+    let closed = if close_source() {
+        Ok(())
+    } else {
+        Err("Capture shutdown exceeded two seconds".into())
+    };
+    captured
+        .and(closed)
+        .and(mark_stopped())
+        .and(finish_encoder())
+        .and(journal.flush().map_err(|error| error.to_string()))
 }
 
 #[cfg(windows)]
@@ -504,29 +560,31 @@ fn record_video(options: &Options, session: &mut Session) -> Result<serde_json::
     session.metadata["video_only"] = json!(true);
     session.metadata["audio_scope"] = json!("none");
     session.save()?;
+    let (width, height) = crate::capture::selected_window_size(
+        options.window_id.unwrap(),
+        options.pid,
+        session.metadata["target"]["creation_time"]
+            .as_u64()
+            .ok_or("Missing source identity")?,
+    )
+    .map_err(|e| e.message)?;
+    // Initialize the encoder before acquisition so its startup cannot discard WGC frames.
+    let mut writer = VideoWriter::new(&options.output_dir.join("game.mp4"), width, height)?;
+    let (video_width, video_height) = (width & !1, height & !1);
+    session.metadata["video_size"] = json!([video_width, video_height]);
+    session.metadata["video_resize_policy"] = json!("aspect-fit-black");
+    session.save()?;
+    let mut timeline = LineWriter::new(
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(options.output_dir.join("game.jsonl"))
+            .map_err(|e| e.to_string())?,
+    );
     let mut worker = Worker::default();
-    let result = (|| {
-        let (width, height) = crate::capture::selected_window_size(
-            options.window_id.unwrap(),
-            options.pid,
-            session.metadata["target"]["creation_time"]
-                .as_u64()
-                .ok_or("Missing source identity")?,
-        )
-        .map_err(|e| e.message)?;
-        // Initialize the encoder before acquisition so its startup cannot discard WGC frames.
-        let mut writer = VideoWriter::new(&options.output_dir.join("game.mp4"), width, height)?;
-        session.metadata["video_size"] = json!([width & !1, height & !1]);
-        session.metadata["video_resize_policy"] = json!("aspect-fit-black");
-        let (video_width, video_height) = (width & !1, height & !1);
-        session.save()?;
-        let mut timeline = LineWriter::new(
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(options.output_dir.join("game.jsonl"))
-                .map_err(|e| e.to_string())?,
-        );
+    let (mut count, mut last_sequence, mut first_time, mut last_time) = (0u64, 0u64, 0f64, 0f64);
+    let mut drops = 0u64;
+    let captured = (|| {
         worker
             .execute(request(
                 "open",
@@ -536,9 +594,6 @@ fn record_video(options: &Options, session: &mut Session) -> Result<serde_json::
                 }),
             ))
             .map_err(|e| e.message)?;
-        let (mut count, mut last_sequence, mut first_time, mut last_time) =
-            (0u64, 0u64, 0f64, 0f64);
-        let mut drops = 0u64;
         session.started()?;
         while session.poll()?.is_none() {
             let (metadata, pixels) = match worker.execute(request("capture", None)) {
@@ -572,51 +627,114 @@ fn record_video(options: &Options, session: &mut Session) -> Result<serde_json::
             last_sequence = sequence;
             last_time = time;
             session.metadata["video_frames"] = json!(count);
-            writeln!(timeline,"{}",json!({"kind":"video","source":"game","pts_s":time,"pts_value":(time*10_000_000.0).round() as i64,"pts_timescale":10_000_000,"host_clock_s":metadata["acquired_at"],"callback_monotonic_s":clock()?,"frame_sequence":sequence,"frame_status":0,"written":true,"dropped_since_previous":skipped,"width":video_width,"height":video_height,"source_width":width,"source_height":height})).map_err(|e|e.to_string())?;
+            write_video_event(
+                &mut timeline,
+                json!({"kind":"video","source":"game","pts_s":time,"pts_value":(time*10_000_000.0).round() as i64,"pts_timescale":10_000_000,"host_clock_s":metadata["acquired_at"],"callback_monotonic_s":clock()?,"frame_sequence":sequence,"frame_status":0,"written":true,"dropped_since_previous":skipped,"width":video_width,"height":video_height,"source_width":width,"source_height":height}),
+            )?;
         }
-        session.stopped()?;
-        writer.finish()?;
-        writeln!(timeline,"{}",json!({"kind":"finished","source":"game","video_frames":count,"video_drops":drops,"callback_monotonic_s":clock()?})).map_err(|e|e.to_string())?;
-        timeline.flush().map_err(|e| e.to_string())?;
-        session.metadata["video_frames"] = json!(count);
-        if count == 0 {
-            return Err("No selected-window video frames captured".into());
-        }
-        if drops != 0 {
-            return Err(format!(
-                "Selected-window video skipped {drops} acquired frames"
-            ));
-        }
-        let span = last_time - first_time;
-        let elapsed = session.metadata["capture_stopped_monotonic_s"]
-            .as_f64()
-            .unwrap()
-            - session.metadata["capture_started_monotonic_s"]
-                .as_f64()
-                .unwrap();
-        let covered = elapsed <= 5.0 || span >= elapsed - 5.0;
-        session.metadata["video_span_seconds"] = json!(span);
-        session.metadata["video_change_coverage"] = json!(if covered {
-            "covered"
-        } else {
-            "static_or_incomplete"
-        });
-        if !covered {
-            return Err("Video change coverage unverified; static or incomplete recording".into());
-        }
-        Ok(
-            json!({"video_frames":count,"video_span_seconds":span,"video_change_coverage":"covered"}),
-        )
+        Ok(())
     })();
-    if !worker.close() && result.is_ok() {
-        return Err("Capture shutdown exceeded two seconds".into());
+    let stopped_at = clock();
+    finish_video(
+        captured,
+        || worker.close(),
+        || session.stopped(stopped_at?),
+        || writer.finish(),
+        &mut timeline,
+    )?;
+    write_video_event(
+        &mut timeline,
+        json!({"kind":"finished","source":"game","video_frames":count,"video_drops":drops,"callback_monotonic_s":clock()?}),
+    )?;
+    timeline.flush().map_err(|e| e.to_string())?;
+    session.metadata["video_frames"] = json!(count);
+    if count == 0 {
+        return Err("No selected-window video frames captured".into());
     }
-    result
+    if drops != 0 {
+        return Err(format!(
+            "Selected-window video skipped {drops} acquired frames"
+        ));
+    }
+    let span = last_time - first_time;
+    let elapsed = session.metadata["capture_stopped_monotonic_s"]
+        .as_f64()
+        .unwrap()
+        - session.metadata["capture_started_monotonic_s"]
+            .as_f64()
+            .unwrap();
+    let covered = elapsed <= 5.0 || span >= elapsed - 5.0;
+    session.metadata["video_span_seconds"] = json!(span);
+    session.metadata["video_change_coverage"] = json!(if covered {
+        "covered"
+    } else {
+        "static_or_incomplete"
+    });
+    if !covered {
+        return Err("Video change coverage unverified; static or incomplete recording".into());
+    }
+    Ok(json!({"video_frames":count,"video_span_seconds":span,"video_change_coverage":"covered"}))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{cell::RefCell, io};
+
+    #[test]
+    fn video_teardown_stops_source_before_finalizing_and_preserves_first_error() {
+        struct Journal<'a>(&'a RefCell<Vec<&'static str>>);
+        impl io::Write for Journal<'_> {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::other("video journal write failed"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                self.0.borrow_mut().push("flush");
+                Err(io::Error::other("video journal flush failed"))
+            }
+        }
+
+        for (fail_write, closed, finalized, expected) in [
+            (true, false, false, "video journal write failed"),
+            (false, false, false, "Capture shutdown exceeded two seconds"),
+            (false, true, false, "encoder finalization failed"),
+            (false, true, true, "video journal flush failed"),
+        ] {
+            let steps = RefCell::new(Vec::new());
+            let mut journal = Journal(&steps);
+            let captured = if fail_write {
+                write_video_event(&mut journal, serde_json::json!({"kind": "video"}))
+            } else {
+                Ok(())
+            };
+            let result = finish_video(
+                captured,
+                || {
+                    steps.borrow_mut().push("close");
+                    closed
+                },
+                || {
+                    steps.borrow_mut().push("mark stopped");
+                    Ok(())
+                },
+                || {
+                    steps.borrow_mut().push("finalize");
+                    if finalized {
+                        Ok(())
+                    } else {
+                        Err("encoder finalization failed".into())
+                    }
+                },
+                &mut journal,
+            );
+            assert_eq!(result, Err(expected.into()));
+            assert_eq!(
+                *steps.borrow(),
+                ["close", "mark stopped", "finalize", "flush"]
+            );
+        }
+    }
+
     #[test]
     fn capture_failure_does_not_claim_the_requested_duration_elapsed() {
         assert_eq!(capture_stop_reason(Ok(None), true), "capture_failed");

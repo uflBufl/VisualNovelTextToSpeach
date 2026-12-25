@@ -6,7 +6,7 @@ use crate::{
 use serde_json::{json, Value};
 use std::{
     fs::OpenOptions,
-    io::{BufWriter, Write},
+    io::BufWriter,
     mem::{size_of, ManuallyDrop},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -283,6 +283,24 @@ fn packets(
     Ok(())
 }
 
+#[derive(Default)]
+struct AudioStop {
+    requested_at: Option<Instant>,
+    failure: Option<String>,
+}
+
+impl AudioStop {
+    fn request(&mut self, stop: &AtomicBool) {
+        self.requested_at.get_or_insert_with(Instant::now);
+        stop.store(true, Ordering::Release);
+    }
+
+    fn fail(&mut self, stop: &AtomicBool, error: String) {
+        self.failure.get_or_insert(error);
+        self.request(stop);
+    }
+}
+
 pub fn record(options: &Options, session: &mut Session) -> Result<Value, String> {
     for (key, value) in json!({
         "mechanism":"WASAPI ActivateAudioInterfaceAsync process loopback",
@@ -330,90 +348,12 @@ pub fn record(options: &Options, session: &mut Session) -> Result<Value, String>
         .map_err(|e| e.to_string())?;
     let (mut frames, mut peak, mut callbacks) = (0_u64, 0_f32, 0_u64);
     let mut first_packet_flags = None;
-    let mut failure = None;
     let mut writer_failed = false;
-    let mut stopping = None;
+    let mut stopping = AudioStop::default();
     let mut reason = "requested_stop";
     let mut started = false;
-    loop {
-        if stopping.is_none() {
-            match session.poll() {
-                Ok(Some(value)) => {
-                    reason = value;
-                    stopping = Some(Instant::now());
-                }
-                Err(error) => {
-                    failure = Some(error);
-                    stopping = Some(Instant::now());
-                }
-                Ok(None) => (),
-            }
-            if stopping.is_some() {
-                stop.store(true, Ordering::Release);
-            }
-        }
-        if !started && stopping.is_none() {
-            match ready_receive.try_recv() {
-                Ok(Ok(source_start)) => {
-                    session.metadata["capture_started_monotonic_s"] = json!(source_start);
-                    if let Err(error) = session.save() {
-                        failure = Some(error);
-                        stopping = Some(Instant::now());
-                        stop.store(true, Ordering::Release);
-                    }
-                    started = true;
-                }
-                Ok(Err(error)) => {
-                    failure = Some(error);
-                    stopping = Some(Instant::now());
-                    stop.store(true, Ordering::Release);
-                }
-                Err(_) => (),
-            }
-        }
-        if !writer_failed {
-            if let Some(result) = write_packet(
-                &mut consumer,
-                &mut caf,
-                &mut journal,
-                &mut frames,
-                &mut peak,
-                &mut callbacks,
-                &mut first_packet_flags,
-            ) {
-                if let Err(error) = result {
-                    writer_failed = true;
-                    failure = Some(error);
-                    stopping = Some(Instant::now());
-                    stop.store(true, Ordering::Release);
-                }
-                continue;
-            }
-        }
-        if worker.is_finished() {
-            break;
-        }
-        if stopping.is_some_and(|at| at.elapsed() > Duration::from_secs(2)) {
-            failure
-                .get_or_insert("Process audio acquisition did not stop within two seconds".into());
-            break;
-        }
-        thread::sleep(Duration::from_millis(2));
-    }
-    stop.store(true, Ordering::Release);
-    if worker.is_finished() {
-        match worker.join() {
-            Ok(Ok(())) => (),
-            Ok(Err(error)) => {
-                failure.get_or_insert(error);
-            }
-            Err(_) => {
-                failure.get_or_insert("Process audio acquisition panicked".into());
-            }
-        }
-    }
-    if !writer_failed {
-        while let Some(result) = write_packet(
+    let mut write_next_packet = || {
+        write_packet(
             &mut consumer,
             &mut caf,
             &mut journal,
@@ -421,10 +361,70 @@ pub fn record(options: &Options, session: &mut Session) -> Result<Value, String>
             &mut peak,
             &mut callbacks,
             &mut first_packet_flags,
-        ) {
-            if let Err(error) = result {
-                failure = Some(error);
-                break;
+        )
+    };
+    loop {
+        if stopping.requested_at.is_none() {
+            match session.poll() {
+                Ok(Some(value)) => {
+                    reason = value;
+                    stopping.request(&stop);
+                }
+                Err(error) => stopping.fail(&stop, error),
+                Ok(None) => (),
+            }
+        }
+        if !started && stopping.requested_at.is_none() {
+            match ready_receive.try_recv() {
+                Ok(Ok(source_start)) => {
+                    session.metadata["capture_started_monotonic_s"] = json!(source_start);
+                    if let Err(error) = session.save() {
+                        stopping.fail(&stop, error);
+                    }
+                    started = true;
+                }
+                Ok(Err(error)) => stopping.fail(&stop, error),
+                Err(_) => (),
+            }
+        }
+        if stopping
+            .requested_at
+            .is_some_and(|at| at.elapsed() > Duration::from_secs(2))
+            && !worker.is_finished()
+        {
+            stopping.fail(
+                &stop,
+                "Process audio acquisition did not stop within two seconds".into(),
+            );
+            break;
+        }
+        if !writer_failed {
+            if let Some(result) = write_next_packet() {
+                if let Err(error) = result {
+                    writer_failed = true;
+                    stopping.fail(&stop, error);
+                }
+                continue;
+            }
+        }
+        if worker.is_finished() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    stopping.request(&stop);
+    if worker.is_finished() {
+        match worker.join() {
+            Ok(Ok(())) => (),
+            Ok(Err(error)) => stopping.fail(&stop, error),
+            Err(_) => stopping.fail(&stop, "Process audio acquisition panicked".into()),
+        }
+        if !writer_failed {
+            while let Some(result) = write_next_packet() {
+                if let Err(error) = result {
+                    stopping.fail(&stop, error);
+                    break;
+                }
             }
         }
     }
@@ -437,15 +437,15 @@ pub fn record(options: &Options, session: &mut Session) -> Result<Value, String>
     if source_stop != 0 {
         session.metadata["capture_stopped_monotonic_s"] = json!(f64::from_bits(source_stop));
     }
-    if let Err(error) = caf.finalize().and_then(|_| journal.flush()) {
-        failure.get_or_insert(error.to_string());
+    if let Err(error) = caf.finalize_recording(&mut journal) {
+        stopping.fail(&stop, error.to_string());
     }
     if frames == 0 {
-        failure.get_or_insert("No process audio frames were captured".into());
+        stopping.fail(&stop, "No process audio frames were captured".into());
     } else if peak == 0.0 {
-        failure.get_or_insert("No nonzero process audio PCM was captured".into());
+        stopping.fail(&stop, "No nonzero process audio PCM was captured".into());
     }
-    if let Some(error) = failure {
+    if let Some(error) = stopping.failure {
         Err(error)
     } else {
         Ok(summary)
@@ -455,6 +455,30 @@ pub fn record(options: &Options, session: &mut Session) -> Result<Value, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_writer_failure_requests_stop_and_preserves_earlier_failure() {
+        for earlier in [None, Some("audio acquisition failed")] {
+            let stop = AtomicBool::new(false);
+            let mut stopping = AudioStop::default();
+            if let Some(error) = earlier {
+                stopping.fail(&stop, error.into());
+            }
+            let previous_stop = stopping.requested_at;
+            stopping.fail(&stop, "audio journal write failed".into());
+            assert!(stop.load(Ordering::Acquire));
+            let stopped_at = stopping.requested_at.unwrap();
+            if let Some(previous_stop) = previous_stop {
+                assert_eq!(stopped_at, previous_stop);
+            }
+            stopping.fail(&stop, "audio finalization failed".into());
+            assert_eq!(stopping.requested_at, Some(stopped_at));
+            assert_eq!(
+                stopping.failure.as_deref(),
+                Some(earlier.unwrap_or("audio journal write failed"))
+            );
+        }
+    }
 
     #[test]
     fn activation_blob_survives_caller_until_completion_is_released() {
