@@ -243,6 +243,42 @@ class AdaptiveOCRTest(unittest.TestCase):
         self.assertIsNone(resolve_ocr_regions(image))
         self.assertIsNone(resolve_ocr_regions(ImageOps.invert(image)))
 
+    def test_resampled_divider_keeps_its_ends_without_a_distant_portrait(self):
+        image = Image.new("L", (640, 240), 24)
+        draw = ImageDraw.Draw(image)
+        # A shallow slope leaves a gap between the strong antialiasing rows.
+        for y, value in enumerate((51, 58, 38, 20), start=81):
+            for left, right in ((130, 155), (162, 540), (548, 575)):
+                draw.line((left, y, right, y), fill=value)
+        draw.line((35, 80, 65, 80), fill=220)
+        regions = resolve_ocr_regions(image)
+        left, top, right, _ = regions.dialogue._pixel_box(*image.size)
+        self.assertGreater(left, 65)
+        self.assertLessEqual(left, 130)
+        self.assertGreaterEqual(right, 576)
+        self.assertGreater(top, 82)
+
+    def test_letterbox_border_does_not_replace_the_inset_speaker_rule(self):
+        image = Image.new("L", (640, 240), 20)
+        draw = ImageDraw.Draw(image)
+        draw.text((110, 53), "Ada", fill=225, font_size=20)
+        draw.line((100, 80, 550, 80), fill=65)
+        draw.text((110, 92), "We should head back.", fill=225, font_size=20)
+        draw.line((0, 153, 639, 153), fill=70)
+        for frame in (image, ImageOps.invert(image)):
+            regions = resolve_ocr_regions(frame)
+            self.assertLess(regions.speaker._pixel_box(*frame.size)[3], 80)
+            _, top, _, bottom = regions.dialogue._pixel_box(*frame.size)
+            self.assertGreater(top, 80)
+            self.assertLess(top, 92)
+            self.assertGreater(bottom, 120)
+            self.assertLessEqual(bottom, 153)
+
+        # An actual full-width divider still owns a populated lower strip.
+        draw.text((110, 170), "Another line.", fill=225, font_size=20)
+        regions = resolve_ocr_regions(image)
+        self.assertGreater(regions.dialogue._pixel_box(*image.size)[1], 153)
+
     def test_ambiguous_missing_thick_or_outside_divider_retains_calibration(self):
         configured = OCRRegions(
             DialogRegion(0.1, 0.1, 0.3, 0.2), DialogRegion(0.1, 0.4, 0.7, 0.5)

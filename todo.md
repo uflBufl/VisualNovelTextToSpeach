@@ -13,12 +13,9 @@
 
 ## Reading
 
-- [ ] Replay unspaced `I...`, `l...` and `|...` on game frames. PP-OCR can
-  return `l...` for all three in Helvetica. Test recovery using a confirmed
-  story position and speaker, preserving literal readings when ambiguous.
-- [ ] In a map event with choices or unsigned narration on macOS, verify
-  the player controls choices, only the narrator reads unsigned lines and
-  ordinary dialogue resumes on leaving the map.
+- [ ] When an already unlocked map replay on macOS includes unvoiced text
+  between named speakers, verify the narrator reads it once and the next
+  speaker resumes. Use only previously opened scenes and leave choices to the player.
 - [ ] On a saved anecdote route eligible for flowerpot achievement banner
   `302006092`, verify a single advance and an open ending screen.
 

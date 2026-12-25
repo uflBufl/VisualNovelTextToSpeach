@@ -591,6 +591,8 @@ class FreshInstallGuiJourneyTest(unittest.TestCase):
                 "XDG_DATA_HOME": str(root / "data"),
                 "XDG_CACHE_HOME": str(root / "cache"),
                 "VNTTS_SETTINGS_FILE": str(root / "settings.json"),
+                "VNTTS_DIALOG_REGION_FILE": str(root / "dialog-region.json"),
+                "VNTTS_DIALOG_REGION": "",
                 "HF_HUB_OFFLINE": "1",
                 "TRANSFORMERS_OFFLINE": "1",
                 ROOT_ENV: str(root),

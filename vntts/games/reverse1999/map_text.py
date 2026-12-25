@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
 from itertools import pairwise
 from typing import TYPE_CHECKING, Literal
@@ -126,6 +127,34 @@ def _bubble_lines(lines: list[TextLine]) -> tuple[TextLine, ...]:
         ):
             return tuple(lines[:i])
     return tuple(lines)
+
+
+def _stage_marker(lines: Collection[TextLine]) -> bool:
+    # The map timeline overlaps the dialogue strip. Stars after the stage
+    # number often become arbitrary OCR characters. Use the aligned title
+    # and date below it instead of relying on the stars or a known title.
+    for line in lines:
+        stamp = line.box
+        if stamp.top < 0.5 or not re.fullmatch(
+            r"\d{1,2}/\d{1,2}\s+\d{1,2}:\d{2}", line.text.strip()
+        ):
+            continue
+        column = [
+            item
+            for item in lines
+            if abs(item.box.left - stamp.left) < stamp.height
+            and 0 < stamp.top - item.box.top <= 5 * stamp.height
+        ]
+        if any(
+            number.text.lstrip()[:1].isdigit()
+            and number.box.top < title.box.top
+            and title.box.height > stamp.height
+            and any(c.isalpha() for c in title.text)
+            for number in column
+            for title in column
+        ):
+            return True
+    return False
 
 
 def _note_distance(key: str, body: str, edits: int) -> int | None:
@@ -317,6 +346,8 @@ class MapTextIndex:
             key.split(" ", 1)[0].isdigit() for key in keys
         ):
             return True
+        if match is None and _stage_marker(labels):
+            return True
         return any(
             self._marker_actions[title] & keys
             for title in keys & self._marker_actions.keys()
@@ -399,8 +430,13 @@ class MapTextIndex:
         }
         actors = {line: key for key, boxes in speaker_labels.items() for line in boxes}
         if current_id and len(groups) > 1:
+            # A detached Continue control is not the final turn. Do not look
+            # past arbitrary blocks, which could be choices or a typing reply.
+            bottom = groups[-1]
+            if bottom.text.strip().casefold() == "continue":
+                bottom = groups[-2]
             turn = self._narrated_turn(
-                groups[-1].lines, actors, minimum_confidence, current_id
+                bottom.lines, actors, minimum_confidence, current_id
             )
             if turn:
                 return turn

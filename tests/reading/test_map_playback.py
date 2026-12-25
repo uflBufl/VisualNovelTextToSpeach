@@ -446,6 +446,52 @@ class MapPlaybackTest(unittest.TestCase):
         self.assertIsNone(card.document)
         self.assertFalse(card.navigation_allowed)
 
+    def test_map_timeline_holds_the_dialogue_strip_until_story_text_returns(self):
+        self.enable_map_advance()
+        number = line("05i", y=0.70, width=0.08)
+        title = line("The Lighthouse", y=0.73, height=0.045)
+        stamp = line("5/4 21:00", y=0.81, width=0.08)
+        for _ in range(2):
+            frame = self.capture(number, title, stamp)
+            self.assertEqual(frame.layout_id, "map")
+            self.assertFalse(frame.navigation_allowed)
+            self.assertIsNone(frame.document)
+        self.assertFalse(self.playback.jobs)
+        self.click.assert_not_called()
+        self.key.assert_not_called()
+        self.assertEqual(self.capture(title, stamp).layout_kind, "dialogue")
+        distant = line(stamp.text, x=0.6, y=0.81, width=0.08)
+        self.assertEqual(self.capture(number, title, distant).layout_kind, "dialogue")
+        regular = self.capture(line("Ada", y=0.74), line("We're here.", y=0.80))
+        self.assertEqual(regular.layout_kind, "dialogue")
+        self.assertTrue(regular.navigation_allowed)
+
+    def test_event_narration_above_continue_uses_its_own_voice_once(self):
+        self.enable_map_advance()
+        chapter = "map:dialogue:json_college_story_dialog:2"
+        first = row(chapter, 1, self.pilot.text, speaker=self.pilot.speaker)
+        narration = row(chapter, 2, "A boat vanishes into the mist.")
+        reply = row(chapter, 3, "I can still see the light.", speaker="Ada")
+        self.controller.dialogue_matcher = DialogueMatcher((first, narration, reply))
+        history = []
+        for turn, bubble in (
+            (first, (line(first.speaker, y=0.20), line(first.text, y=0.24))),
+            (narration, (line(narration.text, y=0.44),)),
+            (reply, (line(reply.speaker, y=0.58), line(reply.text, y=0.62))),
+        ):
+            history.extend(bubble)
+            frame = self.capture(*history, line("Continue", y=0.91))
+            self.assertEqual(frame.document.rows, (turn,))
+            self.assertFalse(frame.navigation_allowed)
+            self.assertIsNone(frame.continue_point)
+            self.playback.run_next().result()
+            self.assertEqual(self.live.call_args.args[:2], (turn.speaker, turn.text))
+            self.capture(*history, line("Continue", y=0.91))
+            self.assertFalse(self.playback.jobs)
+        self.click.assert_not_called()
+        self.key.assert_not_called()
+        self.reader.advance.callback.assert_not_called()
+
     def test_chat_reads_only_the_new_bottom_bubble_and_stops_at_the_end(self):
         first = (
             line(self.pilot.speaker, y=0.22, width=0.1),

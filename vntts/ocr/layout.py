@@ -35,11 +35,22 @@ def resolve_ocr_regions(
             configured.speaker._pixel_box(width, height)[2],
             configured.dialogue._pixel_box(width, height)[2],
         )
-    divider = _dialogue_divider(
-        np.asarray(image.convert("L"), dtype=np.float32), left, right
-    )
+    pixels = np.asarray(image.convert("L"), dtype=np.float32)
+    divider = _dialogue_divider(pixels, left, right)
     if divider is None:
         return configured
+    content_bottom = height
+    if divider[:2] == (0, width) and divider[2] > height // 2:
+        # A letterbox border can be stronger than the inset speaker rule.
+        # Only prefer the inner rule when the text is above the border and
+        # the same column below it has little contrast.
+        border = divider[2]
+        inner = _dialogue_divider(pixels[:border], left, right)
+        if inner and inner[0] > left and inner[1] < right:
+            column = pixels[:, inner[0] : inner[1]]
+            if np.ptp(column[divider[3] :]) < np.ptp(column[inner[3] : border]) / 2:
+                content_bottom = border
+                divider = inner
     line_left, line_right, band_top, band_bottom = divider
     padding = max(4, round(width * 0.015))
     name_left, name_right = (
@@ -47,12 +58,13 @@ def resolve_ocr_regions(
         min(width, line_right + padding),
     )
     text_left, text_right = name_left, name_right
-    text_bottom = height
+    text_bottom = content_bottom
     if configured is not None:
         text_left, _, text_right, text_bottom = configured.dialogue._pixel_box(
             width, height
         )
-    name_top = max(0, band_top - max(8, round(height * 0.35)))
+        text_bottom = min(text_bottom, content_bottom)
+    name_top = max(0, band_top - max(8, round(content_bottom * 0.35)))
     name_bottom = band_top
     if name_bottom <= name_top or band_bottom >= text_bottom:
         return configured
@@ -110,9 +122,11 @@ def _dialogue_divider(
         band_top -= 1
     while band_bottom < height - 1 and counts[band_bottom - 1] >= counts[row] * 0.8:
         band_bottom += 1
-    # Nearby antialiasing rows may have gaps; reject only separate rules.
+    # Resampling can leave a gap in one ridge. Measure from the band's
+    # center, since the strongest row can be either edge of the same rule.
+    center = (band_top + band_bottom - 1) / 2
     if any(
-        abs(int(other) - row) > 3
+        abs(int(other) + 1 - center) > 3
         and not band_top <= int(other) + 1 < band_bottom
         and counts[other] >= counts[row] * 0.9
         for other in candidates
@@ -144,7 +158,16 @@ def _dialogue_divider(
         # A second rise after the peak indicates competing rules.
         if np.any((slopes[:-1] < 0) & (slopes[1:] > 0)):
             return None
-    spans = [span for span in spans if span.stop - span.start >= (right - left) * 0.02]
+    # Keep short end decorations across small gaps, but do not extend the
+    # nameplate to a detached portrait stroke on the same scanline.
+    gap = (right - left) * 0.02
+    spans = [
+        span
+        for span in spans
+        if span.stop - span.start >= gap
+        and span.stop >= longest.start - gap
+        and span.start <= longest.stop + gap
+    ]
     line_left = left + min(span.start for span in spans)
     line_right = left + max(span.stop for span in spans)
     return line_left, line_right, band_top, band_bottom
