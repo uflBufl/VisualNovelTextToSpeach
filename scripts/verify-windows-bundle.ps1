@@ -7,13 +7,15 @@ param(
     [string]$SmokeEvidenceReport,
     [switch]$VerifyAutoAdvance,
     [switch]$BlockOcrNetwork,
-    [switch]$ElevatedSmokeTest
+    [switch]$ElevatedSmokeTest,
+    [string]$ReportDirectory = $env:TEMP
 )
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
 $BundleDirectory = (Resolve-Path $BundleDirectory).Path
+$ReportDirectory = (Resolve-Path -LiteralPath $ReportDirectory).Path
 $Executable = Join-Path $BundleDirectory "VisualNovelTextToSpeech.exe"
 if (-not (Test-Path $Executable -PathType Leaf)) {
     throw "Packaged executable is missing: $Executable"
@@ -160,7 +162,7 @@ try {
         $Rule = New-NetFirewallRule -DisplayName "VNTTS offline OCR $([guid]::NewGuid())" `
             -Program $Executable -Direction Outbound -Action Block -Profile Any
     }
-    Invoke-BundleProbe -ReportPath (Join-Path $env:TEMP "vntts-ocr-self-test.json") `
+    Invoke-BundleProbe -ReportPath (Join-Path $ReportDirectory "vntts-ocr-self-test.json") `
         -Ocr -RequiredChecks @("Dialogue OCR", "Caption OCR")
     # The separate clean-cache Pocket render fetches public model weights.
     if ($Rule) {
@@ -168,7 +170,7 @@ try {
         $Rule = $null
     }
     Remove-Item Env:HF_HUB_OFFLINE, Env:TRANSFORMERS_OFFLINE
-    Invoke-BundleProbe -ReportPath (Join-Path $env:TEMP "vntts-package-self-test.json") `
+    Invoke-BundleProbe -ReportPath (Join-Path $ReportDirectory "vntts-package-self-test.json") `
         -RequiredChecks $RequiredChecks
 }
 finally {

@@ -24,16 +24,6 @@
 
 ## Windows verification
 
-### GitHub Actions
-
-- [ ] Verify the portable build and its extracted ZIP on a fresh Windows
-  runner. Check offline dialogue and caption OCR separately from clean-cache
-  Pocket synthesis, Rust audio startup with bundled PortAudio, native capture,
-  the game decoder and the Windows crash extension.
-- [ ] Verify Windows process rollback and shutdown, native recording failures,
-  voice cache cleanup, file handling, audio hard links, diagnostics and the
-  isolated speech environments. Inspect failures and rerun affected checks.
-
 ### Live session with the game
 
 Use Windows 10 build 19041 or newer with Media Foundation and a visible game

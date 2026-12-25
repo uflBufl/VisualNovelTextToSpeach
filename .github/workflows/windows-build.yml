@@ -146,6 +146,7 @@ jobs:
           try {
             scripts\verify-windows-bundle.ps1 `
                 -BundleDirectory (Join-Path $Extracted "VisualNovelTextToSpeech") `
+                -ReportDirectory $env:RUNNER_TEMP `
                 -BlockOcrNetwork
           } catch {
             Write-Output "::error title=Clean Windows verification::$($_.Exception.Message)"
@@ -160,4 +161,4 @@ jobs:
           path: |
             ${{ runner.temp }}/vntts-ocr-self-test.json
             ${{ runner.temp }}/vntts-package-self-test.json
-          if-no-files-found: warn
+          if-no-files-found: error
