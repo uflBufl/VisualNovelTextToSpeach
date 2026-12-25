@@ -1,6 +1,8 @@
 """Interpret recognized words, dialogue lines and speaker names."""
 
+import re
 from collections.abc import Iterator, Sequence
+from itertools import pairwise
 from typing import Protocol
 
 import numpy as np
@@ -222,20 +224,52 @@ def extract_ocr_lines(data: OcrData) -> list[OCRLine]:
     return sorted(lines, key=lambda line: (line.top, line.left))
 
 
+def _split_initial(word: _WordBox, image: Image.Image) -> list[_WordBox] | None:
+    """Split a single OCR box only across a visible word-sized space."""
+    text, x, y, width, height = word
+    if not (0 <= x < x + width <= image.width and 0 <= y < y + height <= image.height):
+        return None
+    ink = np.asarray(image.crop((x, y, x + width, y + height))) < 128
+    columns = np.flatnonzero(ink.any(axis=0))
+    gaps = np.flatnonzero(np.diff(columns) > 1)
+    if not gaps.size:
+        return None
+    start = int(columns[0])
+    end = int(columns[gaps[0]]) + 1
+    following = int(columns[gaps[0] + 1])
+    rows = np.flatnonzero(ink[:, start:end].any(axis=1))
+    top, bottom = int(rows[0]), int(rows[-1]) + 1
+    if following - end < (bottom - top) / 3:
+        return None
+    return [
+        (text[0], x + start, y + top, end - start, bottom - top),
+        (text[1:], x + following, y, width - following, height),
+    ]
+
+
 def recover_initial_pronoun(
     text: str, data: OcrData, image: Image.Image, language: str
 ) -> str:
-    """Disambiguate a standalone English I using the same line's printed strokes."""
+    """Disambiguate an English initial using the same line's printed strokes."""
+    # Tesseract sometimes capitalizes the word after a bar as the start
+    # of a sentence. Require more prose in that case, not a menu label.
     if (
-        not text.startswith("| ")
-        or not ("a" <= text[2:3] <= "z")
+        not re.match(r"(?:[Il|][a-z]|\| (?:[a-z]|[A-Z][a-z]+ [a-z]))", text)
         or "|" in text[1:]
         or language.casefold() not in {"eng", "en"}
         or not has_ocr_geometry(data)
     ):
         return text
     words = next(_words_by_line(data), [])
-    if len(words) < 2 or words[0][0] != "|" or not text[2:].startswith(words[1][0]):
+    if not words or words[0][0] != text.split(maxsplit=1)[0]:
+        return text
+    merged = words[0][0] != "|"
+    if merged:
+        split = _split_initial(words[0], image)
+        if split is None:
+            return text
+        words[:1] = split
+    elif len(words) < 2 or not text[2:].startswith(words[1][0]):
         return text
     _, x, y, width, height = words[0]
     # A pipe often descends below the baseline. In some sans-serif fonts
@@ -265,9 +299,28 @@ def recover_initial_pronoun(
     runs = np.nonzero(edges == -1)[1] - np.nonzero(edges == 1)[1]
     stems = runs[(runs > height * 0.04) & (runs < height * 0.35)]
     stroke = (255 - glyph[start:stop]).mean() * width / 255
-    if stems.size and stroke >= np.quantile(stems, 1 / 3):
-        return "I" + text[1:]
-    return text
+    if not stems.size:
+        return text
+    reference = np.quantile(stems, 1 / 3)
+    initial = text[0]
+    if stroke >= reference:
+        initial = "I"
+    elif (
+        initial == "|"
+        and 12 <= width <= height / 6
+        and reference - stroke <= 1
+        and len(words) >= 4
+    ):
+        # A lowercase l can be slightly lighter than I. Only resolve this
+        # subpixel difference on large, slender stems with matching ascenders
+        # and ordinary word spacing. Small or bold glyphs are ambiguous.
+        gaps = [b[1] - a[1] - a[3] for a, b in pairwise(words[1:])]
+        if (
+            sum(word[2] == y for word in words[1:]) >= 2
+            and left - x - width <= np.median(gaps) + reference / 2
+        ):
+            initial = "l"
+    return initial + " " + (text[1:] if merged else text[2:])
 
 
 def crop_dialog_text(image: Image.Image, speaker_line: OCRLine) -> Image.Image:

@@ -3,6 +3,7 @@ from pathlib import Path
 from threading import Event
 from unittest.mock import Mock, patch
 
+import numpy as np
 from PIL import Image, ImageDraw
 
 from vntts.ocr.pipeline import (
@@ -285,6 +286,180 @@ class SparseOCRPipelineTest(unittest.TestCase):
         self.assertEqual(result.character, "Marcus")
         self.assertEqual(result.text, "")
         self.assertEqual(result.attempts, 1)
+
+    def unsplit_frame(self, *, name=True, body_left=28, body_stroke=True):
+        image = Image.new("RGB", (500, 100), (12, 20, 30))
+        draw = ImageDraw.Draw(image)
+        ink = (225, 230, 235)
+        if name:
+            for left in (24, 35, 46, 57):
+                draw.rectangle((left, 10, left + 7, 24), fill=ink)
+        if body_left is not None:
+            if body_stroke:
+                draw.rectangle((body_left, 42, body_left + 6, 69), fill=ink)
+            for offset in (25, 35, 45):
+                draw.rectangle(
+                    (body_left + offset, 65, body_left + offset + 4, 69), fill=ink
+                )
+        return image
+
+    def name_data(self, body_text=None, confidence=87):
+        data = {
+            "text": ["Mara"],
+            "conf": [94],
+            "left": [48],
+            "top": [20],
+            "width": [82],
+            "height": [30],
+            "block_num": [1],
+            "par_num": [1],
+            "line_num": [1],
+        }
+        if body_text:
+            for field, value in {
+                "text": body_text,
+                "conf": confidence,
+                "left": 56,
+                "top": 84,
+                "width": 100,
+                "height": 56,
+                "block_num": 1,
+                "par_num": 1,
+                "line_num": 2,
+            }.items():
+                data[field].append(value)
+        return data
+
+    def test_unsplit_short_line_reaches_sparse_ocr_with_or_without_a_name(self):
+        for name in (True, False):
+            with self.subTest(name=name):
+                image = self.unsplit_frame(name=name)
+                data = self.name_data() if name else {"text": [], "conf": []}
+                primary = Mock(return_value=("Mara" if name else "", data))
+                sparse = Mock(return_value=("I ...", 92))
+                result = recognize_dialog_image_result(
+                    image,
+                    recognize_data=Mock(return_value=data),
+                    recognize_combined=primary,
+                    recognize_sparse=sparse,
+                )
+                self.assertEqual(
+                    (result.character, result.text),
+                    ("Mara" if name else "Narrator", "I ..."),
+                )
+                self.assertEqual(result.dialogue_confidence, 92)
+                self.assertEqual(result.speaker_confidence, 94 if name else None)
+                primary.assert_called_once()
+                sparse.assert_called_once()
+                crop, _remaining = sparse.call_args.args
+                self.assertEqual(crop.mode, "RGB")
+                np.testing.assert_array_equal(
+                    np.asarray(crop)[3:-3, 3:-3], np.asarray(image)[42:70, 28:78]
+                )
+
+    def test_unsplit_short_body_is_not_replaced_by_its_name_when_model_is_missing(self):
+        data = self.name_data()
+        result = recognize_dialog_image_result(
+            self.unsplit_frame(),
+            recognize_data=Mock(return_value=data),
+            recognize_combined=Mock(return_value=("Mara", data)),
+            diagnose_missing_sparse_model=True,
+        )
+        self.assertEqual((result.character, result.text), ("Mara", ""))
+        self.assertTrue(result.sparse_model_needed)
+        self.assertFalse(result.is_readable())
+
+    def test_sparse_layout_name_does_not_replace_a_body_missed_by_the_primary_ocr(
+        self,
+    ):
+        data = self.name_data()
+        sparse = Mock(return_value=("I ...", 92))
+        image = self.unsplit_frame()
+        result = recognize_dialog_image_result(
+            image,
+            recognize_data=Mock(return_value=self.name_data("I!!")),
+            recognize_combined=Mock(
+                side_effect=[("Mara", data), ("", {"text": [], "conf": []})]
+            ),
+            recognize_sparse=sparse,
+        )
+        self.assertEqual((result.character, result.text), ("Mara", "I ..."))
+        crop, _remaining = sparse.call_args.args
+        np.testing.assert_array_equal(
+            np.asarray(crop)[3:-3, 3:-3], np.asarray(image)[42:70, 28:78]
+        )
+
+    def test_unsplit_name_needs_independent_aligned_ink_below(self):
+        for left in (None, 200):
+            with self.subTest(left=left):
+                data = self.name_data()
+                sparse = Mock()
+                result = recognize_dialog_image_result(
+                    self.unsplit_frame(body_left=left),
+                    recognize_data=Mock(return_value=data),
+                    recognize_combined=Mock(return_value=("Mara", data)),
+                    recognize_sparse=sparse,
+                )
+                self.assertEqual((result.character, result.text), ("Narrator", "Mara"))
+                sparse.assert_not_called()
+
+    def test_unsplit_ordinary_narration_skips_short_dialogue_geometry(self):
+        data = self.name_data("now")
+        data["text"][0] = "Ready"
+        data["line_num"][1] = 1
+        sparse = Mock()
+        with patch("vntts.ocr.sparse.isolate_unrecognized_dialogue") as isolate:
+            result = recognize_dialog_image_result(
+                self.unsplit_frame(name=False),
+                recognize_data=Mock(return_value=data),
+                recognize_combined=Mock(return_value=("Ready now", data)),
+                recognize_sparse=sparse,
+            )
+        self.assertEqual((result.character, result.text), ("Narrator", "Ready now"))
+        isolate.assert_not_called()
+        sparse.assert_not_called()
+
+    def test_unsplit_recognized_short_body_keeps_its_text_and_confidence(self):
+        data = self.name_data("I!")
+        sparse = Mock()
+        result = recognize_dialog_image_result(
+            self.unsplit_frame(),
+            recognize_data=Mock(return_value=data),
+            recognize_combined=Mock(return_value=("Mara\nI!", data)),
+            recognize_sparse=sparse,
+        )
+        self.assertEqual((result.character, result.text), ("Mara", "I!"))
+        self.assertEqual(result.dialogue_confidence, 87)
+        sparse.assert_not_called()
+
+    def test_unsplit_short_body_with_a_missed_stroke_can_recover_from_weak_punctuation(
+        self,
+    ):
+        data = self.name_data("!", confidence=50)
+        sparse = Mock(return_value=("I!", 94))
+        result = recognize_dialog_image_result(
+            self.unsplit_frame(),
+            recognize_data=Mock(return_value=data),
+            recognize_combined=Mock(return_value=("Mara\n!", data)),
+            recognize_sparse=sparse,
+        )
+        self.assertEqual((result.character, result.text), ("Mara", "I!"))
+        self.assertEqual(result.dialogue_confidence, 94)
+        sparse.assert_called_once()
+
+    def test_unsplit_visual_ellipsis_below_a_name_keeps_its_protected_reading(self):
+        data = self.name_data()
+        sparse = Mock()
+        result = recognize_dialog_image_result(
+            self.unsplit_frame(body_left=3, body_stroke=False),
+            recognize_data=Mock(return_value=data),
+            recognize_combined=Mock(return_value=("Mara", data)),
+            recognize_sparse=sparse,
+        )
+        self.assertEqual((result.character, result.text), ("Mara", "..."))
+        self.assertEqual(result.dialogue_confidence, 0)
+        self.assertFalse(result.source_text_confirmed)
+        sparse.assert_not_called()
 
 
 if __name__ == "__main__":

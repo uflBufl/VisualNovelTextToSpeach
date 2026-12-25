@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from itertools import pairwise
 from numbers import Real
 from pathlib import Path
 from threading import Event
@@ -15,6 +16,9 @@ from scipy.ndimage import find_objects, label, maximum_filter
 
 from vntts.model_assets import ModelAsset, ModelAssetManager, ModelDownloadCancelled
 from vntts.ocr.assets import recognition_assets
+from vntts.ocr.layout import detect_standalone_ellipsis_frame
+from vntts.ocr.parsing import crop_dialog_text
+from vntts.ocr.result import OCRLine
 
 _RECOGNIZER_FILENAME = "en_PP-OCRv5_rec_mobile.onnx"
 SPARSE_OCR_DOWNLOAD_BYTES = 7_872_351
@@ -130,8 +134,41 @@ def isolate_dialogue_band(image: Image.Image) -> Image.Image | None:
     )
 
 
-def isolate_sparse_line(image: Image.Image) -> Image.Image | None:
-    """Keep exactly one compact foreground group, without guessing its text."""
+_PixelBox = tuple[int, int, int, int]
+
+
+def _merge_baseline_groups(candidates: list[_PixelBox]) -> _PixelBox | None:
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return candidates[0]
+    anchor = max(candidates, key=lambda box: box[3] - box[1])
+    height, baseline = anchor[3] - anchor[1], anchor[3]
+    # A short mark can be separated from its line by a word space. Measure
+    # that space against the ink itself, independently of the capture height.
+    if any(
+        box != anchor
+        and (box[3] - box[1] > height / 2 or abs(box[3] - baseline) > height / 4)
+        for box in candidates
+    ):
+        return None
+    candidates.sort()
+    if any(
+        following[0] - previous[2] > height
+        for previous, following in pairwise(candidates)
+    ):
+        return None
+    return (
+        candidates[0][0],
+        min(box[1] for box in candidates),
+        max(box[2] for box in candidates),
+        max(box[3] for box in candidates),
+    )
+
+
+def _sparse_line_bounds(
+    image: Image.Image, *, allow_clipped: bool = True
+) -> _PixelBox | None:
     mask = _foreground(image)
     if mask is None:
         return None
@@ -158,19 +195,121 @@ def isolate_sparse_line(image: Image.Image) -> Image.Image | None:
         left, top = x.start + int(xx.min()), y.start + int(yy.min())
         right, bottom = x.start + int(xx.max()) + 1, y.start + int(yy.max()) + 1
         width, height = right - left, bottom - top
+        if max(width, height) < 3:
+            continue
         if left == 0 or top == 0 or right == image.width or bottom == image.height:
+            if not allow_clipped:
+                return None
             continue
-        if max(width, height) < 3 or height > image.height * 0.65:
-            continue
-        if width <= image.width * 0.35:
-            candidates.append((left, top, right, bottom))
-    if len(candidates) != 1:
+        if height > image.height * 0.65 or width > image.width * 0.35:
+            return None
+        candidates.append((left, top, right, bottom))
+    bounds = _merge_baseline_groups(candidates)
+    if (
+        bounds is None
+        or bounds[2] - bounds[0] > image.width * 0.35
+        or bounds[3] - bounds[1] > image.height * 0.65
+    ):
         return None
-    crop = image.convert("RGB").crop(candidates[0])
+    return bounds
+
+
+def _padded_line_crop(image: Image.Image, bounds: _PixelBox) -> Image.Image:
+    crop = image.convert("RGB").crop(bounds)
     background = tuple(int(value) for value in np.median(np.asarray(crop), axis=(0, 1)))
     return ImageOps.expand(
         crop, border=max(2, round(crop.height * 0.1)), fill=background
     )
+
+
+def isolate_sparse_line(image: Image.Image) -> Image.Image | None:
+    """Keep exactly one compact foreground group, without guessing its text."""
+    bounds = _sparse_line_bounds(image)
+    return None if bounds is None else _padded_line_crop(image, bounds)
+
+
+def isolate_unrecognized_dialogue(
+    image: Image.Image, speaker: OCRLine | None = None
+) -> tuple[Image.Image, bool] | None:
+    """Find a compact missed line and check for a visual ellipsis."""
+    if speaker is None:
+        bounds = _sparse_line_bounds(image, allow_clipped=False)
+        if bounds is None:
+            return None
+        left, top, right, bottom = bounds
+        # A label near the upper edge lacks independent support as dialogue.
+        if top < image.height * 0.25 or left > image.width * 0.15:
+            return None
+        ellipsis = detect_standalone_ellipsis_frame(image, dialogue_only=True)
+        if right - left > (bottom - top) * 4 and not ellipsis:
+            return None
+        return _padded_line_crop(image, bounds), ellipsis
+
+    h = speaker.bottom - speaker.top
+    if not (
+        0 <= speaker.top <= image.height * 0.35
+        and 4 <= h <= image.height * 0.25
+        and 0 <= speaker.left < speaker.right <= image.width
+        and speaker.right - speaker.left <= image.width * 0.35
+    ):
+        return None
+    dialogue = crop_dialog_text(image, speaker)
+    bounds = _sparse_line_bounds(dialogue, allow_clipped=False)
+    if bounds is None:
+        return None
+    left, top, right, bottom = bounds
+    x = left + image.width - dialogue.width
+    gap = top + image.height - dialogue.height - speaker.bottom
+    # Unread ink needs a separate baseline, aligned near the start of the
+    # recognized label. A microscopic highlight or a distant icon is weak evidence.
+    if abs(x - speaker.left) > h / 2 or not h / 4 <= gap <= h * 3:
+        return None
+    ellipsis = detect_standalone_ellipsis_frame(dialogue, dialogue_only=True)
+    height = bottom - top
+    if not ellipsis and (gap > h * 2 or height < h or right - left > height * 4):
+        return None
+    return _padded_line_crop(dialogue, bounds), ellipsis
+
+
+def _recover_spaced_ellipsis(text: str, crop: Image.Image) -> str:
+    """Check a short OCR reading against a stem and three visible periods."""
+    initial, _, tail = text.partition(" ")
+    if initial not in {"I", "l", "|"} or not tail or tail.strip(".… "):
+        return text
+    pixels = np.asarray(ImageOps.autocontrast(crop.convert("L")))
+    if np.median(pixels) > 127:
+        pixels = 255 - pixels
+    boxes = sorted(find_objects(label(pixels > 127)[0]), key=lambda box: box[1].start)
+    if len(boxes) != 4:
+        return text
+    (stem, column), *dots = boxes
+    height = stem.stop - stem.start
+    baseline = dots[0][0].stop
+    if column.stop - column.start > height / 3 or any(
+        abs(y.stop - baseline) > 1
+        or max(y.stop - y.start, x.stop - x.start) > height / 3
+        for y, x in dots
+    ):
+        return text
+
+    # Include partial edge pixels when comparing antialiased glyphs.
+    def weight(y: slice, x: slice) -> float:
+        ink = pixels[y, max(0, x.start - 1) : x.stop + 1]
+        return float(ink.sum() / (255 * (y.stop - y.start)))
+
+    # A pipe can descend below the dots. At the baseline, require both
+    # a gap spanning two dot intervals and a full pixel of weight difference.
+    # Antialiasing alone can make a small capital I look slightly thinner.
+    first_dot = dots[0][1].start
+    span = dots[-1][1].start - first_dot
+    dot_weight = np.median([weight(y, x) for y, x in dots])
+    if stem.stop > baseline + height * 0.1 or (
+        initial == "I"
+        and first_dot - column.start >= span
+        and weight(stem, column) + 1 <= dot_weight
+    ):
+        initial = "|"
+    return initial + " ..."
 
 
 class SparseLineRecognizer:
@@ -250,4 +389,4 @@ class SparseLineRecognizer:
         score = float(confidence)
         if not math.isfinite(score) or not 0 <= score <= 1:
             raise ValueError("Sparse dialogue recognizer returned invalid confidence")
-        return text.strip(), score * 100
+        return _recover_spaced_ellipsis(text.strip(), image), score * 100

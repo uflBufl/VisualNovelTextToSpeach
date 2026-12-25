@@ -160,6 +160,65 @@ class OCRPreprocessingTest(unittest.TestCase):
         draw.rectangle((8, 55, 15, 59), fill=255)
         self.assertEqual(recover_initial_pronoun(text, data, image, "eng"), text)
 
+    def test_merged_initial_needs_an_actual_word_space_inside_the_box(self):
+        for word, gap, width, expected in (
+            ("lam", 36, 13, "I am"),
+            ("lam", 36, 12, "l am"),
+            ("lam", 8, 12, "lam"),
+            ("Ithink", 36, 13, "I think"),
+            ("Item", 6, 13, "Item"),
+            ("little", 6, 12, "little"),
+        ):
+            with self.subTest(word=word, gap=gap, width=width):
+                image = Image.new("L", (320, 130), 255)
+                draw = ImageDraw.Draw(image)
+                draw.rectangle((8, 10, 7 + width, 93), fill=0)
+                # The rest of the box includes a descender below the stem.
+                for x in (8 + width + gap, 115, 160):
+                    draw.rectangle((x, 30, x + 12, 108), fill=0)
+                data = {
+                    "text": [word],
+                    "left": [8],
+                    "top": [10],
+                    "width": [165],
+                    "height": [99],
+                    "block_num": [1],
+                    "par_num": [1],
+                    "line_num": [1],
+                }
+                self.assertEqual(
+                    recover_initial_pronoun(word, data, image, "eng"), expected
+                )
+                self.assertEqual(
+                    recover_initial_pronoun(word, data, image, "deu"), word
+                )
+
+    def test_lowercase_stem_needs_nearby_ascenders_and_normal_word_spacing(self):
+        text = "| remember this moment."
+        for top, gap, expected in ((10, 36, "l"), (15, 36, "|"), (10, 60, "|")):
+            with self.subTest(top=top, gap=gap):
+                image = Image.new("L", (380, 110), 255)
+                draw = ImageDraw.Draw(image)
+                draw.rectangle((8, 10, 19, 93), fill=0)
+                starts = [20 + gap + i * 95 for i in range(3)]
+                for start in starts:
+                    for x in (start, start + 46):
+                        draw.rectangle((x, top, x + 12, 93), fill=0)
+                data = {
+                    "text": text.split(),
+                    "left": [8, *starts],
+                    "top": [10, top, top, top],
+                    "width": [12, 59, 59, 59],
+                    "height": [84] + [94 - top] * 3,
+                    "block_num": [1] * 4,
+                    "par_num": [1] * 4,
+                    "line_num": [1] * 4,
+                }
+                self.assertEqual(
+                    recover_initial_pronoun(text, data, image, "eng"),
+                    expected + text[1:],
+                )
+
     @requires_native_tesseract
     def test_real_ocr_reads_sparse_interjection_over_bright_scenery(self):
         worker = PersistentOCR()

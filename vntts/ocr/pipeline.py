@@ -8,6 +8,7 @@ import numpy as np
 import pytesseract
 from PIL import Image, ImageEnhance, ImageOps
 
+from vntts.dialog import MAX_CHARACTER_NAME_LENGTH, is_probable_character_name
 from vntts.ocr.layout import (
     detect_standalone_ellipsis_frame,
     resolve_ocr_regions,
@@ -20,6 +21,7 @@ from vntts.ocr.parsing import (
     clean_dialog_lines,
     clean_dialog_lines_from_data,
     crop_dialog_text,
+    extract_ocr_lines,
     has_ocr_geometry,
     is_speaker_ocr_noise,
     normalize_dialogue_ocr_text,
@@ -192,6 +194,7 @@ def recognize_dialog_image_result(
         recognize_sparse,
         diagnose_missing_sparse_model,
         minimum_confidence=minimum_confidence,
+        source_image=image,
     )
 
 
@@ -285,6 +288,7 @@ def _recover_sparse_dialogue(
     diagnose_missing_sparse_model: bool = False,
     *,
     minimum_confidence: float,
+    isolated_crop: Image.Image | None = None,
 ) -> OCRResult:
     if (
         recognize_sparse is None and not diagnose_missing_sparse_model
@@ -293,16 +297,23 @@ def _recover_sparse_dialogue(
     # A short utterance can be misread as a single low-confidence word.
     # Never substitute a compact fragment for a sentence or a silent cue.
     has_text = bool(result.text.strip())
-    if has_text and (
-        recognize_sparse is None
-        or result.confidence >= minimum_confidence
-        or sum(any(c.isalnum() for c in word) for word in result.text.split()) != 1
-    ):
-        return result
+    if has_text:
+        words = sum(any(c.isalnum() for c in word) for word in result.text.split())
+        # A proven short body can be read as punctuation alone when its stroke
+        # was missed. A visual ellipsis still retains its protected reading.
+        short_symbols = (
+            isolated_crop is not None and words == 0 and result.text != "..."
+        )
+        if (
+            recognize_sparse is None
+            or result.confidence >= minimum_confidence
+            or (words != 1 and not short_symbols)
+        ):
+            return result
     from vntts.ocr.sparse import isolate_sparse_line
 
     remaining_timeout()
-    crop = isolate_sparse_line(image)
+    crop = isolated_crop if isolated_crop is not None else isolate_sparse_line(image)
     remaining_timeout()
     if crop is None:
         return result
@@ -325,6 +336,82 @@ def _recover_sparse_dialogue(
     )
 
 
+def _short_dialogue_without_split(
+    result: OCRResult,
+    source_image: Image.Image,
+    text: str,
+    data: OcrData,
+    voice_registry: VoiceRegistry | None,
+    minimum_confidence: float,
+) -> OCRResult | None:
+    from vntts.ocr.sparse import isolate_unrecognized_dialogue
+
+    text = text.strip()
+    speaker_line = None
+    character = None
+    body_text, body_confidence = "", 0.0
+    name_like = False
+    processed = result.processed_image
+    assert processed is not None
+    if text:
+        text_lines = [line.strip() for line in text.splitlines() if line.strip()]
+        if (
+            len(text_lines) > 2
+            or len(text_lines[0]) > MAX_CHARACTER_NAME_LENGTH
+            or result.confidence < minimum_confidence
+            or not has_ocr_geometry(data)
+        ):
+            return None
+        name = text_lines[0]
+        name_like = (
+            is_probable_character_name(name)
+            or normalize_recognized_speaker(name) == "???"
+        )
+        if not name_like and voice_registry is None:
+            return None
+        if len(text_lines) == 2:
+            # The normal nameplate parser requires at least three characters of
+            # dialogue and cleanup can discard punctuation with one letter.
+            body = text_lines[1]
+            if len(body) >= 3 and clean_dialog_lines(body):
+                return None
+            words = recognized_words(data)
+            if not words or words[-1][0] != body:
+                return None
+            body_text, body_confidence = words[-1]
+        lines = extract_ocr_lines(data)
+        if [line.text for line in lines] != text_lines:
+            return None
+        line = lines[0]
+        scale_x = source_image.width / processed.width
+        scale_y = source_image.height / processed.height
+        speaker_line = replace(
+            line,
+            left=round(line.left * scale_x),
+            top=round(line.top * scale_y),
+            right=round(line.right * scale_x),
+            bottom=round(line.bottom * scale_y),
+        )
+    isolated = isolate_unrecognized_dialogue(source_image, speaker_line)
+    if isolated is None:
+        return None
+    if speaker_line is not None:
+        character = normalize_recognized_speaker(speaker_line.text, voice_registry)
+        if character == speaker_line.text and not name_like:
+            return None
+    crop, ellipsis = isolated
+    return replace(
+        result,
+        character=character or result.character,
+        text="..." if ellipsis else body_text,
+        confidence=body_confidence,
+        processed_image=crop,
+        speaker_image=processed if character else None,
+        speaker_confidence=result.confidence if character and not body_text else None,
+        dialogue_confidence=body_confidence,
+    )
+
+
 def _recognize_preprocessed_dialog(
     image: Image.Image,
     voice_registry: VoiceRegistry | None,
@@ -337,6 +424,7 @@ def _recognize_preprocessed_dialog(
     diagnose_missing_sparse_model: bool = False,
     *,
     minimum_confidence: float = default_minimum_ocr_confidence,
+    source_image: Image.Image | None = None,
 ) -> OCRResult:
     if recognize_combined is not None:
         recognized_text, data = recognize_combined(image, language, remaining_timeout)
@@ -447,8 +535,49 @@ def _recognize_preprocessed_dialog(
         1,
         processed_image=image,
     )
+    if language.casefold() in {"eng", "en"} and (
+        result.text
+        or (
+            dialog_image is None
+            and (recognize_sparse is not None or diagnose_missing_sparse_model)
+        )
+    ):
+        remaining_timeout()
+        short = _short_dialogue_without_split(
+            result,
+            source_image if source_image is not None else image,
+            recognized_text,
+            data,
+            voice_registry,
+            minimum_confidence,
+        )
+        remaining_timeout()
+        if short is not None:
+            return _recover_sparse_dialogue(
+                short,
+                image,
+                language,
+                remaining_timeout,
+                recognize_sparse,
+                diagnose_missing_sparse_model,
+                minimum_confidence=minimum_confidence,
+                isolated_crop=short.processed_image,
+            )
     if dialog_image is None:
         return result
+    if speaker is not None and recognized_text.strip() == speaker[1].text:
+        # Sparse layout established the upper line as a name even though the
+        # ordinary layout did not read anything else in the full frame.
+        result = replace(
+            result,
+            character=speaker[0],
+            text="",
+            confidence=0.0,
+            processed_image=dialog_image,
+            speaker_image=image,
+            speaker_confidence=result.confidence,
+            dialogue_confidence=0.0,
+        )
     recovered = _recover_sparse_dialogue(
         result,
         dialog_image,

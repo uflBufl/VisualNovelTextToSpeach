@@ -13,13 +13,9 @@
 
 ## Reading
 
-- [ ] Check isolated lowercase `l` and merged initial words in English OCR.
-  Compare `l remember`, `I remember` and `| remember` in 30 px Helvetica
-  and Arial at 2x. Keep `I am ready.` distinct from `lam ready.` when
-  Tesseract combines the first two words.
-- [ ] Check widely spaced `I ...` and `| ...` in the same fonts with and
-  without a nameplate. Preserve the literal bar and avoid speaking just the
-  name. Retain the [game controls](tests/fixtures/ocr-sparse-dialogue).
+- [ ] Replay unspaced `I...`, `l...` and `|...` on game frames. PP-OCR can
+  return `l...` for all three in Helvetica. Test recovery using a confirmed
+  story position and speaker, preserving literal readings when ambiguous.
 - [ ] In a live map event with a choice or unsigned narration, verify the
   player controls choices, only the narrator reads unsigned lines and ordinary
   dialogue resumes on leaving the map.

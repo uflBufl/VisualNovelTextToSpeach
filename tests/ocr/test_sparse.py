@@ -102,6 +102,33 @@ class SparseLineIsolationTest(unittest.TestCase):
             draw.rectangle((left, 32, left + 4, 52), fill="white")
         self.assertIsNone(isolate_sparse_line(image))
 
+    def test_baseline_marks_across_a_word_gap_stay_with_the_stroke(self):
+        image = Image.new("L", (400, 120))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((42, 38, 48, 76), fill=255)
+        for left in (74, 85, 96):
+            # A descender can extend below the small marks.
+            draw.rectangle((left, 63, left + 3, 67), fill=255)
+        crop = isolate_sparse_line(image)
+        self.assertIsNotNone(crop)
+        self.assertEqual(crop.size, (66, 47))
+        np.testing.assert_array_equal(
+            np.asarray(crop.convert("L"))[4:-4, 4:-4],
+            np.asarray(image)[38:77, 42:100],
+        )
+
+    def test_disconnected_marks_require_both_nearby_spacing_and_baseline_alignment(
+        self,
+    ):
+        for left, top in ((95, 63), (74, 49)):
+            with self.subTest(left=left, top=top):
+                image = Image.new("L", (400, 120))
+                draw = ImageDraw.Draw(image)
+                draw.rectangle((42, 38, 48, 76), fill=255)
+                for x in (left, left + 11, left + 22):
+                    draw.rectangle((x, top, x + 3, top + 4), fill=255)
+                self.assertIsNone(isolate_sparse_line(image))
+
     def test_clipped_fragments_are_excluded_without_discarding_separate_line(self):
         image = self.line_image()
         draw = ImageDraw.Draw(image)
@@ -238,6 +265,44 @@ class SparseLineRecognizerTest(unittest.TestCase):
                     RuntimeError, "no embedded character dictionary"
                 ):
                     SparseLineRecognizer(path).recognize(Image.new("L", (20, 10)))
+
+    def test_spaced_ellipsis_uses_the_printed_stem_and_dots_without_rescoring(self):
+        recognizer = SparseLineRecognizer("unused")
+        for raw, width, descent, count, expected in (
+            ("I ...", 6, 0, 3, "I ..."),
+            ("I ...", 5, 0, 3, "| ..."),
+            ("I ...", 6, 12, 3, "| ..."),
+            ("| .", 5, 12, 3, "| ..."),
+            ("l ...", 5, 0, 3, "l ..."),
+            ("I ...", 5, 0, 2, "I ..."),
+            ("I...", 5, 0, 3, "I..."),
+            ("I !", 5, 12, 3, "I !"),
+        ):
+            with self.subTest(raw=raw, width=width, descent=descent, count=count):
+                image = Image.new("L", (90, 70), 16)
+                draw = ImageDraw.Draw(image)
+                draw.rectangle((5, 5, 4 + width, 47 + descent), fill=244)
+                for i in range(count):
+                    draw.rectangle((37 + 16 * i, 42, 42 + 16 * i, 47), fill=244)
+                recognizer._recognizer = Mock(
+                    return_value=SimpleNamespace(txts=(raw,), scores=(0.75,))
+                )
+                for crop in (image, ImageOps.invert(image)):
+                    self.assertEqual(recognizer.recognize(crop), (expected, 75.0))
+
+    def test_antialiasing_and_a_narrower_gap_do_not_turn_i_into_a_bar(self):
+        recognizer = SparseLineRecognizer("unused")
+        recognizer._recognizer = Mock(
+            return_value=SimpleNamespace(txts=("I ...",), scores=(0.9,))
+        )
+        for stem_left, edge in ((5, 80), (8, 0)):
+            image = Image.new("L", (90, 60), 0)
+            draw = ImageDraw.Draw(image)
+            draw.rectangle((stem_left, 5, stem_left + 4, 47), fill=255)
+            draw.line((stem_left + 5, 5, stem_left + 5, 47), fill=edge)
+            for x in (37, 53, 69):
+                draw.rectangle((x, 42, x + 5, 47), fill=255)
+            self.assertEqual(recognizer.recognize(image), ("I ...", 90.0))
 
     def test_empty_result_keeps_empty_text_and_zero_confidence(self):
         recognizer = SparseLineRecognizer("unused")
