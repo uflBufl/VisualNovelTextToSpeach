@@ -45,6 +45,7 @@ class Confirmation:
     dispatched: bool = False
     using_advance_origin: bool = False
     sequence_line: ChapterDialogue | None = None
+    recover_initial: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -245,6 +246,41 @@ class StoryMatch:
                 return chapter_line, chapter_match
         return line, match
 
+    def _confirm_initial(self, speaker: str) -> tuple[ChapterDialogue, str] | None:
+        """Only a confirmed occurrence and its visible name can resolve l... or |..."""
+        claim = self.confirmation
+        target = claim.sequence_line
+        if claim.current is not None:
+            if claim.dispatched:
+                target = _unique_successor(
+                    self.matcher.chapter_rows(claim.current.chapter), claim.current
+                )
+            elif claim.current.line_id == self.fully_observed_line_id:
+                target = claim.current
+        if (
+            target is None
+            or not target.line_id
+            or self.line_ids is None
+            or target.line_id not in self.line_ids
+            or target.text not in {"I...", "I ...", "I…", "I …"}
+            or dialogue_keys.normalized(target.speaker)
+            != dialogue_keys.normalized(speaker)
+        ):
+            return None
+        rows = self.matcher.chapter_rows(target.chapter)
+        if any(dialogue_keys.visible(row.text) in {"l...", "|..."} for row in rows):
+            return None
+        candidate, method = resolve_complete_exact_line(
+            self.matcher,
+            speaker,
+            target.text,
+            tuple(row.line_id for row in rows if row.line_id),
+            fully_observed_line_id=self.fully_observed_line_id,
+        )
+        if candidate == target and method == "expected-exact":
+            return target, "expected-complete-edit-distance"
+        return None
+
     def _confirm(
         self,
         result: OCRResult,
@@ -252,6 +288,8 @@ class StoryMatch:
         frame: CapturedDialogFrame | None,
     ) -> tuple[str | None, tuple[ChapterDialogue, str] | None, OCRResult, str | None]:
         confirmation_line_id = self.confirmation.line_id
+        if self.confirmation.recover_initial:
+            return None, self._confirm_initial(speaker), result, None
         prepared_line_match = None
         rechecked_text = None
         if self.confirmation.candidate_ids:

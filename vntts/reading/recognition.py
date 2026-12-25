@@ -470,6 +470,15 @@ class StoryRecognition:
         sequence_active = (
             app.navigation.plan is not None and settings.live_sequence_mode != "off"
         )
+        # A confident sparse reading can still confuse all three vertical strokes.
+        recover_initial = (
+            result.profile == "ppocrv5-sparse"
+            and result.text in {"l...", "|...", "l…", "|…"}
+            and confident
+            and bool(speaker)
+            and not is_unattributed_speaker(speaker)
+            and settings.ocr_language.casefold() in {"en", "eng"}
+        )
         if (
             sequence_active
             and cursor is not None
@@ -484,21 +493,25 @@ class StoryRecognition:
             if transition.kind is TransitionKind.CURRENT:
                 assert transition.current is not None
                 return Confirmation(line_id=transition.current.line_id)
-            if confident and "*" not in result.text:
+            if confident and not recover_initial and "*" not in result.text:
                 return Confirmation()
+            if recover_initial and cursor.state != StoryCursorState.WAITING_TRANSITION:
+                return Confirmation(current=transition.current, recover_initial=True)
             sequence_line = (
                 transition.expected
                 or app.navigation.transitions.dispatched_line_locked()
                 if cursor.state == StoryCursorState.WAITING_TRANSITION
                 else transition.current
             )
-            return Confirmation(sequence_line=sequence_line)
+            return Confirmation(
+                sequence_line=sequence_line, recover_initial=recover_initial
+            )
 
         # A confident OCR result can still misspell a short audio-event label.
         check_event = automatic and (
             result.confidence < settings.ocr_minimum_confidence or "*" in result.text
         )
-        if confident and not check_event:
+        if confident and not check_event and not recover_initial:
             return Confirmation()
         reader = app.live_reader
         if sequence_active or not isinstance(reader, LiveDialogReader):
@@ -524,9 +537,10 @@ class StoryRecognition:
         return Confirmation(
             line_id=current.line_id if confirm_current else None,
             candidate_ids=candidates,
-            current=current if automatic else None,
+            current=current if automatic or recover_initial else None,
             dispatched=dispatched,
             using_advance_origin=using_origin,
+            recover_initial=recover_initial,
         )
 
     def fully_observed_line_id(self) -> str | None:

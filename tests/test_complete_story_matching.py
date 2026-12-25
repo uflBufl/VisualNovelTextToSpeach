@@ -451,6 +451,33 @@ class CompleteStoryMatchingTest(unittest.TestCase):
                     self.assertFalse(match.prefix)
                 self.assertIs(resolver.current_match, position)
 
+    def test_ellipsis_spacing_can_vary_but_an_unfinished_letter_cannot_advance(self):
+        previous = dialogue("I know what you want.", "previous", sequence=108)
+        target = dialogue("I ...", "next", sequence=109)
+        matcher = DialogueMatcher((previous, target))
+        matcher.select_line_id(previous.line_id)
+        for text in ("I", "I.", "I..", "I...", "I…", "I …"):
+            with self.subTest(text=text):
+                match = matcher.resolve_observation_among(
+                    "Ada",
+                    text,
+                    fully_observed_line_id=previous.line_id,
+                    update_context=False,
+                )
+                self.assertEqual(
+                    match.line, target if text not in {"I", "I.", "I.."} else None
+                )
+        matcher.select_line_id(target.line_id)
+        for text in ("I", "I.", "I.."):
+            self.assertIsNone(
+                matcher.resolve_complete_among(
+                    "Ada",
+                    text,
+                    ("next",),
+                    fully_observed_line_id="next",
+                )[0]
+            )
+
     def test_prior_complete_owner_keeps_bounded_tail_loss_for_a_named_occurrence(self):
         for source_speaker, observed_speaker, accepted in (
             ("Ada", "Ada", True),

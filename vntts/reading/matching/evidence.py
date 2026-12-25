@@ -68,7 +68,7 @@ class Scores:
             and query.already_seen(row)
             and query.speaker
             and query.speaker == dialogue_keys.normalized(row.speaker)
-            and evidence.distance <= min(edit_budget(source), limit)
+            and 0 < evidence.distance <= min(edit_budget(source), limit)
         ):
             # Completion belongs to this already-seen occurrence, not an OCR glyph.
             evidence = TextEvidence(

@@ -13,6 +13,7 @@ _ASCII_WORDS = re.compile(r"[a-z0-9]+")
 class MatchingText:
     key: str
     alphanumeric_length: int
+    letter_ellipsis: bool = False
 
 
 @dataclass(frozen=True)
@@ -37,21 +38,33 @@ def fold_latin_diacritics(value: str) -> str:
     return unicodedata.normalize("NFC", "".join(result))
 
 
+def is_letter_ellipsis(text: str) -> bool:
+    """Recognize a single letter and a full ellipsis after NFKC normalization."""
+    return len(text) >= 4 and text[0].isalpha() and text[1:].lstrip() == "..."
+
+
 def prepare_text(value: object) -> MatchingText:
     normalized = unicodedata.normalize("NFKC", str(value)).casefold()
     if normalized.isascii():
         key = " ".join(_ASCII_WORDS.findall(normalized))
-        return MatchingText(key, len(key) - key.count(" "))
-    folded = fold_latin_diacritics(normalized)
-    key = " ".join(
-        "".join(
-            character
-            if character.isalnum() or unicodedata.category(character).startswith("M")
-            else " "
-            for character in folded
-        ).split()
+        length = len(key) - key.count(" ")
+    else:
+        folded = fold_latin_diacritics(normalized)
+        key = " ".join(
+            "".join(
+                character
+                if character.isalnum()
+                or unicodedata.category(character).startswith("M")
+                else " "
+                for character in folded
+            ).split()
+        )
+        length = sum(character.isalnum() for character in key)
+    return MatchingText(
+        key,
+        length,
+        letter_ellipsis=length == 1 and is_letter_ellipsis(normalized.strip()),
     )
-    return MatchingText(key, sum(character.isalnum() for character in key))
 
 
 def edit_budget(text: MatchingText) -> int:
@@ -85,10 +98,14 @@ def compare_text(
     distance = Levenshtein.distance(actual, source, score_cutoff=limit)
     if not actual or not source:
         return TextEvidence(distance, False, None, 0)
-    complete = distance <= limit and _covers_source(actual, source, distance)
     if distance == 0:
-        return TextEvidence(distance, True, None, canonical.alphanumeric_length)
+        # A lone letter and a complete hesitation share a search key. The
+        # letter alone cannot authorize either playback or a prefix reservation.
+        if observed.letter_ellipsis != canonical.letter_ellipsis:
+            return TextEvidence(0, False, None, 0)
+        return TextEvidence(0, True, None, canonical.alphanumeric_length)
 
+    complete = distance <= limit and _covers_source(actual, source, distance)
     prefix_limit = min(limit, edit_budget(observed))
     prefixes = []
     for end in range(

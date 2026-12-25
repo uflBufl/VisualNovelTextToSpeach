@@ -59,7 +59,7 @@ def decide_transition(
     same_speaker = current is not None and _speaker_matches(character, current)
     if current is not None and same_speaker:
         # Before the key, punctuation still matters for full-text confirmation.
-        if dialogue_keys.exact(text) == dialogue_keys.exact(current.text):
+        if dialogue_keys.visible(text) == dialogue_keys.visible(current.text):
             if dispatched and dialogue_keys.normalized(
                 character
             ) != dialogue_keys.normalized(current.speaker):
@@ -88,7 +88,7 @@ def decide_transition(
             # A shorter, fully displayed response can share the origin's start.
             if successor.prefix_distance == 0 or (
                 successor.complete
-                and dialogue_keys.exact(text) != dialogue_keys.exact(expected.text)
+                and dialogue_keys.visible(text) != dialogue_keys.visible(expected.text)
             ):
                 return ReadingTransition(TransitionKind.AMBIGUOUS, current, expected)
 

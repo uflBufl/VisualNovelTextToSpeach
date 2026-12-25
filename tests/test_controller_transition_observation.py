@@ -1113,6 +1113,44 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         self.assertEqual(controller.navigation.cursor.snapshot(), origin)
         self.assertIsNone(controller.navigation.prefix_confirmation_event_id)
 
+    def test_single_letter_only_confirms_a_complete_dispatched_ellipsis(self):
+        for text in ("I", "I.", "I..", "I...", "l...", "|..."):
+            with self.subTest(text=text):
+                controller, lines, _ = self.expected_prefix_harness(
+                    ("Continue please.", "I ...", "One more thing.")
+                )
+                raw = OCRResult(
+                    "Ada", text, 94, "ppocrv5-sparse", 2, speaker_confidence=95
+                )
+                resolution = controller.recognition.resolve_result(raw)
+                if text.endswith("..."):
+                    self.assertEqual(resolution.line, lines[1])
+                    self.assertEqual(resolution.ocr_result.text, "I ...")
+                    self.assertEqual(
+                        controller._dialog_observed("Ada", resolution.ocr_result.text),
+                        ("Ada", "I ..."),
+                    )
+                    self.assertEqual(
+                        controller.navigation.cursor.current_event_id, "event-2"
+                    )
+                else:
+                    self.assertIsNone(resolution.line)
+                    self.assertFalse(controller._dialog_observed("Ada", text))
+                    controller.audio_routing.reserve_prefix.assert_not_called()
+                    self.assertEqual(
+                        controller.navigation.cursor.current_event_id, "event-1"
+                    )
+
+    def test_sparse_initial_cannot_recover_after_dispatch_is_revoked(self):
+        controller, _, _ = self.expected_prefix_harness(("Continue please.", "I..."))
+        controller.navigation.prefix_dispatch_lease = None
+        result = OCRResult(
+            "Ada", "l...", 94, "ppocrv5-sparse", 2, speaker_confidence=95
+        )
+        resolution = controller.recognition.resolve_result(result)
+        self.assertIsNone(resolution.line)
+        self.assertEqual(resolution.ocr_result.text, result.text)
+
     def test_dispatched_successors_accept_complete_weak_audio_event_ocr(self):
         controller, lines = self.controller(
             (

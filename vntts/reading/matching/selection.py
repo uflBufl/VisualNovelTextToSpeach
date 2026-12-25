@@ -88,7 +88,7 @@ def _has_continuation(
     row = best.line
     expected_complete = (
         not best.noise
-        and dialogue_keys.exact(query.text) == dialogue_keys.exact(row.text)
+        and dialogue_keys.visible(query.text) == dialogue_keys.visible(row.text)
         and query.expected(row)
     )
     length = query.source.matching_shape(row).alphanumeric_length

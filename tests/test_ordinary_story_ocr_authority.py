@@ -270,6 +270,83 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                 finally:
                     harness.stop()
 
+    def test_sparse_initial_needs_a_confirmed_position_and_a_reliable_name(self):
+        previous = authority.story_line("Continue please.", "Ada", "previous")
+        target = replace(authority.story_line("I...", "Monk", "next"), sequence=2)
+        controller, harness, _ = self.ordinary((previous, target), owner=previous)
+        reader = harness.reader
+        matcher = controller.dialogue_matcher
+        matcher.select_line_id(previous.line_id)
+        raw = replace(
+            authority.observed("l...", "Monk"),
+            profile="ppocrv5-sparse",
+            confidence=91,
+            speaker_confidence=96,
+        )
+        self.assertIsNone(controller.recognition.resolve_result(raw).line)
+        reader.advance.last_dispatched_generation = reader.active_generation
+        for result in (
+            replace(raw, character="Ada"),
+            replace(raw, character="Narrator"),
+            replace(raw, speaker_confidence=20),
+            replace(raw, speaker_note="Speaker from the story"),
+            replace(raw, text="l.."),
+            replace(raw, text="l ..."),
+            replace(raw, text="| ..."),
+            replace(raw, profile="balanced"),
+        ):
+            with self.subTest(result=result):
+                resolution = controller.recognition.resolve_result(result)
+                self.assertIsNone(resolution.line)
+                self.assertEqual(resolution.ocr_result.text, result.text)
+        for text in ("l...", "|…"):
+            matcher.select_line_id(previous.line_id)
+            resolution = controller.recognition.resolve_result(replace(raw, text=text))
+            self.assertEqual(resolution.line, target)
+            self.assertEqual(resolution.ocr_result.text, target.text)
+            self.assertEqual(resolution.ocr_result.confidence, raw.confidence)
+            self.assertEqual(resolution.match_result, "expected-complete-edit-distance")
+
+    def test_sparse_recheck_needs_a_full_observation_of_the_current_line(self):
+        target = authority.story_line("I ...", "Isolde")
+        controller, harness, _ = self.ordinary((target,), owner=target)
+        controller.dialogue_matcher.select_line_id(target.line_id)
+        raw = replace(
+            self.raw(target),
+            profile="ppocrv5-sparse",
+            text="l...",
+            confidence=91,
+            dialogue_confidence=91,
+        )
+        self.assertIsNone(controller.recognition.resolve_result(raw).line)
+        harness.reader.frames.fully_observed = RecognizedDialog(
+            target.speaker, target.text, target.line_id
+        )
+        self.assertEqual(controller.recognition.resolve_result(raw).line, target)
+
+    def test_literal_sparse_reading_and_branch_conflicts_block_initial_recovery(self):
+        previous = authority.story_line("Continue please.", "Ada", "previous")
+        target = replace(authority.story_line("I...", "Monk", "next"), sequence=2)
+        for text, position in (("l...", 3), ("| ...", 3), ("Other branch.", 2)):
+            other = replace(
+                authority.story_line(text, "Monk", "other"), sequence=position
+            )
+            controller, harness, _ = self.ordinary(
+                (previous, target, other), owner=previous
+            )
+            controller.dialogue_matcher.select_line_id(previous.line_id)
+            reader = harness.reader
+            reader.advance.last_dispatched_generation = reader.active_generation
+            raw = replace(
+                authority.observed("l...", "Monk"),
+                profile="ppocrv5-sparse",
+                confidence=91,
+                speaker_confidence=96,
+            )
+            resolution = controller.recognition.resolve_result(raw)
+            self.assertNotEqual(resolution.line, target)
+            self.assertEqual(resolution.ocr_result.text, "l...")
+
     def test_selected_or_queued_full_text_is_not_a_full_visual_observation(self):
         previous = replace(
             authority.story_line("I know what you want.", "Isolde", "previous"),
