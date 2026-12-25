@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING
 from vntts.dialog_capture import OCRUncertainError
 from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.live_ocr.contracts import (
-    CapturePolicy,
     Observation,
     RecognizedDialog,
     ScreenObservation,
@@ -57,7 +56,7 @@ class LiveOCRCheck:
             return "ocr-purpose-changed"
         if ocr.call("validating-owner", reader.stable_frame_owner) != self.owner:
             return "ocr-owner-changed"
-        if not ocr.call("validating-focus", reader._is_focused):
+        if not ocr.call("validating-focus", reader.capture.is_focused):
             return "ocr-focus-lost"
         return None
 
@@ -177,7 +176,6 @@ def recognize_current_frame(
     reader: LiveDialogReader,
     context: FrameContext,
     purpose: str,
-    policy: CapturePolicy,
 ) -> Observation | CanonicalRecognition | None:
     ocr = reader.pipeline.ocr
     snapshot = context.latest
@@ -238,7 +236,7 @@ def recognize_current_frame(
                 return None
         if uncertainty is not None:
             ocr.call("reporting-uncertainty", reader.ocr_uncertain, uncertainty, check)
-            reader._update_capture_policy(policy, (None, ""))
+            reader.capture.observe((None, ""))
             attempt.outcome = "uncertain"
             return None
         attempt.outcome = "accepted"

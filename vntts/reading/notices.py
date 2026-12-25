@@ -232,7 +232,7 @@ class ReadingNotices:
                     and self._current_locked() is notice
                 )
 
-        if not current() or not reader._is_focused():
+        if not current() or not reader.capture.is_focused():
             return
         # Checking window focus can block while another thread replaces the notice.
         if not current():

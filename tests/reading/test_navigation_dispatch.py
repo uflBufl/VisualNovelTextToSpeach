@@ -202,7 +202,9 @@ class NavigationDispatchTest(unittest.TestCase):
                     self.assertTrue(reader.runtime_control_snapshot()["game_audio"])
                     if lose_focus:
                         harness.focused = False
-                        reader._notify_capture_state(False, reader.interval_seconds)
+                        reader.capture.notify_state(
+                            False, reader.capture.interval_seconds
+                        )
                     harness.clock.advance(seconds)
                     self.assertFalse(harness.timer_scheduler.pending("request"))
                     return False

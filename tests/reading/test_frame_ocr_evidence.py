@@ -147,8 +147,8 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         result = OCRResult("Cornerstone", "", 0, "balanced", 1, speaker_confidence=95)
         tracker = IncrementalDialogTracker()
         reader.tracker_factory = lambda **_options: tracker
-        reader.adaptive_policy_factory = lambda **_options: Mock(
-            observe=Mock(return_value=reader.interval_seconds)
+        reader.capture.policy_factory = lambda **_options: Mock(
+            observe=Mock(return_value=reader.capture.interval_seconds)
         )
 
         def process(frame, raw_result, fingerprint):
@@ -456,6 +456,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         )
         self.reader.pipeline.handler = Mock()
         policy = Mock()
+        self.reader.capture.policy_factory = lambda **_: policy
 
         def replace_capture(*_args, **_kwargs):
             self.reader.frames.publish_locked(
@@ -472,7 +473,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
             side_effect=replace_capture,
         ) as recognize:
             observation = recognize_current_frame(
-                self.reader, FrameContext.capture_locked(self.reader), "legacy", policy
+                self.reader, FrameContext.capture_locked(self.reader), "legacy"
             )
 
         self.assertIsNone(observation)

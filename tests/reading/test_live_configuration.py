@@ -9,10 +9,8 @@ from unittest.mock import Mock, patch
 from vntts.controller import AppController
 from vntts.diagnostics import DiagnosticSnapshot
 from vntts.live_replay_capture import main as capture_main
-from vntts.reading.live import (
-    AdaptiveCapturePolicy,
-    LiveDialogReader,
-)
+from vntts.reading.live import LiveDialogReader
+from vntts.reading.live_ocr.capture import AdaptiveCapturePolicy
 from vntts.reading.speech_queue.capacity import AdaptiveSpeechBackpressure
 from vntts.settings import AppSettings
 
@@ -137,7 +135,7 @@ class LiveConfigurationTest(unittest.TestCase):
         reader = make_reader()
         for owner, name, values in (
             (
-                reader,
+                reader.capture,
                 "interval_seconds",
                 (float("nan"), float("inf"), 0, TIMEOUT_MAX + 1),
             ),
@@ -155,12 +153,12 @@ class LiveConfigurationTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, field):
                         setattr(owner, name, value)
                     self.assertEqual(getattr(owner, name), previous)
-        reader.interval_seconds = 0.001
+        reader.capture.interval_seconds = 0.001
         reader.advance.delay_seconds = 0
         reader.speech.max_jobs = 3
         self.assertEqual(
             (
-                reader.interval_seconds,
+                reader.capture.interval_seconds,
                 reader.advance.delay_seconds,
                 reader.speech.max_jobs,
             ),
@@ -232,7 +230,7 @@ class LiveConfigurationTest(unittest.TestCase):
             interval_seconds=True,
             auto_advance_delay_seconds=False,
         )
-        self.assertEqual(reader.interval_seconds, 1)
+        self.assertEqual(reader.capture.interval_seconds, 1)
         self.assertEqual(reader.advance.delay_seconds, 0)
         for factory, name in (
             (AdaptiveSpeechBackpressure, "cooldown_seconds"),
@@ -291,4 +289,4 @@ class LiveConfigurationTest(unittest.TestCase):
         tracker.assert_not_called()
         policy.assert_not_called()
         self.assertIs(reader.tracker_options, tracker_options)
-        self.assertIs(reader.adaptive_options, policy_options)
+        self.assertIs(reader.capture.policy_options, policy_options)

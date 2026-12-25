@@ -668,13 +668,13 @@ class AnecdoteActionsTest(unittest.TestCase):
             navigation_allowed=False,
             document=document,
         )
-        self.reader.focus_probe = Mock(return_value=False)
+        self.reader.capture.focus_probe = Mock(return_value=False)
         self.hold(frame)
         self.playback.run_next().result()
         self.assertIs(self.reader.notices.open_document, document)
         self.announce.assert_not_called()
 
-        self.reader.focus_probe.return_value = True
+        self.reader.capture.focus_probe.return_value = True
         self.hold(frame)
         self.hold(frame)
         self.playback.run_next().result()
@@ -722,14 +722,14 @@ class AnecdoteActionsTest(unittest.TestCase):
                 def lose_focus(_character, _text, _current, *, started=admitted):
                     if started:
                         pcm_admission_context.get().admit()
-                    self.reader._notify_capture_state(False, 0.1)
+                    self.reader.capture.notify_state(False, 0.1)
                     return False
 
                 self.announce.side_effect = lose_focus
                 self.hold(frame)
                 self.playback.run_next().result()
                 self.announce.side_effect = None
-                self.reader._notify_capture_state(True, 0.1)
+                self.reader.capture.notify_state(True, 0.1)
                 self.hold(frame)
                 self.assertEqual(bool(self.playback.jobs), not admitted)
                 if not admitted:
@@ -879,7 +879,7 @@ class AnecdoteActionsTest(unittest.TestCase):
 
     def test_focus_loss_drops_queued_prompt(self):
         self.hold(self.frame)
-        self.reader._notify_capture_state(False, 0.1)
+        self.reader.capture.notify_state(False, 0.1)
         self.playback.run_next().result()
         self.announce.assert_not_called()
 

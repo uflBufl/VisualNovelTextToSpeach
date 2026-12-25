@@ -1264,7 +1264,7 @@ class AppController:
             return False
         reader = self.live_reader
         if isinstance(reader, LiveDialogReader):
-            reader.observe_one_shot(frame)
+            reader.capture.observe_one_shot(frame)
         if frame is not None and frame.layout.page:
             return isinstance(reader, LiveDialogReader) and reader.enqueue_page(frame)
         if frame is not None and frame.document is not None and frame.document.rows:

@@ -116,7 +116,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
             lambda reader: setattr(reader.advance, "ready_generation", None),
             lambda reader: setattr(reader, "suppressed_generation", 3),
             lambda reader: reader.stop_event.set(),
-            lambda reader: setattr(reader, "focus_probe", lambda: False),
+            lambda reader: setattr(reader.capture, "focus_probe", lambda: False),
         ):
             with self.subTest(mutation=mutation):
                 reader = self.reader()
@@ -155,7 +155,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
         self.set_distinct_frames(reader)
 
         def lose_focus(*_frames):
-            reader.focus_probe = lambda: False
+            reader.capture.focus_probe = lambda: False
             return True
 
         reader.frame_equivalent = lose_focus

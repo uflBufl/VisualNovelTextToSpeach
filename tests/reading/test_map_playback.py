@@ -661,7 +661,7 @@ class MapPlaybackTest(unittest.TestCase):
         second = (line(self.next.speaker, y=0.4), line(self.next.text))
         self.capture(*second)
         self.playback.run_next().result()
-        self.reader._notify_capture_state(False, 0.1)
+        self.reader.capture.notify_state(False, 0.1)
         self.capture(*second)
         self.click.assert_not_called()
         self.key.assert_not_called()

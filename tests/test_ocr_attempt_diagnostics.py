@@ -59,10 +59,11 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
         )
         self.reader.frames.latest = self.snapshot
         self.policy = Mock(observe=Mock(return_value=0.1))
+        self.reader.capture.policy_factory = lambda **_: self.policy
 
     def recognize(self, *, purpose="legacy"):
         return recognize_current_frame(
-            self.reader, FrameContext.capture_locked(self.reader), purpose, self.policy
+            self.reader, FrameContext.capture_locked(self.reader), purpose
         )
 
     def event(self):
@@ -151,8 +152,8 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
     def test_focus_return_and_layout_restore_cannot_revive_old_ui_signals(self):
         self.recognize()
         delayed = self.screen_observations[-1]
-        self.reader._notify_capture_state(False, 0.1)
-        self.reader._notify_capture_state(True, 0.1)
+        self.reader.capture.notify_state(False, 0.1)
+        self.reader.capture.notify_state(True, 0.1)
         self.assertFalse(delayed.is_active())
 
         self.recognize()
@@ -223,9 +224,7 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
                 self.reader.frame_observed = Mock()
                 self.reader.recognize_frame = Mock(return_value=("Ada", "obsolete"))
                 self.reader.report_error.side_effect = lambda _: end.set()
-                worker = LiveOCRWorker(
-                    self.reader, IncrementalDialogTracker(), self.policy
-                )
+                worker = LiveOCRWorker(self.reader, IncrementalDialogTracker())
                 worker.consume_frames(end)
 
                 self.assertFalse(self.reader.frames.pending)
@@ -257,9 +256,7 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
 
                 self.reader.recognize_frame = recognize
                 self.reader.pipeline.handler = interrupt
-                worker = LiveOCRWorker(
-                    self.reader, IncrementalDialogTracker(), self.policy
-                )
+                worker = LiveOCRWorker(self.reader, IncrementalDialogTracker())
                 worker.consume_frames(end)
 
                 self.assertEqual(self.event()[1]["outcome"], "accepted")
@@ -519,7 +516,6 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
     def test_loop_stop_flushes_repeated_wait_without_scheduling_new_speech(self):
         tracker = IncrementalDialogTracker(clock=lambda: self.now)
         self.reader.tracker_factory = lambda **_: tracker
-        self.reader.adaptive_policy_factory = lambda **_: self.policy
 
         def update_policy(*_args, **_kwargs):
             if self.reader.frames.latest.version == self.snapshot.version:

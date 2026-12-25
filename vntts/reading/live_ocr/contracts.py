@@ -31,8 +31,6 @@ class ScreenObservation:
 
 
 class CapturePolicy(Protocol):
-    fast_interval: float
-
     def observe(
         self, character: str | None, text: str | None, *, focused: bool = True
     ) -> float: ...

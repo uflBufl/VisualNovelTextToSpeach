@@ -252,10 +252,10 @@ class LiveLayoutsTest(unittest.TestCase):
         transient.text = "..."
         transient.silent_event_id = "pause"
         with reader.pause_condition:
-            reader._publish_frame(transient, monotonic(), one_shot=False)
+            reader.capture.publish(transient, monotonic(), stop_event=reader.stop_event)
             expired = timers.fire_next("request")
             self.assertIsNone(reader.advance.frame_request)
-            reader._publish_frame(original, monotonic(), one_shot=False)
+            reader.capture.publish(original, monotonic(), stop_event=reader.stop_event)
         self.push(original.text, kind="anecdote", allowed=True, complete=True)
 
         (replacement,) = timers.pending("request")

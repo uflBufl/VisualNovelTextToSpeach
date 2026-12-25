@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING
 
 from vntts.reading.frames import FrameContext
 from vntts.reading.live_ocr.contracts import (
-    CapturePolicy,
     Observation,
     RecognizedDialog,
 )
@@ -38,10 +37,8 @@ class LiveOCRWorker:
         self,
         reader: LiveDialogReader,
         tracker: IncrementalDialogTracker,
-        policy: CapturePolicy,
     ) -> None:
         self.reader = reader
-        self.policy = policy
         self.dialogue = LiveDialogue(reader, tracker)
         self.admission = TrackerAdmissionDiagnostics(reader.pipeline.report)
         self.page_layout: ReadingLayout | None = None
@@ -65,7 +62,7 @@ class LiveOCRWorker:
         try:
             with ExitStack() as reports, reader.pause_condition:
                 while not reader.frames.pending and not stop_event.is_set():
-                    reader.pause_condition.wait(timeout=reader.interval_seconds)
+                    reader.pause_condition.wait(timeout=reader.capture.interval_seconds)
                 if stop_event.is_set():
                     return
                 snapshot = reader.frames.latest
@@ -81,7 +78,7 @@ class LiveOCRWorker:
                 raise
             reader.pipeline.ocr.call("reporting-error", reader.report_error, error)
             with reader.state_lock:
-                reader.next_capture_interval = reader.interval_seconds
+                reader.capture.next_interval = reader.capture.interval_seconds
         finally:
             if snapshot is not None:
                 with reader.pause_condition:
@@ -119,7 +116,7 @@ class LiveOCRWorker:
                 "observing-frame", reader.frame_observed, snapshot, "locked-visual-only"
             )
             return False
-        recognition = recognize_current_frame(reader, context, purpose, self.policy)
+        recognition = recognize_current_frame(reader, context, purpose)
         if recognition is None:
             return False
         result = self.dialogue.observe(
@@ -136,7 +133,7 @@ class LiveOCRWorker:
                 tracker,
                 result.chunks,
             )
-        reader._update_capture_policy(self.policy, result.observation)
+        reader.capture.observe(result.observation)
         if result.hold_reason is not None:
             return False
         with reader.state_lock:
@@ -152,7 +149,7 @@ class LiveOCRWorker:
     def _process_page(self, context: FrameContext, screen: ReadingObservation) -> None:
         reader = self.reader
         ocr = reader.pipeline.ocr
-        if not ocr.call("validating-page-focus", reader._is_focused):
+        if not ocr.call("validating-page-focus", reader.capture.is_focused):
             return
         snapshot = context.latest
         capture_id, _ = frame_capture_evidence(snapshot.frame)
@@ -179,7 +176,7 @@ class LiveOCRWorker:
         publish_screen_observation(
             reader, page_text, False, context.run_id, queue_epoch, serial
         )
-        reader._update_capture_policy(self.policy, ("Narrator", page_text))
+        reader.capture.observe(("Narrator", page_text))
 
     @staticmethod
     def _retry_dialog(

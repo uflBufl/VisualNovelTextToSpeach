@@ -64,7 +64,7 @@ class LiveUnheardReplacementTest(unittest.TestCase):
             "frame", fingerprint="frame", visible=True, version=1
         )
         authority = recognize_current_frame(
-            reader, FrameContext.capture_locked(reader), "legacy", Mock()
+            reader, FrameContext.capture_locked(reader), "legacy"
         )
         self.assertIsNotNone(authority)
         return reader, tracker, chunk, authority, speech, playback, writes
@@ -244,15 +244,14 @@ class LiveUnheardReplacementTest(unittest.TestCase):
         self.assertEqual(reader.current_canonical_chunk().line_id, "line")
 
     def block_replacement(self, reader, old, barrier):
-        attributes = {
-            "suppressed": ("suppressed_generation", old.generation),
-            "run": ("run_id", "other-run"),
-            "owner": ("stable_frame_owner", lambda: "other"),
-            "focus": ("focus_probe", lambda: False),
-        }
-        if barrier in attributes:
-            name, value = attributes[barrier]
-            setattr(reader, name, value)
+        if barrier == "suppressed":
+            reader.suppressed_generation = old.generation
+        elif barrier == "run":
+            reader.run_id = "other-run"
+        elif barrier == "owner":
+            reader.stable_frame_owner = lambda: "other"
+        elif barrier == "focus":
+            reader.capture.focus_probe = lambda: False
         elif barrier == "pause":
             reader.toggle_pause()
         elif barrier == "emergency":

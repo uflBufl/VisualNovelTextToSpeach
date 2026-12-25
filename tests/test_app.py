@@ -450,7 +450,6 @@ class TrayApplicationTest(unittest.TestCase):
             screen_observed=screen_observed,
         )
         controller.live_reader = reader
-        policy = Mock()
 
         with ThreadPoolExecutor(max_workers=1) as executor:
             reader.frames.latest = FrameSnapshot(
@@ -461,7 +460,6 @@ class TrayApplicationTest(unittest.TestCase):
                 reader,
                 FrameContext.capture_locked(reader),
                 "legacy",
-                policy,
             ).result(timeout=3)
             self.assertTrue(reader.bind_current_frame_route())
             self.application.processEvents()
@@ -475,7 +473,6 @@ class TrayApplicationTest(unittest.TestCase):
                 reader,
                 FrameContext.capture_locked(reader),
                 "legacy",
-                policy,
             ).result(timeout=3)
             self.assertEqual(screen_observed.call_args.args[0].text, delayed)
             self.assertEqual(tray.dashboard.recognition.toPlainText(), displayed)
@@ -4247,7 +4244,6 @@ class TrayApplicationTest(unittest.TestCase):
                             reader,
                             FrameContext.capture_locked(reader),
                             "legacy",
-                            Mock(observe=Mock(return_value=0.1)),
                         )
                     )
                     self.assertIn("OCR uncertain: 42%", tray.dashboard.status.text())

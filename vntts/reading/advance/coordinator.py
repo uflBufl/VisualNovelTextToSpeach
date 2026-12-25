@@ -550,7 +550,7 @@ class LiveAdvance:
         if reason is not None:
             self._report_gate(generation, reason, details)
             return
-        focused = reader._is_focused()
+        focused = reader.capture.is_focused()
         with reader.state_lock:
             if (
                 not self._timer_current_locked(timer_serial)
@@ -598,7 +598,7 @@ class LiveAdvance:
         )
         frame_equivalence_ms = (monotonic() - comparison_started) * 1000
         current_owner = reader.stable_frame_owner()
-        focused = reader._is_focused()
+        focused = reader.capture.is_focused()
         with reader.state_lock:
             if (
                 not self._timer_current_locked(timer_serial)
@@ -847,7 +847,7 @@ class LiveAdvance:
     ) -> None:
         reader = self._reader
         generation = request.generation
-        if refusal_reason is None and not reader._is_focused():
+        if refusal_reason is None and not reader.capture.is_focused():
             refusal_reason = "focus-wait"
         with reader.state_lock:
             if not request.current_locked():
@@ -917,7 +917,7 @@ class LiveAdvance:
             ):
                 return
             serial = self.timer_serial
-        focused = reader._is_focused()
+        focused = reader.capture.is_focused()
         now = monotonic()
         with ExitStack() as reports, reader.state_lock:
             # Pause and resume can replace the timer for the same attempt.

@@ -9,7 +9,6 @@ from uuid import uuid4
 from vntts.audio.control import PlaybackPause
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.dialog_capture import OCRUncertainError
-from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.advance.coordinator import LiveAdvance
 from vntts.reading.controls import PlaybackControls
 from vntts.reading.documents import ReadingDocument
@@ -20,10 +19,9 @@ from vntts.reading.frames import (
     ReaderFrames,
 )
 from vntts.reading.limits import (
-    positive_count,
-    positive_wait_seconds,
     wait_timeout_seconds,
 )
+from vntts.reading.live_ocr.capture import AdaptiveCapturePolicy, LiveCapture
 from vntts.reading.live_ocr.contracts import (
     CanonicalDialogRoute,
     CapturePolicy,
@@ -57,67 +55,6 @@ class _ActivePlayback(NamedTuple):
     character: str
     text: str
     game_audio: bool
-
-
-class AdaptiveCapturePolicy:
-    def __init__(
-        self,
-        *,
-        base_interval: float = 0.2,
-        fast_interval: float | None = None,
-        idle_interval: float | None = None,
-        unfocused_interval: float | None = None,
-        unchanged_frames: int = 3,
-    ) -> None:
-        self.base_interval = positive_wait_seconds(base_interval, "base_interval")
-        self.fast_interval = positive_wait_seconds(
-            max(0.05, self.base_interval / 2)
-            if fast_interval is None
-            else fast_interval,
-            "fast_interval",
-        )
-        self.idle_interval = positive_wait_seconds(
-            min(1.5, self.base_interval * 3)
-            if idle_interval is None
-            else idle_interval,
-            "idle_interval",
-        )
-        self.unfocused_interval = positive_wait_seconds(
-            min(0.5, self.base_interval * 2.5)
-            if unfocused_interval is None
-            else unfocused_interval,
-            "unfocused_interval",
-        )
-        self.unchanged_frames = positive_count(unchanged_frames, "unchanged_frames")
-        self.last_observation: tuple[str, str] | None = None
-        self.unchanged_count = 0
-        self.was_focused = True
-
-    def observe(
-        self, character: str | None, text: str | None, *, focused: bool = True
-    ) -> float:
-        if not focused:
-            self.was_focused = False
-            self.unchanged_count = 0
-            return self.unfocused_interval
-
-        observation = (
-            (character or "Narrator").strip() or "Narrator",
-            " ".join((text or "").split()),
-        )
-        focus_returned = not self.was_focused
-        self.was_focused = True
-        if observation == self.last_observation:
-            self.unchanged_count += 1
-        else:
-            self.last_observation = observation
-            self.unchanged_count = 0
-
-        if focus_returned or self.unchanged_count == 0:
-            return self.fast_interval
-        if self.unchanged_count >= self.unchanged_frames:
-            return self.idle_interval
-        return self.base_interval
 
 
 class LiveDialogReader:
@@ -176,12 +113,21 @@ class LiveDialogReader:
     ) -> None:
         self.speech_executor = speech_executor
         self.playback_executor = playback_executor
-        self.capture_frame = capture_frame
+        self.capture = LiveCapture(
+            self,
+            capture_frame=capture_frame,
+            frame_fingerprint=frame_fingerprint,
+            frame_presence=frame_presence,
+            frame_completion=frame_completion,
+            focus_probe=focus_probe,
+            prepare_layout=prepare_layout,
+            state_changed=capture_state_changed,
+            interval_seconds=interval_seconds,
+            policy_factory=adaptive_policy_factory,
+            policy_options=adaptive_options,
+        )
         self._initialize_recognition(recognize_frame, ocr_uncertain, screen_observed)
-        self.frame_fingerprint = frame_fingerprint or (lambda _frame: None)
         self.frame_equivalent = frame_equivalent or (lambda _before, _after: False)
-        self.frame_presence = frame_presence or (lambda _frame: True)
-        self.frame_completion = frame_completion or (lambda _frame: False)
         self.ocr_purpose = ocr_purpose or (lambda: "legacy")
         self.stable_frame_owner = stable_frame_owner or (lambda: None)
         self.frame_routed = frame_routed or (
@@ -198,18 +144,10 @@ class LiveDialogReader:
         self.report_error = report_error
         self.interrupt_speech = interrupt_speech or (lambda: None)
         self.dialog_observed = dialog_observed or (lambda _character, _text: None)
-        self.interval_seconds = interval_seconds
         self.tracker_factory = tracker_factory
         self.tracker_options = tracker_options or {}
-        self.focus_probe = focus_probe or (lambda: True)
-        self.prepare_layout = prepare_layout
         self.prepare_ocr = prepare_ocr
-        self.capture_state_changed = capture_state_changed or (
-            lambda _focused, _interval: None
-        )
         self.playback_state_changed = playback_state_changed or (lambda: None)
-        self.adaptive_policy_factory = adaptive_policy_factory
-        self.adaptive_options = adaptive_options or {}
         self.advance = LiveAdvance(
             self,
             callback=auto_advance,
@@ -238,10 +176,8 @@ class LiveDialogReader:
         self._playback_audio: tuple[str, str, str] = ("", "", "")
         self.notices = ReadingNotices(self)
         self.controls = PlaybackControls(self)
-        self.focus_probe_failed = False
         self._reset_frame_observations()
         self.frames = ReaderFrames()
-        self.next_capture_interval = self.interval_seconds
 
     def _initialize_recognition(
         self,
@@ -274,14 +210,6 @@ class LiveDialogReader:
     def layout_navigation_allowed(self) -> bool:
         with self.state_lock:
             return self._layout_navigation_allowed_locked()
-
-    @property
-    def interval_seconds(self) -> float:
-        return self._interval_seconds
-
-    @interval_seconds.setter
-    def interval_seconds(self, value: float) -> None:
-        self._interval_seconds = positive_wait_seconds(value, "interval_seconds")
 
     @property
     def stop_event(self) -> Event:
@@ -404,11 +332,10 @@ class LiveDialogReader:
         self.suppressed_generation = None
         self.last_spoken_chunk = None
         self.speech.restart_locked()
-        self.focus_probe_failed = False
+        self.capture.restart_locked()
         self.advance.restart_locked()
         self._reset_frame_observations()
         self.frames = ReaderFrames(epoch=self.frames.epoch + 1)
-        self.next_capture_interval = self.interval_seconds
         self.pipeline.restart_locked()
 
     def _report_worker_error(self, error: Exception) -> None:
@@ -715,98 +642,6 @@ class LiveDialogReader:
         if include_speech:
             self.speech.wait_until_idle(deadline)
 
-    def observe_one_shot(self, frame: Frame | None) -> None:
-        """Publish the capture recognized by this read, even if diagnostics changed."""
-        if frame is None:
-            with self.state_lock:
-                if not self.is_running:
-                    self.frames.observed = FrameSnapshot()
-            return
-        _, captured_at = frame_capture_evidence(frame)
-        self._publish_frame(frame, captured_at, one_shot=True)
-
-    def _publish_frame(
-        self, frame: Frame, captured_at: float | None, *, one_shot: bool
-    ) -> None:
-        fingerprint = self.frame_fingerprint(frame)
-        visible = bool(self.frame_presence(frame))
-        complete = bool(self.frame_completion(frame))
-        with self.pause_condition:
-            if one_shot and self.is_running:
-                return
-            self._observe_frame_layout_locked(frame)
-            snapshot = self.frames.publish_locked(
-                frame,
-                fingerprint=fingerprint,
-                captured_at=captured_at,
-                visible=visible,
-                complete=complete,
-            )
-            if one_shot:
-                self._record_route_observation(snapshot, "ocr")
-                return
-            self.pipeline.captured_locked()
-            self.pause_condition.notify_all()
-
-    def _run_capture(self, stop_event: Event) -> None:
-        policy = self.adaptive_policy_factory(
-            base_interval=self.interval_seconds,
-            **self.adaptive_options,
-        )
-        prepare_layout = self.prepare_layout
-        while not stop_event.is_set():
-            cycle_started = monotonic()
-            focused = self._is_focused()
-            if not focused:
-                interval = policy.observe(None, None, focused=False)
-                self._notify_capture_state(False, interval)
-                if prepare_layout is not None:
-                    # Load local models during the initial focus wait. Always
-                    # recheck focus after startup before acquiring any pixels.
-                    prepare_layout(stop_event)
-                    prepare_layout = None
-                    continue
-                stop_event.wait(interval)
-                continue
-            prepare_layout = None
-            try:
-                captured_at = monotonic()
-                frame = self.capture_frame()
-                self._publish_frame(frame, captured_at, one_shot=False)
-                with self.pause_condition:
-                    # Keep this capture until OCR, admission and any key finish.
-                    while self.frames.pending and not stop_event.is_set():
-                        self.pause_condition.wait(timeout=self.interval_seconds)
-                    interval = self.next_capture_interval
-            except Exception as error:
-                if stop_event.is_set() or self.is_shutting_down:
-                    break
-                with self.state_lock:
-                    self.advance.discard_retry_locked()
-                if not isinstance(error, OCRPreviewCancelled):
-                    self.report_error(error)
-                interval = self.interval_seconds
-            self._notify_capture_state(True, interval)
-            with self.pause_condition:
-                remaining = max(0.0, interval - (monotonic() - cycle_started))
-                request = self.advance.frame_request
-                fresh_request = (
-                    request is not None and request.requested_at >= cycle_started
-                )
-                if not fresh_request and not stop_event.is_set():
-                    self.pause_condition.wait(timeout=remaining)
-
-    def _notify_capture_state(self, focused: bool, interval: float) -> None:
-        if not focused:
-            with self.state_lock:
-                self.notices.interrupt_locked()
-                self.advance.discard_retry_locked()
-                self.frames.invalidate_locked()
-        try:
-            self.capture_state_changed(focused, interval)
-        except Exception as error:
-            self.report_error(error)
-
     def _record_route_observation(
         self, snapshot: FrameSnapshot, route_kind: str
     ) -> None:
@@ -820,13 +655,7 @@ class LiveDialogReader:
         tracker = self.pipeline.ocr.call(
             "initializing-tracker", self.tracker_factory, **self.tracker_options
         )
-        policy = self.pipeline.ocr.call(
-            "initializing-policy",
-            self.adaptive_policy_factory,
-            base_interval=self.interval_seconds,
-            **self.adaptive_options,
-        )
-        tracker = LiveOCRWorker(self, tracker, policy).consume_frames(stop_event)
+        tracker = LiveOCRWorker(self, tracker).consume_frames(stop_event)
         self.pipeline.ocr.progress("flushing")
         if not self.stop_event.is_set() and not self.is_shutting_down:
             self.pipeline.ocr.call(
@@ -836,29 +665,6 @@ class LiveDialogReader:
                 self.pipeline.ocr.call("flushing-tracker", tracker.flush),
             )
         self.pipeline.ocr.progress("finished")
-
-    def _update_capture_policy(
-        self, policy: CapturePolicy, observation: Observation
-    ) -> None:
-        interval = self.pipeline.ocr.call(
-            "updating-policy", policy.observe, *observation, focused=True
-        )
-        with self.state_lock:
-            self.next_capture_interval = interval
-
-    def _is_focused(self) -> bool:
-        try:
-            focused = bool(self.focus_probe())
-        except Exception as error:
-            with self.state_lock:
-                report_failure = not self.focus_probe_failed
-                self.focus_probe_failed = True
-            if report_failure:
-                self.report_error(error)
-            return False
-        with self.state_lock:
-            self.focus_probe_failed = False
-        return focused
 
     def _set_generation(self, generation: int) -> None:
         with ExitStack() as reports, self.pause_condition:

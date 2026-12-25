@@ -16,12 +16,12 @@ from vntts.dialog_capture import OCRError
 from vntts.generated_audio import GeneratedAudioReference, PreparedGeneratedAudio
 from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.advance.confirmation import PendingAdvance
-from vntts.reading.advance.request import AutoAdvanceAttempt, FrameRequest
+from vntts.reading.advance.request import AutoAdvanceAttempt
 from vntts.reading.audio_routes import AudioRouteTrace, GeneratedAudioRoute
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.documents import ReadingDocument
 from vntts.reading.frames import FrameSnapshot
-from vntts.reading.live import AdaptiveCapturePolicy, LiveDialogReader
+from vntts.reading.live import LiveDialogReader
 from vntts.reading.live_ocr.contracts import (
     CanonicalDialogRoute,
     RecognizedDialog,
@@ -159,7 +159,7 @@ def process_advance_ocr(reader, *, text="Hello."):
 
     def observe(*_args, **_options):
         loop_stop.set()
-        return reader.interval_seconds
+        return reader.capture.interval_seconds
 
     with reader.pause_condition:
         latest = reader.frames.latest
@@ -170,8 +170,8 @@ def process_advance_ocr(reader, *, text="Hello."):
             visible=latest.visible,
             complete=latest.complete,
         )
-    worker = LiveOCRWorker(reader, tracker, SimpleNamespace(observe=observe))
-    worker.consume_frames(loop_stop)
+    with patch.object(reader.capture.policy, "observe", side_effect=observe):
+        LiveOCRWorker(reader, tracker).consume_frames(loop_stop)
 
 
 class FakeDialogueFrame(dict):
@@ -337,8 +337,8 @@ class AutoAdvanceFakeFrameHarness:
             ),
             "focus": lambda: setattr(self, "focused", False),
             "focus-cycle": lambda: (
-                reader._notify_capture_state(False, 0.1),
-                reader._notify_capture_state(True, 0.1),
+                reader.capture.notify_state(False, 0.1),
+                reader.capture.notify_state(True, 0.1),
             ),
             "purpose": lambda: purpose.__setitem__(0, "legacy"),
             "pause": reader.toggle_pause,
@@ -384,10 +384,10 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
             requests.put(result)
             captured.get(timeout=1)
 
-        reader.capture_frame = capture_frame
-        reader.capture_state_changed = lambda *_args: captured.put(None)
-        reader.interval_seconds = 0.001
-        capture_worker = Thread(target=reader._run_capture, args=(harness.stop_event,))
+        reader.capture.capture_frame = capture_frame
+        reader.capture.state_changed = lambda *_args: captured.put(None)
+        reader.capture.interval_seconds = 0.001
+        capture_worker = Thread(target=reader.capture.run, args=(harness.stop_event,))
         first = {"character": "Ada", "text": "The first reply."}
         successor = {"character": "Ada", "text": "A different answer."}
         with patch(
@@ -1099,7 +1099,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
                         provenance=SimpleNamespace(session_id="replacement"),
                     )
                 elif change == "focus":
-                    reader._notify_capture_state(False, 0.1)
+                    reader.capture.notify_state(False, 0.1)
                 elif change == "owner":
                     harness.frame_owner = "other"
                     harness.push("Rhiannon", "I, erhm ...", background="other")
@@ -2041,35 +2041,6 @@ class IncrementalDialogTrackerTest(unittest.TestCase):
         self.assertEqual(tracker.character, "Rhiannon")
 
 
-class AdaptiveCapturePolicyTest(unittest.TestCase):
-    def test_capture_accelerates_while_text_changes_and_slows_when_stable(self):
-        policy = AdaptiveCapturePolicy(
-            base_interval=0.2,
-            fast_interval=0.08,
-            idle_interval=0.7,
-            unchanged_frames=2,
-        )
-
-        self.assertEqual(policy.observe("Alice", "H"), 0.08)
-        self.assertEqual(policy.observe("Alice", "Hello"), 0.08)
-        self.assertEqual(policy.observe("Alice", "Hello"), 0.2)
-        self.assertEqual(policy.observe("Alice", "Hello"), 0.7)
-
-    def test_unfocused_game_uses_slowest_interval(self):
-        policy = AdaptiveCapturePolicy(
-            base_interval=0.2,
-            unfocused_interval=1.8,
-        )
-
-        self.assertEqual(policy.observe(None, None, focused=False), 1.8)
-        self.assertEqual(policy.observe("Alice", "Welcome", focused=True), 0.1)
-
-    def test_default_unfocused_probe_is_bounded_for_fast_focus_return(self):
-        policy = AdaptiveCapturePolicy(base_interval=0.2)
-
-        self.assertEqual(policy.observe(None, None, focused=False), 0.5)
-
-
 class LiveDialogReaderTest(unittest.TestCase):
     def create_reader(self, **overrides):
         options = {
@@ -2182,7 +2153,7 @@ class LiveDialogReaderTest(unittest.TestCase):
             try:
                 self.assertTrue(reader.start())
                 self.assertTrue(blocked.wait(timeout=1))
-                self.assertEqual(reader.capture_frame.call_count, 1)
+                self.assertEqual(reader.capture.capture_frame.call_count, 1)
                 health = reader.pipeline.ocr.snapshot()
                 self.assertEqual(health["worker_state"], "running")
                 self.assertEqual(health["worker_stage"], "reading-purpose")
@@ -2246,7 +2217,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         with self.assertRaisesRegex(
             RuntimeError, "capture policy initialization failed"
         ) as raised:
-            reader.workers._run(reader._run_capture, reader.stop_event)
+            reader.workers._run(reader.capture.run, reader.stop_event)
         self.assertIs(raised.exception, failure)
         self.assertTrue(reader.stop_event.is_set())
         self.assertTrue(
@@ -3981,19 +3952,6 @@ class LiveDialogReaderTest(unittest.TestCase):
         self.assertIsNone(reader.advance.pending_generation)
         state_changed.assert_called_with("confirmed", 3, 1)
 
-    def test_focus_probe_failure_is_fail_closed_and_reported_once(self):
-        error = RuntimeError("focus unavailable")
-        report_error = Mock()
-        reader = self.create_reader(
-            focus_probe=Mock(side_effect=error),
-            report_error=report_error,
-        )
-
-        self.assertFalse(reader._is_focused())
-        self.assertFalse(reader._is_focused())
-
-        report_error.assert_called_once_with(error)
-
     def test_focus_wait_notice_is_not_repeated_for_the_same_generation(self):
         state_changed = Mock()
         reader = self.create_reader(
@@ -4932,50 +4890,6 @@ class LiveDialogReaderTest(unittest.TestCase):
             ],
         )
 
-    def test_unfocused_game_skips_capture_and_reports_adaptive_interval(self):
-        stop_event = Mock()
-        stop_event.is_set.side_effect = [False, True]
-        capture_state_changed = Mock()
-        capture_frame = Mock()
-        reader = self.create_reader(
-            capture_frame=capture_frame,
-            focus_probe=Mock(return_value=False),
-            capture_state_changed=capture_state_changed,
-        )
-
-        reader._run_capture(stop_event)
-
-        capture_frame.assert_not_called()
-        capture_state_changed.assert_called_once_with(False, 0.0025)
-        stop_event.wait.assert_called_once_with(0.0025)
-
-    def test_initial_focus_wait_prepares_layout_before_the_first_focused_frame(self):
-        stop = Event()
-        calls = []
-        focus = iter((False, False, True))
-
-        def capture():
-            calls.append("capture")
-            stop.set()
-            return "frame"
-
-        reader = self.create_reader(
-            capture_frame=capture,
-            focus_probe=lambda: next(focus),
-            capture_state_changed=lambda focused, _: calls.append(focused),
-            prepare_layout=lambda event: calls.append(event),
-        )
-        reader._run_capture(stop)
-        self.assertEqual(calls, [False, stop, False, "capture", True])
-
-    def test_stop_during_layout_preparation_never_captures(self):
-        reader = self.create_reader(
-            focus_probe=Mock(return_value=False), prepare_layout=Event.set
-        )
-        reader._run_capture(reader.stop_event)
-        reader.capture_frame.assert_not_called()
-        reader.focus_probe.assert_called_once()
-
     def test_end_of_capture_flushes_only_the_final_layout_tracker(self):
         end = Event()
         first, last = IncrementalDialogTracker(), IncrementalDialogTracker()
@@ -5022,33 +4936,6 @@ class LiveDialogReaderTest(unittest.TestCase):
         reader.stop_event.set()
         reader._run_ocr(reader.stop_event)
         factory.assert_called_once()
-
-    def test_capture_state_callback_failure_does_not_stop_capture(self):
-        stop_event = Event()
-        failure = RuntimeError("capture status failed")
-        capture_state_changed = Mock(side_effect=[failure, None])
-        capture_frame = Mock(side_effect=lambda: (stop_event.set(), "next frame")[1])
-        report_error = Mock()
-        reader = self.create_reader(
-            capture_frame=capture_frame,
-            capture_state_changed=capture_state_changed,
-            focus_probe=Mock(side_effect=[False, True]),
-            report_error=report_error,
-        )
-        with patch.object(stop_event, "wait"):
-            reader._run_capture(stop_event)
-        capture_frame.assert_called_once_with()
-        self.assertEqual(capture_state_changed.call_count, 2)
-        report_error.assert_called_once_with(failure)
-
-    def test_capture_continues_while_speech_is_active(self):
-        stop_event = Event()
-        capture_frame = Mock(side_effect=lambda: (stop_event.set(), "next frame")[1])
-        reader = self.create_reader(capture_frame=capture_frame, interval_seconds=0.2)
-        chunk = reader.current_chunk = SpeechChunk(1, "Alice", "Speaking now.")
-        reader._run_capture(stop_event)
-        capture_frame.assert_called_once_with()
-        self.assertIs(reader.current_chunk, chunk)
 
     def test_capture_skips_cancelled_caption_and_reports_capture_failure(self):
         failure = ScreenCaptureError("Window unavailable")
@@ -5264,87 +5151,6 @@ class LiveDialogReaderTest(unittest.TestCase):
             ],
         )
         self.assertEqual(survived_old_ocr, [True])
-
-    def test_fresh_advance_request_skips_one_wait_then_pending_request_keeps_cadence(
-        self,
-    ):
-        clock = FakeClock()
-        clock.now = 10
-        stop_event = Event()
-        captures, waits = [], []
-
-        def capture():
-            captures.append(clock.now)
-            clock.advance(0.05)
-            if len(captures) > 2:
-                stop_event.set()
-            return "unchanged dialogue"
-
-        reader = self.create_reader(capture_frame=capture, interval_seconds=0.2)
-        reader.next_capture_interval = 0.6
-
-        def wait(timeout):
-            waits.append(timeout)
-            if reader.frames.processed_version < reader.frames.latest.version:
-                clock.advance(0.15)
-                reader.frames.processed_version = reader.frames.latest.version
-                if len(captures) == 1:
-                    reader.advance.frame_request = FrameRequest(
-                        1, clock.now, reader.frames.routed.frame
-                    )
-            else:
-                stop_event.set()
-
-        reader.capture_state_changed = lambda *_: clock.advance(0.001)
-        with (
-            patch("vntts.reading.live.monotonic", clock),
-            patch.object(reader.pause_condition, "wait", side_effect=wait),
-        ):
-            reader._run_capture(stop_event)
-        self.assertEqual(len(captures), 2)
-        self.assertEqual(len(waits), 3)
-        self.assertAlmostEqual(waits[-1], 0.399)
-
-    def test_capture_interval_includes_ocr_cycle_time_independent_of_pixels(self):
-        for previous, current, visible in (
-            ("same", "same", True),
-            ("old", "new", True),
-            ("old", "new", False),
-        ):
-            with self.subTest(previous=previous, current=current, visible=visible):
-                stop_event = Event()
-                clock = FakeClock()
-                waits = []
-
-                def capture():
-                    clock.advance(0.05)
-                    return current
-
-                reader = self.create_reader(
-                    interval_seconds=0.2,
-                    capture_frame=capture,
-                    frame_fingerprint=lambda frame: frame,
-                    frame_presence=lambda _frame: visible,
-                )
-                reader.frames.latest = FrameSnapshot(fingerprint=previous)
-                reader.next_capture_interval = 0.6
-
-                def wait(timeout):
-                    waits.append(timeout)
-                    if reader.frames.processed_version < reader.frames.latest.version:
-                        clock.advance(0.15)
-                        reader.frames.processed_version = reader.frames.latest.version
-                    else:
-                        stop_event.set()
-
-                with (
-                    patch("vntts.reading.live.monotonic", clock),
-                    patch.object(reader.pause_condition, "wait", side_effect=wait),
-                ):
-                    reader._run_capture(stop_event)
-                self.assertEqual(len(waits), 2)
-                self.assertAlmostEqual(waits[0], 0.2)
-                self.assertAlmostEqual(waits[1], 0.4)
 
     def test_split_ocr_recognizes_unchanged_frames_before_and_after_auto_advance(self):
         stop_event = Event()

@@ -125,7 +125,7 @@ class CaptureWorkers:
             if stop_event.is_set():
                 return False
             capture = self.capture_executor.submit(
-                self._run, reader._run_capture, stop_event
+                self._run, reader.capture.run, stop_event
             )
             with reader.state_lock:
                 self.capture_future = capture

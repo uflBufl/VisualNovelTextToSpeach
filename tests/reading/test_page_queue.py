@@ -9,7 +9,7 @@ from vntts.controller import AppController
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.documents import PageLine
 from vntts.reading.frames import FrameContext
-from vntts.reading.live import AdaptiveCapturePolicy, LiveDialogReader
+from vntts.reading.live import LiveDialogReader
 from vntts.reading.live_ocr.worker import LiveOCRWorker
 from vntts.reading.observation import ReadingObservation
 from vntts.reading.tracking import IncrementalDialogTracker
@@ -54,12 +54,10 @@ class PageQueueTests(unittest.TestCase):
             line_id_resolver=Mock(),
             auto_advance=Mock(),
         )
-        self.worker = LiveOCRWorker(
-            self.reader, IncrementalDialogTracker(), AdaptiveCapturePolicy()
-        )
+        self.worker = LiveOCRWorker(self.reader, IncrementalDialogTracker())
 
     def _consume(self, screen: ReadingObservation) -> None:
-        self.reader._publish_frame(screen, None, one_shot=False)
+        self.reader.capture.publish(screen, None, stop_event=self.reader.stop_event)
         self.worker._consume_next(self.reader.stop_event)
         self.reader.report_error.assert_not_called()
 
@@ -83,9 +81,9 @@ class PageQueueTests(unittest.TestCase):
         self._consume(page(second, third))
         self._consume(page())
         self.reader.toggle_pause()
-        self.reader.focus_probe = Mock(return_value=False)
+        self.reader.capture.focus_probe = Mock(return_value=False)
         self._consume(page(second, third))
-        self.reader.focus_probe = Mock(return_value=True)
+        self.reader.capture.focus_probe = Mock(return_value=True)
         self._consume(page(second, third))
         self._consume(page(second, third))
         self._consume(page(first, second))
@@ -111,10 +109,10 @@ class PageQueueTests(unittest.TestCase):
         observation = self.reader.screen_observed.call_args.args[0]
         self.assertEqual(observation.text, screen.page_lines[0].text)
         self.assertTrue(observation.is_active())
-        self.reader._publish_frame(screen, None, one_shot=False)
+        self.reader.capture.publish(screen, None, stop_event=self.reader.stop_event)
         with self.reader.state_lock:
             context = FrameContext.capture_locked(self.reader)
-        self.reader._publish_frame(page(), None, one_shot=False)
+        self.reader.capture.publish(page(), None, stop_event=self.reader.stop_event)
         self.worker._process(context, screen, None)
         self.assertFalse(self.speech.jobs)
         self.reader.screen_observed.assert_called_once()
@@ -165,7 +163,7 @@ class PageQueueTests(unittest.TestCase):
             self._play_all()
 
         def consume_current() -> None:
-            reader._publish_frame(screen, None, one_shot=False)
+            reader.capture.publish(screen, None, stop_event=reader.stop_event)
             with reader.pause_condition:
                 self.assertTrue(
                     reader.pause_condition.wait_for(

@@ -4199,11 +4199,11 @@ class MainTest(unittest.TestCase):
         self.assertEqual(check.purpose, "expected-successor-prefix")
 
         def expire_during_probe():
-            reader.focus_probe = lambda: True
+            reader.capture.focus_probe = lambda: True
             reader.advance._confirmation_expired(1, 1, terminal=True)
             return True
 
-        reader.focus_probe = expire_during_probe
+        reader.capture.focus_probe = expire_during_probe
         controller.status_handler = Mock()
         controller._admit_live_ocr_uncertainty(
             OCRUncertainError(OCRResult("Narrator", "noise", 0, "test", 1), 60),
@@ -4241,7 +4241,7 @@ class MainTest(unittest.TestCase):
                 executor.submit(replace_frame).result(timeout=3)
             return True
 
-        reader.focus_probe = focus
+        reader.capture.focus_probe = focus
         controller.status_handler = Mock()
         controller._admit_live_ocr_uncertainty(
             OCRUncertainError(OCRResult("Narrator", "noise", 0, "test", 1), 60),
