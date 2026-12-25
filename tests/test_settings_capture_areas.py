@@ -79,6 +79,31 @@ class SettingsCaptureAreasTest(unittest.TestCase):
         self.assertNotIn("OCR language", dialog.validation_summary.toPlainText())
         self.assertEqual(dialog.settings().ocr_language, "jpn")
 
+    def test_scrolling_page_mode_requires_enabled_scene_area(self):
+        dialogue = DialogRegion(0, 0.7, 1, 0.3)
+        scene = DialogRegion(0, 0, 1, 1)
+        dialog = self.dialog(dialogue_region=dialogue)
+        dialog.show()
+        self.assertTrue(dialog.read_screen_pages.isVisibleTo(dialog))
+        self.assertFalse(dialog.read_screen_pages.isChecked())
+        dialog.read_screen_pages.setChecked(True)
+
+        message = "Set a scene area and enable scene text"
+        self.assertIn(message, dialog.validation_summary.toPlainText())
+        dialog.validate_and_accept()
+        self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
+        self.assertIs(dialog.focusWidget(), dialog.area_summary.edit_button)
+        dialog.select_draft_areas(ReadingAreas(dialogue, scene, False))
+        self.assertIn(message, dialog.validation_summary.toPlainText())
+        dialog.select_draft_areas(ReadingAreas(dialogue, scene, True))
+        self.assertNotIn(message, dialog.validation_summary.toPlainText())
+        dialog.live_sequence_mode.setCurrentIndex(
+            dialog.live_sequence_mode.findData("audio-manual")
+        )
+        dialog.validate_and_accept()
+        self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+        self.assertTrue(dialog.settings().read_screen_pages)
+
     def test_summary_retains_scene_bounds_when_scene_reading_is_disabled(self):
         dialogue = DialogRegion(0, 0.7, 1, 0.3)
         scene = DialogRegion(0, 0, 1, 1)

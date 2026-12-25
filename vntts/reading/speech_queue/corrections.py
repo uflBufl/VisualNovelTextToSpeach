@@ -64,7 +64,7 @@ class SpeechCorrections:
             ):
                 return False
             # Older queued audio can still play while a new line is eligible.
-            if chunk.generation == reader.active_generation:
+            if not chunk.screen_page and chunk.generation == reader.active_generation:
                 self._admitted_generation = chunk.generation
                 self.discard_locked()
             return True

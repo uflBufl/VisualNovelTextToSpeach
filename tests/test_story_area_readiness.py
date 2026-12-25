@@ -84,6 +84,21 @@ class StoryAreaReadinessTest(unittest.TestCase):
         self.assertIn("Scene text is off", result.message)
         loader.assert_not_called()
 
+    def test_scrolling_page_mode_reports_missing_or_disabled_scene_area(self):
+        settings = self.settings.updated(read_screen_pages=True)
+        diagnostics = self.diagnostics()
+        missing = diagnostics._check_story_area(settings)
+        self.assertEqual(missing.status, "error")
+        self.assertEqual(missing.remediation, "story-area")
+        self.global_story_area()
+        disabled = diagnostics._check_story_area(
+            settings.updated(discover_text_layouts=False)
+        )
+        self.assertEqual(disabled, missing)
+        ready = diagnostics._check_story_area(settings)
+        self.assertEqual(ready.status, "ok")
+        self.assertIn("Scroll and turn pages yourself", ready.message)
+
     def test_valid_target_bound_global_and_profile_story_areas_are_ready(self):
         self.global_story_area()
         before = (self.directory / "region.json").read_bytes()

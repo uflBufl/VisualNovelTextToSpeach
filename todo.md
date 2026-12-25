@@ -118,15 +118,10 @@ contract. Keep controller, routing and navigation independent of game and mode.
   profiles, previews and replay together. Keep ordinary calibration working
   through the migration. Compare configured alternatives with fallback-only
   detection and recognition within the selected bounds.
-- [ ] Add per-document position, page presence, text-only detection, geometric
-  ordering and paragraph overlap without a source. Define page advance
-  separately from dialogue auto-advance. Preserve ordinary dialogue behavior.
-  Exclude duplicate side-panel metadata by bounds while retaining the
-  location Narrator row on the right page. Use the Easter backward-scroll
-  pair or recapture it with ordinary dialogue and quote controls. Test page
-  turns, new text, clipped starts and full viewport jumps. Preserve paragraph
-  identity, source order and queued speech without rereading or moving back
-  to an earlier occurrence.
+- [ ] Recognize document changes and page turns without overlapping text
+  when a reliable visual anchor is available. Preserve the last reading
+  position per document across close and reopen. Keep automatic page
+  navigation separate from dialogue auto-advance.
 
 ## P2 - Optional model experiments
 

@@ -220,6 +220,16 @@ class SettingsDialog(QDialog):
             "Reverse: 1999 map. You choose replies and close notes yourself."
         )
         self.read_map_content.setAccessibleDescription(self.read_map_content.toolTip())
+        self.read_screen_pages = QCheckBox("Read scrolling pages from the screen")
+        self.read_screen_pages.setChecked(settings.read_screen_pages)
+        self.read_screen_pages.setToolTip(
+            "Read visible text in the scene area with the Narrator voice. "
+            "Enable scene text in Edit reading areas. Scroll manually, keeping a few "
+            "lines in view. For a new page without shared lines, press Stop then Play."
+        )
+        self.read_screen_pages.setAccessibleDescription(
+            self.read_screen_pages.toolTip()
+        )
         self.tts_language = QLineEdit(settings.tts_language or "")
         default_voice_manifest = (
             None if settings.voice_manifest else find_default_voice_manifest()
@@ -429,6 +439,7 @@ class SettingsDialog(QDialog):
     def select_draft_areas(self, areas: ReadingAreas) -> None:
         self.area_edits[self.area_target()] = areas
         self.update_capture_controls()
+        self.update_validation_summary()
 
     def _build_capture_form(
         self,
@@ -445,6 +456,7 @@ class SettingsDialog(QDialog):
         capture_form.addRow(self.game_window_help)
         add_section_heading(capture_form, "Reading areas", divider=True)
         capture_form.addRow(self.area_summary)
+        capture_form.addRow(self.read_screen_pages)
         capture_form.addRow(self.detect_anecdotes)
         capture_form.addRow(self.read_map_content)
         add_section_heading(capture_form, "Text recognition", divider=True)
@@ -724,6 +736,7 @@ class SettingsDialog(QDialog):
         self.game_window.selection_changed.connect(self.update_capture_controls)
         self.detect_anecdotes.toggled.connect(self.update_capture_controls)
         self.read_map_content.toggled.connect(self.update_capture_controls)
+        self.read_screen_pages.toggled.connect(self.update_capture_controls)
         self.speech_models.changed.connect(self.update_speech_backend_controls)
         self.auto_advance.toggled.connect(self.update_auto_advance_controls)
         self.auto_advance_key.currentIndexChanged.connect(
@@ -975,6 +988,7 @@ class SettingsDialog(QDialog):
             combo_box.currentIndexChanged.connect(self.update_validation_summary)
         self.game_window.selection_changed.connect(self.update_validation_summary)
         self.retain_uncertain_frames.toggled.connect(self.update_validation_summary)
+        self.read_screen_pages.toggled.connect(self.update_validation_summary)
 
     def validation_errors(self) -> tuple[ValidationError, ...]:
         errors: list[ValidationError] = list(
@@ -995,6 +1009,15 @@ class SettingsDialog(QDialog):
                 else getattr(self, name)
             )
             errors.append((widget, message))
+        if draft.read_screen_pages and (
+            not draft.discover_text_layouts or self.capture_areas()[1] is None
+        ):
+            errors.append(
+                (
+                    self.area_summary.edit_button,
+                    "Set a scene area and enable scene text to read scrolling pages.",
+                )
+            )
         return tuple(errors)
 
     def update_validation_summary(self, *_args: object) -> tuple[ValidationError, ...]:
@@ -1043,6 +1066,7 @@ class SettingsDialog(QDialog):
             self.auto_advance.isChecked(),
             key=self.auto_advance_key.currentData(),
             detect_anecdotes=self.detect_anecdotes.isChecked(),
+            read_screen_pages=self.read_screen_pages.isChecked(),
         )
         self.auto_advance.setEnabled(allowed)
         guidance = tooltip if not allowed else ""
@@ -1076,16 +1100,22 @@ class SettingsDialog(QDialog):
             window_capture and bool(self.game_window_help.text())
         )
         self.refresh_windows_button.setEnabled(window_capture)
+        read_screen_pages = self.read_screen_pages.isChecked()
         self.area_summary.update_areas(
             *self.capture_areas(),
             self.scene_enabled(),
+            read_screen_pages=read_screen_pages,
             game_layout=reading_layout_for_target(
                 *self.area_target(),
                 detect_anecdotes=self.detect_anecdotes.isChecked(),
                 read_map_content=self.read_map_content.isChecked(),
             ),
         )
-        self.speak_anecdote_hints.setEnabled(self.detect_anecdotes.isChecked())
+        self.detect_anecdotes.setEnabled(not read_screen_pages)
+        self.read_map_content.setEnabled(not read_screen_pages)
+        self.speak_anecdote_hints.setEnabled(
+            not read_screen_pages and self.detect_anecdotes.isChecked()
+        )
         self.update_auto_advance_controls()
 
     def update_speech_backend_controls(self) -> None:

@@ -15,7 +15,7 @@ from vntts.capture.window import (
     WindowMinimizedError,
     WindowNotFoundError,
 )
-from vntts.reading.ui.preparation import reading_pack_identity
+from vntts.reading.ui.preparation import needs_live_speech, reading_pack_identity
 from vntts.settings import (
     AppSettings,
     capture_target_identity,
@@ -149,6 +149,8 @@ class ReadingStartupController(QObject):
             return False
         if reveal_game:
             tray._reveal_reading_window(tray.controller.settings)
+        if tray._loaded_settings().read_screen_pages:
+            return tray._toggle_controller_live()
         if from_ocr:
             return tray._start_live_from_ocr()
         return tray.live_scope.start()
@@ -174,7 +176,7 @@ class ReadingStartupController(QObject):
         )
 
     def _model_ready(self, settings: AppSettings) -> bool:
-        if settings.story_index and settings.audio_source_policy != "live-tts-only":
+        if not needs_live_speech(settings):
             return True
         return settings.live_model_selected and self.tray.model_setup.is_ready_for_use(
             settings.speech_backend, model_name=settings.tts_model
@@ -284,7 +286,9 @@ class ReadingStartupController(QObject):
         tray.signals.ready_changed.emit(True)
         if not tray.lifecycle.may_continue(start.generation):
             return
-        if tray.preparation_reading.preparing:
+        if tray.preparation_reading.preparing and (
+            settings is None or not settings.read_screen_pages
+        ):
             tray._set_reading_status(
                 "Reading uses finished recordings while preparation continues. "
                 "If you catch up, it waits for that dialogue instead of starting "

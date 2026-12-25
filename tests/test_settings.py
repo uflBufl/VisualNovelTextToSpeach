@@ -32,6 +32,20 @@ class SettingsTest(unittest.TestCase):
             settings.updated(read_map_content=False).save(path)
             self.assertFalse(load_app_settings(path, environment={}).read_map_content)
 
+    def test_scrolling_page_mode_is_opt_in_and_persists(self):
+        settings = AppSettings.from_mapping({})
+        self.assertFalse(settings.read_screen_pages)
+        warnings = []
+        invalid = AppSettings.from_mapping(
+            {"read_screen_pages": "true"}, warn=warnings.append
+        )
+        self.assertFalse(invalid.read_screen_pages)
+        self.assertIn("read_screen_pages", warnings[0])
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            settings.updated(read_screen_pages=True).save(path)
+            self.assertTrue(load_app_settings(path, environment={}).read_screen_pages)
+
     def test_theme_follows_system_by_default_and_persists_without_runtime_restart(self):
         default = AppSettings.from_mapping({})
         self.assertEqual(default.theme_mode, "system")

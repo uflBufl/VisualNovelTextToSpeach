@@ -795,6 +795,7 @@ class ConfigurationPage(QWizardPage):
             self.auto_advance.isChecked(),
             key=self.original_settings.auto_advance_key,
             detect_anecdotes=self.original_settings.detect_anecdotes,
+            read_screen_pages=self.original_settings.read_screen_pages,
         )
         self.auto_advance.setEnabled(allowed)
         guidance = reason if not allowed else ""
@@ -1617,12 +1618,20 @@ class CalibrationPage(QWizardPage):
             scene,
             settings.discover_text_layouts,
             game_layout=reading_layout(settings),
+            read_screen_pages=settings.read_screen_pages,
         )
+        message = ""
+        if not self.isComplete():
+            if settings.read_screen_pages and (
+                scene is None or not settings.discover_text_layouts
+            ):
+                message = (
+                    "Set a scene area and enable scene text to read scrolling pages."
+                )
+            elif self.calibrated:
+                message = "Adjust the scene area to include the dialogue box."
         self.status_notice.show_message(
-            "Adjust the scene area to include the dialogue box."
-            if self.calibrated and not self.isComplete()
-            else "",
-            QStyle.StandardPixmap.SP_MessageBoxInformation,
+            message, QStyle.StandardPixmap.SP_MessageBoxInformation
         )
 
     def calibrate(self) -> None:
@@ -1750,6 +1759,7 @@ class CalibrationPage(QWizardPage):
                 story_region=self.story_region,
                 discover_text_layouts=settings.discover_text_layouts,
                 game_layout=reading_layout(settings),
+                read_screen_pages=settings.read_screen_pages,
                 language=settings.ocr_language,
                 minimum_confidence=settings.ocr_minimum_confidence,
                 save_areas=validate_selection,
@@ -1843,8 +1853,13 @@ class CalibrationPage(QWizardPage):
     def isComplete(self) -> bool:
         if not self.calibrated or self.capture_region is None:
             return False
+        settings = self.flow.draft_settings
+        if settings.read_screen_pages and (
+            self.story_region is None or not settings.discover_text_layouts
+        ):
+            return False
         if self.story_region is None:
-            return not self.flow.draft_settings.discover_text_layouts
+            return not settings.discover_text_layouts
         return self.story_region.contains(self.capture_region)
 
     def validatePage(self) -> bool:
@@ -2602,6 +2617,7 @@ class OnboardingWizard(QDialog):
         page.original_settings = settings
         page._speech_backend_value = settings.live_model_choice
         page._refresh_speech_models()
+        page.update_auto_advance_controls()
         self.draft_settings = page.settings()
         if self.diagnostics_page is not None:
             self.diagnostics_page.complete = False

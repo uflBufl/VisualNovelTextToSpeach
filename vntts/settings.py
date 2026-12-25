@@ -252,6 +252,7 @@ class AppSettingsChanges(TypedDict, total=False):
     discover_text_layouts: bool
     detect_anecdotes: bool
     read_map_content: bool
+    read_screen_pages: bool
     speech_backend: str
     offline_speech_backend: str
     audio_source_policy: str
@@ -351,6 +352,7 @@ class AppSettings:
     discover_text_layouts: bool = True
     detect_anecdotes: bool = True
     read_map_content: bool = True
+    read_screen_pages: bool = False
     speech_backend: str = "pocket-tts"
     offline_speech_backend: str = ""
     audio_source_policy: str = default_audio_source_policy
@@ -507,6 +509,7 @@ class AppSettings:
             "discover_text_layouts",
             "detect_anecdotes",
             "read_map_content",
+            "read_screen_pages",
         )
 
         for name in string_fields:

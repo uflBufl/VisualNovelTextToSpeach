@@ -202,9 +202,13 @@ class ReadingOCR:
                     raise
                 failure: Exception = error
             else:
+                next_step = (
+                    "Restore scene text or turn off scrolling page mode."
+                    if self._app.settings.read_screen_pages
+                    else "Reading can continue in the dialogue box."
+                )
                 failure = RuntimeError(
-                    f"Scene text is unavailable: {error}. "
-                    "Reading can continue in the dialogue box."
+                    f"Scene text is unavailable: {error}. {next_step}"
                 )
             self.scene_unavailable = True
             self._app.error_handler(failure)

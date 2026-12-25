@@ -19,6 +19,7 @@ from vntts.ocr.assets import RecognitionFilesUnavailable
 from vntts.ocr.regions import DialogRegion
 from vntts.onboarding import capture_timed_out
 from vntts.onboarding_ui import ReadingTestPhase
+from vntts.reading.ui.preparation import needs_live_speech
 from vntts.settings import AppSettings
 from vntts.speech.errors import SpeechRuntimeError
 from vntts.speech.model_choices import POCKET_BACKEND
@@ -49,10 +50,6 @@ class ModelSetupRequired(RuntimeError):
 
 
 type PreviewResult = tuple[bool, str] | PreviewSuccess | ModelSetupRequired
-
-
-def needs_live_speech(settings: AppSettings) -> bool:
-    return not settings.story_index or settings.audio_source_policy == "live-tts-only"
 
 
 @dataclass

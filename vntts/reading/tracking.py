@@ -67,6 +67,7 @@ class SpeechChunk:
     resumed_part: tuple[int, int | None] | None = field(default=None, compare=False)
     one_shot: bool = field(default=False, compare=False)
     anecdote: bool = field(default=False, compare=False)
+    screen_page: bool = field(default=False, compare=False)
 
     @property
     def dialogue_part(self) -> tuple[int, int | None] | None:

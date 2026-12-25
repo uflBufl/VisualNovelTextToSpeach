@@ -13377,6 +13377,7 @@ class TrayApplicationTest(unittest.TestCase):
                 minimum_confidence=tray_application.settings.ocr_minimum_confidence,
                 discover_text_layouts=tray_application.settings.discover_text_layouts,
                 game_layout=reading_layout(tray_application.settings),
+                read_screen_pages=tray_application.settings.read_screen_pages,
                 story_recognizer=ANY,
             )
         tray_application.shutdown()
@@ -13988,6 +13989,7 @@ class TrayApplicationTest(unittest.TestCase):
                 language=tray_application.settings.ocr_language,
                 minimum_confidence=tray_application.settings.ocr_minimum_confidence,
                 discover_text_layouts=tray_application.settings.discover_text_layouts,
+                read_screen_pages=False,
                 game_layout=DEFAULT_READING_LAYOUT,
                 story_recognizer=ANY,
             )
@@ -16125,6 +16127,7 @@ class TrayApplicationTest(unittest.TestCase):
             minimum_confidence=75,
             detect_anecdotes=False,
             read_map_content=False,
+            read_screen_pages=False,
             target=ANY,
         )
         self.assertEqual(

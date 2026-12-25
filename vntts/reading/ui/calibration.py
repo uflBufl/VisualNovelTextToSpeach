@@ -249,6 +249,7 @@ class ReadingCalibration(QObject):
             enabled = dialog.scene_enabled()
             detect_anecdotes = dialog.detect_anecdotes.isChecked()
             read_map_content = dialog.read_map_content.isChecked()
+            read_screen_pages = dialog.read_screen_pages.isChecked()
             language = dialog.ocr_language.code()
             minimum = dialog.ocr_minimum_confidence.value()
         else:
@@ -262,6 +263,7 @@ class ReadingCalibration(QObject):
             enabled = self.tray.settings.discover_text_layouts
             detect_anecdotes = self.tray.settings.detect_anecdotes
             read_map_content = self.tray.settings.read_map_content
+            read_screen_pages = self.tray.settings.read_screen_pages
             language = self.tray.settings.ocr_language
             minimum = self.tray.settings.ocr_minimum_confidence
         overlay = edit.overlay = show_calibration_overlay(
@@ -271,6 +273,7 @@ class ReadingCalibration(QObject):
             capture_region=dialogue,
             story_region=scene,
             discover_text_layouts=enabled,
+            read_screen_pages=read_screen_pages,
             game_layout=reading_layout_for_target(
                 edit.binding.mode,
                 edit.binding.title,
@@ -282,6 +285,7 @@ class ReadingCalibration(QObject):
                 minimum_confidence=minimum,
                 detect_anecdotes=detect_anecdotes,
                 read_map_content=read_map_content,
+                read_screen_pages=read_screen_pages,
                 target=edit.target,
             ),
             draft=dialog is not None,

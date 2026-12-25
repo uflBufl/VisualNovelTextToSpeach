@@ -105,6 +105,7 @@ from vntts.reading.one_shot import DialogReadScheduler
 from vntts.reading.one_shot import (
     create_dialog_read_scheduler as create_dialog_read_scheduler,
 )
+from vntts.reading.page_progress import visible_page_text
 from vntts.reading.pipeline.recorder import deliver_event
 from vntts.reading.prepared_audio import PreparedAudioSession
 from vntts.reading.recognition import StoryRecognition
@@ -331,7 +332,7 @@ class AppController:
         self.history = history or DialogueHistory()
         self.history_player = HistoryAudioPlayer()
         self.dialogue_matcher = dialogue_matcher or DialogueMatcher.load_optional(
-            self.settings.story_index
+            None if self.settings.read_screen_pages else self.settings.story_index
         )
         self.live_speaker_corpus = None
         self.live_speaker_corpus_error = None
@@ -550,7 +551,7 @@ class AppController:
         return self.live_session.stop()
 
     def can_start_live_from_ocr(self) -> bool:
-        return (
+        return self.settings.read_screen_pages or (
             not self.navigation.audio_active() and not self.settings.live_speaker_corpus
         )
 
@@ -710,7 +711,7 @@ class AppController:
     def _load_live_speaker_corpus(self) -> None:
         self.live_speaker_corpus = None
         self.live_speaker_corpus_error = None
-        if not self.settings.live_speaker_corpus:
+        if self.settings.read_screen_pages or not self.settings.live_speaker_corpus:
             return
         try:
             self.live_speaker_corpus = LiveSpeakerCorpus.load(
@@ -895,6 +896,7 @@ class AppController:
         minimum_confidence: float | None = None,
         detect_anecdotes: bool | None = None,
         read_map_content: bool | None = None,
+        read_screen_pages: bool | None = None,
     ) -> OCRResult:
         """Test a frozen image without changing saved permission or reading state."""
         request = self.scene.begin(cancel_event, source_only=True)
@@ -939,6 +941,9 @@ class AppController:
             read_map_content=settings.read_map_content
             if read_map_content is None
             else read_map_content,
+            read_screen_pages=settings.read_screen_pages
+            if read_screen_pages is None
+            else read_screen_pages,
         )
 
     def _capture_live_frame(self) -> object:
@@ -1253,6 +1258,10 @@ class AppController:
         reader = self.live_reader
         if isinstance(reader, LiveDialogReader):
             reader.observe_one_shot(frame)
+        if frame is not None and frame.layout_id == "screen-page":
+            return isinstance(reader, LiveDialogReader) and reader.enqueue_page(
+                visible_page_text(frame.page_lines), one_shot=True
+            )
         if frame is not None and frame.document is not None and frame.document.rows:
             return isinstance(reader, LiveDialogReader) and reader.enqueue_document(
                 frame.document
@@ -1378,6 +1387,7 @@ class AppController:
             or not auto_advance_allowed(
                 self.settings.capture_mode,
                 self.settings.live_sequence_mode,
+                read_screen_pages=self.settings.read_screen_pages,
             )
             or (not focus_verified and not self._is_game_focused())
         ):

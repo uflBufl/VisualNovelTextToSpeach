@@ -13,6 +13,7 @@ from vntts.capture.targets import WindowCaptureTarget
 from vntts.capture.window import WindowInfo
 from vntts.ocr.regions import DialogRegion
 from vntts.reading.areas import ReadingAreas
+from vntts.reading.ui.preparation import needs_live_speech
 from vntts.settings import AppSettings, preserve_loaded_runtime_settings
 
 
@@ -99,7 +100,7 @@ class ReadingSetupTest(ReadingTrayTestCase):
         _, wizard, controller, _ = self._open_setup()
         page = wizard.calibration_page
         wizard.draft_settings = wizard.draft_settings.updated(
-            capture_mode="window", game_window_title="Game"
+            capture_mode="window", game_window_title="Game", read_screen_pages=True
         )
         chosen = WindowInfo(2, "Game", 20)
         capture_target = WindowCaptureTarget(chosen.title)
@@ -124,9 +125,17 @@ class ReadingSetupTest(ReadingTrayTestCase):
             Event(),
         )
 
-        self.assertIs(
-            controller.preview_story_area.call_args.kwargs["target"], capture_target
+        preview_options = controller.preview_story_area.call_args.kwargs
+        self.assertIs(preview_options["target"], capture_target)
+        self.assertTrue(preview_options["read_screen_pages"])
+
+    def test_scrolling_page_mode_uses_live_voice_with_a_prepared_story(self):
+        settings = AppSettings(
+            story_index="prepared-story.jsonl",
+            audio_source_policy="prefer-game-audio",
         )
+        self.assertFalse(needs_live_speech(settings))
+        self.assertTrue(needs_live_speech(settings.updated(read_screen_pages=True)))
 
     def test_refused_preview_settings_require_a_new_test(self):
         tray, wizard, controller, pool = self._open_setup()

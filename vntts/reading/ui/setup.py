@@ -23,14 +23,13 @@ from vntts.dialog_capture import format_runtime_error
 from vntts.durable_settings import remembered_capture_areas, remembered_game_content
 from vntts.ocr.regions import CaptureRegionNeedsCalibration
 from vntts.onboarding_ui import OnboardingWizard, ReadingTestPhase
-from vntts.reading.ui.preparation import preparation_audio_identity
+from vntts.reading.ui.preparation import needs_live_speech, preparation_audio_identity
 from vntts.reading.ui.preview import (
     CANCELLED,
     ModelSetupRequired,
     PreviewResult,
     PreviewSuccess,
     ReadingPreview,
-    needs_live_speech,
 )
 from vntts.settings import (
     AppSettings,
@@ -170,6 +169,7 @@ class ReadingSetupController(QObject):
                 minimum_confidence=settings.ocr_minimum_confidence,
                 detect_anecdotes=settings.detect_anecdotes,
                 read_map_content=settings.read_map_content,
+                read_screen_pages=settings.read_screen_pages,
                 target=target,
             ),
         )

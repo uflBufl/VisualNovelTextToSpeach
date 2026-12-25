@@ -9,12 +9,14 @@ from typing import TYPE_CHECKING
 
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.games.captions import select_caption
+from vntts.ocr.detection import SCENE_DETECTION_MAX_SIDE
 from vntts.ocr.result import OCRResult
 from vntts.ocr.timeout import CancellationSignal, OCRPreviewCancelled
 from vntts.reading.dialogue import StoryMatchingCancelled
 from vntts.reading.document_playback import update_document_playback
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.scene_documents import SceneDocuments
+from vntts.reading.screen_page import select_page
 
 if TYPE_CHECKING:
     from vntts.controller import AppController
@@ -98,7 +100,9 @@ class ReadingScene:
         calibration: CaptureCalibration,
         request: SceneRequest,
     ) -> CapturedDialogFrame:
-        enabled = request.settings.detect_anecdotes
+        enabled = (
+            request.settings.detect_anecdotes and not request.settings.read_screen_pages
+        )
         selected = self.select(
             frame,
             calibration,
@@ -114,6 +118,8 @@ class ReadingScene:
     ) -> CapturedDialogFrame:
         app = self._app
         app.recognition.require_current(request.lease)
+        if request.settings.read_screen_pages:
+            return frame
         cancelled = partial(app.recognition.observation_cancelled, request.lease)
         enabled = request.settings.detect_anecdotes
         if enabled:
@@ -146,19 +152,24 @@ class ReadingScene:
             # The capture can outlive its catalog, even before the detector starts.
             app.recognition.require_current(request.lease)
         settings = request.settings
+        if not isinstance(frame, CapturedDialogFrame):
+            return frame
         if (
             not settings.discover_text_layouts
-            or not isinstance(frame, CapturedDialogFrame)
             or frame.canonical_image is None
             or (app.ocr.scene_unavailable and not require_model)
         ):
-            return frame
+            return (
+                frame.as_pending("screen-page") if settings.read_screen_pages else frame
+            )
         if calibration is not None:
             story_region = calibration.scene
         elif story_region is None:
             story_region = app._story_region()
         if story_region is None:
-            return frame
+            return (
+                frame.as_pending("screen-page") if settings.read_screen_pages else frame
+            )
         started = monotonic()
         selected, detection = self._recognize(
             frame,
@@ -167,11 +178,12 @@ class ReadingScene:
             request,
             detect_anecdotes=settings.detect_anecdotes,
             read_map_content=settings.read_map_content,
+            read_screen_pages=settings.read_screen_pages,
             documents=documents,
             require_model=require_model,
         )
         if detection is None:
-            return frame
+            return selected
         return replace(selected, layout_detection_ms=(monotonic() - started) * 1000)
 
     def preview(
@@ -183,6 +195,7 @@ class ReadingScene:
         *,
         detect_anecdotes: bool,
         read_map_content: bool,
+        read_screen_pages: bool = False,
     ) -> OCRResult:
         self._app.recognition.require_current(request.lease)
         selected, detection = self._recognize(
@@ -192,6 +205,7 @@ class ReadingScene:
             request,
             detect_anecdotes=detect_anecdotes,
             read_map_content=read_map_content,
+            read_screen_pages=read_screen_pages,
             preview=True,
         )
         assert detection is not None
@@ -220,11 +234,26 @@ class ReadingScene:
         *,
         detect_anecdotes: bool,
         read_map_content: bool,
+        read_screen_pages: bool,
         documents: tuple[ReadingDocument, ...] = (),
         preview: bool = False,
         require_model: bool = False,
     ) -> tuple[CapturedDialogFrame, ScreenTextDetection | None]:
         app = self._app
+        if read_screen_pages:
+            assert frame.canonical_image is not None
+            detection = app.ocr.detect_scene(
+                frame,
+                story_region,
+                request.cancellation,
+                include_dialogue=True,
+                detect_anecdotes=False,
+                preview=preview,
+                require_model=require_model,
+                detailed=max(frame.canonical_image.size) > SCENE_DETECTION_MAX_SIDE,
+            )
+            app.recognition.require_current(request.lease)
+            return select_page(frame, detection, story_region, minimum), detection
         map_reader = (
             request.matcher.map_reader
             if read_map_content and not request.audio_active

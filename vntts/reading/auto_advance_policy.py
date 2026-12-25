@@ -22,8 +22,14 @@ def auto_advance_next_step(*, window_selected: bool) -> str:
     return ""
 
 
-def auto_advance_allowed(capture_mode: str, sequence_mode: str) -> bool:
-    return capture_mode == "window" and sequence_mode != "audio-manual"
+def auto_advance_allowed(
+    capture_mode: str, sequence_mode: str, *, read_screen_pages: bool = False
+) -> bool:
+    return (
+        not read_screen_pages
+        and capture_mode == "window"
+        and sequence_mode != "audio-manual"
+    )
 
 
 def auto_advance_control_state(
@@ -33,9 +39,14 @@ def auto_advance_control_state(
     *,
     key: str | None = None,
     detect_anecdotes: bool = True,
+    read_screen_pages: bool = False,
 ) -> tuple[bool, bool, str]:
-    allowed = auto_advance_allowed(capture_mode, sequence_mode)
-    if capture_mode != "window":
+    allowed = auto_advance_allowed(
+        capture_mode, sequence_mode, read_screen_pages=read_screen_pages
+    )
+    if read_screen_pages:
+        tooltip = "Scroll and turn pages yourself in scrolling page mode."
+    elif capture_mode != "window":
         tooltip = "Switch capture to a selected game window."
     elif sequence_mode == "audio-manual":
         tooltip = (

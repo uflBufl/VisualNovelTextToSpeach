@@ -47,6 +47,7 @@ def recognition_source(
         settings.discover_text_layouts,
         settings.detect_anecdotes,
         settings.read_map_content,
+        settings.read_screen_pages,
         settings.story_index,
         settings.game_pack,
         settings.live_sequence_plan,
@@ -118,10 +119,15 @@ class SnapshotSource:
             calibration = CaptureCalibration(
                 capture_target_identity(*binding), region, None, story_region
             )
-        prefer_dialogue = mode in ("one-shot", "preview")
+        prefer_dialogue = not settings.read_screen_pages and mode in (
+            "one-shot",
+            "preview",
+        )
         select = None
         corrections = app.correction_dictionary
-        if settings.discover_text_layouts and calibration.scene is not None:
+        if settings.read_screen_pages or (
+            settings.discover_text_layouts and calibration.scene is not None
+        ):
             if prefer_dialogue:
                 layout = reading_layout(settings, binding=calibration.target)
                 prefer_dialogue = not layout.prefer_scene_text
@@ -149,7 +155,9 @@ class SnapshotSource:
             correction_dictionary=corrections,
             region=calibration.dialogue,
             ocr_regions=calibration.ocr_regions,
-            result_resolver=partial(
+            result_resolver=None
+            if settings.read_screen_pages
+            else partial(
                 app.recognition.resolve_text,
                 cancelled=cancelled,
                 lease=lease,

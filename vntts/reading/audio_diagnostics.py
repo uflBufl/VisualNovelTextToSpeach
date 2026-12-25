@@ -54,6 +54,12 @@ def diagnostic_route_metrics(value: object) -> DiagnosticRouteMetrics | None:
     )
 
 
+def screen_page_audio_trace(prepared: PreparedPlayback) -> AudioRouteTrace:
+    return AudioRouteTrace(
+        None, prepared.audio_source, "skipped", None, None, None, "screen-page"
+    )
+
+
 class ReadingAudioDiagnostics:
     """Describe a decision without changing story matching or choosing another route."""
 
@@ -74,7 +80,8 @@ class ReadingAudioDiagnostics:
         except Exception as error:
             app.error_handler(error)
         self._record_pipeline_route(chunk, trace)
-        app.navigation.publish_status()
+        if not chunk.screen_page:
+            app.navigation.publish_status()
         return source
 
     def describe_source(self, prepared: object) -> str:
@@ -233,6 +240,8 @@ class ReadingAudioDiagnostics:
 
     def build_trace(self, chunk: SpeechChunk, prepared: object) -> AudioRouteTrace:
         route = prepared.trace if isinstance(prepared, RouteDecision) else None
+        if chunk.screen_page and isinstance(prepared, PreparedPlayback):
+            route = screen_page_audio_trace(prepared)
         if route is None:
             line, match_result = self._resolve_trace_line(chunk)
             if not isinstance(prepared, PreparedPlayback):

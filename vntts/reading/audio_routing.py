@@ -19,6 +19,7 @@ from vntts.anecdote_speech import (
     anecdote_voice_parts,
 )
 from vntts.audio.events import (
+    fish_literal_text,
     fish_story_text,
     spoken_text_for_tts,
 )
@@ -27,6 +28,7 @@ from vntts.audio.playback import (
     PreparedVoiceSequence,
     SilentPlayback,
     materialize_voice_sequence,
+    prepare_silent_playback,
     prepare_spoken_text,
     prepare_voice_sequence,
     spoken_text_for_backend,
@@ -36,7 +38,10 @@ from vntts.games import GameContentImportCancelled, GameContentImportError
 from vntts.generated_audio import GeneratedAudioReference
 from vntts.reading.announcements import SpeakerAnnouncementRoute
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
-from vntts.reading.audio_diagnostics import diagnostic_route_metrics
+from vntts.reading.audio_diagnostics import (
+    diagnostic_route_metrics,
+    screen_page_audio_trace,
+)
 from vntts.reading.audio_routes import (
     LiveFallbackRoute,
     LiveTTSRoute,
@@ -56,6 +61,7 @@ from vntts.speech.backends.fish.context import fish_context_instructions
 from vntts.speech.backends.fish.model import fish_supports_scene_instructions
 from vntts.speech.backends.pocket import model as pocket_model
 from vntts.speech.contracts import SpeechBackend
+from vntts.speech.errors import TTSConfigurationError
 from vntts.voices import (
     CharacterVoice,
     CharacterVoiceRegistry,
@@ -267,6 +273,9 @@ class ReadingAudioRouting:
         self, live_backend: SpeechBackend | None
     ) -> GeneratedAudioFallbackBackend | None:
         app = self._app
+        if app.settings.read_screen_pages:
+            app.prepared_audio.refresh()
+            return None
         policy = app.settings.audio_source_policy
         live_name = (
             app.settings.speech_backend if live_backend is None else live_backend.name
@@ -708,6 +717,30 @@ class ReadingAudioRouting:
             raise TypeError("Speech backend does not implement prepare_playback()")
         return prepared
 
+    def _prepare_screen_page_route(
+        self, chunk: SpeechChunk
+    ) -> PreparedPlayback | LiveTTSRoute:
+        backend = self._app.speech_backend
+        live = (
+            backend.live_backend
+            if isinstance(backend, GeneratedAudioFallbackBackend)
+            else backend
+        )
+        text = chunk.text
+        if live is not None and live.name == "fish-s2-pro":
+            # OCR page markup is prose, with no authored speech cues.
+            text = fish_literal_text(text.replace("*", ""))
+        prepared = prepare_silent_playback(text)
+        if prepared is None:
+            if live is None:
+                raise TTSConfigurationError(
+                    "Screen page reading requires a live TTS engine"
+                )
+            prepared = live.prepare_playback(chunk.character, text)
+        if isinstance(backend, GeneratedAudioFallbackBackend):
+            return LiveTTSRoute(prepared, screen_page_audio_trace(prepared))
+        return prepared
+
     def prepare_chunk(self, chunk: SpeechChunk) -> object:
         app = self._app
         reader, backend = app.live_reader, app.speech_backend
@@ -721,7 +754,7 @@ class ReadingAudioRouting:
             )
 
         target = app.diagnostics.audio_target(chunk)
-        prepared = None
+        prepared: object = None
         source = None
         # A one-shot can run after the live capture workers set their stop event.
         cancellation = (
@@ -732,11 +765,20 @@ class ReadingAudioRouting:
         cancellation_token = _chunk_cancellation.set(cancellation)
         anecdote_token = _anecdote_speech.set(chunk.anecdote)
         try:
-            prepared = self._prepare_dialogue_route(chunk)
+            prepared = (
+                self._prepare_screen_page_route(chunk)
+                if chunk.screen_page
+                else self._prepare_dialogue_route(chunk)
+            )
             if cancelled():
                 return prepared
             prepared = self.materialize_route(prepared, cancelled)
             if cancelled():
+                return prepared
+            if chunk.screen_page:
+                source = app.audio_diagnostics.publish(
+                    chunk, prepared, cancelled=cancelled
+                )
                 return prepared
             if not self.has_resolved_voice(prepared):
                 app._offer_unknown_speaker_mapping(chunk.character, chunk.text)

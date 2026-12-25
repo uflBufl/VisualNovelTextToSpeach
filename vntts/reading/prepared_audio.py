@@ -169,7 +169,7 @@ class PreparedAudioSession:
             now = monotonic()
             check_archive = force or now - self._checked_at >= 1.0
 
-        if not (
+        if settings.read_screen_pages or not (
             settings.game_window_title or settings.story_index or settings.game_pack
         ):
             self._publish(request, None, DialogueMatcher(), cancelled=cancelled)

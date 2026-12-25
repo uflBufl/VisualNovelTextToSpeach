@@ -232,6 +232,7 @@ class DialogRegionOverlay(QDialog):
         story_region: DialogRegion | None = None,
         discover_text_layouts: bool = True,
         game_layout: ReadingLayout = DEFAULT_READING_LAYOUT,
+        read_screen_pages: bool = False,
         save_areas: Callable[[ReadingAreas], None] | None = None,
         recognizer: Callable[[Image.Image], OCRResult] = recognize_dialog_image_result,
         story_recognizer: StoryAreaRecognizer | None = None,
@@ -254,6 +255,7 @@ class DialogRegionOverlay(QDialog):
         self.background = background
         self._recognizer = recognizer
         self._story_recognizer = story_recognizer
+        self._read_screen_pages = read_screen_pages
         self._language = language
         self._minimum_confidence = minimum_confidence
         self._preview_region: DialogRegion | None = None
@@ -267,7 +269,7 @@ class DialogRegionOverlay(QDialog):
         self._debounce.timeout.connect(self._preview_dialogue)
         self.capture_preview: QDialog | None = None
 
-        anecdotes = game_layout.anecdote_region is not None
+        anecdotes = game_layout.anecdote_region is not None and not read_screen_pages
         areas = ReadingAreas(
             capture_region or default_dialog_region,
             story_region,
@@ -313,7 +315,9 @@ class DialogRegionOverlay(QDialog):
         )
         self.guidance.addWidget(
             QLabel(
-                "Include the dialogue box and the full anecdote text column. Leave menus out."
+                "Include the full page text column and the dialogue box. Leave menus out."
+                if read_screen_pages
+                else "Include the dialogue box and the full anecdote text column. Leave menus out."
                 if anecdotes
                 else "Include the dialogue box and the scene text you want to read. Leave menus out."
                 if game_layout.prefer_scene_text
@@ -337,7 +341,9 @@ class DialogRegionOverlay(QDialog):
         self.scene_controls.addStretch()
         self.check_scene_button.clicked.connect(self._check_scene)
         self.check_scene_button.setToolTip(
-            "Check the latest anecdote entry or caption in this frozen image."
+            "Check the visible page text in this frozen image."
+            if read_screen_pages
+            else "Check the latest anecdote entry or caption in this frozen image."
             if anecdotes
             else "Look for captions in this frozen image. You can save the area even if no caption is visible."
         )
@@ -591,6 +597,7 @@ class DialogRegionOverlay(QDialog):
         self.result_text.moveCursor(QTextCursor.MoveOperation.Start)
 
     def _show_scene(self, result: object, error: Exception | None) -> None:
+        heading = "Scrolling page" if self._read_screen_pages else "Scene text"
         if error is not None:
             message = f"Scene text preview failed: {self._recognition_error(error)}"
         elif not isinstance(result, OCRResult):
@@ -600,12 +607,16 @@ class DialogRegionOverlay(QDialog):
         elif result.profile == "layout-pending":
             message = "No single readable phrase found. Reading waits if there are multiple text blocks or recognition confidence is low."
         elif not result.text.strip():
-            message = "No scene text is visible in this image. You can still use this area for later captions."
+            message = (
+                "No readable page text found. Check that the selected area includes the page."
+                if self._read_screen_pages
+                else "No scene text is visible in this image. You can still use this area for later captions."
+            )
         else:
             self._show_result(
                 f"Anecdote ({result.character})"
                 if result.profile == "anecdote-ppocr"
-                else "Scene text",
+                else heading,
                 result.text.strip(),
                 f"Recognition confidence {result.confidence:.1f}%",
             )
@@ -613,7 +624,7 @@ class DialogRegionOverlay(QDialog):
                 self.story_text_preview.source = pixmap_from_pil(result.processed_image)
                 self.story_text_preview.show()
             return
-        self._show_result("Scene text", message, "")
+        self._show_result(heading, message, "")
 
     def show_enlarged_capture(self) -> None:
         areas = self.canvas.areas
@@ -696,6 +707,7 @@ def show_calibration_overlay(
     story_region: DialogRegion | None = None,
     discover_text_layouts: bool = True,
     game_layout: ReadingLayout = DEFAULT_READING_LAYOUT,
+    read_screen_pages: bool = False,
     story_recognizer: StoryAreaRecognizer | None = None,
     draft: bool = False,
     recognizer: Callable[[Image.Image], OCRResult] = recognize_dialog_image_result,
@@ -713,6 +725,7 @@ def show_calibration_overlay(
         story_region=story_region,
         discover_text_layouts=discover_text_layouts,
         game_layout=game_layout,
+        read_screen_pages=read_screen_pages,
         story_recognizer=story_recognizer,
         draft=draft,
         language=language,

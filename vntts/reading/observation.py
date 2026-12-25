@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 from vntts.reading.documents import ReadingDocument
+from vntts.reading.page_progress import PageLine
 
 
 class ReadingLayout(NamedTuple):
@@ -30,6 +31,7 @@ class ReadingObservation:
     continue_point: tuple[float, float] | None = None
     silent_event_id: str | None = None
     document: ReadingDocument | None = None
+    page_lines: tuple[PageLine, ...] = ()
 
     @property
     def layout(self) -> ReadingLayout:
@@ -104,4 +106,5 @@ def observation_for(frame: object) -> ReadingObservation:
         continue_point=getattr(frame, "continue_point", None),
         silent_event_id=getattr(frame, "silent_event_id", None),
         document=getattr(frame, "document", None),
+        page_lines=getattr(frame, "page_lines", ()),
     )

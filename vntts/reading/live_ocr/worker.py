@@ -14,9 +14,15 @@ from vntts.reading.live_ocr.contracts import (
 from vntts.reading.live_ocr.dialogue import LiveDialogue
 from vntts.reading.live_ocr.recognition import (
     CanonicalRecognition,
+    ocr_inactive_reason_locked,
+    publish_screen_observation,
     recognize_current_frame,
 )
-from vntts.reading.pipeline.ocr import TrackerAdmissionDiagnostics
+from vntts.reading.page_progress import PageProgress
+from vntts.reading.pipeline.ocr import (
+    TrackerAdmissionDiagnostics,
+    frame_capture_evidence,
+)
 
 if TYPE_CHECKING:
     from threading import Event
@@ -38,6 +44,7 @@ class LiveOCRWorker:
         self.policy = policy
         self.dialogue = LiveDialogue(reader, tracker)
         self.admission = TrackerAdmissionDiagnostics(reader.pipeline.report)
+        self.page_progress: PageProgress | None = None
 
     def consume_frames(self, stop_event: Event) -> IncrementalDialogTracker:
         """Return the last active tracker for the reader's final flush."""
@@ -93,10 +100,14 @@ class LiveOCRWorker:
         reader = self.reader
         ocr = reader.pipeline.ocr
         snapshot = context.latest
+        if screen.layout_id == "screen-page":
+            self._process_page(context, screen)
+            return False
         purpose = ocr.call("reading-purpose", screen.ocr_purpose, reader.ocr_purpose)
         with reader.state_lock:
             if not context.is_current_locked(reader):
                 return False
+            self.page_progress = None
             awaiting_dialogue = reader.advance.awaiting_dialogue_locked()
         if purpose is None:
             self.admission.observe(
@@ -135,6 +146,37 @@ class LiveOCRWorker:
         return reader.advance.observe_frame(
             snapshot, retry=retry, dialog=self._retry_dialog(tracker, recognition)
         )
+
+    def _process_page(self, context: FrameContext, screen: ReadingObservation) -> None:
+        reader = self.reader
+        ocr = reader.pipeline.ocr
+        if not ocr.call("validating-page-focus", reader._is_focused):
+            return
+        snapshot = context.latest
+        capture_id, _ = frame_capture_evidence(snapshot.frame)
+        ocr.progress("tracking-page")
+        with ExitStack() as reports, reader.state_lock:
+            if (
+                not context.is_current_locked(reader)
+                or ocr_inactive_reason_locked(reader) is not None
+            ):
+                return
+            if self.page_progress is None:
+                self.page_progress = PageProgress()
+            texts = self.page_progress.observe(screen.page_lines)
+            reader._record_route_observation(snapshot, "ocr")
+            if texts:
+                reader._enqueue_page_locked(texts, reports, capture_id=capture_id)
+            reader.frames.screen_serial += 1
+            serial = reader.frames.screen_serial
+            queue_epoch = reader.speech.epoch
+        if texts:
+            ocr.call("scheduling-page", reader.speech.dispatch)
+        page_text = "\n".join(line.text for line in screen.page_lines)
+        publish_screen_observation(
+            reader, page_text, False, context.run_id, queue_epoch, serial
+        )
+        reader._update_capture_policy(self.policy, ("Narrator", page_text))
 
     @staticmethod
     def _retry_dialog(

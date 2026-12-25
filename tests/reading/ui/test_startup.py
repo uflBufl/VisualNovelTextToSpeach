@@ -248,6 +248,19 @@ class ReadingStartupTest(ReadingTrayTestCase):
         controller.start.assert_not_called()
         controller.toggle_live.assert_not_called()
 
+    def test_scrolling_page_mode_starts_without_catalog_identification(self):
+        tray, controller, _panel = self._window_tray()
+        tray.settings = controller.settings = tray.settings.updated(
+            read_screen_pages=True
+        )
+        with (
+            patch.object(tray.live_scope, "start") as identify,
+            patch.object(tray, "_toggle_controller_live", return_value=True) as start,
+        ):
+            self.assertTrue(tray.toggle_live())
+        identify.assert_not_called()
+        start.assert_called_once_with()
+
     def test_retired_errors_cannot_change_recovery_or_request_model_repair(self):
         tray, controller, _panel = self._window_tray()
         controller.settings = controller.settings.updated(speech_backend="pocket-tts")

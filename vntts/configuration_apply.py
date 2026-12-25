@@ -429,12 +429,11 @@ class ConfigurationApplyMixin:
         self.settings = updated_settings
         runtime_settings = self._runtime_settings()
         self.dashboard.set_configuration(runtime_settings)
-        self.sequence_resync_action.setVisible(
+        sequence_controls_visible = not runtime_settings.read_screen_pages and (
             is_live_sequence_audio_mode(runtime_settings.live_sequence_mode)
         )
-        self.sequence_expected_action.setVisible(
-            is_live_sequence_audio_mode(runtime_settings.live_sequence_mode)
-        )
+        self.sequence_resync_action.setVisible(sequence_controls_visible)
+        self.sequence_expected_action.setVisible(sequence_controls_visible)
         self._update_auto_advance_action()
         self._start_configuration_apply(
             self.settings,

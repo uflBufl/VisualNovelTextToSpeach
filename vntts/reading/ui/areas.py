@@ -93,6 +93,7 @@ class ReadingAreasSummary(QWidget):
         enabled: bool,
         *,
         game_layout: ReadingLayout = DEFAULT_READING_LAYOUT,
+        read_screen_pages: bool = False,
     ) -> None:
         anecdotes = game_layout.anecdote_region is not None
         both = enabled and scene is not None
@@ -108,7 +109,9 @@ class ReadingAreasSummary(QWidget):
         elif both:
             self.status.setText("Dialogue and scene text")
             self.hint.setText(
-                "Reading detects anecdote pages automatically."
+                "Reads visible page text in the scene area. Scroll and turn pages yourself."
+                if read_screen_pages
+                else "Reading detects anecdote pages automatically."
                 if anecdotes
                 else "Reading checks scene text before reading the dialogue box."
                 if game_layout.prefer_scene_text

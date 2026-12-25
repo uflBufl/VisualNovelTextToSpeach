@@ -184,6 +184,21 @@ class SettingsAreaWorkflowTest(unittest.TestCase):
             )
         self.assertEqual(self.dialog.area_edits, {})
 
+    def test_scene_preview_uses_unsaved_scrolling_page_mode(self):
+        self.dialog.read_screen_pages.setChecked(True)
+        self.assertFalse(self.owner.settings.read_screen_pages)
+        with patch("vntts.reading.ui.calibration.show_calibration_overlay") as editor:
+            self.calibration.edit_settings(self.dialog)
+
+        self.assertTrue(editor.call_args.kwargs["read_screen_pages"])
+        recognize = editor.call_args.kwargs["story_recognizer"]
+        recognize(Image.new("RGB", (640, 480)), self.original, self.original, None)
+        self.assertTrue(
+            self.owner.controller.preview_story_area.call_args.kwargs[
+                "read_screen_pages"
+            ]
+        )
+
     def test_cancel_and_use_areas_return_to_same_settings_until_explicit_save(self):
         dialog = self.dialog
         owner = self.owner

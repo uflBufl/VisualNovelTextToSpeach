@@ -608,7 +608,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self.sequence_expected_action.setEnabled(False)
         runtime_settings = self._runtime_settings()
         sequence_controls_visible = bool(
-            is_live_sequence_audio_mode(runtime_settings.live_sequence_mode)
+            not runtime_settings.read_screen_pages
+            and is_live_sequence_audio_mode(runtime_settings.live_sequence_mode)
             and runtime_settings.live_sequence_plan
             and runtime_settings.story_index
         )
@@ -1090,6 +1091,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             settings.live_sequence_mode,
             settings.auto_advance_enabled,
             detect_anecdotes=settings.detect_anecdotes,
+            read_screen_pages=settings.read_screen_pages,
         )
         self.auto_advance_action.blockSignals(True)
         self.auto_advance_action.setChecked(settings.auto_advance_enabled)
@@ -1207,16 +1209,24 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
 
     def _set_reading_status(self, message: str) -> None:
-        if self.settings.onboarding_completed and self.settings.discover_text_layouts:
-            try:
-                story_area = self.controller._story_region()
-            except CaptureRegionNeedsCalibration:
-                story_area = None
+        settings = self.settings
+        if settings.onboarding_completed and (
+            settings.discover_text_layouts or settings.read_screen_pages
+        ):
+            story_area = None
+            if settings.discover_text_layouts:
+                try:
+                    story_area = self.controller._story_region()
+                except CaptureRegionNeedsCalibration:
+                    pass
             if story_area is None:
-                message += (
-                    " Reading uses the dialogue box. To include scene text, "
-                    "edit the reading areas in Settings."
-                )
+                if settings.read_screen_pages:
+                    message += " Set a scene area and enable scene text in Settings to read scrolling pages."
+                else:
+                    message += (
+                        " Reading uses the dialogue box. To include scene text, "
+                        "edit the reading areas in Settings."
+                    )
         self.set_status(message)
         if self.pregeneration_dialog is not None:
             self.pregeneration_dialog.set_reading_status(message)
@@ -1942,7 +1952,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         self._refresh_preparation_settings()
         self._update_auto_advance_action()
         sequence_controls_visible = bool(
-            is_live_sequence_audio_mode(runtime_settings.live_sequence_mode)
+            not runtime_settings.read_screen_pages
+            and is_live_sequence_audio_mode(runtime_settings.live_sequence_mode)
             and runtime_settings.live_sequence_plan
             and runtime_settings.story_index
         )

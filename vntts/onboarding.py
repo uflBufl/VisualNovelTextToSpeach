@@ -142,21 +142,37 @@ class OnboardingDiagnostics:
         return tuple(results)
 
     def _check_story_area(self, settings: AppSettings) -> DiagnosticResult:
-        if not settings.discover_text_layouts:
+        if not settings.discover_text_layouts and not settings.read_screen_pages:
             return DiagnosticResult(
                 "Scene area",
                 "ok",
                 "Scene text is off. Reading uses only the dialogue box.",
             )
-        try:
-            region = resolve_story_region(settings, self.profile_store_loader())
-        except CaptureRegionNeedsCalibration:
+        region = None
+        if settings.discover_text_layouts:
+            try:
+                region = resolve_story_region(settings, self.profile_store_loader())
+            except CaptureRegionNeedsCalibration:
+                if not settings.read_screen_pages:
+                    return DiagnosticResult(
+                        "Scene area",
+                        "warning",
+                        "Saved reading areas need recalibration for the current capture source. "
+                        "Set the dialogue box to restore dialogue reading.",
+                        "story-area",
+                    )
+        if settings.read_screen_pages:
+            if region is None:
+                return DiagnosticResult(
+                    "Scene area",
+                    "error",
+                    "Set a scene area and enable scene text to read scrolling pages.",
+                    "story-area",
+                )
             return DiagnosticResult(
                 "Scene area",
-                "warning",
-                "Saved reading areas need recalibration for the current capture source. "
-                "Set the dialogue box to restore dialogue reading.",
-                "story-area",
+                "ok",
+                "Reads visible page text in the scene area. Scroll and turn pages yourself.",
             )
         if region is None:
             return DiagnosticResult(
@@ -637,6 +653,7 @@ def _auto_advance_requires_accessibility(settings: AppSettings) -> bool:
     if not settings.auto_advance_enabled or not auto_advance_allowed(
         settings.capture_mode,
         settings.live_sequence_mode,
+        read_screen_pages=settings.read_screen_pages,
     ):
         return False
     if settings.live_sequence_mode == "audio-auto":

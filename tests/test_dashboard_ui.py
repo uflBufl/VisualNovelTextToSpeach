@@ -958,6 +958,20 @@ class ControlDashboardTest(unittest.TestCase):
         self.assertIn("Saved preference: on", dashboard.auto_advance_reason.text())
         self.assertIn("selected game window", dashboard.auto_advance_check.toolTip())
         self.assertEqual(requested, [False])
+        dashboard.set_auto_advance_configuration(
+            AppSettings(
+                capture_mode="window",
+                game_window_title="Game",
+                auto_advance_enabled=True,
+                read_screen_pages=True,
+            )
+        )
+        self.assertFalse(dashboard.auto_advance_check.isEnabled())
+        self.assertTrue(dashboard.auto_advance_check.isChecked())
+        self.assertIn(
+            "Scroll and turn pages yourself", dashboard.auto_advance_reason.text()
+        )
+        self.assertEqual(requested, [False])
         dashboard.deleteLater()
 
     def test_auto_advance_follows_main_buttons_in_keyboard_order(self):

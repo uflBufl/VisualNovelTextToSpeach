@@ -61,9 +61,13 @@ def settings_errors(
             yield name, message
 
     mode = effective.live_sequence_mode
-    if mode == "off" or (
-        mode == "audio-auto"
-        and not (effective.live_sequence_plan or effective.story_index)
+    if (
+        effective.read_screen_pages
+        or mode == "off"
+        or (
+            mode == "audio-auto"
+            and not (effective.live_sequence_plan or effective.story_index)
+        )
     ):
         return
     if not effective.live_sequence_plan:

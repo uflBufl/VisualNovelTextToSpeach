@@ -83,6 +83,7 @@ class LiveSpeechQueue:
             if chunk.generation == generation
             and chunk.run_id == self._reader.run_id
             and not chunk.explicit_replay
+            and not chunk.screen_page
             and chunk.playback_id not in self.cancelled
         )
 
@@ -167,7 +168,7 @@ class LiveSpeechQueue:
             )
         # The controller may need the story lock, which precedes the reader lock.
         try:
-            accepted = reader.accept_chunk(chunk)
+            accepted = chunk if chunk.screen_page else reader.accept_chunk(chunk)
         except BaseException:
             with reader.state_lock:
                 self._admitting.discard(key)
@@ -184,21 +185,20 @@ class LiveSpeechQueue:
             if valid and replay_state is not None:
                 valid = reader.controls.admit_replay_locked(replay_state)
             if valid:
-                self.accepted[key] = accepted
-                reader.advance.confirmed_origin_generation = None
-                if accepted.generation not in self.sealed or accepted.explicit_replay:
-                    # Admission and FIFO insertion are one commit. A later line
-                    # must never take the last preparation slot ahead of this one.
-                    self._pending[key] = accepted
-                    if (
-                        replay_state is not None
-                        and replay_state.interrupted is not None
-                    ):
-                        self._pending.move_to_end(key, last=False)
-                    reader.pipeline.sentence_ready_locked(accepted)
+                if not accepted.screen_page:
+                    reader.advance.confirmed_origin_generation = None
+                if (
+                    accepted.generation not in self.sealed
+                    or accepted.explicit_replay
+                    or accepted.screen_page
+                ):
+                    self._insert_locked(
+                        accepted,
+                        first=replay_state is not None
+                        and replay_state.interrupted is not None,
+                    )
                     return accepted
                 self.completed.add(key)
-                self._withdraw_locked(accepted)
                 report = reader.pipeline.event_locked(
                     "late-chunk-suppressed",
                     accepted.generation,
@@ -206,11 +206,25 @@ class LiveSpeechQueue:
                     chunk_ordinal=accepted.ordinal,
                     chunk_characters=len(accepted.text),
                 )
-        reader.reject_chunk(accepted)
+        if not accepted.screen_page:
+            reader.reject_chunk(accepted)
         if not valid:
             return None
         report()
         return accepted
+
+    def _insert_locked(self, chunk: SpeechChunk, *, first: bool = False) -> None:
+        # Admission and FIFO insertion are one commit. A later line must never
+        # take the last preparation slot ahead of this one.
+        key = chunk.playback_id
+        self.accepted[key] = self._pending[key] = chunk
+        if first:
+            self._pending.move_to_end(key, last=False)
+        self._reader.pipeline.sentence_ready_locked(chunk)
+
+    def admit_page_locked(self, chunks: Iterable[SpeechChunk]) -> None:
+        for chunk in chunks:
+            self._insert_locked(chunk)
 
     def tracked_generation_locked(self, tracker: IncrementalDialogTracker) -> int:
         return tracker.generation + self._reader._explicit_generation_offset
@@ -271,6 +285,8 @@ class LiveSpeechQueue:
         )
 
     def _release_on_exit(self, cleanup: ExitStack, chunk: SpeechChunk) -> None:
+        if chunk.screen_page:
+            return
         cleanup.enter_context(
             cleanup_on_exit(
                 partial(self._reader.reject_chunk, chunk),
@@ -310,6 +326,7 @@ class LiveSpeechQueue:
                     chunk.generation == generation
                     and chunk is not reader.current_chunk
                     and not chunk.explicit_replay
+                    and not chunk.screen_page
                 ):
                     self.cancel_locked(chunk, cleanup)
                     self.completed.add(chunk.playback_id)
@@ -352,6 +369,7 @@ class LiveSpeechQueue:
             chunk.generation == generation
             and chunk.line_id is None
             and not chunk.explicit_replay
+            and not chunk.screen_page
             and chunk.character == character
             and chunk.text == text
             for chunk in self._pending.values()
@@ -452,7 +470,7 @@ class LiveSpeechQueue:
     def _report_result(
         self, chunk: SpeechChunk, release: bool, error: BaseException | None
     ) -> None:
-        if release:
+        if release and not chunk.screen_page:
             attempt_cleanup(
                 partial(self._reader.reject_chunk, chunk),
                 description="Rejected speech admission release",

@@ -555,12 +555,58 @@ class LiveDialogReader:
         with ExitStack() as reports, self.state_lock:
             if self.is_shutting_down:
                 return None
-            generation = self.active_generation + 1
-            # Explicit lines advance the shared queue without advancing the OCR tracker.
-            self._explicit_generation_offset += 1
-            self._set_generation_locked(generation, reports)
-            self.advance.explicit_line_locked(generation, auto_advance_block_reason)
-            return generation
+            return self._explicit_generation_locked(auto_advance_block_reason, reports)
+
+    def _explicit_generation_locked(
+        self, auto_advance_block_reason: str | None, reports: ExitStack
+    ) -> int:
+        generation = self.active_generation + 1
+        # Explicit lines advance the shared queue without advancing the OCR tracker.
+        self._explicit_generation_offset += 1
+        self._set_generation_locked(generation, reports)
+        self.advance.explicit_line_locked(generation, auto_advance_block_reason)
+        return generation
+
+    def enqueue_page(self, texts: tuple[str, ...], *, one_shot: bool = False) -> bool:
+        """Queue OCR page text in reading order on the ordinary speech workers."""
+        with ExitStack() as reports, self.state_lock:
+            if (
+                not texts
+                or self.emergency_stopped
+                or self.is_shutting_down
+                or (self.is_running if one_shot else self.stop_event.is_set())
+            ):
+                return False
+            self._enqueue_page_locked(texts, reports, one_shot=one_shot)
+        self.speech.dispatch()
+        return True
+
+    def _enqueue_page_locked(
+        self,
+        texts: tuple[str, ...],
+        reports: ExitStack,
+        *,
+        one_shot: bool = False,
+        capture_id: str | None = None,
+    ) -> None:
+        # A page cannot confirm a previously submitted dialogue input.
+        self.advance.stop_locked()
+        generation = self._explicit_generation_locked(
+            "screen-page" if one_shot else None, reports
+        )
+        self.speech.admit_page_locked(
+            SpeechChunk(
+                generation,
+                "Narrator",
+                text,
+                ordinal=ordinal,
+                run_id=self.run_id,
+                capture_id=capture_id,
+                one_shot=one_shot,
+                screen_page=True,
+            )
+            for ordinal, text in enumerate(texts, start=1)
+        )
 
     def enqueue_document(self, document: ReadingDocument) -> bool:
         """Keep a one-time map read in order and reuse each paragraph's audio."""
@@ -691,6 +737,7 @@ class LiveDialogReader:
                     chunk.generation not in self.speech.sealed
                     or self.current_chunk is chunk
                     or chunk.explicit_replay
+                    or chunk.screen_page
                 )
                 and self.suppressed_generation != chunk.generation
             )

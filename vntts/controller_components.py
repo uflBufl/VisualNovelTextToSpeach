@@ -747,7 +747,7 @@ class RuntimeLifecycleComponent:
             controller.ocr.configure_native(controller.settings)
         controller.speaker_announcements.reset_speaker()
         controller.dialogue_matcher = DialogueMatcher.load_optional(
-            settings.story_index
+            None if settings.read_screen_pages else settings.story_index
         )
         controller.navigation.load_plan()
         controller._load_live_speaker_corpus()
@@ -1415,6 +1415,8 @@ class LiveSessionComponent:
 
     def _voice_preflight_allows_start(self) -> bool:
         controller = self.controller
+        if controller.settings.read_screen_pages:
+            return True
         if (
             not controller.dialogue_matcher.has_dialogue
             and not controller._revalidate_live_speaker_corpus()
@@ -1538,6 +1540,7 @@ class LiveSessionComponent:
             controller.settings.capture_mode,
             controller.settings.live_sequence_mode,
             enabled,
+            read_screen_pages=controller.settings.read_screen_pages,
         )
         controller.settings = controller.settings.updated(
             auto_advance_enabled=effective
@@ -1863,6 +1866,8 @@ class VoiceAssignmentComponent:
 
     def unresolved_live_speakers(self) -> tuple[str, ...] | None:
         controller = self.controller
+        if controller.settings.read_screen_pages:
+            return ()
         if (
             controller.prepared_audio.active
             and not controller.navigation.audio_active()

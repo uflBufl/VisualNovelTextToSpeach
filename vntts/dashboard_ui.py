@@ -1296,6 +1296,7 @@ class ControlDashboard(QMainWindow):
             settings.auto_advance_enabled,
             key=settings.auto_advance_key,
             detect_anecdotes=settings.detect_anecdotes,
+            read_screen_pages=settings.read_screen_pages,
         )
         was_blocked = self.auto_advance_check.blockSignals(True)
         self.auto_advance_check.setChecked(settings.auto_advance_enabled)

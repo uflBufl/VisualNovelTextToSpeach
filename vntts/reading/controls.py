@@ -271,6 +271,7 @@ class PlaybackControls:
             prepared_audio=chunk.prepared_audio,
             one_shot=chunk.one_shot,
             anecdote=chunk.anecdote,
+            screen_page=chunk.screen_page,
         )
 
     def skip_current(self) -> bool:

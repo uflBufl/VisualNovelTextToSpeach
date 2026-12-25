@@ -145,6 +145,7 @@ class CapturedDialogFrame(ReadingObservation):
             silent_event_id=None,
             recognized_result=None,
             document=document,
+            page_lines=(),
         )
 
     @property

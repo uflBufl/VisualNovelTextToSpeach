@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from vntts.reading.live import LiveDialogReader
 
 
-def _inactive_reason_locked(reader: LiveDialogReader) -> str | None:
+def ocr_inactive_reason_locked(reader: LiveDialogReader) -> str | None:
     if reader.stop_event.is_set():
         return "ocr-stopped"
     if reader.paused:
@@ -63,7 +63,7 @@ class LiveOCRCheck:
 
     def state_refusal_locked(self) -> str | None:
         reader = self.reader
-        inactive = _inactive_reason_locked(reader)
+        inactive = ocr_inactive_reason_locked(reader)
         if inactive is not None:
             return inactive
         latest = reader.frames.latest
@@ -140,7 +140,7 @@ class CanonicalRecognition:
         return replace(self, check=replace(self.check, epoch=epoch))
 
 
-def _publish_screen_observation(
+def publish_screen_observation(
     reader: LiveDialogReader,
     text: str,
     uncertain: bool,
@@ -156,7 +156,7 @@ def _publish_screen_observation(
                 reader.run_id == run_id
                 and reader.speech.epoch == queue_epoch
                 and reader.frames.screen_serial == serial
-                and _inactive_reason_locked(reader) is None
+                and ocr_inactive_reason_locked(reader) is None
             )
 
     try:
@@ -188,7 +188,7 @@ def recognize_current_frame(
         # Either external probe may have yielded to pause, resync or Stop.
         if (
             not context.is_current_locked(reader)
-            or _inactive_reason_locked(reader) is not None
+            or ocr_inactive_reason_locked(reader) is not None
         ):
             return None
         reader.advance.check_owner_locked(owner)
@@ -227,7 +227,7 @@ def recognize_current_frame(
             )
         else:
             text = recognized[1]
-        _publish_screen_observation(
+        publish_screen_observation(
             reader, text, uncertainty is not None, run_id, queue_epoch, serial
         )
         with reader.state_lock:

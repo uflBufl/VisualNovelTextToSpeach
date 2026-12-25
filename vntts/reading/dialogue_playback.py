@@ -71,10 +71,13 @@ class ReadingDialoguePlayback:
         if reader is None:
             return False
         target = app.diagnostics.audio_target(chunk)
-        sequence = app.navigation.playback
-        lease = None if chunk.explicit_replay else sequence.begin(chunk)
-        if sequence.suppressed(reader, chunk, lease):
-            return False
+        sequence = None if chunk.screen_page else app.navigation.playback
+        lease = None
+        if sequence is not None:
+            if not chunk.explicit_replay:
+                lease = sequence.begin(chunk)
+            if sequence.suppressed(reader, chunk, lease):
+                return False
 
         part = chunk.dialogue_part
         history_entry: DialogueHistoryEntry | None = None
@@ -129,7 +132,8 @@ class ReadingDialoguePlayback:
                 self._complete(reader, chunk, audio, outcome, started, lead_ms)
                 return outcome.successful
         finally:
-            sequence.finish(lease, outcome)
+            if sequence is not None:
+                sequence.finish(lease, outcome)
             if source is not None:
                 if (
                     isinstance(audio, PendingGeneratedAudioRoute)
@@ -168,7 +172,7 @@ class ReadingDialoguePlayback:
         )
         if output_interrupted:
             app.status_handler(OUTPUT_CHANGED)
-        if not chunk.explicit_replay:
+        if not chunk.explicit_replay and not chunk.screen_page:
             if not outcome.successful and not (chunk.anecdote and output_interrupted):
                 reader.advance.block_generation(
                     chunk.generation,
@@ -195,10 +199,12 @@ class ReadingDialoguePlayback:
             reader.pipeline.first_pcm(onset[0], provenance=onset[1], chunk=chunk)
         raise_playback_failure(outcome)
         if outcome.generation_limited:
-            app.status_handler(
-                "MOSS stopped at the dialogue safety limit; the line was not "
-                "cached. Auto advance remains safe after playback completes."
+            message = (
+                "MOSS stopped at the dialogue safety limit; the line was not cached."
             )
+            if not chunk.screen_page:
+                message += " Auto advance remains safe after playback completes."
+            app.status_handler(message)
         self.observe_backpressure(outcome.underflowed)
 
     def guard_original_completion(

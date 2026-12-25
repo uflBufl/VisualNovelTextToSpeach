@@ -181,11 +181,13 @@ class ReadingNavigation:
             app.settings.story_index,
             app.settings.live_sequence_plan,
             app.settings.generated_audio_manifest,
+            app.settings.read_screen_pages,
         )
         if reason_context != self._unavailable_context:
             self.unavailable_reason = (
                 load_sequence_unavailable_reason(app.settings.game_pack)
-                if not app.settings.live_sequence_plan
+                if not app.settings.read_screen_pages
+                and not app.settings.live_sequence_plan
                 else None
             )
             self._unavailable_context = reason_context
@@ -195,7 +197,7 @@ class ReadingNavigation:
         self.terminal_routes.clear()
         self._clear_admission_locked()
         self.advance_leases.clear()
-        if app.settings.live_sequence_mode == "off":
+        if app.settings.read_screen_pages or app.settings.live_sequence_mode == "off":
             self.publish_status()
             return False
         if (

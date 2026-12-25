@@ -48,6 +48,14 @@ def ordinary_runtime_settings(settings: AppSettings) -> AppSettings:
     return settings
 
 
+def needs_live_speech(settings: AppSettings) -> bool:
+    return (
+        settings.read_screen_pages
+        or not settings.story_index
+        or settings.audio_source_policy == "live-tts-only"
+    )
+
+
 @dataclass(slots=True)
 class _Selection:
     base: AppSettings

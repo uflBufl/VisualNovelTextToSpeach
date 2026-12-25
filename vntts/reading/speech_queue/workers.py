@@ -81,6 +81,7 @@ class SpeechWorkers:
                 self.prepared_ids.discard(chunk_id)
             if (
                 attempt != 2
+                or chunk.screen_page
                 or not reader.is_playback_current(chunk)
                 or chunk.generation != reader.active_generation
             ):

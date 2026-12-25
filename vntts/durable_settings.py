@@ -471,6 +471,7 @@ class DurableSettingsMixin:
             self.settings.capture_mode,
             self.settings.live_sequence_mode,
             enabled,
+            read_screen_pages=self.settings.read_screen_pages,
         )
         if not allowed:
             self._update_auto_advance_action()

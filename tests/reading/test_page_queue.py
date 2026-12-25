@@ -1,0 +1,266 @@
+import unittest
+from threading import Thread
+from unittest.mock import Mock, call, patch
+
+from tests.reading.test_live import QueuedExecutor
+from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
+from vntts.controller import AppController
+from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
+from vntts.reading.frames import FrameContext
+from vntts.reading.live import AdaptiveCapturePolicy, LiveDialogReader
+from vntts.reading.live_ocr.worker import LiveOCRWorker
+from vntts.reading.observation import ReadingObservation
+from vntts.reading.page_progress import PageLine
+from vntts.reading.tracking import IncrementalDialogTracker
+from vntts.settings import AppSettings
+from vntts.speech.contracts import SpeechBackendCapabilities
+
+
+def page(*lines: str) -> ReadingObservation:
+    return ReadingObservation(
+        layout_id="screen-page",
+        layout_kind="pending",
+        navigation_allowed=False,
+        page_lines=tuple(
+            PageLine(line, 0.1 * (index + 1), 0.05) for index, line in enumerate(lines)
+        ),
+    )
+
+
+class PageQueueTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.capture = QueuedExecutor()
+        self.ocr = QueuedExecutor()
+        self.speech = QueuedExecutor()
+        self.playback = QueuedExecutor()
+        self.played = []
+        self.reader = LiveDialogReader(
+            capture_executor=self.capture,
+            ocr_executor=self.ocr,
+            speech_executor=self.speech,
+            playback_executor=self.playback,
+            capture_frame=Mock(),
+            recognize_frame=Mock(),
+            ocr_purpose=Mock(return_value=None),
+            prepare_chunk=lambda chunk: chunk.text,
+            play_prepared=lambda chunk, prepared: self.played.append(chunk),
+            report_error=Mock(),
+            accept_chunk=Mock(return_value=None),
+            reject_chunk=Mock(),
+            frame_routed=Mock(),
+            screen_observed=Mock(),
+            dialog_observed=Mock(),
+            line_id_resolver=Mock(),
+            auto_advance=Mock(),
+        )
+        self.worker = LiveOCRWorker(
+            self.reader, IncrementalDialogTracker(), AdaptiveCapturePolicy()
+        )
+
+    def _consume(self, screen: ReadingObservation) -> None:
+        self.reader._publish_frame(screen, None, one_shot=False)
+        self.worker._consume_next(self.reader.stop_event)
+        self.reader.report_error.assert_not_called()
+
+    def _play_all(self) -> None:
+        while self.speech.jobs or self.playback.jobs:
+            for executor in (self.speech, self.playback):
+                if executor.jobs:
+                    work = executor.run_next()
+                    if not work.cancelled():
+                        work.result()
+
+    def test_overlap_queues_only_new_text_after_blank_focus_and_pause(self) -> None:
+        first = "The first sentence introduces the topic."
+        second = "The shared sentence anchors the two views."
+        third = "The last sentence supplies the conclusion."
+        self._consume(page(first, second))
+        self.assertFalse(self.speech.jobs)
+        self._consume(page(first, second))
+
+        self.reader.toggle_pause()
+        self._consume(page(second, third))
+        self._consume(page())
+        self.reader.toggle_pause()
+        self.reader.focus_probe = Mock(return_value=False)
+        self._consume(page(second, third))
+        self.reader.focus_probe = Mock(return_value=True)
+        self._consume(page(second, third))
+        self._consume(page(second, third))
+        self._consume(page(first, second))
+        self._consume(page(first, second))
+        self._play_all()
+
+        self.assertEqual([chunk.text for chunk in self.played], [first, second, third])
+        self.assertTrue(all(chunk.character == "Narrator" for chunk in self.played))
+        self.assertTrue(
+            all(chunk.screen_page and not chunk.line_id for chunk in self.played)
+        )
+        self.reader.recognize_frame.assert_not_called()
+        self.reader.ocr_purpose.assert_not_called()
+        self.reader.dialog_observed.assert_not_called()
+        self.reader.line_id_resolver.assert_not_called()
+        self.reader.frame_routed.assert_not_called()
+        self.reader.accept_chunk.assert_not_called()
+        self.reader.advance.callback.assert_not_called()
+
+    def test_stale_page_frame_cannot_commit_progress(self) -> None:
+        screen = page("The text is only stable on two current captures.")
+        self._consume(screen)
+        observation = self.reader.screen_observed.call_args.args[0]
+        self.assertEqual(observation.text, screen.page_lines[0].text)
+        self.assertTrue(observation.is_active())
+        self.reader._publish_frame(screen, None, one_shot=False)
+        with self.reader.state_lock:
+            context = FrameContext.capture_locked(self.reader)
+        self.reader._publish_frame(page(), None, one_shot=False)
+        self.worker._process(context, screen, None)
+        self.assertFalse(self.speech.jobs)
+        self.reader.screen_observed.assert_called_once()
+        self._consume(screen)
+        self.assertFalse(observation.is_active())
+        self._play_all()
+        self.assertEqual(
+            [chunk.text for chunk in self.played], [screen.page_lines[0].text]
+        )
+
+    def test_leaving_page_layout_resets_progress(self) -> None:
+        screen = page("The same screen can open again.")
+        self._consume(screen)
+        self._consume(screen)
+        self._consume(ReadingObservation(layout_id="choice", layout_kind="pending"))
+        self._consume(screen)
+        self._consume(screen)
+        self._play_all()
+        self.assertEqual(
+            [chunk.text for chunk in self.played], [screen.page_lines[0].text] * 2
+        )
+
+    def test_stop_cancels_pending_page_and_restart_reads_fresh_capture(self) -> None:
+        reader = self.reader
+        screen = page("A new run starts at the currently visible text.")
+
+        def start_run() -> Thread:
+            self.assertTrue(reader.start())
+            thread = Thread(target=self.ocr.run_next)
+            thread.start()
+            return thread
+
+        def stop_run(thread: Thread) -> None:
+            reader.emergency_stop()
+            self.capture.run_next().result()
+            thread.join(timeout=2)
+            self.assertFalse(thread.is_alive())
+            self._play_all()
+
+        def consume_current() -> None:
+            reader._publish_frame(screen, None, one_shot=False)
+            with reader.pause_condition:
+                self.assertTrue(
+                    reader.pause_condition.wait_for(
+                        lambda: not reader.frames.pending, timeout=2
+                    )
+                )
+
+        thread = start_run()
+        try:
+            consume_current()
+            consume_current()
+            self.assertTrue(self.speech.jobs)
+        finally:
+            stop_run(thread)
+        self.assertEqual(self.played, [])
+        self.reader.reject_chunk.assert_not_called()
+
+        thread = start_run()
+        try:
+            consume_current()
+            consume_current()
+            self._play_all()
+            self.assertEqual(
+                [chunk.text for chunk in self.played], [screen.page_lines[0].text]
+            )
+        finally:
+            stop_run(thread)
+        reader.report_error.assert_not_called()
+
+    def test_one_shot_uses_fifo_and_repeat_preserves_page_routing(self) -> None:
+        texts = ("First page paragraph.", "Second page paragraph.")
+        self.reader.stop_event.set()
+        self.assertTrue(self.reader.enqueue_page(texts, one_shot=True))
+        self._play_all()
+        self.assertTrue(self.reader.repeat_last())
+        self._play_all()
+
+        self.assertEqual([chunk.text for chunk in self.played], [*texts, texts[-1]])
+        self.assertTrue(
+            all(chunk.screen_page and chunk.one_shot for chunk in self.played)
+        )
+        self.reader.accept_chunk.assert_not_called()
+
+    def test_page_audio_bypasses_story_and_announcements_during_live_sequence(
+        self,
+    ) -> None:
+        app = AppController(AppSettings())
+        app.live_reader = self.reader
+        app.status_handler = Mock()
+        self.reader.prepare_chunk = app.audio_routing.prepare_chunk
+        self.reader.play_prepared = app.dialogue_playback.play
+        backend = Mock(
+            spec=["name", "capabilities", "prepare_playback", "play_prepared"]
+        )
+        backend.name = "pocket-tts"
+        backend.capabilities = SpeechBackendCapabilities(False, False, True)
+        backend.prepare_playback.return_value = PreparedPlayback(
+            object(), None, None, None, "live:pocket-tts"
+        )
+        backend.play_prepared.return_value = PlaybackOutcome(
+            PlaybackStatus.COMPLETED, 1.0
+        )
+        wrapped = GeneratedAudioFallbackBackend(backend, None, app.dialogue_matcher)
+        text = "Page text identical to a *possible story line*."
+
+        for configured in (backend, wrapped):
+            with self.subTest(backend=configured.name):
+                app.speech_backend = configured
+                with (
+                    patch.object(app.navigation, "audio_active", return_value=True),
+                    patch.object(wrapped, "prepare_route") as story_route,
+                    patch.object(app.navigation.playback, "begin") as story_playback,
+                    patch.object(
+                        app.audio_diagnostics, "_resolve_trace_line"
+                    ) as trace_lookup,
+                    patch.object(app.speaker_announcements, "prepare") as announce,
+                ):
+                    self.assertTrue(self.reader.enqueue_page((text,), one_shot=True))
+                    self._play_all()
+                    story_route.assert_not_called()
+                    story_playback.assert_not_called()
+                    trace_lookup.assert_not_called()
+                    announce.assert_not_called()
+        self.reader.report_error.assert_not_called()
+        self.assertEqual(
+            backend.prepare_playback.call_args_list, [call("Narrator", text)] * 2
+        )
+        self.assertEqual(backend.play_prepared.call_count, 2)
+
+    def test_page_mode_releases_the_catalog_and_keeps_the_live_backend(self) -> None:
+        app = AppController(
+            AppSettings(read_screen_pages=True, game_window_title="Example reader")
+        )
+        backend = Mock()
+        app.speech_backend = GeneratedAudioFallbackBackend(
+            backend, None, app.dialogue_matcher
+        )
+        app.prepared_audio.current = Mock()
+        with patch.object(app.prepared_audio, "_discover") as discover:
+            self.assertFalse(app.audio_routing.configure_backend())
+            app.prepared_audio.refresh(force=True)
+
+        discover.assert_not_called()
+        self.assertIs(app.speech_backend, backend)
+        self.assertFalse(app.prepared_audio.active)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -35,6 +35,7 @@ class SequenceAdvance:
         if not app.settings.auto_advance_enabled or not auto_advance_allowed(
             app.settings.capture_mode,
             app.settings.live_sequence_mode,
+            read_screen_pages=app.settings.read_screen_pages,
         ):
             return None
         if app.settings.live_sequence_mode == "audio-auto":
