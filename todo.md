@@ -13,10 +13,13 @@
 
 ## Reading
 
-- [ ] Distinguish initial `I` and `|` in real English OCR. Render both versions
-  of “I remember this station from the summer we met.” in white 30 px
-  Helvetica and Arial on a dark background at 2x scale. Verify both characters
-  reach speech unchanged with automatic and explicit dialogue areas.
+- [ ] Check isolated lowercase `l` and merged initial words in English OCR.
+  Compare `l remember`, `I remember` and `| remember` in 30 px Helvetica
+  and Arial at 2x. Keep `I am ready.` distinct from `lam ready.` when
+  Tesseract combines the first two words.
+- [ ] Check widely spaced `I ...` and `| ...` in the same fonts with and
+  without a nameplate. Preserve the literal bar and avoid speaking just the
+  name. Retain the [game controls](tests/fixtures/ocr-sparse-dialogue).
 - [ ] In a live map event with a choice or unsigned narration, verify the
   player controls choices, only the narrator reads unsigned lines and ordinary
   dialogue resumes on leaving the map.
@@ -153,9 +156,8 @@
 
 - [ ] Trace the active worker if teardown times out after
   `test_live_scope_failure_explains_story_match_instead_of_missing_text`.
-  Opening Stories from the prompt must leave no work running into the next test.
-- [ ] Reproduce the tray widget disposal sequence and verify destruction
-  on the GUI thread before changing ownership.
+  Capture the blocked worker stack during the timeout and verify the next
+  test starts with an empty pool.
 - [ ] On a macOS SIGSEGV, keep the full test order, failure bundle,
   faulthandler output and native report. On the failing revision run
   `uv run python -m scripts.reduce_unittest_crash <bundle>`. Match the native
@@ -164,6 +166,7 @@
 
   | Failure site | Evidence to isolate |
   | --- | --- |
+  | [Restoring Stories stages](tests/pregeneration/ui/test_dialog.py) | Match `Sbk_QObject_Init` during `_IconPaletteFilter` construction for Continue. Isolate the preceding owner before changing button or filter ownership. |
   | `test_installed_stories_survive_unavailable_preparation_after_reopening` | `SignalManager::retrieveMetaObject` during `Sbk_QTimer_Init` in `GameSourceController`. Vary deferred deletion and GC between import, index selection and reopening. |
   | Stories menu | Record the Qt action wrapper type. Distinguish the former `Sbk_QAction_Init` stack. Bisect audition retry, failed automatic update and index choice with worker-thread GC. |
   | `test_backend_setting_reloads_speech_without_app_restart` | Pooled thread running `player_session._replace_runtime`. |
