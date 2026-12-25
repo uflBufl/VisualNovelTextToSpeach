@@ -9,13 +9,15 @@ from pathlib import Path
 from subprocess import Popen as launch_process
 from typing import BinaryIO
 
-from vntts.cleanup import attempt_cleanup
+from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 
 _CREATE_SUSPENDED = 0x00000004
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
 _TH32CS_SNAPTHREAD = 0x00000004
 _THREAD_SUSPEND_RESUME = 0x0002
 _PROCESS_ASSIGN_JOB = 0x0101
+_ERROR_INVALID_HANDLE = 6
+_ERROR_NO_MORE_FILES = 18
 
 
 if sys.platform == "win32":
@@ -65,70 +67,99 @@ if sys.platform == "win32":
             ("flags", wintypes.DWORD),
         ]
 
+    def _load_kernel32() -> ctypes.WinDLL:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.SetInformationJobObject.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            wintypes.LPVOID,
+            wintypes.DWORD,
+        ]
+        kernel32.SetInformationJobObject.restype = wintypes.BOOL
+        kernel32.AssignProcessToJobObject.argtypes = [
+            wintypes.HANDLE,
+            wintypes.HANDLE,
+        ]
+        kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+        kernel32.OpenProcess.argtypes = [
+            wintypes.DWORD,
+            wintypes.BOOL,
+            wintypes.DWORD,
+        ]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.CreateToolhelp32Snapshot.argtypes = [
+            wintypes.DWORD,
+            wintypes.DWORD,
+        ]
+        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        kernel32.Thread32First.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(_ThreadEntry),
+        ]
+        kernel32.Thread32First.restype = wintypes.BOOL
+        kernel32.Thread32Next.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(_ThreadEntry),
+        ]
+        kernel32.Thread32Next.restype = wintypes.BOOL
+        kernel32.OpenThread.argtypes = [
+            wintypes.DWORD,
+            wintypes.BOOL,
+            wintypes.DWORD,
+        ]
+        kernel32.OpenThread.restype = wintypes.HANDLE
+        kernel32.ResumeThread.argtypes = [wintypes.HANDLE]
+        kernel32.ResumeThread.restype = wintypes.DWORD
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        return kernel32
+
     class _WindowsKillOnCloseJob:
         def __init__(self, process: subprocess.Popen[bytes]) -> None:
-            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
-            kernel32.CreateJobObjectW.restype = wintypes.HANDLE
-            kernel32.SetInformationJobObject.argtypes = [
-                wintypes.HANDLE,
-                ctypes.c_int,
-                wintypes.LPVOID,
-                wintypes.DWORD,
-            ]
-            kernel32.SetInformationJobObject.restype = wintypes.BOOL
-            kernel32.AssignProcessToJobObject.argtypes = [
-                wintypes.HANDLE,
-                wintypes.HANDLE,
-            ]
-            kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
-            kernel32.OpenProcess.argtypes = [
-                wintypes.DWORD,
-                wintypes.BOOL,
-                wintypes.DWORD,
-            ]
-            kernel32.OpenProcess.restype = wintypes.HANDLE
-            kernel32.CreateToolhelp32Snapshot.argtypes = [
-                wintypes.DWORD,
-                wintypes.DWORD,
-            ]
-            kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-            kernel32.Thread32First.argtypes = [
-                wintypes.HANDLE,
-                ctypes.POINTER(_ThreadEntry),
-            ]
-            kernel32.Thread32First.restype = wintypes.BOOL
-            kernel32.Thread32Next.argtypes = [
-                wintypes.HANDLE,
-                ctypes.POINTER(_ThreadEntry),
-            ]
-            kernel32.Thread32Next.restype = wintypes.BOOL
-            kernel32.OpenThread.argtypes = [
-                wintypes.DWORD,
-                wintypes.BOOL,
-                wintypes.DWORD,
-            ]
-            kernel32.OpenThread.restype = wintypes.HANDLE
-            kernel32.ResumeThread.argtypes = [wintypes.HANDLE]
-            kernel32.ResumeThread.restype = wintypes.DWORD
-            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-            kernel32.CloseHandle.restype = wintypes.BOOL
-            handle = kernel32.CreateJobObjectW(None, None)
-            if not handle:
-                raise ctypes.WinError(ctypes.get_last_error())
+            kernel32 = _load_kernel32()
             self._kernel32 = kernel32
-            self._handle = handle
             limits = _ExtendedLimits()
             limits.basic.limit_flags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            self._handle = kernel32.CreateJobObjectW(None, None)
+            if not self._handle:
+                raise ctypes.WinError(ctypes.get_last_error())
             try:
                 if not kernel32.SetInformationJobObject(
-                    handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)
+                    self._handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)
                 ):
                     raise ctypes.WinError(ctypes.get_last_error())
                 self._assign_process(process)
                 self._resume_process_thread(process)
-            except BaseException:
-                self.close()
+            except BaseException as error:
+                attempt_cleanup(
+                    self.close,
+                    description="Native speech Job Object handle close",
+                    primary_error=error,
+                )
+                if self._handle is not None:
+                    attempt_cleanup(
+                        self.close,
+                        description="Native speech Job Object handle close retry",
+                        primary_error=error,
+                    )
+                raise
+
+        def _close_handle(self, handle: int) -> None:
+            if not self._kernel32.CloseHandle(handle):
+                raise ctypes.WinError(ctypes.get_last_error())
+
+        def _close_temporary_handle(self, handle: int) -> None:
+            try:
+                self._close_handle(handle)
+            except OSError as error:
+                if error.winerror != _ERROR_INVALID_HANDLE:
+                    attempt_cleanup(
+                        lambda: self._close_handle(handle),
+                        description="Native speech handle close retry",
+                        primary_error=error,
+                    )
                 raise
 
         def _assign_process(self, process: subprocess.Popen[bytes]) -> None:
@@ -137,44 +168,62 @@ if sys.platform == "win32":
             )
             if not process_handle:
                 raise ctypes.WinError(ctypes.get_last_error())
-            try:
+            with cleanup_on_exit(
+                lambda: self._close_temporary_handle(process_handle),
+                description="Native speech process handle close",
+            ):
                 if not self._kernel32.AssignProcessToJobObject(
                     self._handle, process_handle
                 ):
                     raise ctypes.WinError(ctypes.get_last_error())
-            finally:
-                self._kernel32.CloseHandle(process_handle)
 
         def _resume_process_thread(self, process: subprocess.Popen[bytes]) -> None:
             snapshot = self._kernel32.CreateToolhelp32Snapshot(_TH32CS_SNAPTHREAD, 0)
             if snapshot == wintypes.HANDLE(-1).value:
                 raise ctypes.WinError(ctypes.get_last_error())
-            try:
+            with cleanup_on_exit(
+                lambda: self._close_temporary_handle(snapshot),
+                description="Native speech thread snapshot handle close",
+            ):
                 entry = _ThreadEntry(size=ctypes.sizeof(_ThreadEntry))
                 found = self._kernel32.Thread32First(snapshot, ctypes.byref(entry))
                 while found and entry.owner_process_id != process.pid:
+                    entry.size = ctypes.sizeof(_ThreadEntry)
                     found = self._kernel32.Thread32Next(snapshot, ctypes.byref(entry))
                 if not found:
+                    error = ctypes.get_last_error()
+                    if error != _ERROR_NO_MORE_FILES:
+                        raise ctypes.WinError(error)
                     raise RuntimeError(
-                        "Unable to find the suspended MOSS process thread"
+                        "Unable to find the suspended native speech process thread"
                     )
                 thread = self._kernel32.OpenThread(
                     _THREAD_SUSPEND_RESUME, False, entry.thread_id
                 )
                 if not thread:
                     raise ctypes.WinError(ctypes.get_last_error())
-                try:
-                    if self._kernel32.ResumeThread(thread) == 0xFFFFFFFF:
+                with cleanup_on_exit(
+                    lambda: self._close_temporary_handle(thread),
+                    description="Native speech thread handle close",
+                ):
+                    suspend_count = self._kernel32.ResumeThread(thread)
+                    if suspend_count == 0xFFFFFFFF:
                         raise ctypes.WinError(ctypes.get_last_error())
-                finally:
-                    self._kernel32.CloseHandle(thread)
-            finally:
-                self._kernel32.CloseHandle(snapshot)
+                    if suspend_count != 1:
+                        raise RuntimeError(
+                            f"Unexpected native speech thread suspend count: {suspend_count}"
+                        )
 
         def close(self) -> None:
-            if self._handle is not None:
-                self._kernel32.CloseHandle(self._handle)
-                self._handle = None
+            if self._handle is None:
+                return
+            try:
+                self._close_handle(self._handle)
+            except OSError as error:
+                if error.winerror == _ERROR_INVALID_HANDLE:
+                    self._handle = None
+                raise
+            self._handle = None
 
 
 else:
