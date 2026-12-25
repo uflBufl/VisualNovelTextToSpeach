@@ -1542,6 +1542,7 @@ performance_operation_id: ContextVar[str | None] = ContextVar(
 performance_fields = (
     "operation_id",
     "worker_pid",
+    "worker_id",
     "fish_model_bits",
     "queue_id_sha256",
     "batch_size",
@@ -1586,6 +1587,8 @@ _fish_render_fields = (
     "failure_reason",
     "reference_transcript_present",
 )
+_fish_server_fields = ("exit_code",)
+_fish_server_operations = ("fish-gguf-server-start", "fish-gguf-server-stop")
 _fish_line_fields = ("line_id", "speaker")
 
 
@@ -1594,6 +1597,8 @@ def _performance_fields(operation: object) -> tuple[str, ...]:
         return performance_fields + _fish_line_fields
     if operation in ("fish-gguf-offline", "fish-gguf-streaming", "fish-gguf-batch"):
         return performance_fields + _fish_render_fields
+    if operation in _fish_server_operations:
+        return performance_fields + _fish_server_fields
     return performance_fields
 
 
@@ -1613,7 +1618,12 @@ class PerformanceLog(RuntimeSupportLog):
     ) -> None:
         super().__init__(
             maximum_entries=maximum_entries,
-            detail_fields=performance_fields + _fish_render_fields + _fish_line_fields,
+            detail_fields=(
+                performance_fields
+                + _fish_render_fields
+                + _fish_server_fields
+                + _fish_line_fields
+            ),
             maximum_bytes=maximum_bytes,
             clock=clock,
             path=path,
@@ -1687,7 +1697,12 @@ class PerformanceLog(RuntimeSupportLog):
         number = optional_finite_number(elapsed_ms)
         if number is None:
             return
-        if outcome == "complete" and number < 100 and not details.get("operation_id"):
+        if (
+            outcome == "complete"
+            and number < 100
+            and operation not in _fish_server_operations
+            and not details.get("operation_id")
+        ):
             return
         self.add(
             "performance",
@@ -1736,6 +1751,9 @@ class PerformanceLog(RuntimeSupportLog):
                 "request preparation. "
                 "Real-time factor is synthesis time divided by audio duration. "
                 "Batched lanes can share elapsed time. "
+                "Fish GGUF worker_id identifies one server launch, even when a PID "
+                "is reused. Server-start records process launch. Startup completion "
+                "records HTTP readiness. A complete server-stop has an exit code. "
                 "Device memory is the driver view, including other applications "
                 "when reported by NVML. Missing counters are unavailable."
             ),

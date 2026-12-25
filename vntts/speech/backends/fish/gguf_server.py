@@ -16,6 +16,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
 from time import monotonic
+from uuid import uuid4
 
 from vntts.native_resources import NativeResourceSampler
 from vntts.speech.backends.fish.gguf_installation import FishGgufPaths
@@ -153,6 +154,7 @@ class FishServer:
     ) -> None:
         self.model_bits = model_bits
         self.process: subprocess.Popen[bytes] | None = None
+        self._worker_id: str | None = None
         self._job: _WindowsKillOnCloseJob | None = None
         self._lock = Lock()
         self._startup_timeout = startup_timeout
@@ -176,14 +178,27 @@ class FishServer:
 
     def stop(self) -> None:
         with self._lock:
+            started = monotonic()
             process, self.process = self.process, None
+            worker_id, self._worker_id = self._worker_id, None
             self._mode = None
             self._sampled_batch = False
-            if self._job is not None:
-                self._job.close()
-                self._job = None
-            if process is not None:
-                terminate_running_process(process)
+            try:
+                if self._job is not None:
+                    self._job.close()
+                    self._job = None
+                if process is not None:
+                    terminate_running_process(process)
+            finally:
+                if process is not None:
+                    record_background_operation(
+                        "fish-gguf-server-stop",
+                        (monotonic() - started) * 1000,
+                        "complete" if process.returncode is not None else "unconfirmed",
+                        worker_pid=process.pid,
+                        worker_id=worker_id,
+                        exit_code=process.returncode,
+                    )
 
     def start(self, paths: FishGgufPaths, cancelled: Callable[[], bool]) -> None:
         self.stop()
@@ -230,6 +245,8 @@ class FishServer:
                 with self._lock:
                     if cancelled():
                         raise InterruptedError("Fish GGUF startup cancelled")
+                    started = monotonic()
+                    worker_id = uuid4().hex
                     self.process, self._job = _launch_owned_process(
                         [str(paths.server), "--config", str(filename), "--no-ui"],
                         cwd=paths.server.parent,
@@ -239,6 +256,15 @@ class FishServer:
                         stderr=subprocess.DEVNULL,
                     )
                     process = self.process
+                    self._worker_id = worker_id
+                    record_background_operation(
+                        "fish-gguf-server-start",
+                        (monotonic() - started) * 1000,
+                        "complete",
+                        worker_pid=process.pid,
+                        worker_id=worker_id,
+                        fish_model_bits=self.model_bits,
+                    )
                 deadline = monotonic() + self._startup_timeout
                 pause = Event()
                 while monotonic() < deadline:
@@ -307,7 +333,9 @@ class FishServer:
         queue_id_sha256: str | None = None,
     ) -> Generator[bytes]:
         mode = "streaming" if streaming else "offline"
-        process = self.process
+        with self._lock:
+            process = self.process
+            worker_id = self._worker_id
         if process is None or cancelled():
             raise InterruptedError("Fish GGUF request cancelled")
         body = {**body, "model": self._ids[mode]}
@@ -425,6 +453,7 @@ class FishServer:
                 queue_id_sha256=queue_id_sha256,
                 **details,
                 worker_pid=process.pid,
+                worker_id=worker_id,
                 batch_size=batch_size or 1,
                 audio_ms=round(audio_ms),
                 real_time_factor=round(elapsed_ms / audio_ms, 5) if audio_ms else None,
