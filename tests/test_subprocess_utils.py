@@ -14,7 +14,11 @@ from vntts.pregeneration.jobs import generation
 from vntts.reading.sequence import prepare as prepared_sequence
 from vntts.speech.errors import TTSSynthesisError
 from vntts.speech.runtime import preparation as runtime_preparation
-from vntts.subprocess_utils import terminate_process, terminate_running_process
+from vntts.subprocess_utils import (
+    finish_captured_process,
+    terminate_process,
+    terminate_running_process,
+)
 
 
 class TerminateProcessTest(unittest.TestCase):
@@ -107,6 +111,40 @@ class TerminateProcessTest(unittest.TestCase):
                 self.assertEqual(
                     stop.call_args_list, [call(process)] if returncode is None else []
                 )
+
+    def test_windows_only_resumes_unfinished_pipe_io_with_a_timeout(self):
+        process = Mock(stdin=None, stderr=None)
+        process.poll.return_value = 0
+        process.stdout.closed = False
+        with patch("vntts.subprocess_utils.sys.platform", "win32"):
+            self.assertFalse(finish_captured_process(process))
+            process.stdout.closed = True
+            self.assertFalse(finish_captured_process(process))
+        process.terminate.assert_not_called()
+        process.communicate.assert_called_once_with(timeout=5)
+        process.stdout.close.assert_not_called()
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX synchronous pipes")
+    def test_pipe_close_failure_preserves_cancellation_and_closes_other_pipes(self):
+        process = Mock()
+        process.poll.return_value = 0
+        for pipe in (process.stdin, process.stdout, process.stderr):
+            pipe.closed = False
+        process.stderr.close.side_effect = OSError("pipe close failed")
+        cancelled = iter((False, True))
+        with (
+            patch.object(runtime_preparation, "launch_process", return_value=process),
+            self.assertRaises(
+                runtime_preparation.RuntimePreparationCancelled
+            ) as raised,
+        ):
+            runtime_preparation.run_runtime_command(
+                ["worker"], cancellation=lambda: next(cancelled)
+            )
+        self.assertIn("pipe close failed", raised.exception.__notes__[-1])
+        for pipe in (process.stdin, process.stdout, process.stderr):
+            pipe.close.assert_called_once_with()
+        process.communicate.assert_not_called()
 
     def test_captured_runner_cleanup_preserves_primary_errors_and_releases_ownership(
         self,

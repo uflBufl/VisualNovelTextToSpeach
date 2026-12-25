@@ -1,11 +1,16 @@
 """Small shared helpers for captured subprocesses."""
 
 import subprocess
-from contextlib import suppress
+import sys
+from contextlib import ExitStack, suppress
+
+_SHUTDOWN_TIMEOUT = 5
 
 
 def terminate_process(
-    process: subprocess.Popen[str] | subprocess.Popen[bytes], *, timeout: float = 5
+    process: subprocess.Popen[str] | subprocess.Popen[bytes],
+    *,
+    timeout: float = _SHUTDOWN_TIMEOUT,
 ) -> None:
     with suppress(OSError):
         process.terminate()
@@ -23,9 +28,45 @@ def terminate_process(
 
 def terminate_running_process(
     process: subprocess.Popen[str] | subprocess.Popen[bytes],
+) -> bool:
+    """Return whether the child was still running when cleanup began."""
+    if process.poll() is not None:
+        return False
+    terminate_process(process)
+    return True
+
+
+def close_captured_pipes(
+    process: subprocess.Popen[str] | subprocess.Popen[bytes],
 ) -> None:
-    if process.poll() is None:
-        terminate_process(process)
+    """Release pipes still owned by a captured command after interrupted I/O."""
+    pipes = [
+        pipe
+        for pipe in (process.stdin, process.stdout, process.stderr)
+        if pipe is not None and not pipe.closed
+    ]
+    if not pipes:
+        return
+    if sys.platform == "win32":
+        # A timed communicate() can leave threads holding the pipe locks.
+        # Let it join its own threads with a deadline instead of blocking in close().
+        process.communicate(timeout=_SHUTDOWN_TIMEOUT)
+        return
+    with ExitStack() as stack:
+        for pipe in pipes:
+            stack.callback(pipe.close)
+
+
+def finish_captured_process(
+    process: subprocess.Popen[str] | subprocess.Popen[bytes],
+) -> bool:
+    """Return whether cleanup stopped a live child owned by this caller."""
+    running = terminate_running_process(process)
+    # poll() can reap a child before communicate(). On Windows a live child's
+    # termination already spent its bounded wait on the I/O threads.
+    if not running or sys.platform != "win32":
+        close_captured_pipes(process)
+    return running and process.returncode is not None
 
 
 def last_output_line(value: object) -> str | None:
@@ -36,4 +77,10 @@ def last_output_line(value: object) -> str | None:
     )
 
 
-__all__ = ["last_output_line", "terminate_process", "terminate_running_process"]
+__all__ = [
+    "close_captured_pipes",
+    "finish_captured_process",
+    "last_output_line",
+    "terminate_process",
+    "terminate_running_process",
+]

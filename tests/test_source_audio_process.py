@@ -16,6 +16,18 @@ from vntts.source_audio_process import SourceAudioProcess
 
 
 class SourceAudioProcessTest(unittest.TestCase):
+    def test_publisher_exited_before_output_was_read(self):
+        owner = SourceAudioProcess(
+            [sys.executable, "-c", "pass"], popen_factory=subprocess.Popen
+        )
+        self.addCleanup(owner.close)
+        process = owner.process
+        self.assertEqual(process.wait(timeout=5), 0)
+        owner.close()
+        self.assertTrue(process.stdout.closed)
+        self.assertTrue(process.stderr.closed)
+        self.assertFalse(owner.directory.exists())
+
     def test_completed_publishers_remove_only_their_scratch_and_preserve_environment(
         self,
     ):

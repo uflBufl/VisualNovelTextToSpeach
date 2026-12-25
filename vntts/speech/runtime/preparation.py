@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, BinaryIO, Protocol, TypeAlias, runtime_checkab
 
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.speech.errors import TTSConfigurationError, TTSSynthesisError
-from vntts.subprocess_utils import terminate_running_process
+from vntts.subprocess_utils import finish_captured_process
 from vntts.windows_recording_process import RecorderJob
 
 if TYPE_CHECKING:
@@ -39,21 +39,15 @@ Cancellation: TypeAlias = CancellationToken | Callable[[], bool] | None
 
 def _stop_command(process: subprocess.Popen[bytes], job: RecorderJob | None) -> None:
     # uv can launch installers: cancellation must stop those writers as well.
-    if job is not None:
-        with cleanup_on_exit(
-            lambda: terminate_running_process(process),
-            description="Speech runtime process cleanup",
-        ):
+    with cleanup_on_exit(
+        lambda: finish_captured_process(process),
+        description="Speech runtime process drain",
+    ):
+        if job is not None:
             job.close()
-    elif sys.platform != "win32" and type(process.pid) is int:
-        with cleanup_on_exit(
-            lambda: terminate_running_process(process),
-            description="Speech runtime process drain",
-        ):
+        elif sys.platform != "win32" and type(process.pid) is int:
             with suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
-    else:
-        terminate_running_process(process)
 
 
 def check_runtime_cancelled(cancellation: Cancellation) -> None:

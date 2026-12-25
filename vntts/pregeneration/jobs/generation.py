@@ -93,7 +93,7 @@ from vntts.speech.worker.factories import (
     RetainedWorkerRuntime,
     _RetainedBackend,
 )
-from vntts.subprocess_utils import last_output_line, terminate_running_process
+from vntts.subprocess_utils import finish_captured_process, last_output_line
 from vntts.support import performance_operation_id, record_background_operation
 from vntts.voices import CharacterVoiceRegistry
 
@@ -1311,9 +1311,7 @@ class OfflineGenerationWorker:
 
         def stop_owned_process() -> None:
             nonlocal terminated_owned_child
-            if process.poll() is None:
-                terminate_running_process(process)
-                terminated_owned_child = process.poll() is not None
+            terminated_owned_child = finish_captured_process(process)
 
         try:
             with cleanup_on_exit(

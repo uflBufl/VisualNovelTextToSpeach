@@ -298,6 +298,12 @@ class RuntimePreparationTest(unittest.TestCase):
     def test_post_launch_clock_failure_registers_and_reaps_real_child_before_claim_closure(
         self,
     ):
+        self._assert_clock_failure_cleanup(exit_before_cleanup=False)
+
+    def test_clock_failure_closes_pipes_when_child_exited_before_first_read(self):
+        self._assert_clock_failure_cleanup(exit_before_cleanup=True)
+
+    def _assert_clock_failure_cleanup(self, *, exit_before_cleanup):
         native_popen = subprocess.Popen
         children = []
         primary = OSError("clock unavailable")
@@ -313,8 +319,11 @@ class RuntimePreparationTest(unittest.TestCase):
                 self.assertEqual(use.processes, children)
                 self.assertEqual(read_record(use.path)["children"], [children[0].pid])
                 self.assertFalse(read_record(use.path)["launching"])
+                if exit_before_cleanup:
+                    self.assertEqual(children[0].wait(timeout=5), 0)
                 raise primary
 
+            script = "pass" if exit_before_cleanup else "import time; time.sleep(30)"
             try:
                 with (
                     patch(
@@ -327,13 +336,15 @@ class RuntimePreparationTest(unittest.TestCase):
                     self.assertRaises(OSError) as raised,
                 ):
                     run_runtime_command(
-                        [sys.executable, "-c", "import time; time.sleep(30)"],
+                        [sys.executable, "-c", script],
                         cancellation=None,
+                        input_bytes=b"pending input",
                         runtime_use=use,
                     )
                 self.assertIs(raised.exception, primary)
                 self.assertEqual(len(children), 1)
                 self.assertIsNotNone(children[0].poll())
+                self.assertTrue(children[0].stdin.closed)
                 self.assertTrue(children[0].stdout.closed)
                 self.assertTrue(children[0].stderr.closed)
                 use.close()
@@ -342,7 +353,9 @@ class RuntimePreparationTest(unittest.TestCase):
                 for child in children:
                     if child.poll() is None:
                         child.kill()
-                        child.communicate(timeout=5)
+                    child.wait(timeout=5)
+                    for pipe in (child.stdin, child.stdout, child.stderr):
+                        pipe.close()
                 use.close()
 
     def test_failed_launch_clears_launch_marker_without_claiming_child(self):

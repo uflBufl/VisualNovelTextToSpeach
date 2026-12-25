@@ -14,6 +14,7 @@ from pathlib import Path
 import psutil
 
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
+from vntts.subprocess_utils import close_captured_pipes
 from vntts.windows_recording_process import RecorderJob
 
 
@@ -105,6 +106,7 @@ class SourceAudioProcess:
                                 os.killpg(process.pid, signal.SIGKILL)
             if self._job is not None:
                 self._job.close()
+            close_captured_pipes(process)
         elif self._job is not None:
             self._job.close()
         # Failed drain leaves the directory owned by nobody rather than deleting live WAVs.

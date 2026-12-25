@@ -87,7 +87,7 @@ from vntts.source_audio_worker import (
     SourceAudioWorkerError,
 )
 from vntts.story_index_snapshot import load_story_index_snapshot
-from vntts.subprocess_utils import last_output_line, terminate_running_process
+from vntts.subprocess_utils import finish_captured_process, last_output_line
 from vntts.voice_candidate_cache import voice_candidate_cache_guard
 from vntts.voices import (
     CharacterVoiceRegistry,
@@ -2186,6 +2186,7 @@ class Reverse1999GameImporter:
         self._raise_if_cancelled(cancel_event, message="Game import was cancelled")
         started = time.monotonic()
         self._record("process-start", executable=arguments[0])
+        stop_process: Callable[[], object]
         try:
             if source_audio:
                 owner = SourceAudioProcess(
@@ -2203,7 +2204,7 @@ class Reverse1999GameImporter:
                     text=True,
                     env=environment,
                 )
-                stop_process = partial(terminate_running_process, process)
+                stop_process = partial(finish_captured_process, process)
         except OSError as error:
             self._record(
                 "process-start",
@@ -2249,7 +2250,7 @@ class Reverse1999GameImporter:
         cancel_event: Cancellation | None,
         scan_progress: Callable[[SourceAudioProgress], None] | None,
         started: float,
-        stop_process: Callable[[], None],
+        stop_process: Callable[[], object],
         progress_stages: tuple[str, ...],
     ) -> tuple[str, str]:
         cancelled = False

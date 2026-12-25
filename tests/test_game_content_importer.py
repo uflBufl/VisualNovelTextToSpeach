@@ -52,6 +52,7 @@ from vntts.source_audio_semantics import (
 
 class FinishedProcess:
     pid = 999_999_999
+    stdin = None
 
     def __init__(self, returncode=0, *, stdout="", stderr=""):
         self.returncode = returncode

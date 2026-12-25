@@ -30,7 +30,7 @@ from vntts.reading.sequence.chapters import ChapterCache, ChapterSelection
 from vntts.reading.sequence.cursor import load_live_sequence_snapshot
 from vntts.reading.sequence.status import SequenceUnavailableReason
 from vntts.story_index_snapshot import load_story_index_snapshot
-from vntts.subprocess_utils import last_output_line, terminate_running_process
+from vntts.subprocess_utils import finish_captured_process, last_output_line
 
 PathInput: TypeAlias = str | PathLike[str]
 PopenFactory: TypeAlias = Callable[..., subprocess.Popen[str]]
@@ -601,7 +601,7 @@ def _run(
             reason=SequenceUnavailableReason.PUBLISHER_UNAVAILABLE,
         ) from error
     with cleanup_on_exit(
-        lambda: terminate_running_process(process),
+        lambda: finish_captured_process(process),
         description="Live-sequence publisher process cleanup",
     ):
         while True:

@@ -76,15 +76,16 @@ from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 
 class FinishedProcess:
+    stdin = stdout = stderr = None
+
     def __init__(self, returncode=0, *, stdout="", stderr=""):
         self.returncode = returncode
-        self.stdout = stdout
-        self.stderr = stderr
+        self._output = stdout, stderr
         self.terminated = False
         self.killed = False
 
     def communicate(self, timeout=None):
-        return self.stdout, self.stderr
+        return self._output
 
     def poll(self):
         return self.returncode

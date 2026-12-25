@@ -127,6 +127,8 @@ def write_plan(path, story, bundle, *, mode="safe"):
 
 
 class FinishedPublisher:
+    stdin = stdout = stderr = None
+
     def __init__(self, arguments, publish):
         self.arguments = arguments
         self.returncode = 0
@@ -142,6 +144,8 @@ class FinishedPublisher:
 
 
 class CancellingPublisher:
+    stdin = stdout = stderr = None
+
     def __init__(self, cancellation):
         self.cancellation = cancellation
         self.returncode = None
