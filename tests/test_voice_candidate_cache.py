@@ -223,6 +223,43 @@ class VoiceCandidateCacheTest(unittest.TestCase):
                 self.assertEqual(closed, [True])
                 self.assertTrue(old.exists())
 
+    def test_partial_removal_retries_only_the_original_retired_directory(self) -> None:
+        candidate = self._candidate("old").resolve()
+        (candidate / "reference.wav").write_bytes(b"obsolete recording")
+        deletion_attempts = []
+
+        def partial_removal(directory):
+            deletion_attempts.append(directory)
+            (directory / "manifest.json").unlink()
+            raise PermissionError("reference.wav is held open")
+
+        with patch.object(cache.shutil, "rmtree", side_effect=partial_removal):
+            self.assertEqual(
+                prune_obsolete_voice_candidate_caches(self.root, self.jobs), ()
+            )
+        self.assertFalse(candidate.exists())
+        (retired,) = deletion_attempts
+        self.assertEqual(
+            (retired / "reference.wav").read_bytes(), b"obsolete recording"
+        )
+
+        held = retired.rename(self.root.parent / "original-retired-directory")
+        retired.mkdir()
+        foreign = retired / "foreign.wav"
+        foreign.write_bytes(b"uninspected replacement")
+        other = self._candidate("other").resolve()
+        self.assertEqual(
+            prune_obsolete_voice_candidate_caches(self.root, self.jobs), (other,)
+        )
+        self.assertEqual(foreign.read_bytes(), b"uninspected replacement")
+
+        retired.rename(self.root.parent / "foreign-replacement")
+        held.rename(retired)
+        self.assertEqual(
+            prune_obsolete_voice_candidate_caches(self.root, self.jobs), (retired,)
+        )
+        self.assertFalse(retired.exists())
+
     def test_candidate_tree_budget_counts_nested_entries_and_accepts_exact_limit(
         self,
     ) -> None:

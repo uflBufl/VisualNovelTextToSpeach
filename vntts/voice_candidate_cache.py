@@ -14,6 +14,10 @@ from stat import S_ISDIR
 from threading import Lock, RLock
 
 from vntts.advisory_lock import AdvisoryLockBusyError, exclusive_advisory_lock
+from vntts.directory_publication import (
+    AtomicPublicationError,
+    rename_directory_no_replace,
+)
 from vntts.json_types import decode_json
 from vntts.path_safety import open_regular_binary
 
@@ -25,6 +29,7 @@ _MAX_REFERENCE_DOCUMENT_BYTES = 4 * 1024 * 1024
 _MAX_CANDIDATE_TREE_ENTRIES = 4 * 1024
 _MAX_DELETIONS = 8
 _ACTIVE_CLAIM = re.compile(r"\.active-[0-9]+\.guard")
+_RETIRED_CANDIDATE = re.compile(r"\.retired-[0-9a-f]{24}-([0-9a-f]+)-([0-9a-f]+)")
 _GC_GUARD = ".voice-candidate-gc.guard"
 
 # Kept module-visible so tests can release process-lifetime claims before a
@@ -133,8 +138,24 @@ def _remove_candidate(directory: Path, signature: tuple[int, int, int] | None) -
     if signature is None or _signature(directory) != signature:
         return False
     try:
+        if _JOB_ID.fullmatch(directory.name):
+            device, inode, _mtime = signature
+            if not inode:
+                return False
+            retired = directory.with_name(
+                f".retired-{directory.name}-{device:x}-{inode:x}"
+            )
+            # A partial rmtree can remove the manifest before reaching a locked file.
+            # Retire the verified directory before deleting any of its contents.
+            rename_directory_no_replace(directory, retired)
+            if _signature(retired) != signature:
+                rename_directory_no_replace(retired, directory)
+                return False
+            directory = retired
+        elif not _matches_retired_identity(directory, signature):
+            return False
         shutil.rmtree(directory)
-    except OSError:
+    except AtomicPublicationError, OSError:
         return False
     return True
 
@@ -208,6 +229,10 @@ def _candidate_directories(root: Path) -> tuple[Path, ...] | None:
     for path in root.iterdir():
         if _unsafe(path):
             return None
+        if _RETIRED_CANDIDATE.fullmatch(path.name):
+            if _matches_retired_identity(path, _signature(path)):
+                candidates.append(path)
+            continue
         # Narrator preview caches use a different identity and may be open in
         # another voice picker; only the story-candidate cache is reclaimable.
         if not path.is_dir() or not _JOB_ID.fullmatch(path.name):
@@ -404,6 +429,16 @@ def _signature(path: Path) -> tuple[int, int, int] | None:
     if not S_ISDIR(status.st_mode):
         return None
     return status.st_dev, status.st_ino, status.st_mtime_ns
+
+
+def _matches_retired_identity(
+    path: Path, signature: tuple[int, int, int] | None
+) -> bool:
+    retired = _RETIRED_CANDIDATE.fullmatch(path.name)
+    if retired is None or signature is None:
+        return False
+    device, inode = (int(part, 16) for part in retired.groups())
+    return bool(inode) and signature[:2] == (device, inode)
 
 
 def _unsafe(path: Path) -> bool:
